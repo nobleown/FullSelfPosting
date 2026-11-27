@@ -18,6 +18,7 @@ function bootDiagnostics() {
     const collector = require('./services/collector');
     for (const { owner_id: o } of db.all('SELECT DISTINCT owner_id FROM threads_posts')) {
       console.log(`[diag] owner=${o} threads_posts ${JSON.stringify(collector.diagnostics(o))} filter=${JSON.stringify(collector.getFilter(o))}`);
+      console.log(`[diag] owner=${o} media_stats ${JSON.stringify(collector.mediaStats(o))}`);
       const run = db.one("SELECT id, status, fetched_count, error_code, rejection_summary FROM collection_runs WHERE owner_id = ? AND trigger != 'url' ORDER BY id DESC LIMIT 1", o);
       if (run) {
         const errs = (db.J(run.rejection_summary, {}).errors || []).map((e) => `${e.keyword}:${e.code}:${String(e.detail || '').slice(0, 120)}`);

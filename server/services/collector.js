@@ -479,4 +479,33 @@ async function classifyPending(ownerId, { max = 200 } = {}) {
   }
 }
 
-module.exports = { classifyPending, looksNonProduct, hotPicks, hotScore, trends, maybeScheduledCollect, diagnostics, search, searchSaved, getFilter, saveFilter, DEFAULT_FILTER, parseThreadsUrl, evaluatePost, shoppingSignals, run, inspectUrl, status, maybeAutoCollect, list, decoratePost, REASONS };
+/** 미디어 형식별 반응 비교 (수집한 상품 쇼핑 글 기준, 집계만) */
+function mediaStats(ownerId) {
+  const rows = db.all(`SELECT media, text, like_count, reply_count, repost_count, posted_at FROM threads_posts
+    WHERE owner_id = ? AND is_shopping = 1 AND (item_type IS NULL OR item_type = 'product') AND like_count IS NOT NULL`, ownerId);
+  const kind = (m) => {
+    const arr = db.J(m, []);
+    if (!arr.length) return 'text';
+    if (arr.some((x) => x.type === 'video')) return arr.length > 1 ? 'carousel_with_video' : 'video';
+    return arr.length > 1 ? `carousel_${Math.min(arr.length, 5)}${arr.length >= 5 ? '+' : ''}` : 'image_1';
+  };
+  const med = (a) => { if (!a.length) return 0; const b = [...a].sort((x, y) => x - y); return b[Math.floor(b.length / 2)]; };
+  const groups = {};
+  for (const r of rows) (groups[kind(r.media)] ||= []).push(r);
+  const out = {};
+  for (const [k, g] of Object.entries(groups)) {
+    out[k] = { n: g.length, med_likes: med(g.map((x) => x.like_count || 0)), med_replies: med(g.map((x) => x.reply_count || 0)), med_reposts: med(g.map((x) => x.repost_count || 0)),
+      avg_likes: Math.round(g.reduce((a, x) => a + (x.like_count || 0), 0) / g.length), link_ask: g.filter((x) => /(링크|어디서|정보|댓글)/.test(x.text || '')).length };
+  }
+  // 게시 시각(한국 시간)별 반응
+  const hours = {};
+  for (const r of rows) {
+    if (!r.posted_at) continue;
+    const h = (new Date(r.posted_at).getUTCHours() + 9) % 24;
+    (hours[h] ||= []).push((r.like_count || 0) + (r.reply_count || 0) * 3);
+  }
+  const byHour = Object.fromEntries(Object.entries(hours).map(([h, v]) => [h, { n: v.length, med_eng: med(v) }]));
+  return { total: rows.length, by_media: out, by_hour_kst: byHour };
+}
+
+module.exports = { mediaStats, classifyPending, looksNonProduct, hotPicks, hotScore, trends, maybeScheduledCollect, diagnostics, search, searchSaved, getFilter, saveFilter, DEFAULT_FILTER, parseThreadsUrl, evaluatePost, shoppingSignals, run, inspectUrl, status, maybeAutoCollect, list, decoratePost, REASONS };

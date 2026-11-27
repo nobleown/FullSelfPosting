@@ -50,12 +50,9 @@ function createApp() {
 
   // 상세페이지 캡처 분석은 이미지(base64)를 받으므로 큰 본문 허용
   app.use('/api/products/:id/info/capture', express.json({ limit: '40mb' }));
-  // Meta 앱 제거·삭제 콜백: Meta 서버가 form POST 로 호출하므로 CSRF 헤더 검사 전에 처리
-  app.use('/api/connections/threads/meta', require('./routes/threads-meta').router);
   app.use('/api', express.json({ limit: '2mb' }), auth.loadUser, auth.csrf);
   app.use('/api/auth', require('./routes/auth'));
   app.use('/api/admin', require('./routes/admin'));
-  app.use('/api', require('./routes/oauth'));
   app.use('/api', require('./routes/app'));
   app.use('/api', (_req, _res, next) => next(new AppError('NOT_FOUND')));
 

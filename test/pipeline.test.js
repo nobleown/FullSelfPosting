@@ -396,28 +396,3 @@ test('상품 정보 수집: 웹 검색(출처 포함)·캡처 분석 결과가 �
   assert.equal(led.length, 2);
   assert.equal(products.decorate(products.getOwned(productId, OWNER)).attributes.product_info.summary, '캡처 요약');
 });
-
-test('Threads 계정 연결(OAuth): 코드 → 단기 토큰 → 60일 토큰 저장, 앱 정보 없으면 안내', async () => {
-  const threads = require('../server/providers/threads');
-  assert.throws(() => threads.authorizeUrl({ redirectUri: 'https://x/cb', state: 's' }), (e) => e.code === 'PROVIDER_NOT_CONFIGURED');
-  creds.save(0, 'threads_app', { app_id: '1234567890', app_secret: 'app-secret-abcdef' });
-  const url = new URL(threads.authorizeUrl({ redirectUri: 'https://fullselfposting.kr/api/connections/threads/oauth/callback', state: 'st1' }));
-  assert.equal(url.host, 'threads.net');
-  assert.equal(url.searchParams.get('client_id'), '1234567890');
-  assert.ok(url.searchParams.get('scope').includes('threads_content_publish'));
-  const seen = [];
-  const mk = mockFetch([
-    [(u, o) => /graph\.threads\.net\/oauth\/access_token$/.test(u) && o.method === 'POST', (u, o) => { seen.push(String(o.body)); return json(200, { access_token: 'THshort', user_id: 98765 }); }],
-    [/graph\.threads\.net\/access_token\?grant_type=th_exchange_token/, (u) => { seen.push(u); return json(200, { access_token: 'THAAlong-lived-token-0123456789abcdefghijklmnopqrstuvwxyz', token_type: 'bearer', expires_in: 5183944 }); }],
-  ]);
-  const r = await threads.completeOAuth(OWNER, { code: 'AQCODE#_', redirectUri: 'https://fullselfposting.kr/api/connections/threads/oauth/callback' });
-  mk.restore();
-  assert.equal(r.user_id, 98765);
-  assert.ok(seen[0].includes('code=AQCODE&') || seen[0].endsWith('code=AQCODE'), '코드 끝 #_ 제거');
-  assert.ok(seen[0].includes('grant_type=authorization_code'));
-  const c = creds.resolve(OWNER, 'threads');
-  assert.equal(c.access_token, 'THAAlong-lived-token-0123456789abcdefghijklmnopqrstuvwxyz');
-  assert.equal(c._meta.threads_user_id, '98765');
-  assert.ok(new Date(c._meta.token_expires_at) > new Date(Date.now() + 59 * 86400000));
-  assert.ok(!creds.list(OWNER).some((x) => x.provider === 'threads_app'), '앱 정보는 회원 목록에 노출 안 됨');
-});

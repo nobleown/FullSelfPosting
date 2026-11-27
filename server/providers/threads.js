@@ -99,37 +99,4 @@ async function getPost(ownerId, id) {
   return call(ownerId, `/${id}`, { params: { fields: 'id,permalink,timestamp' } });
 }
 
-// ---------------- Threads 로그인 (OAuth) ----------------
-const OAUTH_SCOPES = ['threads_basic', 'threads_content_publish', 'threads_manage_replies', 'threads_read_replies'];
-
-function appCreds() {
-  const a = creds.resolve(0, 'threads_app', { required: false });
-  if (!a) throw new AppError('PROVIDER_NOT_CONFIGURED', { provider: 'threads', message: 'Threads 계정 연결용 Meta 앱 정보가 등록되어 있지 않습니다.', hint: '운영자가 API 연결 > Meta Threads > “Threads 앱 설정(운영자)”에 앱 ID와 앱 시크릿을 등록해야 합니다.' });
-  return a;
-}
-
-function authorizeUrl({ redirectUri, state, keywordSearch = false }) {
-  const a = appCreds();
-  const scope = [...OAUTH_SCOPES, ...(keywordSearch ? ['threads_keyword_search'] : [])].join(',');
-  return `https://threads.net/oauth/authorize?${qs({ client_id: a.app_id, redirect_uri: redirectUri, scope, response_type: 'code', state })}`;
-}
-
-/** 인증 코드 → 단기 토큰 → 장기 토큰(60일) → 저장 */
-async function completeOAuth(ownerId, { code, redirectUri }) {
-  const a = appCreds();
-  const root = base().replace(/\/v1\.0$/, '');
-  const short = await request('threads', `${root}/oauth/access_token`, {
-    method: 'POST', ownerId, endpointLabel: 'threads oauth access_token',
-    headers: { 'content-type': 'application/x-www-form-urlencoded' },
-    body: qs({ client_id: a.app_id, client_secret: a.app_secret, grant_type: 'authorization_code', redirect_uri: redirectUri, code: String(code).replace(/#_$/, '') }),
-  });
-  if (!short.body?.access_token) throw new AppError('PROVIDER_BAD_RESPONSE', { provider: 'threads', detail: '단기 토큰 없음' });
-  const long = await request('threads', `${root}/access_token?${qs({ grant_type: 'th_exchange_token', client_secret: a.app_secret, access_token: short.body.access_token })}`, { ownerId, endpointLabel: 'threads access_token exchange' });
-  if (!long.body?.access_token) throw new AppError('PROVIDER_BAD_RESPONSE', { provider: 'threads', detail: '장기 토큰 없음' });
-  creds.save(ownerId, 'threads', { access_token: long.body.access_token });
-  const row = creds.resolve(ownerId, 'threads');
-  creds.updateMeta(row._row.id, { threads_user_id: short.body.user_id ? String(short.body.user_id) : undefined, token_expires_at: long.body.expires_in ? new Date(Date.now() + long.body.expires_in * 1000).toISOString() : null, connected_via: 'oauth', exchanged_at: new Date().toISOString() });
-  return { ok: true, user_id: short.body.user_id, expires_in: long.body.expires_in };
-}
-
-module.exports = { authorizeUrl, completeOAuth, OAUTH_SCOPES, test, refreshToken, exchangeToken, keywordSearch, createContainer, containerStatus, publish, getPost };
+module.exports = { test, refreshToken, exchangeToken, keywordSearch, createContainer, containerStatus, publish, getPost };

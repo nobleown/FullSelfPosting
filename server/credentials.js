@@ -14,8 +14,6 @@ const PROVIDERS = {
   tikhub: { label: 'TikHub API', fields: ['api_key'], desc: 'Threads 인기 게시물 지표 수집·샤오홍슈/도우인 소재 검색' },
   coupang: { label: '쿠팡파트너스 API', fields: ['access_key', 'secret_key'], desc: '상품 검색·파트너스 링크 생성' },
   fal: { label: 'fal.ai', fields: ['api_key'], desc: 'AI 실사 이미지·영상 생성' },
-  // 운영자 전용: Threads 로그인(OAuth)용 Meta 앱 정보 — 화면 목록에는 표시하지 않음
-  threads_app: { label: 'Threads 앱 (OAuth)', fields: ['app_id', 'app_secret'], hidden: true, desc: 'Threads 계정 연결 버튼용 Meta 앱 ID·시크릿' },
 };
 
 function save(ownerId, provider, secretObj, meta = {}) {

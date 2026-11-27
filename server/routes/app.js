@@ -34,31 +34,6 @@ const int = (v) => Number.parseInt(v, 10);
 
 r.use(auth.requireUser);
 
-// ---------------- Threads 계정 연결 (OAuth) ----------------
-// 콜백은 공개 라우트(server/routes/oauth.js)에서 처리한다. Meta 앱에는 콜백 주소 1개만 등록한다.
-const sec = require('../security');
-const config = require('../config');
-const OAUTH_CALLBACK_PATH = '/api/connections/threads/oauth/callback';
-const ALLOWED_RETURN = /^https?:\/\/(localhost(:\d+)?|127\.0\.0\.1(:\d+)?|(www\.)?fullselfposting\.kr|fullselfposting\.onrender\.com)$/;
-r.get('/connections/threads/oauth/start', (req, res) => {
-  const redirectUri = `${config.threadsRedirectBase}${OAUTH_CALLBACK_PATH}`;
-  const origin = `${req.protocol}://${req.get('host')}`;
-  const state = sec.randomToken(24);
-  db.run('INSERT INTO settings (key, value) VALUES (?, ?)', `oauth_state:${state}`, db.S({ uid: uid(req), redirect_uri: redirectUri, return_to: ALLOWED_RETURN.test(origin) ? origin : '', exp: Date.now() + 10 * 60000 }));
-  res.json({ url: providers.threads.authorizeUrl({ redirectUri, state, keywordSearch: req.query.keyword_search === '1' }), redirect_uri: redirectUri });
-});
-r.get('/connections/threads/app', (req, res) => {
-  const a = creds.resolve(0, 'threads_app', { required: false });
-  res.json({ configured: !!a, app_id: a ? a.app_id : null, is_admin: req.user.role === 'admin', callback_url: `${config.threadsRedirectBase}${OAUTH_CALLBACK_PATH}`, uninstall_url: `${config.threadsRedirectBase}/api/connections/threads/meta/uninstall`, delete_url: `${config.threadsRedirectBase}/api/connections/threads/meta/delete` });
-});
-r.put('/connections/threads/app', (req, res) => {
-  if (req.user.role !== 'admin') throw new AppError('FORBIDDEN');
-  const appId = String(req.body.app_id || '').trim();
-  if (appId && !/^\d{6,20}$/.test(appId)) throw new AppError('VALIDATION', { message: 'Threads 앱 ID는 숫자입니다. (앱 대시보드 > 앱 설정 > 기본 설정의 “Threads 앱 ID”)' });
-  creds.save(0, 'threads_app', { app_id: appId, app_secret: String(req.body.app_secret || '').trim() });
-  res.json({ ok: true });
-});
-
 // ---------------- 대시보드 ----------------
 r.get('/dashboard', (req, res) => {
   const o = uid(req);

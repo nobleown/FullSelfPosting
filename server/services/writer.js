@@ -1,13 +1,14 @@
 'use strict';
 const db = require('../db');
 const gemini = require('../providers/gemini');
+const claude = require('../providers/claude');
 const settings = require('../settings');
 const products = require('./products');
 const analysisSvc = require('./analysis');
 const { AppError } = require('../errors');
 
 /**
- * 게시글·광고 고지·댓글 작성 (Gemini) + 서버 검증
+ * 게시글·광고 고지·댓글 작성 (Claude Sonnet 5.5, 미연결 시 Gemini) + 서버 검증
  * - 쿠팡 상품 원문(상품명·가격·카테고리·상품 이미지 분석)에서 확인된 특징·장점만 사용한다.
  * - 실제 사용하지 않았으면 실사용 후기처럼 단정하지 않는다.
  * - 경제적 이해관계(쿠팡파트너스) 고지를 본문에 반드시 포함한다.
@@ -97,6 +98,34 @@ function buildComment(p, templateId) {
     .replace('{product}', f.name).replace('{price}', f.price ? `가격 ${f.price} (변동 가능)` : '').replace(/\n{3,}/g, '\n\n').trim();
 }
 
+/** 글 작성 모델 선택: auto = Claude 연결 시 Claude, 아니면 Gemini */
+function pickWriter(ownerId) {
+  const mode = settings.getSection('models').writer_provider || 'auto';
+  if (mode === 'gemini') return 'gemini';
+  if (claude.configured(ownerId)) return 'claude';
+  if (mode === 'claude') throw new AppError('PROVIDER_NOT_CONFIGURED', { provider: 'anthropic', message: 'Claude API가 연결되어 있지 않습니다.', hint: 'API 연결 > Claude API에 키를 등록하거나, 운영자 관리에서 글 작성 모델을 자동/Gemini로 바꾸세요.' });
+  return 'gemini';
+}
+
+/** 실제 반응이 좋았던 수집 쇼핑 글 (말투·리듬 참고용, 링크 제거) */
+function referencePosts(ownerId, limit = 3) {
+  const since = new Date(Date.now() - 30 * 86400000).toISOString();
+  return db.all(`SELECT text, like_count FROM threads_posts WHERE owner_id = ? AND hidden = 0 AND is_shopping = 1
+      AND COALESCE(reject_reasons, '') NOT LIKE '%EXCLUDED_TERM%' AND length(text) BETWEEN 40 AND 500 AND posted_at >= ?
+      ORDER BY like_count DESC NULLS LAST, id DESC LIMIT ?`, ownerId, since, limit)
+    .map((r) => String(r.text).replace(/https?:\/\/\S+/g, '').replace(/\n{3,}/g, '\n\n').trim()).filter((t) => t.length >= 30);
+}
+
+/** 사람이 쓴 것 같은 글을 위한 금지·권장 규칙 */
+const HUMAN_RULES = [
+  '광고 문구처럼 시작하지 마세요("오늘 소개할 제품은", "여러분~", "꿀템 공유합니다" 등 금지).',
+  '"강력 추천", "인생템", "놓치지 마세요", "~해보세요!" 같은 상투적 홍보 표현을 쓰지 마세요.',
+  '이모지는 0~2개, 느낌표는 1개 이하. 해시태그는 1개 이하.',
+  '매끄러운 요약문 대신 실제 사람이 툭 던지듯 짧은 줄로 쓰세요. 한 줄은 대체로 25자 이내.',
+  '확인된 사실 범위 안에서 구체적인 상황·숫자 하나를 넣어 생생하게 쓰세요.',
+  '마지막 줄은 댓글을 부르는 짧은 말(질문·공감)로 끝내되 "링크는 댓글에" 같은 문구는 쓰지 마세요(서버가 처리).',
+];
+
 async function generate(ownerId, productId, { actually_used = false, extra = '', style, comment_template, persona } = {}) {
   const p = products.getOwned(productId, ownerId);
   const aff = db.J(p.affiliate, {});
@@ -127,15 +156,43 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
       extra ? `추가 요청: ${extra}` : '',
     ].filter(Boolean).join('\n'),
   }];
-  const r = await gemini.generateJSON({
-    ownerId, parts,
-    schema: { type: 'OBJECT', properties: { post_text: { type: 'STRING' }, topic: { type: 'STRING' } }, required: ['post_text', 'topic'] },
-    system: '당신은 Threads에서 반응이 좋은 쇼핑 글을 쓰는 카피라이터입니다. 공정거래위원회 추천·보증 심사지침을 준수합니다.', temperature: 0.8,
-  });
+  const refs = referencePosts(ownerId);
+  const prompt = [
+    parts[0].text,
+    '사람이 쓴 것 같은 자연스러운 글을 위한 규칙:',
+    ...HUMAN_RULES.map((x) => `- ${x}`),
+    ...(refs.length ? ['', '아래는 Threads에서 실제로 반응이 좋았던 쇼핑 글입니다. 말투·줄바꿈·리듬만 참고하고, 문장이나 표현을 그대로 베끼지 마세요. 다른 상품의 내용은 절대 섞지 마세요.',
+      ...refs.map((t, i) => `[참고 글 ${i + 1}]\n${t}`)] : []),
+    '',
+    'post_text 에는 게시물 본문만, topic 에는 이 글의 주제를 10자 이내로 넣으세요.',
+  ].join('\n');
+  const system = '당신은 Threads에서 반응이 좋은 쇼핑 글을 쓰는 카피라이터입니다. 실제 사람이 쓴 것 같은 자연스러운 한국어 구어체로 씁니다. 공정거래위원회 추천·보증 심사지침을 준수하고, 확인된 사실만 서술합니다.';
+  const writerProvider = pickWriter(ownerId);
+  let r;
+  let cost;
+  if (writerProvider === 'claude') {
+    r = await claude.generateJSON({
+      ownerId, system, prompt,
+      schema: { type: 'object', properties: { post_text: { type: 'string' }, topic: { type: 'string' } }, required: ['post_text', 'topic'], additionalProperties: false },
+    });
+    cost = { krw: r.cost_krw, status: 'actual_usage', provider: 'anthropic' };
+  } else {
+    r = await gemini.generateJSON({
+      ownerId, parts: [{ text: prompt }],
+      schema: { type: 'OBJECT', properties: { post_text: { type: 'STRING' }, topic: { type: 'STRING' } }, required: ['post_text', 'topic'] },
+      system, temperature: 0.8,
+    });
+    cost = { krw: settings.getSection('budget').gemini_call_krw, status: 'estimated', provider: 'gemini' };
+  }
+  if (!r.json?.post_text || typeof r.json.post_text !== 'string') throw new AppError('PROVIDER_BAD_RESPONSE', { provider: cost.provider, detail: '본문 없음' });
+  if (cost.krw > 0) {
+    db.run(`INSERT INTO budget_ledger (owner_id, job_id, transaction_type, provider, model_id, billing_unit, quantity, actual_krw, reconciliation_status, note)
+            VALUES (?, NULL, 'settle', ?, ?, 'call', 1, ?, ?, ?)`, ownerId, cost.provider, r.model, cost.krw, cost.status, `글 작성 · 상품 #${productId}`);
+  }
   const tpl = Number(comment_template) || per.comment_template || 1;
   const d = assemble({ post: r.json.post_text, comment: buildComment(p, tpl), link: aff.shorten_url, hasAi, pub, commentHasLink: true });
   const v = validateDraft({ ...d, actually_used, link_url: aff.shorten_url, hasAiMedia: hasAi });
-  const draft = { ...d, actually_used, style: style || per.style, comment_template: tpl, topic: r.json.topic, generated_by: r.model, generated_at: db.now(), validation: v };
+  const draft = { ...d, actually_used, style: style || per.style, comment_template: tpl, topic: r.json.topic, generated_by: r.model, generated_at: db.now(), cost_krw: cost.krw ?? null, reference_posts: refs.length, validation: v };
   products.patch(ownerId, productId, { draft, stage: 'write' });
   return draft;
 }

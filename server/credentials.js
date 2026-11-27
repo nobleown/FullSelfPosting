@@ -14,6 +14,7 @@ const PROVIDERS = {
   tikhub: { label: 'TikHub API', fields: ['api_key'], desc: 'Threads 인기 게시물 지표 수집·샤오홍슈/도우인 소재 검색' },
   coupang: { label: '쿠팡파트너스 API', fields: ['access_key', 'secret_key'], desc: '상품 검색·파트너스 링크 생성' },
   fal: { label: 'fal.ai', fields: ['api_key'], desc: 'AI 실사 이미지·영상 생성' },
+  anthropic: { label: 'Claude API (Anthropic)', fields: ['api_key'], desc: '쇼핑 스레드 글 작성 (Claude Sonnet 5.5)' },
 };
 
 function save(ownerId, provider, secretObj, meta = {}) {

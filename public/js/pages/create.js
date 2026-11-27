@@ -533,6 +533,7 @@ async function stepWrite(env) {
     try {
       const r = await api.post(`/products/${id}/write`, { style: st.style, comment_template: st.tpl, persona: personaVal(), actually_used: used.checked, extra: body.querySelector('#extra').value });
       post.value = r.draft.post_text; cmt.value = r.draft.comment_text; validation = r.draft.validation; sync(); drawVal();
+      body.querySelector('#genOut').innerHTML = `<div class="hint" style="margin-top:8px">작성 모델 ${esc(r.draft.generated_by || '')}${r.draft.cost_krw != null ? ` · 비용 약 ${r.draft.cost_krw}원` : ''}${r.draft.reference_posts ? ` · 인기 글 ${r.draft.reference_posts}개 말투 참고` : ''}</div>`;
     } catch (x) { body.querySelector('#genOut').innerHTML = errorBox(x); }
   });
   if (!cmt.value && p().affiliate?.shorten_url) cmt.value = (await api.post(`/products/${id}/comment`, { template: st.tpl })).comment_text;

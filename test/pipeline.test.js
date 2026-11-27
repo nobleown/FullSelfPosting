@@ -478,3 +478,42 @@ test('인기 쇼핑 스레드: 필터 저장 후 상품명 검색에 계속 적�
   assert.equal(collector.searchSaved(U, { q: '무선 청소기' }).total, 2, '단어 AND');
   assert.equal(collector.searchSaved(U, { q: '100%_' }).total, 1, '% _ 문자 그대로 검색');
 });
+
+test('글 작성: Claude 연결 시 Sonnet 5.5로 작성(구조화 출력·effort low·거절 대체), 실제 사용량 비용 기록', async () => {
+  const claudeReply = (obj, extra = {}) => json(200, { id: 'msg_1', type: 'message', role: 'assistant', model: 'claude-sonnet-5-5', stop_reason: 'end_turn',
+    content: [{ type: 'text', text: JSON.stringify(obj) }], usage: { input_tokens: 3000, output_tokens: 1000 }, ...extra });
+  creds.save(OWNER, 'anthropic', { api_key: 'sk-ant-test-key-0123456789' });
+  const sent = [];
+  let mk = mockFetch([
+    [/api\.anthropic\.com\/v1\/models\/claude-sonnet-5-5/, () => json(200, { id: 'claude-sonnet-5-5', display_name: 'Claude Sonnet 5.5', type: 'model' })],
+    [/api\.anthropic\.com\/v1\/messages/, (u, o) => { sent.push({ u, headers: o.headers, body: JSON.parse(o.body) }); return claudeReply({ post_text: '아침마다 정리 안 되는 현관\n이거 하나로 끝났어', topic: '현관 정리' }); }],
+  ]);
+  const t = await require('../server/providers/claude').test(OWNER);
+  assert.ok(t.detail.includes('Claude Sonnet 5.5'));
+  const draft = await writer.generate(OWNER, productId, { actually_used: false });
+  mk.restore();
+  const b = sent[0].body;
+  assert.equal(b.model, 'claude-sonnet-5-5');
+  assert.equal(b.output_config.effort, 'low');
+  assert.equal(b.output_config.format.type, 'json_schema');
+  assert.equal(b.fallbacks, 'default', '거절 시 서버측 대체 모델');
+  assert.equal(b.temperature, undefined, 'Sonnet 5.5: 샘플링 파라미터 미전송');
+  assert.equal(b.thinking, undefined, '사고는 기본(적응형)');
+  const h = sent[0].headers instanceof Headers ? Object.fromEntries(sent[0].headers) : Object.fromEntries(Object.entries(sent[0].headers).map(([k, v]) => [k.toLowerCase(), v]));
+  assert.ok(String(h['anthropic-beta']).includes('server-side-fallback-2026-07-01'));
+  assert.ok(b.messages[0].content.includes('상투적 홍보 표현'), '사람 같은 글 규칙 포함');
+  assert.equal(draft.generated_by, 'claude-sonnet-5-5');
+  // 3000×$2 + 1000×$10 = $0.016 × 1500 = 24원
+  assert.equal(draft.cost_krw, 24);
+  assert.ok(draft.validation.ok, JSON.stringify(draft.validation));
+  assert.ok(db.one("SELECT * FROM budget_ledger WHERE provider = 'anthropic' AND note LIKE '글 작성%'"));
+  // 거절 → 안내 오류
+  mk = mockFetch([[/api\.anthropic\.com\/v1\/messages/, () => claudeReply({}, { stop_reason: 'refusal', content: [], stop_details: { type: 'refusal', category: null, explanation: 'declined' } })]]);
+  await assert.rejects(() => writer.generate(OWNER, productId, {}), (e) => e.code === 'GENERATION_FAILED');
+  mk.restore();
+  // 크레딧 부족 → 잔액 부족 안내
+  mk = mockFetch([[/api\.anthropic\.com\/v1\/messages/, () => json(400, { type: 'error', error: { type: 'invalid_request_error', message: 'Your credit balance is too low to access the Anthropic API.' } })]]);
+  await assert.rejects(() => writer.generate(OWNER, productId, {}), (e) => e.code === 'PROVIDER_PAYMENT_REQUIRED');
+  mk.restore();
+  creds.remove(OWNER, 'anthropic');
+});

@@ -121,6 +121,11 @@ async function ai(pane) {
           <select class="input" name="fallback_video_family" style="flex:1"><option value="mischief" ${models.fallback_video_family === 'mischief' ? 'selected' : ''}>Mischief 1</option><option value="longcat" ${models.fallback_video_family === 'longcat' ? 'selected' : ''}>LongCat</option></select></div></div>
         <div class="field"><label>기본 이미지 모델</label><select class="input" name="default_image_model">${Object.entries(models.image).map(([k, v]) => `<option value="${esc(k)}" ${models.default_image_model === k ? 'selected' : ''}>${esc(v.label)}</option>`).join('')}</select></div>
         <div class="field"><label>Gemini 분석 모델 ID</label><input class="input" name="gemini_text_model" value="${esc(models.gemini_text_model)}"></div>
+        <div class="grid grid-3">
+          <div class="field"><label>글 작성 모델</label><select class="input" name="writer_provider">${[['auto', '자동 (Claude 연결 시 Claude)'], ['claude', 'Claude만'], ['gemini', 'Gemini만']].map(([k, l]) => `<option value="${k}" ${models.writer_provider === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+          <div class="field"><label>Claude 모델 ID</label><input class="input" name="claude_writer_model" value="${esc(models.claude_writer_model)}"></div>
+          <div class="field"><label>Claude 사고 수준</label><select class="input" name="claude_effort">${[['low', '낮음 (권장·저렴)'], ['medium', '보통'], ['high', '높음 (비쌈)']].map(([k, l]) => `<option value="${k}" ${models.claude_effort === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+        </div>
         <label class="row hint"><input type="checkbox" name="feature_ai_image" ${pr.feature_ai_image ? 'checked' : ''}>AI 실사 이미지 기능 활성화</label>
         <label class="row hint"><input type="checkbox" name="feature_ai_video" ${pr.feature_ai_video ? 'checked' : ''}>AI 실사 영상 기능 활성화</label>
         <label class="row hint"><input type="checkbox" name="operator_review_required" ${pr.operator_review_required ? 'checked' : ''}>신규 모델 도입 초기: AI 결과물은 사람이 확인 후 사용</label>
@@ -159,7 +164,7 @@ async function ai(pane) {
     const f = Object.fromEntries(new FormData(e.target));
     await api.post('/admin/media/settings', {
       production: { default_duration: f.default_duration === 'auto' ? 'auto' : Number(f.default_duration), default_quality: f.default_quality, default_image_count: Number(f.default_image_count), qa_pass_score: Number(f.qa_pass_score), feature_ai_image: !!f.feature_ai_image, feature_ai_video: !!f.feature_ai_video, operator_review_required: !!f.operator_review_required },
-      models: { primary_video_family: f.primary_video_family, fallback_video_family: f.fallback_video_family, default_image_model: f.default_image_model, gemini_text_model: f.gemini_text_model },
+      models: { primary_video_family: f.primary_video_family, fallback_video_family: f.fallback_video_family, default_image_model: f.default_image_model, gemini_text_model: f.gemini_text_model, writer_provider: f.writer_provider, claude_writer_model: f.claude_writer_model, claude_effort: f.claude_effort },
     });
     toast('저장했습니다.');
   };

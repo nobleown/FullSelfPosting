@@ -65,6 +65,18 @@ const DEFAULTS = {
     primary_video_family: 'longcat',
     fallback_video_family: 'mischief',
     gemini_text_model: 'gemini-2.5-flash',
+    // 글 작성: auto = Claude 연결 시 Claude, 아니면 Gemini / claude / gemini
+    writer_provider: 'auto',
+    claude_writer_model: 'claude-sonnet-5-5',
+    claude_effort: 'low',          // low | medium | high — 높을수록 사고 토큰(출력 요금) 증가
+    // Anthropic 공식 요금 (USD / 100만 토큰) — 변경 시 운영자 설정에서 수정
+    claude_pricing: {
+      'claude-sonnet-5-5': { input_usd_per_mtok: 2, output_usd_per_mtok: 10 },
+      'claude-sonnet-5': { input_usd_per_mtok: 2, output_usd_per_mtok: 10 },
+      'claude-haiku-5-5': { input_usd_per_mtok: 0.1, output_usd_per_mtok: 0.5 },
+      'claude-opus-5-5': { input_usd_per_mtok: 4, output_usd_per_mtok: 20 },
+      'claude-opus-4-8': { input_usd_per_mtok: 5, output_usd_per_mtok: 25 },
+    },
   },
   production: {
     default_duration: 5,          // 5 | 7 | 10 | auto
@@ -140,6 +152,11 @@ function all() {
 function saveSection(name, value, userId) {
   if (!(name in DEFAULTS)) throw new Error(`unknown settings section ${name}`);
   const merged = deepMerge(getSection(name), value);
+  if (name === 'models') {
+    if (!['auto', 'claude', 'gemini'].includes(merged.writer_provider)) merged.writer_provider = 'auto';
+    if (!['low', 'medium', 'high'].includes(merged.claude_effort)) merged.claude_effort = 'low';
+    merged.claude_writer_model = String(merged.claude_writer_model || 'claude-sonnet-5-5').trim();
+  }
   if (name === 'budget') {
     // 제작비 상한은 운영자도 MAX_CAP_KRW(150원)를 초과 설정 불가
     merged.video_cap_krw = Math.max(1, Math.min(MAX_CAP_KRW, Math.floor(Number(merged.video_cap_krw) || MAX_CAP_KRW)));

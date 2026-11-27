@@ -23,6 +23,7 @@ const providers = {
   tikhub,
   coupang: require('../providers/coupang'),
   fal: require('../providers/fal'),
+  anthropic: require('../providers/claude'),
 };
 const { AppError } = require('../errors');
 const { logError } = require('../services/logs');

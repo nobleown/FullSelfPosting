@@ -13,7 +13,7 @@ Threads 인기 쇼핑 게시물 수집 → 쿠팡파트너스 동일 상품 매�
 | DB | SQLite (WAL, 마이그레이션 `server/migrations/*.sql`) |
 | 프런트엔드 | 빌드 단계 없는 Vanilla JS ES 모듈 SPA, 모바일 우선 CSS, 다크 모드 |
 | 영상 편집 | FFmpeg / ffprobe (서버에 설치 필요) |
-| 외부 API | Gemini, Meta Threads Graph API, TikHub, 쿠팡파트너스 Open API, fal.ai 큐 API |
+| 외부 API | Gemini, Meta Threads Graph API, TikHub, 쿠팡파트너스 Open API, fal.ai 큐 API, Claude API(글 작성 · Sonnet 5.5, 공식 SDK `@anthropic-ai/sdk`) |
 
 ## 실행
 

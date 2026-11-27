@@ -97,6 +97,33 @@ function pickProvider(ownerId) {
 
 const running = new Set();
 
+/** TikHub 일시 오류(400 "Please retry"·429·5xx·시간 초과)는 과금되지 않으므로 잠시 후 최대 2회 재시도 */
+async function searchWithRetry(ownerId, kw, cursor) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await tikhub.searchThreads(ownerId, kw, cursor);
+    } catch (e) {
+      const transient = ['PROVIDER_UNAVAILABLE', 'PROVIDER_TIMEOUT', 'PROVIDER_NETWORK', 'PROVIDER_RATE_LIMITED'].includes(e.code)
+        || (e.code === 'PROVIDER_BAD_REQUEST' && /retry/i.test(String(e.detail || '')));
+      if (!transient || attempt >= 2) throw e;
+      await new Promise((r) => setTimeout(r, (attempt + 1) * (process.env.NODE_ENV === 'test' ? 5 : 2500)));
+    }
+  }
+}
+
+/** 수집 게시물 현황 (검색 결과가 없을 때 원인 안내·서버 로그용, 집계만) */
+function diagnostics(ownerId, f = getFilter(ownerId)) {
+  const since = new Date(Date.now() - f.days * 86400000).toISOString();
+  const r = db.one(`SELECT COUNT(*) AS total,
+      SUM(is_shopping = 1) AS shopping,
+      SUM(is_shopping = 1 AND posted_at >= ?) AS in_period,
+      SUM(like_count IS NULL) AS no_likes,
+      MAX(like_count) AS max_likes, MAX(reply_count) AS max_replies, MAX(repost_count) AS max_reposts,
+      SUM(posted_at < ?) AS older, MIN(posted_at) AS oldest, MAX(posted_at) AS newest
+    FROM threads_posts WHERE owner_id = ? AND hidden = 0`, since, since, ownerId);
+  return Object.fromEntries(Object.entries(r).map(([k, v]) => [k, v ?? 0]));
+}
+
 async function run(ownerId, trigger = 'manual', { keywords } = {}) {
   if (running.has(ownerId)) throw new AppError('COLLECT_ALREADY_RUNNING');
   const provider = pickProvider(ownerId);
@@ -112,7 +139,14 @@ async function run(ownerId, trigger = 'manual', { keywords } = {}) {
         if (provider === 'tikhub') {
           let cursor;
           for (let page = 0; page < cfg.max_pages_per_keyword; page++) {
-            const r = await tikhub.searchThreads(ownerId, kw, cursor);
+            let r;
+            try {
+              r = await searchWithRetry(ownerId, kw, cursor);
+            } catch (e) {
+              // 다음 페이지 실패는 첫 페이지 결과를 살리고 이 키워드만 마침 (오류로 집계하지 않음)
+              if (page > 0) { console.warn(`[collect] owner=${ownerId} kw="${kw}" page=${page + 1} 실패(무시): ${e.code} ${String(e.detail || '').slice(0, 160)}`); break; }
+              throw e;
+            }
             r.posts.forEach((p) => seen.set(p.remote_id, p));
             if (!r.next || r.next === cursor) break;
             cursor = r.next;
@@ -131,6 +165,7 @@ async function run(ownerId, trigger = 'manual', { keywords } = {}) {
         }
       } catch (e) {
         errors.push({ keyword: kw, code: e.code || 'UNKNOWN', message: e.message, detail: e.detail });
+        console.warn(`[collect] owner=${ownerId} kw="${kw}" 실패: ${e.code} ${String(e.detail || e.message || '').slice(0, 200)}`);
         logError(ownerId, 'collect', e, { keyword: kw, provider });
         // 인증/결제 오류는 이후 키워드도 동일하게 실패하므로 즉시 중단
         if (['PROVIDER_AUTH_FAILED', 'PROVIDER_PAYMENT_REQUIRED', 'PROVIDER_NOT_CONFIGURED'].includes(e.code)) break;
@@ -149,6 +184,7 @@ async function run(ownerId, trigger = 'manual', { keywords } = {}) {
       }
     }
     const status = errors.length === 0 ? 'success' : (seen.size > 0 ? 'partial' : 'failed');
+    console.log(`[collect] owner=${ownerId} run=${runId} ${status} 키워드 ${kws.length}개 중 실패 ${errors.length} · 게시물 ${seen.size}건 · ${JSON.stringify(diagnostics(ownerId))}`);
     const firstErr = errors[0];
     db.run(`UPDATE collection_runs SET status = ?, fetched_count = ?, accepted_count = ?, rejected_count = ?, rejection_summary = ?, error_code = ?, error_message = ?, finished_at = ? WHERE id = ?`,
       status, seen.size, accepted, rejected, db.S({ reasons: summary, errors }), firstErr?.code || null,
@@ -266,7 +302,8 @@ function saveFilter(ownerId, f) {
 /** 저장된 필터 + 상품명(검색어)로 검색 */
 function searchSaved(ownerId, { q, sort, page } = {}) {
   const f = getFilter(ownerId);
-  return { ...search(ownerId, { days: f.days, likes: f.likes.on ? f.likes.min : undefined, replies: f.replies.on ? f.replies.min : undefined, reposts: f.reposts.on ? f.reposts.min : undefined, q, sort, page }), filter: f };
+  const out = search(ownerId, { days: f.days, likes: f.likes.on ? f.likes.min : undefined, replies: f.replies.on ? f.replies.min : undefined, reposts: f.reposts.on ? f.reposts.min : undefined, q, sort, page });
+  return { ...out, filter: f, ...(out.total === 0 ? { diagnostics: diagnostics(ownerId, f) } : {}) };
 }
 
 function search(ownerId, { days, likes, replies, reposts, q, sort = 'likes', page = 1 } = {}) {
@@ -300,4 +337,4 @@ function search(ownerId, { days, likes, replies, reposts, q, sort = 'likes', pag
   return { items: rows.map(decoratePost), total, page: pg, pages, page_size: SEARCH_PAGE_SIZE };
 }
 
-module.exports = { search, searchSaved, getFilter, saveFilter, DEFAULT_FILTER, parseThreadsUrl, evaluatePost, shoppingSignals, run, inspectUrl, status, maybeAutoCollect, list, decoratePost, REASONS };
+module.exports = { diagnostics, search, searchSaved, getFilter, saveFilter, DEFAULT_FILTER, parseThreadsUrl, evaluatePost, shoppingSignals, run, inspectUrl, status, maybeAutoCollect, list, decoratePost, REASONS };

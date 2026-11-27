@@ -8,7 +8,26 @@ const server = app.listen(config.port, () => {
   console.log(`[thread-autopilot] http://localhost:${config.port} (${config.nodeEnv})`);
   if (!config.publicBaseUrl) console.warn('[thread-autopilot] PUBLIC_BASE_URL 미설정: Threads 미디어 게시가 차단됩니다.');
   if (!config.disableWorker) worker.start();
+  bootDiagnostics();
 });
+
+/** 시작 시 운영 진단(집계만 출력, 개인정보·본문 없음) */
+function bootDiagnostics() {
+  try {
+    const db = require('./db');
+    const collector = require('./services/collector');
+    for (const { owner_id: o } of db.all('SELECT DISTINCT owner_id FROM threads_posts')) {
+      console.log(`[diag] owner=${o} threads_posts ${JSON.stringify(collector.diagnostics(o))} filter=${JSON.stringify(collector.getFilter(o))}`);
+      const run = db.one("SELECT id, status, fetched_count, error_code, rejection_summary FROM collection_runs WHERE owner_id = ? AND trigger != 'url' ORDER BY id DESC LIMIT 1", o);
+      if (run) {
+        const errs = (db.J(run.rejection_summary, {}).errors || []).map((e) => `${e.keyword}:${e.code}:${String(e.detail || '').slice(0, 120)}`);
+        console.log(`[diag] owner=${o} last_run=${run.id} ${run.status} fetched=${run.fetched_count} errors=${JSON.stringify(errs)}`);
+      }
+    }
+    const fails = db.all("SELECT provider, endpoint, status_code, error_code, COUNT(*) AS n FROM api_usage WHERE ok = 0 AND created_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-2 days') GROUP BY 1,2,3,4 ORDER BY n DESC LIMIT 15");
+    console.log(`[diag] api failures(2d) ${JSON.stringify(fails)}`);
+  } catch (e) { console.warn('[diag] 실패', e.message); }
+}
 
 function shutdown() {
   worker.stop();

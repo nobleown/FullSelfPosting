@@ -567,3 +567,26 @@ test('글 작성: 인기 글 벤치마킹(선택) + AI 느낌 감지 시 1회 �
   assert.ok(!d.post_text.includes('여러분'));
   creds.remove(U, 'anthropic');
 });
+
+test('수집: TikHub 일시 오류(400 "Please retry")는 재시도, 2페이지 실패는 1페이지 결과 유지', async () => {
+  creds.save(OWNER, 'tikhub', { api_key: 'tk-test-0123456789' });
+  const old = settings.getSection('collection');
+  settings.saveSection('collection', { keywords: ['테스트키워드'], max_pages_per_keyword: 2 });
+  let calls = 0;
+  const post = { pk: '99001', code: 'RT1', caption: { text: '쿠팡 추천템 정리' }, taken_at: Math.floor(Date.now() / 1000), like_count: 300, user: { username: 'rt' }, text_post_app_info: { direct_reply_count: 20, repost_count: 2 } };
+  const mk = mockFetch([[/threads\/web\/search_top/, (u) => {
+    calls++;
+    if (calls === 1) return json(400, { detail: { message: "Request failed. Please retry. You won't be charged for this request." } });
+    if (u.includes('cursor=')) return json(400, { detail: { message: 'bad cursor' } });
+    return json(200, { data: { items: [post], end_cursor: 'NEXT1' } });
+  }]]);
+  const run = await collector.run(OWNER, 'manual');
+  mk.restore();
+  settings.saveSection('collection', { keywords: old.keywords, max_pages_per_keyword: old.max_pages_per_keyword });
+  creds.remove(OWNER, 'tikhub');
+  assert.equal(run.status, 'success', JSON.stringify(run.rejection_summary));
+  assert.equal(run.fetched_count, 1);
+  assert.equal(calls, 3, '첫 요청 재시도 1회 + 2페이지 1회');
+  const d = collector.diagnostics(OWNER);
+  assert.ok(d.total >= 1 && 'max_likes' in d);
+});

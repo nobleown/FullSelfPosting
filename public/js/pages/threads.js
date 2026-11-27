@@ -121,7 +121,12 @@ export async function render({ el, setTitle }) {
       const r = await api.get(`/threads/search?${qs}`);
       page = r.page;
       el.querySelector('#resultHead').innerHTML = `검색 결과 <span class="faint" style="font-weight:400">${n(r.total)}건${q ? ` · “${esc(q)}”` : ''}</span>`;
-      listEl.innerHTML = r.items.length ? `<div class="grid grid-2">${r.items.map(postCard).join('')}</div>` : empty('조건에 맞는 게시물이 없어요.', q ? '상품명을 바꾸거나 필터 기준을 낮춰 보세요.' : '필터에서 기간을 늘리거나 최소 수치를 낮춰 보세요.');
+      const dg = r.diagnostics;
+      const why = dg ? `<div class="hint" style="text-align:left;max-width:520px;margin:10px auto 0;line-height:1.7">
+          수집된 게시물 ${n(dg.total)}건 중 쇼핑 글 ${n(dg.shopping)}건 · 그중 최근 ${filter.days}일 이내 ${n(dg.in_period)}건<br>
+          가장 높은 좋아요 ${n(dg.max_likes)} · 댓글 ${n(dg.max_replies)} · 리포스트 ${n(dg.max_reposts)}${dg.no_likes ? ` · 좋아요 정보 없음 ${n(dg.no_likes)}건` : ''}<br>
+          ${dg.in_period === 0 && dg.total ? '→ 수집된 글이 대부분 기간 밖이에요. 필터에서 기간을 늘려 보세요.' : (filter.likes.on && dg.max_likes < filter.likes.min) ? `→ 좋아요 ${n(filter.likes.min)}개 이상인 글이 없어요. 필터에서 기준을 낮춰 보세요.` : ''}</div>` : '';
+      listEl.innerHTML = r.items.length ? `<div class="grid grid-2">${r.items.map(postCard).join('')}</div>` : empty('조건에 맞는 게시물이 없어요.', q ? '상품명을 바꾸거나 필터 기준을 낮춰 보세요.' : '필터에서 기간을 늘리거나 최소 수치를 낮춰 보세요.') + why;
       pagerEl.innerHTML = r.pages > 1 ? `<button class="btn sm" data-pg="${page - 1}" ${page <= 1 ? 'disabled' : ''}>이전</button><span class="hint">${page} / ${r.pages}</span><button class="btn sm" data-pg="${page + 1}" ${page >= r.pages ? 'disabled' : ''}>다음</button>` : '';
     } catch (x) { listEl.innerHTML = errorBox(x); pagerEl.innerHTML = ''; }
   }

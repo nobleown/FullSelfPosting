@@ -21,6 +21,15 @@ export async function api(path, { method = 'GET', body, raw, headers = {} } = {}
   });
   let data = null;
   try { data = await res.json(); } catch { data = null; }
+  // 서버 재시작(배포)·일시 장애: GET 은 잠시 후 1회 자동 재시도
+  if ([502, 503, 504].includes(res.status) && !data?.error) {
+    if (method === 'GET' && !api._retry) {
+      await new Promise((r) => setTimeout(r, 4000));
+      api._retry = true;
+      try { return await api(path, { method, body, raw, headers }); } finally { api._retry = false; }
+    }
+    throw new ApiError(res.status, { error: { code: 'SERVER_RESTARTING', message: '서버가 업데이트 중이거나 잠시 응답하지 않아요.', hint: '20~30초 뒤에 새로고침하거나 다시 시도하세요.' } });
+  }
   if (!res.ok) {
     const err = new ApiError(res.status, data);
     if (res.status === 401 && !path.startsWith('/auth/')) window.dispatchEvent(new CustomEvent('ta:unauth'));

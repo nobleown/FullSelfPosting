@@ -111,7 +111,7 @@ function drawPreview(box, countEl, pv) {
 async function stepDiscover(env) {
   const { body, abInfo } = env;
   abInfo.textContent = '상품명 또는 Threads 게시물 주소로 시작하세요.';
-  const [posts, drafts] = await Promise.all([api.get('/threads/search?days=7&likes=0&sort=likes').then((r) => ({ items: r.items.slice(0, 8) })).catch(() => ({ items: [] })), api.get('/products')]);
+  const drafts = await api.get('/products');
   body.innerHTML = `
     <div class="card">
       <div class="card-head"><div><h2>직접 상품 찾기</h2><div class="hint">찾아둔 상품명이나 Threads 게시물 주소로 쿠팡 매칭을 시작하세요.</div></div></div>
@@ -119,14 +119,7 @@ async function stepDiscover(env) {
         <button class="btn primary" data-busy="찾는 중…">상품 찾기</button></form>
       <div id="discOut" style="margin-top:10px"></div>
     </div>
-    <div class="card">
-      <div class="card-head"><div><h2>인기 쇼핑 스레드 추천</h2><div class="hint">최근 7일 반응이 높은 쇼핑 게시물이에요.</div></div><a class="btn sm" href="#/threads">전체 보기</a></div>
-      ${posts.items.length ? `<div class="stack">${posts.items.map((x) => `<div class="row" style="flex-wrap:nowrap;gap:10px;padding:8px 0;border-bottom:1px solid var(--border)">
-        <div style="min-width:0;flex:1"><div style="font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(x.text || '(본문 없음)')}</div>
-          <div class="metrics"><span>@${esc(x.username || '')}</span><span>♥ <b>${n(x.like_count)}</b></span><span>💬 <b>${n(x.reply_count)}</b></span>${x.url ? `<a href="${esc(x.url)}" target="_blank" rel="noopener">원본 ↗</a>` : ''}</div></div>
-        <button class="btn sm primary" data-post="${x.id}">이 상품으로 시작</button></div>`).join('')}</div>`
-    : empty('수집된 인기 게시물이 없어요.', '인기 쇼핑 스레드 메뉴에서 수집을 실행하세요 (TikHub 연결 필요).')}
-    </div>
+    <div class="card" id="popular"><div class="hint">인기 쇼핑 스레드를 불러오는 중…</div></div>
     ${drafts.items.length ? `<div class="card"><div class="card-head"><h2>이어서 작업하기</h2><a class="btn sm" href="#/drafts">작업 목록</a></div><div class="stack">${drafts.items.slice(0, 5).map((d) => `<a class="row between" href="#/create/${d.id}" style="color:inherit;padding:6px 0"><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(d.title)}</span><span class="badge">${esc(STEPS.find((s) => s.id === (STAGE_TO_STEP[d.stage] || 'match'))?.label || '')}</span></a>`).join('')}</div></div>` : ''}`;
   body.querySelector('#disc').onsubmit = (e) => {
     e.preventDefault();
@@ -138,11 +131,8 @@ async function stepDiscover(env) {
       } catch (x) { body.querySelector('#discOut').innerHTML = errorBox(x); }
     });
   };
-  body.querySelectorAll('[data-post]').forEach((b) => {
-    b.onclick = () => busy(b, async () => {
-      try { const r = await api.post('/products', { post_id: Number(b.dataset.post) }); location.hash = `#/create/${r.product.id}/match`; } catch (x) { toast(x.message, 'bad'); }
-    });
-  });
+  const { mountPopular } = await import('./threads.js');
+  try { return await mountPopular(body.querySelector('#popular')); } catch (x) { body.querySelector('#popular').innerHTML = errorBox(x); return undefined; }
 }
 
 // ================= 2. 쿠팡 매칭 =================

@@ -27,7 +27,7 @@ export async function render({ el, setTitle }) {
 
   <div class="grid grid-2" style="margin-top:14px">
     <div class="card">
-      <div class="card-head"><h2>수집 상태</h2><a class="btn sm" href="#/threads">관리</a></div>
+      <div class="card-head"><h2>수집 상태</h2><a class="btn sm" href="#/create">추천 보기</a></div>
       <dl class="kv">
         <dt>데이터 공급자</dt><dd>${c.provider ? esc(c.provider === 'tikhub' ? 'TikHub (반응 지표 포함)' : 'Threads 공식 키워드 검색 (지표 미제공)') : '<span class="badge bad">미연결</span>'}</dd>
         <dt>마지막 성공</dt><dd>${c.last_success ? `${dt(c.last_success.finished_at)} · 채택 ${n(c.last_success.accepted_count)}/${n(c.last_success.fetched_count)}` : '-'}</dd>

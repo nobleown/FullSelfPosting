@@ -13,7 +13,7 @@ function postCard(p) {
         <div class="chips">${p.shopping_signals.slice(0, 4).map((s) => `<span class="badge">${esc(s)}</span>`).join('')}</div>
         <div class="row" style="margin-top:2px">
           ${p.url ? `<a class="btn sm" href="${esc(p.url)}" target="_blank" rel="noopener">${icon('ext')}원본</a>` : ''}
-          <button class="btn sm primary" data-pick="${p.id}">이 상품 작업하기</button>
+          <button type="button" class="btn sm primary" data-pick="${p.id}">이 상품으로 시작</button>
         </div>
       </div>
     </div></div>`;
@@ -25,8 +25,11 @@ const getSort = () => { try { return localStorage.getItem(SORT_KEY) || 'likes'; 
 const setSort = (v) => { try { localStorage.setItem(SORT_KEY, v); } catch { /* 무시 */ } };
 const filterSummary = (f) => [`최근 ${f.days}일`, ...METRICS.filter(([k]) => f[k].on).map(([k, l]) => `${l} ${n(f[k].min)}+`)].join(' · ');
 
-export async function render({ el, setTitle }) {
-  setTitle('인기 쇼핑 스레드');
+/**
+ * 인기 쇼핑 스레드 추천 위젯 (만들기 화면의 "상품 발견" 단계에 들어감)
+ * 상품명 검색 + 저장 필터(팝업) + 지금 수집 + 10개씩 페이지
+ */
+export async function mountPopular(el) {
   let filter = (await api.get('/threads/filter')).filter;
   let sort = getSort();
   let q = '';
@@ -34,25 +37,21 @@ export async function render({ el, setTitle }) {
   let polling = null;
 
   el.innerHTML = `
-    <div class="page-head"><div><h1>인기 쇼핑 스레드</h1><p>수집한 쇼핑 게시물을 상품명과 저장한 필터로 검색해요. 다이소 상품은 제외돼요.</p></div>
-      <button class="btn primary" id="collect" data-busy="수집 중…">${icon('refresh')}지금 수집</button></div>
-    <div class="card">
-      <form id="searchForm" class="row" style="gap:8px;flex-wrap:nowrap">
-        <input class="input" id="q" placeholder="상품명" style="flex:1;min-width:0" autocomplete="off" enterkeyhint="search">
-        <button class="btn primary" data-busy="검색 중…">${icon('search')}검색</button>
-        <button type="button" class="btn" id="openFilter" title="검색 필터 설정">${icon('filter')}필터</button>
-      </form>
-      <div class="hint" id="filterSummary" style="margin-top:8px"></div>
+    <div class="card-head" style="gap:8px;flex-wrap:wrap"><div><h2>인기 쇼핑 스레드 추천</h2><div class="hint" id="popStatus">수집 상태 확인 중…</div></div>
+      <button class="btn sm" id="collect" data-busy="수집 중…">${icon('refresh')}지금 수집</button></div>
+    <div id="popAlert"></div>
+    <form id="searchForm" class="row" style="gap:8px;flex-wrap:nowrap">
+      <input class="input" id="pq" placeholder="상품명" style="flex:1;min-width:0" autocomplete="off" enterkeyhint="search">
+      <button class="btn primary" data-busy="검색 중…">${icon('search')}검색</button>
+      <button type="button" class="btn" id="openFilter" title="검색 필터 설정">${icon('filter')}필터</button>
+    </form>
+    <div class="hint" id="filterSummary" style="margin:8px 0 10px"></div>
+    <div class="row between" style="margin-bottom:10px;gap:8px;flex-wrap:wrap">
+      <b id="resultHead">추천 결과</b>
+      <div class="seg" id="sort">${[['likes', '좋아요'], ['replies', '댓글'], ['reposts', '리포스트'], ['recent', '최신']].map(([k, l]) => `<button type="button" data-sort="${k}" class="${sort === k ? 'active' : ''}">${l}</button>`).join('')}</div>
     </div>
-    <div id="status"></div>
-    <div class="card">
-      <div class="row between" style="margin-bottom:10px;gap:8px;flex-wrap:wrap">
-        <b id="resultHead">검색 결과</b>
-        <div class="seg" id="sort">${[['likes', '좋아요'], ['replies', '댓글'], ['reposts', '리포스트'], ['recent', '최신']].map(([k, l]) => `<button data-sort="${k}" class="${sort === k ? 'active' : ''}">${l}</button>`).join('')}</div>
-      </div>
-      <div id="list"></div>
-      <div class="row" id="pager" style="justify-content:center;gap:10px;margin-top:12px"></div>
-    </div>`;
+    <div id="list"></div>
+    <div class="row" id="pager" style="justify-content:center;gap:10px;margin-top:12px"></div>`;
 
   const showSummary = () => { el.querySelector('#filterSummary').textContent = `적용 중인 필터: ${filterSummary(filter)}`; };
   showSummary();
@@ -60,7 +59,7 @@ export async function render({ el, setTitle }) {
   function openFilter() {
     const m = modal(`
       <h2 style="margin:0 0 4px">검색 필터</h2>
-      <p class="hint" style="margin:0 0 14px">기간은 항상 적용되고, 체크한 항목은 모두 만족(AND)해야 해요. 좋아요·댓글·리포스트 중 최소 1개는 체크해야 해요. 저장하면 이후 검색에 계속 사용돼요.</p>
+      <p class="hint" style="margin:0 0 14px">기간은 항상 적용되고, 체크한 항목은 모두 만족(AND)해야 해요. 좋아요·댓글·리포스트 중 최소 1개는 체크해야 해요. 저장하면 이후 추천·검색에 계속 사용돼요.</p>
       <form class="stack" style="gap:12px">
         <div class="row" style="gap:10px;align-items:center"><label style="width:96px;flex-shrink:0"><b>기간</b></label>
           <select class="input" name="days" style="width:auto">${[1, 3, 7, 14, 30].map((d) => `<option value="${d}" ${filter.days === d ? 'selected' : ''}>최근 ${d}일</option>`).join('')}</select></div>
@@ -88,7 +87,7 @@ export async function render({ el, setTitle }) {
           filter = (await api.put('/threads/filter', { filter: next })).filter;
           m.close();
           showSummary();
-          toast('필터를 저장했어요. 이후 검색에 계속 적용돼요.');
+          toast('필터를 저장했어요. 이후 추천에 계속 적용돼요.');
           page = 1;
           await loadList();
         } catch (x) { form.querySelector('.fout').innerHTML = errorBox(x); }
@@ -96,20 +95,17 @@ export async function render({ el, setTitle }) {
     };
   }
 
-  const statusEl = el.querySelector('#status');
+  const statusEl = el.querySelector('#popStatus');
+  const alertEl = el.querySelector('#popAlert');
   async function loadStatus() {
     const s = await api.get('/threads/status');
     const ls = s.last_success;
     const lf = s.last_failure;
     const failedNewer = lf && (!ls || lf.id > ls.id);
-    statusEl.innerHTML = `
-      ${!s.provider ? `<div class="alert warn" style="margin-bottom:14px"><b>수집 공급자가 연결되어 있지 않습니다.</b>TikHub(반응 지표 포함)를 연결하세요. <a href="#/connections">API 연결 →</a></div>` : ''}
-      ${failedNewer ? `<div class="alert bad" style="margin-bottom:14px"><b>최근 수집 실패 · ${dt(lf.finished_at || lf.started_at)}</b>${esc(lf.error_message || '')}<div class="code">${esc(lf.error_code || '')}</div></div>` : ''}
-      <div class="grid" style="grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:14px">
-        <div class="card stat" style="padding:12px"><span class="label">상태</span><span class="value" style="font-size:18px">${s.running ? statusBadge('running', '수집 중') : failedNewer ? statusBadge('failed', '최근 실패') : ls ? statusBadge(ls.status, ls.status === 'success' ? '정상' : '일부 실패') : '<span class="badge">기록 없음</span>'}</span><span class="sub">${s.provider ? `공급자 ${esc(s.provider)}` : ''}</span></div>
-        <div class="card stat" style="padding:12px"><span class="label">마지막 성공 수집</span><span class="value" style="font-size:16px">${ls ? dt(ls.finished_at) : '-'}</span><span class="sub">${ls ? `${ls.trigger === 'auto' ? '자동(최초 연결)' : '수동'} · 키워드 ${ls.keywords.length}개` : ''}</span></div>
-        <div class="card stat" style="padding:12px"><span class="label">마지막 수집 게시물</span><span class="value">${ls ? n(ls.fetched_count) : '-'}</span><span class="sub">건</span></div>
-      </div>`;
+    statusEl.innerHTML = s.running ? '수집 중이에요…'
+      : ls ? `마지막 수집 ${dt(ls.finished_at)} · 게시물 ${n(ls.fetched_count)}건${ls.status === 'partial' ? ' · <span style="color:var(--warn)">일부 키워드 실패</span>' : ''}` : '아직 수집 기록이 없어요.';
+    alertEl.innerHTML = !s.provider ? `<div class="alert warn" style="margin-bottom:10px"><b>수집 공급자가 연결되어 있지 않아요.</b>TikHub를 연결하세요. <a href="#/connections">API 연결 →</a></div>`
+      : failedNewer ? `<div class="alert bad" style="margin-bottom:10px"><b>최근 수집 실패 · ${dt(lf.finished_at || lf.started_at)}</b>${esc(lf.error_message || '')}</div>` : '';
     if (s.running && !polling) polling = setInterval(async () => { const st = await api.get('/threads/status'); if (!st.running) { clearInterval(polling); polling = null; loadStatus(); loadList(); } }, 4000);
   }
 
@@ -120,26 +116,25 @@ export async function render({ el, setTitle }) {
     try {
       const r = await api.get(`/threads/search?${qs}`);
       page = r.page;
-      el.querySelector('#resultHead').innerHTML = `검색 결과 <span class="faint" style="font-weight:400">${n(r.total)}건${q ? ` · “${esc(q)}”` : ''}</span>`;
+      el.querySelector('#resultHead').innerHTML = `추천 결과 <span class="faint" style="font-weight:400">${n(r.total)}건${q ? ` · “${esc(q)}”` : ''}</span>`;
       const dg = r.diagnostics;
       const why = dg ? `<div class="hint" style="text-align:left;max-width:520px;margin:10px auto 0;line-height:1.7">
           수집된 게시물 ${n(dg.total)}건 중 쇼핑 글 ${n(dg.shopping)}건 · 그중 최근 ${filter.days}일 이내 ${n(dg.in_period)}건<br>
-          가장 높은 좋아요 ${n(dg.max_likes)} · 댓글 ${n(dg.max_replies)} · 리포스트 ${n(dg.max_reposts)}${dg.no_likes ? ` · 좋아요 정보 없음 ${n(dg.no_likes)}건` : ''}<br>
-          ${dg.in_period === 0 && dg.total ? '→ 수집된 글이 대부분 기간 밖이에요. 필터에서 기간을 늘려 보세요.' : (filter.likes.on && dg.max_likes < filter.likes.min) ? `→ 좋아요 ${n(filter.likes.min)}개 이상인 글이 없어요. 필터에서 기준을 낮춰 보세요.` : ''}</div>` : '';
-      listEl.innerHTML = r.items.length ? `<div class="grid grid-2">${r.items.map(postCard).join('')}</div>` : empty('조건에 맞는 게시물이 없어요.', q ? '상품명을 바꾸거나 필터 기준을 낮춰 보세요.' : '필터에서 기간을 늘리거나 최소 수치를 낮춰 보세요.') + why;
-      pagerEl.innerHTML = r.pages > 1 ? `<button class="btn sm" data-pg="${page - 1}" ${page <= 1 ? 'disabled' : ''}>이전</button><span class="hint">${page} / ${r.pages}</span><button class="btn sm" data-pg="${page + 1}" ${page >= r.pages ? 'disabled' : ''}>다음</button>` : '';
+          ${dg.in_period === 0 && dg.total ? '→ 기간 안에 수집된 쇼핑 글이 없어요. 필터에서 기간을 늘리거나 "지금 수집"을 눌러 보세요.' : '→ 필터의 최소 수치를 낮추면 더 많은 글이 나와요.'}</div>` : '';
+      listEl.innerHTML = r.items.length ? `<div class="grid grid-2">${r.items.map(postCard).join('')}</div>` : empty('조건에 맞는 게시물이 없어요.', q ? '상품명을 바꾸거나 필터 기준을 낮춰 보세요.' : '') + why;
+      pagerEl.innerHTML = r.pages > 1 ? `<button type="button" class="btn sm" data-pg="${page - 1}" ${page <= 1 ? 'disabled' : ''}>이전</button><span class="hint">${page} / ${r.pages}</span><button type="button" class="btn sm" data-pg="${page + 1}" ${page >= r.pages ? 'disabled' : ''}>다음</button>` : '';
     } catch (x) { listEl.innerHTML = errorBox(x); pagerEl.innerHTML = ''; }
   }
 
-  el.querySelector('#searchForm').onsubmit = (e) => { e.preventDefault(); q = el.querySelector('#q').value.trim(); page = 1; busy(e.submitter, loadList); };
+  el.querySelector('#searchForm').onsubmit = (e) => { e.preventDefault(); q = el.querySelector('#pq').value.trim(); page = 1; busy(e.submitter, loadList); };
   el.querySelector('#openFilter').onclick = openFilter;
-  pagerEl.addEventListener('click', (e) => { const b = e.target.closest('[data-pg]'); if (!b || b.disabled) return; page = Number(b.dataset.pg); loadList().then(() => listEl.scrollIntoView({ behavior: 'smooth', block: 'start' })); });
+  pagerEl.addEventListener('click', (e) => { const b = e.target.closest('[data-pg]'); if (!b || b.disabled) return; page = Number(b.dataset.pg); loadList().then(() => el.scrollIntoView({ behavior: 'smooth', block: 'start' })); });
   el.querySelectorAll('[data-sort]').forEach((b) => { b.onclick = () => { sort = b.dataset.sort; setSort(sort); page = 1; el.querySelectorAll('[data-sort]').forEach((x) => x.classList.toggle('active', x === b)); loadList(); }; });
   el.querySelector('#collect').onclick = (e) => busy(e.currentTarget, async () => {
     try {
       const r = await api.post('/threads/collect', {});
       toast(r.run.status === 'success' ? `수집 완료: 게시물 ${r.run.fetched_count}건` : `수집 ${r.run.status === 'partial' ? '일부 실패' : '실패'}: ${r.run.error_message || ''}`, r.run.status === 'success' ? '' : 'bad');
-    } catch (x) { statusEl.insertAdjacentHTML('afterbegin', errorBox(x)); }
+    } catch (x) { alertEl.innerHTML = errorBox(x); }
     await loadStatus();
     page = 1;
     await loadList();
@@ -155,7 +150,6 @@ export async function render({ el, setTitle }) {
     });
   });
 
-  await loadStatus();
-  await loadList();
+  await Promise.all([loadStatus(), loadList()]);
   return () => polling && clearInterval(polling);
 }

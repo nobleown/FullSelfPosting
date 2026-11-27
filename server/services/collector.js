@@ -276,7 +276,7 @@ function list(ownerId, { status: st = 'accepted', limit = 100, sort = 'likes' } 
  */
 const SEARCH_PAGE_SIZE = 10;
 const FILTER_DAYS = [1, 3, 7, 14, 30];
-const DEFAULT_FILTER = { days: 7, likes: { on: true, min: 100 }, replies: { on: false, min: 10 }, reposts: { on: false, min: 10 } };
+const DEFAULT_FILTER = { days: 7, likes: { on: true, min: 10 }, replies: { on: false, min: 5 }, reposts: { on: false, min: 5 } };
 function normalizeFilter(f = {}) {
   const out = { days: FILTER_DAYS.includes(Number(f.days)) ? Number(f.days) : null };
   if (!out.days) throw new AppError('VALIDATION', { message: `기간은 ${FILTER_DAYS.join('·')}일 중에서 선택하세요.`, fields: ['days'] });

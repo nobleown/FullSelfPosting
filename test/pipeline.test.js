@@ -611,3 +611,21 @@ test('쿠팡 매칭: "추가 확인 필요" 후보도 체크 없이 선택, "쿠
   assert.equal(calls, 1, '두 번째는 저장된 링크 재사용');
   assert.equal(matching.confirmMatch(OWNER, pid, cid).match_status, 'matched_manual');
 });
+
+test('정기 자동 수집: 주기가 지나면 백그라운드 수집, 최근 수집이 있으면 건너뜀', async () => {
+  creds.save(OWNER, 'tikhub', { api_key: 'tk-test-0123456789' });
+  const old = settings.getSection('collection');
+  settings.saveSection('collection', { keywords: ['자동키워드'], max_pages_per_keyword: 1, auto_interval_hours: 12 });
+  db.run("INSERT INTO collection_runs (owner_id, trigger, provider, keywords, status, started_at, finished_at) VALUES (?, 'manual', 'tikhub', '[]', 'success', ?, ?)", OWNER, new Date(Date.now() - 13 * 3600000).toISOString(), new Date(Date.now() - 13 * 3600000).toISOString());
+  const mk = mockFetch([[/threads\/web\/search_top/, () => json(200, { data: { items: [] } })]]);
+  assert.equal(collector.maybeScheduledCollect(OWNER), true, '13시간 지남 → 수집');
+  for (let i = 0; i < 50 && collector.status(OWNER).running; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.equal(collector.maybeScheduledCollect(OWNER), false, '방금 수집함 → 건너뜀');
+  mk.restore();
+  const last = db.one("SELECT trigger, status FROM collection_runs WHERE owner_id = ? ORDER BY id DESC LIMIT 1", OWNER);
+  assert.equal(last.trigger, 'schedule');
+  settings.saveSection('collection', { keywords: old.keywords, max_pages_per_keyword: old.max_pages_per_keyword, auto_interval_hours: 0 });
+  assert.equal(collector.maybeScheduledCollect(OWNER), false, '0이면 꺼짐');
+  settings.saveSection('collection', { auto_interval_hours: 12 });
+  creds.remove(OWNER, 'tikhub');
+});

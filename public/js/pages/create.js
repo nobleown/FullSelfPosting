@@ -132,7 +132,7 @@ async function stepDiscover(env) {
     });
   };
   const { mountPopular } = await import('./threads.js');
-  try { return await mountPopular(body.querySelector('#popular')); } catch (x) { body.querySelector('#popular').innerHTML = errorBox(x); return undefined; }
+  try { return await mountPopular(body.querySelector('#popular'), { compact: true }); } catch (x) { body.querySelector('#popular').innerHTML = errorBox(x); return undefined; }
 }
 
 // ================= 2. 쿠팡 매칭 =================

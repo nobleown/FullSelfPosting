@@ -204,6 +204,7 @@ async function collect(pane) {
       <div class="field"><label>검색 키워드 (줄바꿈) — 계정이 아니라 게시물 단위로 수집</label><textarea class="input" name="keywords">${esc(c.keywords.join('\n'))}</textarea></div>
       <div class="grid grid-2"><div class="field"><label>수집 기간 (일)</label><input class="input" name="days" type="number" min="1" max="30" value="${c.days}"></div>
         <div class="field"><label>키워드당 페이지</label><input class="input" name="max_pages_per_keyword" type="number" min="1" max="10" value="${c.max_pages_per_keyword}"></div></div>
+        <div class="field"><label>자동 수집 주기 (시간, 0 = 끔)</label><input class="input" name="auto_interval_hours" type="number" min="0" max="168" value="${c.auto_interval_hours ?? 12}"><div class="hint">TikHub 요청 비용이 수집 횟수만큼 들어요. 1회 수집 = 키워드 수 × 페이지 수 요청.</div></div>
       <div class="grid grid-3"><div class="field"><label>최소 좋아요</label><input class="input" name="min_likes" type="number" min="0" value="${c.min_likes}"></div>
         <div class="field"><label>최소 댓글</label><input class="input" name="min_replies" type="number" min="0" value="${c.min_replies}"></div>
         <div class="field"><label>최소 리포스트</label><input class="input" name="min_reposts" type="number" min="0" value="${c.min_reposts}"></div></div>
@@ -217,7 +218,7 @@ async function collect(pane) {
   pane.querySelector('#cf').onsubmit = async (e) => {
     e.preventDefault();
     const f = Object.fromEntries(new FormData(e.target));
-    await api.post('/admin/media/settings', { collection: { keywords: split(f.keywords), days: Number(f.days), max_pages_per_keyword: Number(f.max_pages_per_keyword), min_likes: Number(f.min_likes), min_replies: Number(f.min_replies), min_reposts: Number(f.min_reposts), exclude_terms: split(f.exclude_terms), shopping_terms: split(f.shopping_terms) } });
+    await api.post('/admin/media/settings', { collection: { keywords: split(f.keywords), days: Number(f.days), max_pages_per_keyword: Number(f.max_pages_per_keyword), auto_interval_hours: Math.max(0, Number(f.auto_interval_hours) || 0), min_likes: Number(f.min_likes), min_replies: Number(f.min_replies), min_reposts: Number(f.min_reposts), exclude_terms: split(f.exclude_terms), shopping_terms: split(f.shopping_terms) } });
     toast('수집 기준을 저장했습니다.');
   };
   pane.querySelector('#ef').onsubmit = async (e) => {

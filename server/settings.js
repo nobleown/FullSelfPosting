@@ -102,6 +102,7 @@ const DEFAULTS = {
     exclude_terms: ['다이소', 'daiso', 'DAISO'],
     shopping_terms: ['쿠팡', 'coupang', '링크', '구매', '구입', '추천템', '꿀템', '살림템', '내돈내산', '할인', '최저가', '제품', '상품', '프로필', '댓글에', '어디서 샀', '정보는', '쇼핑', '득템', '사세요', '강추'],
     max_pages_per_keyword: 2,
+    auto_interval_hours: 12,    // 자동 수집 주기 (0 = 끔). TikHub 연결 시 이 간격마다 서버가 알아서 수집
   },
   endpoints: {
     // TikHub (https://api.tikhub.io) — 실제 경로는 TikHub 문서에서 확인 후 운영자 설정에서 수정

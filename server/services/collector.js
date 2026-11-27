@@ -252,6 +252,17 @@ function status(ownerId) {
 }
 
 /** API 최초 정상 연결 시 1회 자동 수집 */
+/** 정기 자동 수집: 마지막 수집(성공·일부 실패)이 주기보다 오래됐으면 백그라운드로 수집 */
+function maybeScheduledCollect(ownerId) {
+  const hours = Number(settings.getSection('collection').auto_interval_hours) || 0;
+  if (hours <= 0 || running.has(ownerId)) return false;
+  try { pickProvider(ownerId); } catch { return false; }
+  const last = db.one("SELECT started_at FROM collection_runs WHERE owner_id = ? AND trigger != 'url' ORDER BY id DESC LIMIT 1", ownerId);
+  if (last && Date.now() - new Date(last.started_at).getTime() < hours * 3600000) return false;
+  run(ownerId, 'schedule').catch((e) => logError(ownerId, 'collect', e, { trigger: 'schedule' }));
+  return true;
+}
+
 function maybeAutoCollect(ownerId) {
   const any = db.one("SELECT id FROM collection_runs WHERE owner_id = ? AND trigger != 'url' AND status IN ('success','partial') LIMIT 1", ownerId);
   if (any || running.has(ownerId)) return false;
@@ -337,4 +348,4 @@ function search(ownerId, { days, likes, replies, reposts, q, sort = 'likes', pag
   return { items: rows.map(decoratePost), total, page: pg, pages, page_size: SEARCH_PAGE_SIZE };
 }
 
-module.exports = { diagnostics, search, searchSaved, getFilter, saveFilter, DEFAULT_FILTER, parseThreadsUrl, evaluatePost, shoppingSignals, run, inspectUrl, status, maybeAutoCollect, list, decoratePost, REASONS };
+module.exports = { maybeScheduledCollect, diagnostics, search, searchSaved, getFilter, saveFilter, DEFAULT_FILTER, parseThreadsUrl, evaluatePost, shoppingSignals, run, inspectUrl, status, maybeAutoCollect, list, decoratePost, REASONS };

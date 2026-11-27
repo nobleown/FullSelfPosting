@@ -26,10 +26,11 @@ const setSort = (v) => { try { localStorage.setItem(SORT_KEY, v); } catch { /* �
 const filterSummary = (f) => [`최근 ${f.days}일`, ...METRICS.filter(([k]) => f[k].on).map(([k, l]) => `${l} ${n(f[k].min)}+`)].join(' · ');
 
 /**
- * 인기 쇼핑 스레드 추천 위젯 (만들기 화면의 "상품 발견" 단계에 들어감)
- * 상품명 검색 + 저장 필터(팝업) + 지금 수집 + 10개씩 페이지
+ * 인기 쇼핑 스레드 목록 (만들기 화면 추천 = compact, 인기 쇼핑 스레드 메뉴 = 전체)
+ * 두 화면은 같은 수집 데이터·같은 저장 필터·같은 정렬을 써서 항상 같은 순서로 보인다.
+ * compact: 상위 10개 + "전체 보기" / 전체: 지금 수집 + 10개씩 페이지
  */
-export async function mountPopular(el) {
+export async function mountPopular(el, { compact = false } = {}) {
   let filter = (await api.get('/threads/filter')).filter;
   let sort = getSort();
   let q = '';
@@ -37,8 +38,8 @@ export async function mountPopular(el) {
   let polling = null;
 
   el.innerHTML = `
-    <div class="card-head" style="gap:8px;flex-wrap:wrap"><div><h2>인기 쇼핑 스레드 추천</h2><div class="hint" id="popStatus">수집 상태 확인 중…</div></div>
-      <button class="btn sm" id="collect" data-busy="수집 중…">${icon('refresh')}지금 수집</button></div>
+    <div class="card-head" style="gap:8px;flex-wrap:wrap"><div><h2>${compact ? '인기 쇼핑 스레드 추천' : '추천 스레드'}</h2><div class="hint" id="popStatus">수집 상태 확인 중…</div></div>
+      ${compact ? '<a class="btn sm" href="#/threads">전체 보기</a>' : `<button class="btn sm" id="collect" data-busy="수집 중…">${icon('refresh')}지금 수집</button>`}</div>
     <div id="popAlert"></div>
     <form id="searchForm" class="row" style="gap:8px;flex-wrap:nowrap">
       <input class="input" id="pq" placeholder="상품명" style="flex:1;min-width:0" autocomplete="off" enterkeyhint="search">
@@ -103,7 +104,7 @@ export async function mountPopular(el) {
     const lf = s.last_failure;
     const failedNewer = lf && (!ls || lf.id > ls.id);
     statusEl.innerHTML = s.running ? '수집 중이에요…'
-      : ls ? `마지막 수집 ${dt(ls.finished_at)} · 게시물 ${n(ls.fetched_count)}건${ls.status === 'partial' ? ' · <span style="color:var(--warn)">일부 키워드 실패</span>' : ''}` : '아직 수집 기록이 없어요.';
+      : ls ? `마지막 수집 ${dt(ls.finished_at)}${ls.trigger === 'schedule' ? ' (자동)' : ''} · 게시물 ${n(ls.fetched_count)}건${ls.status === 'partial' ? ' · <span style="color:var(--warn)">일부 키워드 실패</span>' : ''}` : '아직 수집 기록이 없어요. TikHub가 연결되어 있으면 자동으로 수집돼요.';
     alertEl.innerHTML = !s.provider ? `<div class="alert warn" style="margin-bottom:10px"><b>수집 공급자가 연결되어 있지 않아요.</b>TikHub를 연결하세요. <a href="#/connections">API 연결 →</a></div>`
       : failedNewer ? `<div class="alert bad" style="margin-bottom:10px"><b>최근 수집 실패 · ${dt(lf.finished_at || lf.started_at)}</b>${esc(lf.error_message || '')}</div>` : '';
     if (s.running && !polling) polling = setInterval(async () => { const st = await api.get('/threads/status'); if (!st.running) { clearInterval(polling); polling = null; loadStatus(); loadList(); } }, 4000);
@@ -116,13 +117,13 @@ export async function mountPopular(el) {
     try {
       const r = await api.get(`/threads/search?${qs}`);
       page = r.page;
-      el.querySelector('#resultHead').innerHTML = `추천 결과 <span class="faint" style="font-weight:400">${n(r.total)}건${q ? ` · “${esc(q)}”` : ''}</span>`;
+      el.querySelector('#resultHead').innerHTML = `추천 결과 <span class="faint" style="font-weight:400">${compact && r.total > r.items.length ? `상위 ${r.items.length}개 / 전체 ${n(r.total)}건` : `${n(r.total)}건`}${q ? ` · “${esc(q)}”` : ''}</span>`;
       const dg = r.diagnostics;
       const why = dg ? `<div class="hint" style="text-align:left;max-width:520px;margin:10px auto 0;line-height:1.7">
           수집된 게시물 ${n(dg.total)}건 중 쇼핑 글 ${n(dg.shopping)}건 · 그중 최근 ${filter.days}일 이내 ${n(dg.in_period)}건<br>
           ${dg.in_period === 0 && dg.total ? '→ 기간 안에 수집된 쇼핑 글이 없어요. 필터에서 기간을 늘리거나 "지금 수집"을 눌러 보세요.' : '→ 필터의 최소 수치를 낮추면 더 많은 글이 나와요.'}</div>` : '';
       listEl.innerHTML = r.items.length ? `<div class="grid grid-2">${r.items.map(postCard).join('')}</div>` : empty('조건에 맞는 게시물이 없어요.', q ? '상품명을 바꾸거나 필터 기준을 낮춰 보세요.' : '') + why;
-      pagerEl.innerHTML = r.pages > 1 ? `<button type="button" class="btn sm" data-pg="${page - 1}" ${page <= 1 ? 'disabled' : ''}>이전</button><span class="hint">${page} / ${r.pages}</span><button type="button" class="btn sm" data-pg="${page + 1}" ${page >= r.pages ? 'disabled' : ''}>다음</button>` : '';
+      pagerEl.innerHTML = compact ? (r.total > r.items.length ? '<a class="btn" href="#/threads">추천 스레드 전체 보기 →</a>' : '') : r.pages > 1 ? `<button type="button" class="btn sm" data-pg="${page - 1}" ${page <= 1 ? 'disabled' : ''}>이전</button><span class="hint">${page} / ${r.pages}</span><button type="button" class="btn sm" data-pg="${page + 1}" ${page >= r.pages ? 'disabled' : ''}>다음</button>` : '';
     } catch (x) { listEl.innerHTML = errorBox(x); pagerEl.innerHTML = ''; }
   }
 
@@ -130,7 +131,7 @@ export async function mountPopular(el) {
   el.querySelector('#openFilter').onclick = openFilter;
   pagerEl.addEventListener('click', (e) => { const b = e.target.closest('[data-pg]'); if (!b || b.disabled) return; page = Number(b.dataset.pg); loadList().then(() => el.scrollIntoView({ behavior: 'smooth', block: 'start' })); });
   el.querySelectorAll('[data-sort]').forEach((b) => { b.onclick = () => { sort = b.dataset.sort; setSort(sort); page = 1; el.querySelectorAll('[data-sort]').forEach((x) => x.classList.toggle('active', x === b)); loadList(); }; });
-  el.querySelector('#collect').onclick = (e) => busy(e.currentTarget, async () => {
+  el.querySelector('#collect')?.addEventListener('click', (e) => busy(e.currentTarget, async () => {
     try {
       const r = await api.post('/threads/collect', {});
       toast(r.run.status === 'success' ? `수집 완료: 게시물 ${r.run.fetched_count}건` : `수집 ${r.run.status === 'partial' ? '일부 실패' : '실패'}: ${r.run.error_message || ''}`, r.run.status === 'success' ? '' : 'bad');
@@ -138,7 +139,7 @@ export async function mountPopular(el) {
     await loadStatus();
     page = 1;
     await loadList();
-  });
+  }));
   listEl.addEventListener('click', async (e) => {
     const b = e.target.closest('[data-pick]');
     if (!b) return;
@@ -152,4 +153,12 @@ export async function mountPopular(el) {
 
   await Promise.all([loadStatus(), loadList()]);
   return () => polling && clearInterval(polling);
+}
+
+export async function render({ el, setTitle }) {
+  setTitle('인기 쇼핑 스레드');
+  el.innerHTML = `
+    <div class="page-head"><div><h1>인기 쇼핑 스레드</h1><p>만들기 화면의 추천과 같은 목록을 전부 볼 수 있어요. 서버가 주기적으로 자동 수집하고, 다이소 상품은 제외돼요.</p></div></div>
+    <div class="card" id="popular"></div>`;
+  return mountPopular(el.querySelector('#popular'));
 }

@@ -29,10 +29,24 @@ async function refreshTokens() {
   }
 }
 
+let lastCollectCheck = 0;
+/** TikHub를 연결한 회원의 인기 게시물을 주기적으로 자동 수집 (10분마다 확인) */
+function scheduledCollect() {
+  if (Date.now() - lastCollectCheck < 10 * 60000) return;
+  lastCollectCheck = Date.now();
+  const collector = require('./services/collector');
+  const owners = db.all("SELECT DISTINCT owner_id FROM credentials WHERE provider = 'tikhub' AND owner_id > 0").map((r) => r.owner_id);
+  if (db.one("SELECT id FROM credentials WHERE provider = 'tikhub' AND owner_id = 0")) {
+    for (const u of db.all("SELECT id FROM users WHERE role = 'admin'")) if (!owners.includes(u.id)) owners.push(u.id);
+  }
+  for (const o of owners) collector.maybeScheduledCollect(o);
+}
+
 async function tickAll() {
   try { await production.tick(); } catch (e) { logError(null, 'worker', e, { part: 'production' }); }
   try { await publisher.tick(); } catch (e) { logError(null, 'worker', e, { part: 'publisher' }); }
   try { await refreshTokens(); } catch (e) { logError(null, 'worker', e, { part: 'token' }); }
+  try { scheduledCollect(); } catch (e) { logError(null, 'worker', e, { part: 'collect' }); }
 }
 
 function start() {

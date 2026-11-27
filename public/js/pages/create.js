@@ -132,7 +132,7 @@ async function stepDiscover(env) {
         <button class="btn primary" data-busy="찾는 중…">상품 찾기</button></form>
       <div id="discOut" style="margin-top:10px"></div>
     </div>
-    <div class="card" id="popular"><div class="hint">인기 쇼핑 스레드를 불러오는 중…</div></div>
+    <div class="card" id="popular"><div class="hint">핫한 상품을 고르는 중…</div></div>
     ${drafts.items.length ? `<div class="card"><div class="card-head"><h2>이어서 작업하기</h2><a class="btn sm" href="#/drafts">작업 목록</a></div><div class="stack">${drafts.items.slice(0, 5).map((d) => `<a class="row between" href="#/create/${d.id}" style="color:inherit;padding:6px 0"><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(d.title)}</span><span class="badge">${esc(STEPS.find((s) => s.id === (STAGE_TO_STEP[d.stage] || 'match'))?.label || '')}</span></a>`).join('')}</div></div>` : ''}`;
   body.querySelector('#disc').onsubmit = (e) => {
     e.preventDefault();
@@ -144,8 +144,9 @@ async function stepDiscover(env) {
       } catch (x) { body.querySelector('#discOut').innerHTML = errorBox(x); }
     });
   };
-  const { mountPopular } = await import('./threads.js');
-  try { return await mountPopular(body.querySelector('#popular'), { compact: true }); } catch (x) { body.querySelector('#popular').innerHTML = errorBox(x); return undefined; }
+  const { mountHot } = await import('./threads.js');
+  try { await mountHot(body.querySelector('#popular')); } catch (x) { body.querySelector('#popular').innerHTML = errorBox(x); }
+  return undefined;
 }
 
 // ================= 2. 쿠팡 매칭 =================

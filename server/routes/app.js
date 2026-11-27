@@ -110,7 +110,9 @@ r.get('/threads/posts', (req, res) => res.json({ items: collector.list(uid(req),
 // days 를 지정하면 그 조건으로, 없으면 저장된 필터 + 상품명(q)으로 검색
 r.get('/threads/search', (req, res) => res.json(req.query.days
   ? collector.search(uid(req), { days: int(req.query.days), likes: req.query.likes, replies: req.query.replies, reposts: req.query.reposts, q: req.query.q, sort: req.query.sort, page: req.query.page })
-  : collector.searchSaved(uid(req), { q: req.query.q, sort: req.query.sort, page: req.query.page })));
+  : collector.searchSaved(uid(req), { q: req.query.q, sort: req.query.sort, page: req.query.page, pageSize: req.query.page_size })));
+r.get('/threads/hot', (req, res) => res.json({ items: collector.hotPicks(uid(req), Math.min(10, int(req.query.limit) || 5)) }));
+r.get('/threads/trends', (req, res) => res.json({ items: collector.trends(uid(req), { days: collector.getFilter(uid(req)).days }) }));
 r.get('/threads/filter', (req, res) => res.json({ filter: collector.getFilter(uid(req)) }));
 r.put('/threads/filter', (req, res) => res.json({ filter: collector.saveFilter(uid(req), req.body?.filter || req.body) }));
 r.get('/threads/runs', (req, res) => res.json({ items: db.all('SELECT * FROM collection_runs WHERE owner_id = ? ORDER BY id DESC LIMIT 20', uid(req)).map((x) => ({ ...x, keywords: db.J(x.keywords, []), rejection_summary: db.J(x.rejection_summary, {}) })) }));

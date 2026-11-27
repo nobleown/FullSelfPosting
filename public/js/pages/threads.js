@@ -20,17 +20,49 @@ function postCard(p) {
 }
 
 const METRICS = [['likes', '좋아요'], ['replies', '댓글'], ['reposts', '리포스트']];
-const SORT_KEY = 'ta.threads.sort';
-const getSort = () => { try { return localStorage.getItem(SORT_KEY) || 'likes'; } catch { return 'likes'; } };
+const SORT_KEY = 'ta.threads.sort.v2';
+const getSort = () => { try { return localStorage.getItem(SORT_KEY) || 'recent'; } catch { return 'recent'; } };
 const setSort = (v) => { try { localStorage.setItem(SORT_KEY, v); } catch { /* 무시 */ } };
 const filterSummary = (f) => [`최근 ${f.days}일`, ...METRICS.filter(([k]) => f[k].on).map(([k, l]) => `${l} ${n(f[k].min)}+`)].join(' · ');
 
 /**
- * 인기 쇼핑 스레드 목록 (만들기 화면 추천 = compact, 인기 쇼핑 스레드 메뉴 = 전체)
- * 두 화면은 같은 수집 데이터·같은 저장 필터·같은 정렬을 써서 항상 같은 순서로 보인다.
- * compact: 상위 10개 + "전체 보기" / 전체: 지금 수집 + 10개씩 페이지
+ * 만들기 화면: 지금 가장 핫한 쇼핑 스레드 상품 TOP 5 (서버 핫 점수 알고리즘)
  */
-export async function mountPopular(el, { compact = false } = {}) {
+export async function mountHot(el) {
+  el.innerHTML = `
+    <div class="card-head" style="gap:8px;flex-wrap:wrap"><div><h2>🔥 지금 가장 핫한 상품 TOP 5</h2><div class="hint" id="hotStatus">최근 반응이 빠르게 몰리는 쇼핑 스레드를 골랐어요.</div></div>
+      <a class="btn sm" href="#/threads">인기 탭에서 더 보기</a></div>
+    <div id="hotList"><div class="skeleton"></div></div>`;
+  const [hot, st] = await Promise.all([api.get('/threads/hot?limit=5'), api.get('/threads/status').catch(() => null)]);
+  const ls = st?.last_success;
+  if (ls) el.querySelector('#hotStatus').textContent = `최근 반응이 빠르게 몰리는 쇼핑 스레드를 골랐어요 · 마지막 수집 ${dt(ls.finished_at)}${ls.trigger === 'schedule' ? ' (자동)' : ''}`;
+  const list = el.querySelector('#hotList');
+  list.innerHTML = hot.items.length ? `<div class="stack" style="gap:10px">${hot.items.map((p, i) => {
+    const thumb = p.media?.[0]?.thumb || (p.media?.[0]?.type === 'image' ? p.media[0].url : null);
+    return `<div class="hot-item">
+      <div class="hot-rank">${i + 1}</div>
+      ${thumb ? `<img class="hot-thumb" src="${esc(thumb)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.style.visibility='hidden'">` : '<div class="hot-thumb"></div>'}
+      <div style="min-width:0;flex:1">
+        <div class="hot-text">${esc(p.text || '(본문 없음)')}</div>
+        <div class="metrics"><span>@${esc(p.username || '')}</span><span>♥ <b>${n(p.like_count)}</b></span><span>💬 <b>${n(p.reply_count)}</b></span><span>↻ <b>${n(p.repost_count)}</b></span></div>
+        <div class="chips" style="margin-top:4px">${p.hot_reasons.map((r) => `<span class="badge">${esc(r)}</span>`).join('')}</div>
+        <div class="row" style="margin-top:6px">${p.url ? `<a class="btn sm" href="${esc(p.url)}" target="_blank" rel="noopener">${icon('ext')}원본</a>` : ''}<button type="button" class="btn sm primary" data-pick="${p.id}" data-busy="준비 중…">이 상품으로 시작</button></div>
+      </div></div>`;
+  }).join('')}</div>`
+    : empty('추천할 핫한 상품이 아직 없어요.', st?.provider ? '서버가 주기적으로 자동 수집해요. 인기 탭에서 "지금 수집"을 눌러도 돼요.' : 'API 연결에서 TikHub를 연결하면 자동으로 수집돼요.');
+  list.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-pick]');
+    if (!b) return;
+    busy(b, async () => {
+      try { const r = await api.post('/products', { post_id: Number(b.dataset.pick) }); location.hash = `#/create/${r.product.id}/match`; } catch (x) { toast(x.message, 'bad'); }
+    });
+  });
+}
+
+/**
+ * 인기 탭: 트렌드 키워드 + 상품명 검색 + 저장 필터, 1페이지 20개, 기본 최신순
+ */
+export async function mountPopular(el) {
   let filter = (await api.get('/threads/filter')).filter;
   let sort = getSort();
   let q = '';
@@ -38,9 +70,10 @@ export async function mountPopular(el, { compact = false } = {}) {
   let polling = null;
 
   el.innerHTML = `
-    <div class="card-head" style="gap:8px;flex-wrap:wrap"><div><h2>${compact ? '인기 쇼핑 스레드 추천' : '추천 스레드'}</h2><div class="hint" id="popStatus">수집 상태 확인 중…</div></div>
-      ${compact ? '<a class="btn sm" href="#/threads">전체 보기</a>' : `<button class="btn sm" id="collect" data-busy="수집 중…">${icon('refresh')}지금 수집</button>`}</div>
+    <div class="card-head" style="gap:8px;flex-wrap:wrap"><div><h2>쇼핑 스레드 검색</h2><div class="hint" id="popStatus">수집 상태 확인 중…</div></div>
+      <button class="btn sm" id="collect" data-busy="수집 중…">${icon('refresh')}지금 수집</button></div>
     <div id="popAlert"></div>
+    <div id="trends" style="margin-bottom:10px"></div>
     <form id="searchForm" class="row" style="gap:8px;flex-wrap:nowrap">
       <input class="input" id="pq" placeholder="상품명" style="flex:1;min-width:0" autocomplete="off" enterkeyhint="search">
       <button class="btn primary" data-busy="검색 중…">${icon('search')}검색</button>
@@ -48,8 +81,8 @@ export async function mountPopular(el, { compact = false } = {}) {
     </form>
     <div class="hint" id="filterSummary" style="margin:8px 0 10px"></div>
     <div class="row between" style="margin-bottom:10px;gap:8px;flex-wrap:wrap">
-      <b id="resultHead">추천 결과</b>
-      <div class="seg" id="sort">${[['likes', '좋아요'], ['replies', '댓글'], ['reposts', '리포스트'], ['recent', '최신']].map(([k, l]) => `<button type="button" data-sort="${k}" class="${sort === k ? 'active' : ''}">${l}</button>`).join('')}</div>
+      <b id="resultHead">검색 결과</b>
+      <div class="seg" id="sort">${[['recent', '최신'], ['likes', '좋아요'], ['replies', '댓글'], ['reposts', '리포스트']].map(([k, l]) => `<button type="button" data-sort="${k}" class="${sort === k ? 'active' : ''}">${l}</button>`).join('')}</div>
     </div>
     <div id="list"></div>
     <div class="row" id="pager" style="justify-content:center;gap:10px;margin-top:12px"></div>`;
@@ -88,9 +121,10 @@ export async function mountPopular(el, { compact = false } = {}) {
           filter = (await api.put('/threads/filter', { filter: next })).filter;
           m.close();
           showSummary();
-          toast('필터를 저장했어요. 이후 추천에 계속 적용돼요.');
+          toast('필터를 저장했어요. 이후 검색에 계속 적용돼요.');
           page = 1;
           await loadList();
+          loadTrends();
         } catch (x) { form.querySelector('.fout').innerHTML = errorBox(x); }
       });
     };
@@ -113,21 +147,30 @@ export async function mountPopular(el, { compact = false } = {}) {
   const listEl = el.querySelector('#list');
   const pagerEl = el.querySelector('#pager');
   async function loadList() {
-    const qs = new URLSearchParams({ sort, page, ...(q ? { q } : {}) });
+    const qs = new URLSearchParams({ sort, page, page_size: 20, ...(q ? { q } : {}) });
     try {
       const r = await api.get(`/threads/search?${qs}`);
       page = r.page;
-      el.querySelector('#resultHead').innerHTML = `추천 결과 <span class="faint" style="font-weight:400">${compact && r.total > r.items.length ? `상위 ${r.items.length}개 / 전체 ${n(r.total)}건` : `${n(r.total)}건`}${q ? ` · “${esc(q)}”` : ''}</span>`;
+      el.querySelector('#resultHead').innerHTML = `검색 결과 <span class="faint" style="font-weight:400">${n(r.total)}건 · ${r.page}/${r.pages}페이지${q ? ` · “${esc(q)}”` : ''}</span>`;
       const dg = r.diagnostics;
       const why = dg ? `<div class="hint" style="text-align:left;max-width:520px;margin:10px auto 0;line-height:1.7">
           수집된 게시물 ${n(dg.total)}건 중 쇼핑 글 ${n(dg.shopping)}건 · 그중 최근 ${filter.days}일 이내 ${n(dg.in_period)}건<br>
           ${dg.in_period === 0 && dg.total ? '→ 기간 안에 수집된 쇼핑 글이 없어요. 필터에서 기간을 늘리거나 "지금 수집"을 눌러 보세요.' : '→ 필터의 최소 수치를 낮추면 더 많은 글이 나와요.'}</div>` : '';
       listEl.innerHTML = r.items.length ? `<div class="grid grid-2">${r.items.map(postCard).join('')}</div>` : empty('조건에 맞는 게시물이 없어요.', q ? '상품명을 바꾸거나 필터 기준을 낮춰 보세요.' : '') + why;
-      pagerEl.innerHTML = compact ? (r.total > r.items.length ? '<a class="btn" href="#/threads">추천 스레드 전체 보기 →</a>' : '') : r.pages > 1 ? `<button type="button" class="btn sm" data-pg="${page - 1}" ${page <= 1 ? 'disabled' : ''}>이전</button><span class="hint">${page} / ${r.pages}</span><button type="button" class="btn sm" data-pg="${page + 1}" ${page >= r.pages ? 'disabled' : ''}>다음</button>` : '';
+      pagerEl.innerHTML = r.pages > 1 ? `<button type="button" class="btn sm" data-pg="${page - 1}" ${page <= 1 ? 'disabled' : ''}>이전</button><span class="hint">${page} / ${r.pages}</span><button type="button" class="btn sm" data-pg="${page + 1}" ${page >= r.pages ? 'disabled' : ''}>다음</button>` : '';
     } catch (x) { listEl.innerHTML = errorBox(x); pagerEl.innerHTML = ''; }
   }
 
-  el.querySelector('#searchForm').onsubmit = (e) => { e.preventDefault(); q = el.querySelector('#pq').value.trim(); page = 1; busy(e.submitter, loadList); };
+  async function loadTrends() {
+    const box = el.querySelector('#trends');
+    try {
+      const t = (await api.get('/threads/trends')).items;
+      box.innerHTML = t.length ? `<div class="hint" style="margin-bottom:6px">📈 최근 ${filter.days}일 트렌드 키워드 <span class="faint">(누르면 검색)</span></div>
+        <div class="chips">${t.map((x) => `<button type="button" class="pchip ${q === x.word ? 'on' : ''}" data-trend="${esc(x.word)}" title="${x.posts}개 글">${esc(x.word)}</button>`).join('')}</div>` : '';
+      box.querySelectorAll('[data-trend]').forEach((b) => { b.onclick = () => { q = q === b.dataset.trend ? '' : b.dataset.trend; el.querySelector('#pq').value = q; page = 1; loadTrends(); loadList(); }; });
+    } catch { box.innerHTML = ''; }
+  }
+  el.querySelector('#searchForm').onsubmit = (e) => { e.preventDefault(); q = el.querySelector('#pq').value.trim(); page = 1; busy(e.submitter, async () => { await loadList(); loadTrends(); }); };
   el.querySelector('#openFilter').onclick = openFilter;
   pagerEl.addEventListener('click', (e) => { const b = e.target.closest('[data-pg]'); if (!b || b.disabled) return; page = Number(b.dataset.pg); loadList().then(() => el.scrollIntoView({ behavior: 'smooth', block: 'start' })); });
   el.querySelectorAll('[data-sort]').forEach((b) => { b.onclick = () => { sort = b.dataset.sort; setSort(sort); page = 1; el.querySelectorAll('[data-sort]').forEach((x) => x.classList.toggle('active', x === b)); loadList(); }; });
@@ -151,14 +194,14 @@ export async function mountPopular(el, { compact = false } = {}) {
     });
   });
 
-  await Promise.all([loadStatus(), loadList()]);
+  await Promise.all([loadStatus(), loadList(), loadTrends()]);
   return () => polling && clearInterval(polling);
 }
 
 export async function render({ el, setTitle }) {
   setTitle('인기 쇼핑 스레드');
   el.innerHTML = `
-    <div class="page-head"><div><h1>인기 쇼핑 스레드</h1><p>만들기 화면의 추천과 같은 목록을 전부 볼 수 있어요. 서버가 주기적으로 자동 수집하고, 다이소 상품은 제외돼요.</p></div></div>
+    <div class="page-head"><div><h1>인기 쇼핑 스레드</h1><p>트렌드 키워드와 검색 조건에 맞는 쇼핑 스레드를 최신순으로 20개씩 보여줘요. 서버가 주기적으로 자동 수집하고, 다이소 상품은 제외돼요.</p></div></div>
     <div class="card" id="popular"></div>`;
   return mountPopular(el.querySelector('#popular'));
 }

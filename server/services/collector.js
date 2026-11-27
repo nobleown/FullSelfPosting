@@ -311,13 +311,14 @@ function saveFilter(ownerId, f) {
   return n;
 }
 /** 저장된 필터 + 상품명(검색어)로 검색 */
-function searchSaved(ownerId, { q, sort, page } = {}) {
+function searchSaved(ownerId, { q, sort, page, pageSize } = {}) {
   const f = getFilter(ownerId);
-  const out = search(ownerId, { days: f.days, likes: f.likes.on ? f.likes.min : undefined, replies: f.replies.on ? f.replies.min : undefined, reposts: f.reposts.on ? f.reposts.min : undefined, q, sort, page });
+  const out = search(ownerId, { days: f.days, likes: f.likes.on ? f.likes.min : undefined, replies: f.replies.on ? f.replies.min : undefined, reposts: f.reposts.on ? f.reposts.min : undefined, q, sort, page, pageSize });
   return { ...out, filter: f, ...(out.total === 0 ? { diagnostics: diagnostics(ownerId, f) } : {}) };
 }
 
-function search(ownerId, { days, likes, replies, reposts, q, sort = 'likes', page = 1 } = {}) {
+function search(ownerId, { days, likes, replies, reposts, q, sort = 'likes', page = 1, pageSize } = {}) {
+  const size = Math.min(20, Math.max(1, Math.floor(Number(pageSize) || SEARCH_PAGE_SIZE)));
   const d = Number(days);
   if (!Number.isInteger(d) || d < 1 || d > 30) throw new AppError('VALIDATION', { message: '기간은 1~30일 사이로 선택하세요.', fields: ['days'] });
   const metrics = [['like_count', likes], ['reply_count', replies], ['repost_count', reposts]].filter(([, v]) => v !== undefined && v !== null && v !== '');
@@ -342,10 +343,74 @@ function search(ownerId, { days, likes, replies, reposts, q, sort = 'likes', pag
   }
   const order = { likes: 'like_count DESC', replies: 'reply_count DESC', reposts: 'repost_count DESC', recent: 'posted_at DESC' }[sort] || 'like_count DESC';
   const total = db.one(`SELECT COUNT(*) AS c FROM threads_posts WHERE ${where.join(' AND ')}`, ...args).c;
-  const pages = Math.max(1, Math.ceil(total / SEARCH_PAGE_SIZE));
+  const pages = Math.max(1, Math.ceil(total / size));
   const pg = Math.min(Math.max(1, Math.floor(Number(page) || 1)), pages);
-  const rows = db.all(`SELECT * FROM threads_posts WHERE ${where.join(' AND ')} ORDER BY ${order} NULLS LAST, id DESC LIMIT ? OFFSET ?`, ...args, SEARCH_PAGE_SIZE, (pg - 1) * SEARCH_PAGE_SIZE);
-  return { items: rows.map(decoratePost), total, page: pg, pages, page_size: SEARCH_PAGE_SIZE };
+  const rows = db.all(`SELECT * FROM threads_posts WHERE ${where.join(' AND ')} ORDER BY ${order} NULLS LAST, id DESC LIMIT ? OFFSET ?`, ...args, size, (pg - 1) * size);
+  return { items: rows.map(decoratePost), total, page: pg, pages, page_size: size };
 }
 
-module.exports = { maybeScheduledCollect, diagnostics, search, searchSaved, getFilter, saveFilter, DEFAULT_FILTER, parseThreadsUrl, evaluatePost, shoppingSignals, run, inspectUrl, status, maybeAutoCollect, list, decoratePost, REASONS };
+/**
+ * 만들기 화면 추천: 지금 가장 핫한 쇼핑 스레드 상품 TOP N
+ * 핫 점수 = 반응 가중합 ÷ (경과 시간 + 2)^1.3  — 최근에 짧은 시간 동안 반응이 몰린 글일수록 높음
+ *   반응 가중합 = 좋아요 + 댓글×3 + 리포스트×4 + 인용×3  (댓글·리포스트는 "어디서 샀냐"·공유 등 구매 의도가 강함)
+ * 같은 계정은 1개만, 이미 작업을 시작한 글과 다이소·비쇼핑 글은 제외, 최근 14일(부족하면 30일) 안에서 고른다.
+ */
+function hotScore(p, nowMs = Date.now()) {
+  const ageH = Math.max(0, (nowMs - new Date(p.posted_at).getTime()) / 3600000);
+  const eng = (p.like_count || 0) + (p.reply_count || 0) * 3 + (p.repost_count || 0) * 4 + (p.quote_count || 0) * 3;
+  return { score: eng / (ageH + 2) ** 1.3, ageH, eng };
+}
+function hotReasons(p, h) {
+  const r = [];
+  if (h.ageH < 48) r.push(`${Math.max(1, Math.round(h.ageH))}시간 전 게시`);
+  else r.push(`${Math.round(h.ageH / 24)}일 전 게시`);
+  const perHour = (p.like_count || 0) / Math.max(1, h.ageH);
+  if (perHour >= 1) r.push(`시간당 좋아요 ${perHour >= 10 ? Math.round(perHour) : perHour.toFixed(1)}`);
+  if ((p.reply_count || 0) >= 10 && (p.reply_count || 0) >= (p.like_count || 0) * 0.15) r.push('댓글 반응 높음');
+  if ((p.repost_count || 0) >= 5) r.push('공유 많음');
+  return r;
+}
+function hotPicks(ownerId, limit = 5) {
+  const now = Date.now();
+  const pick = (days) => db.all(`SELECT * FROM threads_posts WHERE owner_id = ? AND hidden = 0 AND is_shopping = 1 AND posted_at IS NOT NULL
+      AND posted_at >= ? AND posted_at <= ? AND like_count IS NOT NULL AND COALESCE(reject_reasons, '') NOT LIKE '%EXCLUDED_TERM%'
+      AND id NOT IN (SELECT source_post_id FROM products WHERE owner_id = ? AND source_post_id IS NOT NULL)`,
+  ownerId, new Date(now - days * 86400000).toISOString(), new Date(now + 5 * 60000).toISOString(), ownerId);
+  let rows = pick(14);
+  if (rows.length < limit) rows = pick(30);
+  const scored = rows.map((p) => ({ p, h: hotScore(p, now) })).sort((a, b) => b.h.score - a.h.score);
+  const out = [];
+  const users = new Set();
+  for (const { p, h } of scored) {
+    const u = (p.username || '').toLowerCase();
+    if (u && users.has(u)) continue;
+    users.add(u);
+    out.push({ ...decoratePost(p), hot_score: Math.round(h.score * 10) / 10, hot_reasons: hotReasons(p, h) });
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+/** 인기 탭 트렌드 키워드: 기간 안 쇼핑 글에서 반응 가중치로 많이 등장한 단어 */
+const TREND_STOP = new Set(['그리고', '진짜', '너무', '이거', '이건', '정말', '완전', '그냥', '제가', '저는', '우리', '이렇게', '있어요', '있는', '하는', '해서', '했는데', '근데', '추천', '추천템', '쿠팡', '링크', '댓글', '구매', '제품', '상품', '정보', '프로필', '내돈내산', '꿀템', '살림템', '사용', '사세요', '할인', '최저가', '쇼핑', '득템', '강추', '여기', '이번', '오늘', '하나', '같아요', '있음', '없음', '좋아요', '좋은', '좋아', '하면', '해요', '합니다', '입니다', '있습니다', '때문에', '어디서', '샀어요', '샀냐', '궁금', '공유']);
+function trends(ownerId, { days = 7, limit = 12 } = {}) {
+  const since = new Date(Date.now() - days * 86400000).toISOString();
+  const rows = db.all(`SELECT text, like_count, reply_count, repost_count FROM threads_posts WHERE owner_id = ? AND hidden = 0 AND is_shopping = 1
+      AND posted_at >= ? AND COALESCE(reject_reasons, '') NOT LIKE '%EXCLUDED_TERM%'`, ownerId, since);
+  const score = new Map();
+  const count = new Map();
+  for (const r of rows) {
+    const w = 1 + Math.log10(1 + (r.like_count || 0) + (r.reply_count || 0) * 3 + (r.repost_count || 0) * 4);
+    const words = new Set(String(r.text || '').replace(/https?:\/\/\S+/g, ' ').replace(/[#@][^\s]+/g, ' ').match(/[가-힣A-Za-z]{2,}/g) || []);
+    for (let word of words) {
+      word = word.replace(/(은|는|이|가|을|를|에|의|도|로|으로|에서|이랑|랑|까지|부터|처럼|만|요)$/, '');
+      if (word.length < 2 || TREND_STOP.has(word) || /^[A-Za-z]{1,2}$/.test(word)) continue;
+      score.set(word, (score.get(word) || 0) + w);
+      count.set(word, (count.get(word) || 0) + 1);
+    }
+  }
+  return [...score.entries()].filter(([w]) => count.get(w) >= 2).sort((a, b) => b[1] - a[1]).slice(0, limit)
+    .map(([word, sc]) => ({ word, posts: count.get(word), score: Math.round(sc * 10) / 10 }));
+}
+
+module.exports = { hotPicks, hotScore, trends, maybeScheduledCollect, diagnostics, search, searchSaved, getFilter, saveFilter, DEFAULT_FILTER, parseThreadsUrl, evaluatePost, shoppingSignals, run, inspectUrl, status, maybeAutoCollect, list, decoratePost, REASONS };

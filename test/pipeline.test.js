@@ -629,3 +629,30 @@ test('정기 자동 수집: 주기가 지나면 백그라운드 수집, 최근 �
   settings.saveSection('collection', { auto_interval_hours: 12 });
   creds.remove(OWNER, 'tikhub');
 });
+
+test('핫 TOP5: 최근·짧은 시간 반응 우선, 계정당 1개, 작업 시작한 글·다이소 제외 / 인기 탭 20개 최신순 / 트렌드', () => {
+  const U = 778;
+  db.run("INSERT OR IGNORE INTO users (id, email, name, password_hash, role) VALUES (?, 'hot@x.co', 'h', 'x', 'member')", U);
+  const ins = (i, { h, likes = 0, replies = 0, reposts = 0, user = `u${i}`, text = `무선 청소기 쿠팡 추천템 ${i}`, reasons = [] }) => Number(db.run(
+    `INSERT INTO threads_posts (owner_id, remote_id, username, text, media, posted_at, observed_at, like_count, reply_count, repost_count, is_shopping, shopping_signals, status, reject_reasons, provider)
+     VALUES (?,?,?,?, '[]', ?, ?, ?, ?, ?, 1, '["쿠팡"]', 'accepted', ?, 'tikhub')`, U, `h${i}`, user, text, new Date(Date.now() - h * 3600000).toISOString(), db.now(), likes, replies, reposts, JSON.stringify(reasons)).lastInsertRowid);
+  const fresh = ins(1, { h: 3, likes: 120, replies: 30 });        // 3시간 만에 반응 → 1위 예상
+  ins(2, { h: 240, likes: 2000, replies: 50 });                   // 10일 전 대량 반응
+  ins(3, { h: 5, likes: 100, user: 'u1' });                       // 같은 계정 → 제외
+  const used = ins(4, { h: 2, likes: 500 });                      // 이미 작업 시작 → 제외
+  ins(5, { h: 1, likes: 900, reasons: [{ code: 'EXCLUDED_TERM' }] }); // 다이소 → 제외
+  for (let i = 6; i < 12; i++) ins(i, { h: 20 + i * 5, likes: 30 + i, text: `무선 청소기 거치대 쿠팡 ${i}` });
+  db.run("INSERT INTO products (owner_id, source_post_id, title) VALUES (?, ?, '사용중')", U, used);
+  const hot = collector.hotPicks(U, 5);
+  assert.equal(hot.length, 5);
+  assert.equal(hot[0].id, fresh, '최근 급상승 글이 1위');
+  assert.ok(!hot.some((x) => x.id === used), '작업 시작한 글 제외');
+  assert.equal(new Set(hot.map((x) => x.username)).size, 5, '계정당 1개');
+  assert.ok(hot[0].hot_reasons.length >= 1);
+  const pg = collector.search(U, { days: 30, likes: 0, sort: 'recent', pageSize: 20 });
+  assert.equal(pg.page_size, 20);
+  assert.ok(new Date(pg.items[0].posted_at) >= new Date(pg.items[1].posted_at), '최신순');
+  const t = collector.trends(U, { days: 30 });
+  assert.ok(t.some((x) => x.word === '청소기'), JSON.stringify(t));
+  assert.ok(!t.some((x) => x.word === '쿠팡'), '일반 쇼핑어 제외');
+});

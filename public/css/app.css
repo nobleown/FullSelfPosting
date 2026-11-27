@@ -296,3 +296,8 @@ details summary { cursor: pointer; font-weight: 600; color: var(--muted); font-s
 .task-no { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: var(--brand); color: #fff; font-size: 14px; margin-right: 8px; vertical-align: 2px; }
 .task-card { border-width: 2px; }
 #prepCard .steps-list li { align-items: flex-start; }
+
+.hot-item { display: flex; gap: 10px; align-items: flex-start; padding: 10px; border: 1px solid var(--border); border-radius: 14px; }
+.hot-rank { flex-shrink: 0; width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; font-weight: 800; color: #fff; background: linear-gradient(135deg, #ff6a3d, #e2602b); }
+.hot-thumb { flex-shrink: 0; width: 64px; height: 64px; border-radius: 10px; object-fit: cover; background: var(--surface-2, #f1f3f5); }
+.hot-text { font-size: 14px; line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }

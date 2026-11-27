@@ -102,7 +102,7 @@ async function ai(pane) {
     </tbody></table></div></div>
     <div class="grid grid-2">
       <div class="card"><div class="card-head"><h2>예산 정책</h2></div><form class="stack" id="bf">
-        <div class="field"><label>영상당 최대 제작비 (원, 최대 100)</label><input class="input" name="video_cap_krw" type="number" min="1" max="100" value="${b.video_cap_krw}"></div>
+        <div class="field"><label>제작 1건당 최대 제작비 (원, 최대 150)</label><input class="input" name="video_cap_krw" type="number" min="1" max="150" value="${b.video_cap_krw}"></div>
         <div class="grid grid-2"><div class="field"><label>기준 환율 (원/USD)</label><input class="input" name="usd_krw_rate" type="number" value="${b.usd_krw_rate}"></div>
           <div class="field"><label>실제 결제 예상 환율</label><input class="input" name="usd_krw_rate_actual" type="number" value="${b.usd_krw_rate_actual}"></div></div>
         <div class="grid grid-2"><div class="field"><label>가격 변동 예비비 (%)</label><input class="input" name="contingency_pct" type="number" step="0.1" value="${b.contingency_bps / 100}"></div>
@@ -150,7 +150,7 @@ async function ai(pane) {
         contingency_bps: Math.round(Number(f.contingency_pct) * 100), fees_bps: Math.round(Number(f.fees_pct) * 100), gemini_call_krw: Number(f.gemini_call_krw),
         ffmpeg_job_krw: Number(f.ffmpeg_job_krw), storage_job_krw: Number(f.storage_job_krw), gemini_cost_verified: !!f.gemini_cost_verified,
       } });
-      toast('예산 정책을 저장했습니다. (100원 초과 설정은 허용되지 않습니다)');
+      toast('예산 정책을 저장했습니다. (150원 초과 설정은 허용되지 않습니다)');
       ai(pane);
     } catch (x) { toast(x.message, 'bad'); }
   };

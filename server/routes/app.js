@@ -16,6 +16,7 @@ const writer = require('../services/writer');
 const publisher = require('../services/publisher');
 const ffmpeg = require('../services/ffmpeg');
 const tikhub = require('../providers/tikhub');
+const productinfo = require('../services/productinfo');
 const providers = {
   gemini: require('../providers/gemini'),
   threads: require('../providers/threads'),
@@ -299,6 +300,11 @@ r.post('/products/:id/draft/assemble', (req, res) => {
   const hasAi = !!db.one('SELECT id FROM media_assets WHERE product_id = ? AND ai_generated = 1 AND include_in_post = 1 AND deleted_at IS NULL LIMIT 1', p.id);
   res.json(writer.assemble({ post: req.body.post_text, comment: req.body.comment_text, link: aff.shorten_url, hasAi }));
 });
+
+// ---------------- 상품 정보 수집 (특징·장점·사양) ----------------
+r.post('/products/:id/info/web', auth.requireFeature('produce'), a(async (req, res) => res.json({ info: await productinfo.collectWeb(uid(req), int(req.params.id)) })));
+r.post('/products/:id/info/capture', auth.requireFeature('produce'), a(async (req, res) => res.json({ info: await productinfo.extractCapture(uid(req), int(req.params.id), req.body || {}) })));
+r.put('/products/:id/info', (req, res) => res.json({ info: productinfo.update(uid(req), int(req.params.id), req.body || {}) }));
 
 // ---------------- 글쓰기 페르소나 ----------------
 r.get('/persona', (req, res) => res.json({ persona: writer.getPersona(uid(req)), styles: writer.STYLES, comment_templates: writer.COMMENT_TEMPLATES.map((t, i) => ({ id: i + 1, label: t.label, preview: t.body })) }));

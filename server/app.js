@@ -48,6 +48,8 @@ function createApp() {
     return res.sendFile(file, { acceptRanges: true });
   });
 
+  // 상세페이지 캡처 분석은 이미지(base64)를 받으므로 큰 본문 허용
+  app.use('/api/products/:id/info/capture', express.json({ limit: '40mb' }));
   app.use('/api', express.json({ limit: '2mb' }), auth.loadUser, auth.csrf);
   app.use('/api/auth', require('./routes/auth'));
   app.use('/api/admin', require('./routes/admin'));

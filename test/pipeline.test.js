@@ -31,7 +31,7 @@ const patch = { video: {}, image: {} };
 for (const id of Object.keys(m.video)) patch.video[id] = { pricing_verified: true };
 for (const id of Object.keys(m.image)) patch.image[id] = { pricing_verified: true };
 settings.saveSection('models', patch);
-settings.saveSection('budget', { gemini_cost_verified: true });
+settings.saveSection('budget', { gemini_cost_verified: true, video_cap_krw: 100 }); // 기존 100원 시나리오 검증 (기본값 150원은 별도 테스트)
 settings.saveSection('production', { operator_review_required: false });
 
 const NOW = Math.floor(Date.now() / 1000);
@@ -238,6 +238,16 @@ test('T15 가격 미확인 모델은 호출 전 차단', () => {
   assert.ok(plan.blockers.some((b) => b.code === 'PRICING_UNVERIFIED'));
 });
 
+test('기본 구성(AI 이미지 1 + AI 영상 720p)은 상한 150원 이내로 계획됨', () => {
+  settings.saveSection('budget', { video_cap_krw: 150 });
+  const plan = production.previewPlan(OWNER, productId, { ai_image: true, ai_video: true, image_count: 1, duration: 5, quality: '720p' });
+  settings.saveSection('budget', { video_cap_krw: 100 });
+  assert.deepEqual(plan.blockers, []);
+  assert.equal(plan.ai_video.resolution, '720p');
+  assert.equal(plan.ai_images.length, 1);
+  assert.ok(plan.estimate.total_krw <= 150 && plan.estimate.total_krw > 100, `total ${plan.estimate.total_krw}`);
+});
+
 test('T20 품질 FAIL 영상은 게시 차단 + 실패 시 기존 소재 보존 / 실패 장면만 재생성', async () => {
   let reviewCalls = 0;
   const bad = { ...PASS_REVIEW, identity: 40, critical_failures: ['버튼·주요 구조 변경'], failure_reasons: ['버튼 위치가 다름'] };
@@ -363,4 +373,26 @@ test('T24 게시 응답 유실 → verify_needed (자동 재게시 금지)', asy
   const p = publisher.getOwned(OWNER, pub.id);
   assert.equal(p.publication_status, 'verify_needed');
   assert.equal(publishCalls, 1);
+});
+
+test('상품 정보 수집: 웹 검색(출처 포함)·캡처 분석 결과가 저장되고 비용은 별도 기록', async () => {
+  const mk = mockFetch([[/generativelanguage\.googleapis\.com/, (u, o) => {
+    const body = JSON.parse(o.body);
+    if (body.tools) {
+      return json(200, { candidates: [{ content: { parts: [{ text: '{"summary":"냉장고 옆 틈새용 4단 선반","features":["4단 구조","하단 바퀴"],"benefits":["좁은 틈새 활용"],"specs":[{"name":"폭","value":"20cm"}],"target_users":["좁은 주방"],"cautions":[],"confidence":0.8}' }] },
+        groundingMetadata: { groundingChunks: [{ web: { uri: 'https://maker.example/sr-200', title: '제조사 상품 페이지' } }], webSearchQueries: ['스마트홈 SR-200'] } }] });
+    }
+    return geminiReply({ summary: '캡처 요약', features: ['캡처 특징'], benefits: ['캡처 장점'], specs: [], target_users: [], cautions: [], confidence: 0.9 });
+  }]]);
+  const info = await require('../server/services/productinfo').collectWeb(OWNER, productId);
+  assert.equal(info.method, 'web_search');
+  assert.deepEqual(info.sources, [{ uri: 'https://maker.example/sr-200', title: '제조사 상품 페이지' }]);
+  assert.ok(info.features.includes('하단 바퀴'));
+  const png = makeImage(dir, 'cap.png', 'white');
+  const cap = await require('../server/services/productinfo').extractCapture(OWNER, productId, { text: '상세 설명', images: [`data:image/png;base64,${png.toString('base64')}`] });
+  mk.restore();
+  assert.equal(cap.method, 'detail_capture');
+  const led = db.all("SELECT * FROM budget_ledger WHERE job_id IS NULL AND note LIKE '상품 정보 수집%'");
+  assert.equal(led.length, 2);
+  assert.equal(products.decorate(products.getOwned(productId, OWNER)).attributes.product_info.summary, '캡처 요약');
 });

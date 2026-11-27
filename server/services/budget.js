@@ -4,7 +4,7 @@ const settings = require('../settings');
 const { AppError } = require('../errors');
 
 /**
- * 영상당 100원 Hard Budget Limit (작업지시서 제12장)
+ * 제작 1건당 Hard Budget Limit (기본 150원, 작업지시서 제12장 구조)
  * - 모든 금액은 정수(밀리원 = 1/1000원)로 계산하고 최종 원 단위 올림.
  * - USD 금액은 micro-USD 정수.
  * - 가격 미확인 모델이 포함되면 유료 호출을 승인하지 않는다.

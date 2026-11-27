@@ -7,14 +7,17 @@ const db = require('./db');
  *   운영자가 현재 공식 단가를 확인하고 저장(verified=true)하기 전에는 유료 호출을 승인하지 않는다.
  * - 엔드포인트 경로는 공급자 API 변경에 대응할 수 있도록 설정으로 관리한다.
  */
+const MAX_CAP_KRW = 150;
+
 const DEFAULTS = {
   budget: {
-    video_cap_krw: 100,          // 영상 1개당 직접 변동비 상한 (100 초과 불가)
+    video_cap_krw: 150,          // 제작 1건(AI 이미지 + AI 영상)당 직접 변동비 상한 (최대 150)
     usd_krw_rate: 1500,          // 보수적 기준 환율
     usd_krw_rate_actual: 0,      // 실제 결제 예상 환율 (더 높으면 이 값 사용)
     contingency_bps: 1000,       // 가격 변동 예비비 10%
     fees_bps: 1000,              // 확인된 세금·결제 수수료 (해외 디지털 서비스 부가세 10% 기본)
     gemini_call_krw: 2,          // Gemini 분석/검수 1회 추정 비용
+    gemini_search_krw: 2,        // Gemini 웹 검색(그라운딩) 1회 추정 비용 — 무료 한도 초과 시 약 53원/회로 조정
     ffmpeg_job_krw: 1,           // 편집 변동 연산비
     storage_job_krw: 1,          // 저장/전송 변동비
     auto_paid_retry: false,      // 자동 유료 재시도 (기본 비활성)
@@ -64,8 +67,10 @@ const DEFAULTS = {
     gemini_text_model: 'gemini-2.5-flash',
   },
   production: {
-    default_duration: 'auto',     // 5 | 7 | 10 | auto
-    default_quality: 'auto',      // auto | 480p | 720p
+    default_duration: 5,          // 5 | 7 | 10 | auto
+    default_ai_image: true,
+    default_ai_video: true,
+    default_quality: '720p',      // auto | 480p | 720p (기본: AI 이미지 1 + AI 영상 720p)
     default_image_count: 1,
     max_image_count: 4,
     output_width: 720,
@@ -136,8 +141,8 @@ function saveSection(name, value, userId) {
   if (!(name in DEFAULTS)) throw new Error(`unknown settings section ${name}`);
   const merged = deepMerge(getSection(name), value);
   if (name === 'budget') {
-    // 100원 상한은 운영자도 초과 설정 불가
-    merged.video_cap_krw = Math.max(1, Math.min(100, Math.floor(Number(merged.video_cap_krw) || 100)));
+    // 제작비 상한은 운영자도 MAX_CAP_KRW(150원)를 초과 설정 불가
+    merged.video_cap_krw = Math.max(1, Math.min(MAX_CAP_KRW, Math.floor(Number(merged.video_cap_krw) || MAX_CAP_KRW)));
     merged.usd_krw_rate = Math.max(1000, Math.floor(Number(merged.usd_krw_rate) || 1500));
     merged.contingency_bps = Math.max(0, Math.floor(Number(merged.contingency_bps) || 0));
     merged.fees_bps = Math.max(0, Math.floor(Number(merged.fees_bps) || 0));
@@ -150,4 +155,4 @@ function saveSection(name, value, userId) {
   return merged;
 }
 
-module.exports = { DEFAULTS, getSection, saveSection, all, deepMerge };
+module.exports = { MAX_CAP_KRW, DEFAULTS, getSection, saveSection, all, deepMerge };

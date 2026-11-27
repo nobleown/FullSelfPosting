@@ -67,4 +67,26 @@ async function editImage({ ownerId, model, prompt, images, timeoutMs = 120000 })
   return { buffer: Buffer.from(out.inlineData.data, 'base64'), mime: out.inlineData.mimeType || 'image/png' };
 }
 
-module.exports = { test, generateJSON, editImage, imagePart };
+/**
+ * Google 검색 그라운딩: 웹에서 확인되는 정보를 찾아 답하고 출처(URL)를 함께 반환한다.
+ * (구조화 출력과 동시에 쓸 수 없어 텍스트로 받은 뒤 서버에서 JSON 을 추출한다)
+ */
+async function groundedSearch({ ownerId, model, prompt, timeoutMs = 90000 }) {
+  const c = creds.resolve(ownerId, 'gemini');
+  const m = model || settings.getSection('models').gemini_text_model;
+  const r = await request('gemini', `${base()}/models/${encodeURIComponent(m)}:generateContent`, {
+    method: 'POST', headers: { 'x-goog-api-key': c.api_key, 'content-type': 'application/json' },
+    body: { contents: [{ role: 'user', parts: [{ text: prompt }] }], tools: [{ google_search: {} }], generationConfig: { temperature: 0.2 } },
+    ownerId, timeoutMs,
+  });
+  const cand = r.body?.candidates?.[0];
+  const text = (cand?.content?.parts || []).map((p) => p.text || '').join('');
+  if (!text) throw new AppError('PROVIDER_BAD_RESPONSE', { provider: 'gemini', detail: `검색 응답 없음: ${cand?.finishReason || r.body?.promptFeedback?.blockReason || 'empty'}` });
+  const sources = [];
+  for (const ch of cand?.groundingMetadata?.groundingChunks || []) {
+    if (ch.web?.uri && !sources.some((s) => s.uri === ch.web.uri)) sources.push({ title: ch.web.title || ch.web.uri, uri: ch.web.uri });
+  }
+  return { model: m, text, sources, queries: cand?.groundingMetadata?.webSearchQueries || [] };
+}
+
+module.exports = { test, generateJSON, editImage, imagePart, groundedSearch };

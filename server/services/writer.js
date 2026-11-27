@@ -106,6 +106,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   if (st.requiresUsed && !actually_used) throw new AppError('FAKE_REVIEW_RISK', { message: '실사용 후기형은 실제로 사용한 경우에만 쓸 수 있습니다.', hint: '“실제로 사용해 봤습니다”를 체크하거나 다른 스타일을 선택하세요.' });
   const pub = settings.getSection('publishing');
   const a = analysisSvc.latest(productId)?.analysis;
+  const info = db.J(p.attributes, {}).product_info || null;
   const f = productFacts(p);
   const hasAi = !!db.one("SELECT id FROM media_assets WHERE product_id = ? AND ai_generated = 1 AND include_in_post = 1 AND deleted_at IS NULL LIMIT 1", productId);
   const parts = [{
@@ -117,6 +118,8 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
       f.price ? `가격: ${f.price}` : '',
       `상품 원문·이미지 분석에서 확인된 특징(이것만 사실로 서술): ${(a?.verified_features || []).join(' / ') || '(분석 없음 — 상품명에서 알 수 있는 범위만)'}`,
       `확인된 장점·매력 포인트: ${(a?.visual_selling_points || []).join(' / ')}`,
+      ...(info ? [`수집한 상품 정보(${info.method === 'web_search' ? '웹 검색 출처 확인' : '상세페이지 내용'}): 요약 ${info.summary}`, `특징: ${info.features.join(' / ')}`, `장점: ${info.benefits.join(' / ')}`,
+        `사양: ${info.specs.map((s) => `${s.name} ${s.value}`).join(' / ')}`, `추천 대상: ${info.target_users.join(' / ')}`] : []),
       `확인되지 않은 특징(단정 금지): ${(a?.unverified_features || []).join(' / ')}`,
       a?.usage_environment ? `사용 환경: ${a.usage_environment}` : '',
       actually_used ? '작성자는 실제로 사용해 봤습니다.' : '작성자는 이 상품을 직접 사용하지 않았습니다. "써보니", "내돈내산", "직접 사용" 등 실사용 후기 표현을 절대 쓰지 마세요.',

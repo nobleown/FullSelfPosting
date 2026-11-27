@@ -88,6 +88,9 @@ async function analyze(ownerId, productId) {
       `쿠팡 매칭 상품명: ${cand?.name || '(미매칭)'}`,
       `식별 속성: ${JSON.stringify({ brand: attrs.brand, model: attrs.model, spec: attrs.spec, color: attrs.color })}`,
       `원본 게시물 본문: ${(post?.text || '').slice(0, 1500)}`,
+      ...(attrs.product_info ? [`수집된 상품 정보(${attrs.product_info.method === 'web_search' ? '웹 검색, 출처 있음' : '상세페이지 내용'}) — 출처가 있는 항목은 verified_features 로 사용 가능:`,
+        `특징: ${(attrs.product_info.features || []).join(' / ')}`, `장점: ${(attrs.product_info.benefits || []).join(' / ')}`,
+        `사양: ${(attrs.product_info.specs || []).map((s) => `${s.name} ${s.value}`).join(' / ')}`] : []),
       'recommended_duration 은 5~10 사이 정수, estimated_cost 는 참고용(원)입니다.',
     ].join('\n'),
   }];

@@ -128,7 +128,8 @@ test('쿠팡 HMAC 서명 헤더 형식 + 파트너스 링크 검증', () => {
   assert.ok(!matching.verifyAffiliate({ shortenUrl: 'https://evil.com/a', landingUrl: 'https://www.coupang.com/vp/products/123' }, '123').ok);
 });
 
-test('예산: 720p 5.4초 + 검수는 100원 초과로 차단, 480p 는 허용 (정수 계산)', () => {
+test('예산: 상한 100원이면 720p 차단·480p 허용, 기본 150원이면 AI 이미지1+720p 허용 (정수 계산)', () => {
+  settings.saveSection('budget', { video_cap_krw: 100 });
   const m = settings.getSection('models');
   const v720 = m.video['fal-ai/longcat-video/distilled/image-to-video/720p'];
   const v480 = m.video['fal-ai/longcat-video/distilled/image-to-video/480p'];
@@ -143,6 +144,10 @@ test('예산: 720p 5.4초 + 검수는 100원 초과로 차단, 480p 는 허용 (
   // 사전 사용 비용 포함
   const e480b = budget.estimate({ aiVideos: [{ model_id: 'fal-ai/longcat-video/distilled/image-to-video/480p', option: budget.pickVideoOption(v480, 5) }], geminiCalls: 2, needsFfmpeg: true, alreadySpentKrw: 60 });
   assert.equal(e480b.within_cap, false);
+  settings.saveSection('budget', { video_cap_krw: 150 });
+  const both = budget.estimate({ aiImages: [{ model_id: 'meta/muse-image/edit' }], aiVideos: [{ model_id: 'fal-ai/longcat-video/distilled/image-to-video/720p', option: o720 }], geminiCalls: 3, needsFfmpeg: true, alreadySpentKrw: 2 });
+  assert.equal(both.cap_krw, 150);
+  assert.ok(both.within_cap, `image+720p total ${both.total_krw}`);
 });
 
 test('예산 예약: 상한 초과 거부 + 정산 멱등', () => {
@@ -159,9 +164,9 @@ test('예산 예약: 상한 초과 거부 + 정산 멱등', () => {
   assert.equal(budget.jobTotals(900).reserved, 0);
 });
 
-test('100원 상한은 운영자도 초과 설정 불가', () => {
+test('제작비 상한 150원은 운영자도 초과 설정 불가', () => {
   const saved = settings.saveSection('budget', { video_cap_krw: 500 });
-  assert.equal(saved.video_cap_krw, 100);
+  assert.equal(saved.video_cap_krw, 150);
 });
 
 test('게시글 검증: 광고 고지 필수 · 실사용 후기 표현 차단 · 500자', () => {
@@ -234,4 +239,14 @@ test('댓글 양식: 공정위 문구·링크·상품명 치환', () => {
     assert.ok(c.includes(disc) && c.includes('https://link.coupang.com/a/X'), `양식 ${i}`);
     assert.ok(!/\{\w+\}/.test(c));
   }
+});
+
+test('상품 정보 수집: 검색 응답 텍스트에서 JSON 추출·정규화', () => {
+  const pi = require('../server/services/productinfo');
+  const j = pi.extractJson('검색 결과입니다.\n```json\n{"summary":"슬림 4단 선반","features":["바퀴 이동"," "],"benefits":["틈새 활용"],"specs":[{"name":"폭","value":"20cm"},{"name":"x"}],"target_users":[],"cautions":[],"confidence":1.7}\n```');
+  const nrm = pi.normalize(j);
+  assert.deepEqual(nrm.features, ['바퀴 이동']);
+  assert.equal(nrm.specs.length, 1);
+  assert.equal(nrm.confidence, 1);
+  assert.equal(pi.extractJson('JSON 없음'), null);
 });

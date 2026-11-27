@@ -231,8 +231,8 @@ async function stepMedia(env) {
   const prod = caps.production;
   const saved = p().options || {};
   const o = {
-    use_real_video: !!saved.use_real_video, ai_image: saved.ai_image ?? true, ai_video: saved.ai_video ?? true,
-    image_count: saved.image_count || prod.default_image_count, duration: saved.duration ?? 5, quality: saved.quality || prod.default_quality,
+    use_real_video: !!saved.use_real_video, ai_image: saved.ai_image ?? prod.default_ai_image, ai_video: saved.ai_video ?? prod.default_ai_video,
+    image_count: saved.image_count || prod.default_image_count, duration: saved.duration ?? prod.default_duration ?? 5, quality: saved.quality || prod.default_quality,
     template: saved.template || 'auto', mix_mode: saved.mix_mode || 'mixed', auto_optimize: saved.auto_optimize ?? true,
   };
   let plan = null; let planErr = null; let poll = null;
@@ -261,8 +261,9 @@ async function stepMedia(env) {
           </div><div id="addOut"></div></details>
         <div id="impOut"></div>
       </div>
+      <div class="card" id="infoCard"></div>
       <div class="card">
-        <div class="card-head"><div><h2>② 원문 분석 (Gemini)</h2><div class="hint">상품명·이미지에서 확인되는 특징·장점과 AI로 만들기 적합한 장면을 판단해요.</div></div>
+        <div class="card-head"><div><h2>③ 촬영 분석 (Gemini)</h2><div class="hint">수집한 정보와 이미지로 AI가 만들기 적합한 장면과 위험도를 판단해요.</div></div>
           <button class="btn ${a ? 'sm' : 'primary'}" id="anBtn" data-busy="분석 중…">${a ? '다시 분석' : '원문 분석하기'}</button></div>
         ${a ? `<div class="grid grid-2"><div><h3>확인된 특징·장점</h3><div class="chips" style="margin-top:6px">${[...a.verified_features, ...a.visual_selling_points].map((f) => `<span class="badge ok">${esc(f)}</span>`).join('') || '<span class="faint">없음</span>'}</div>
             ${a.unverified_features.length ? `<h3 style="margin-top:10px">확인되지 않은 특징 <span class="faint">(글에서 단정하지 않아요)</span></h3><div class="chips" style="margin-top:6px">${a.unverified_features.map((f) => `<span class="badge warn">${esc(f)}</span>`).join('')}</div>` : ''}</div>
@@ -270,7 +271,7 @@ async function stepMedia(env) {
         <div id="anOut"></div>
       </div>
       <div class="card">
-        <div class="card-head"><h2>③ AI 실사 콘텐츠 제작 <span class="hint">복수 선택</span></h2></div>
+        <div class="card-head"><h2>④ AI 실사 콘텐츠 제작 <span class="hint">복수 선택</span></h2></div>
         <div class="grid grid-${hasVideo() ? 3 : 2}">
           ${checkCard('ai_image', 'AI 실사 이미지', '생활 공간에서 찍은 듯한 상품 사진', o.ai_image, !prod.feature_ai_image)}
           ${checkCard('ai_video', 'AI 실사 영상', '스마트폰으로 촬영한 듯한 5~10초 UGC 영상', o.ai_video, !prod.feature_ai_video)}
@@ -282,11 +283,11 @@ async function stepMedia(env) {
           <div class="field" ${o.ai_video || o.use_real_video ? '' : 'hidden'}><label>영상 길이</label><div class="seg" id="dur">${[5, 7, 10].map((d) => `<button type="button" data-v="${d}" class="${String(o.duration) === String(d) ? 'active' : ''}">${d}초</button>`).join('')}</div></div>
           <div class="field" ${o.ai_image || o.ai_video ? '' : 'hidden'}><label>촬영 스타일</label><select class="input" id="tpl"><option value="auto">AI 자동 추천</option>${templates.map((t) => `<option value="${t.id}" ${o.template === t.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></div>
         </div>
-        <label class="row hint" style="margin-top:10px" ${o.ai_video ? '' : 'hidden'}><input type="checkbox" id="opt" ${o.auto_optimize ? 'checked' : ''}> 100원을 넘으면 화질을 자동으로 낮춰도 돼요 (720p→480p)</label>
+        <label class="row hint" style="margin-top:10px" ${o.ai_video ? '' : 'hidden'}><input type="checkbox" id="opt" ${o.auto_optimize ? 'checked' : ''}> 상한(150원)을 넘으면 화질을 자동으로 낮춰도 돼요 (720p→480p)</label>
         <div id="planBox" style="margin-top:14px"></div>
       </div>
       <div id="jobPanel"></div>
-      <div class="card"><div class="card-head"><div><h2>④ 게시할 이미지·영상 선택</h2><div class="hint">체크한 순서대로 캐러셀에 올라가요. 2~4개를 권장해요.</div></div></div><div id="pick"></div></div>`;
+      <div class="card"><div class="card-head"><div><h2>⑤ 게시할 이미지·영상 선택</h2><div class="hint">체크한 순서대로 캐러셀에 올라가요. 2~4개를 권장해요.</div></div></div><div id="pick"></div></div>`;
 
     body.querySelector('#reimp').onclick = (e) => busy(e.currentTarget, async () => {
       const r = await api.post(`/products/${id}/coupang/images`);
@@ -314,10 +315,42 @@ async function stepMedia(env) {
     seg('#cnt', 'image_count', Number); seg('#qual', 'quality'); seg('#dur', 'duration', Number);
     body.querySelector('#tpl').onchange = (ev) => { o.template = ev.target.value; refreshPlan(); };
     const opt = body.querySelector('#opt'); if (opt) opt.onchange = () => { o.auto_optimize = opt.checked; refreshPlan(); };
-    drawPlan(); drawJob(); drawPick();
+    drawPlan(); drawJob(); drawPick(); drawInfo();
   };
 
   async function refreshAssets() { await loadPreviewMedia(env); env.drawPreview(); }
+
+  let info = p().attributes?.product_info || null;
+  function drawInfo(err) {
+    const box = body.querySelector('#infoCard');
+    if (!box) return;
+    box.innerHTML = `<div class="card-head"><div><h2>② 상품 정보 수집</h2><div class="hint">쿠팡 API는 링크 생성에만 쓰고, 특징·장점은 공개 웹 정보(출처 표시)나 상세페이지 캡처에서 가져와요.</div></div>
+        <button class="btn ${info ? 'sm' : 'primary'}" id="infoWeb" data-busy="검색 중…">${icon('refresh')}${info ? '웹에서 다시 수집' : '웹에서 자동 수집'}</button></div>
+      ${err ? errorBox(err) : ''}
+      ${info ? `<div class="stack" style="gap:8px">
+          ${info.summary ? `<div><b>${esc(info.summary)}</b></div>` : ''}
+          <div class="grid grid-2"><div><h3>특징</h3><div class="chips" style="margin-top:6px">${info.features.map((f) => `<span class="badge ok">${esc(f)}</span>`).join('') || '<span class="faint">없음</span>'}</div></div>
+            <div><h3>장점</h3><div class="chips" style="margin-top:6px">${info.benefits.map((f) => `<span class="badge brand">${esc(f)}</span>`).join('') || '<span class="faint">없음</span>'}</div></div></div>
+          ${info.specs.length ? `<details><summary>사양 ${info.specs.length}개</summary><table class="table"><tbody>${info.specs.map((s) => `<tr><td>${esc(s.name)}</td><td>${esc(s.value)}</td></tr>`).join('')}</tbody></table></details>` : ''}
+          ${info.cautions.length ? `<div class="hint">주의: ${info.cautions.map(esc).join(' · ')}</div>` : ''}
+          <div class="hint">${info.method === 'web_search' ? '웹 검색' : info.method === 'detail_capture' ? '상세페이지 캡처·텍스트' : '직접 입력'} · 신뢰도 ${Math.round((info.confidence || 0) * 100)}% · ${ago(info.collected_at)}
+            ${info.sources?.filter((s) => s.uri).length ? `<div style="margin-top:4px">출처: ${info.sources.filter((s) => s.uri).map((s) => `<a href="${esc(s.uri)}" target="_blank" rel="noopener">${esc(s.title)}</a>`).join(' · ')}</div>` : (info.method === 'web_search' ? '<div style="color:var(--warn)">출처를 찾지 못해 신뢰도를 낮췄어요. 상세페이지 캡처로 보완하세요.</div>' : '')}</div>
+        </div>` : '<p class="hint" style="margin:0">아직 수집한 정보가 없어요.</p>'}
+      <details style="margin-top:10px"><summary>상세페이지 캡처·텍스트로 분석 (정확도 높음)</summary>
+        <div class="stack" style="margin-top:10px">
+          <p class="hint" style="margin:0">쿠팡 상품 페이지의 상세 설명을 캡처(이미지)하거나 텍스트를 복사해 넣으세요. 캡처는 분석에만 쓰고 게시물에는 올라가지 않아요.</p>
+          <input type="file" class="input" id="capFiles" multiple accept="image/jpeg,image/png,image/webp">
+          <textarea class="input" id="capText" placeholder="상세페이지 텍스트 붙여넣기 (선택)" style="min-height:90px"></textarea>
+          <button class="btn" id="capBtn" data-busy="분석 중…">캡처·텍스트 분석</button></div></details>`;
+    box.querySelector('#infoWeb').onclick = (e) => busy(e.currentTarget, async () => {
+      try { info = (await api.post(`/products/${id}/info/web`)).info; drawInfo(); toast('상품 정보를 수집했어요. 촬영 분석도 다시 하면 반영돼요.'); } catch (x) { drawInfo(x); }
+    });
+    box.querySelector('#capBtn').onclick = (e) => busy(e.currentTarget, async () => {
+      const files = [...box.querySelector('#capFiles').files].slice(0, 6);
+      const images = await Promise.all(files.map((f) => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = no; r.readAsDataURL(f); })));
+      try { info = (await api.post(`/products/${id}/info/capture`, { text: box.querySelector('#capText').value, images })).info; drawInfo(); toast('상세페이지 내용을 분석했어요.'); } catch (x) { drawInfo(x); }
+    });
+  }
 
   function drawPlan() {
     const box = body.querySelector('#planBox');
@@ -420,6 +453,10 @@ async function stepMedia(env) {
     try { const r = await api.post(`/products/${id}/coupang/images`); if (r.imported) { await refreshAssets(); draw(); } } catch { /* 수동 버튼으로 재시도 */ }
   }
   const gem = env.conn.items.find((x) => x.provider === 'gemini');
+  if (gem?.status === 'connected' && !info) {
+    const b = body.querySelector('#infoWeb');
+    await busy(b, async () => { try { info = (await api.post(`/products/${id}/info/web`)).info; } catch (x) { drawInfo(x); return; } drawInfo(); });
+  }
   if (!analysis && gem?.status === 'connected' && env.assets.some((x) => x.kind === 'original_image' && x.usable)) {
     const b = body.querySelector('#anBtn');
     busy(b, async () => { try { analysis = (await api.post('/media/analyze', { product_id: id })).analysis; draw(); } catch (x) { body.querySelector('#anOut').innerHTML = errorBox(x); } refreshPlan(); });

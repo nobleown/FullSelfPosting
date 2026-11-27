@@ -294,6 +294,7 @@ r.get('/media/assets', (req, res) => {
 });
 
 // ---------------- 게시글 ----------------
+r.get('/products/:id/references', (req, res) => { products.getOwned(int(req.params.id), uid(req)); res.json({ items: writer.references(uid(req), int(req.params.id), 5) }); });
 r.post('/products/:id/write', auth.requireFeature('publish'), a(async (req, res) => res.json({ draft: await writer.generate(uid(req), int(req.params.id), req.body || {}) })));
 r.post('/products/:id/draft/validate', (req, res) => {
   const p = products.getOwned(int(req.params.id), uid(req));
@@ -301,7 +302,8 @@ r.post('/products/:id/draft/validate', (req, res) => {
   const ids = (req.body.media_asset_ids || []).map(Number);
   const hasAi = ids.length ? !!db.one(`SELECT id FROM media_assets WHERE id IN (${ids.map(() => '?').join(',')}) AND ai_generated = 1`, ...ids) : false;
   const v = writer.validateDraft({ post_text: req.body.post_text, comment_text: req.body.comment_text, actually_used: !!req.body.actually_used, link_url: aff.shorten_url, hasAiMedia: hasAi });
-  products.patch(uid(req), p.id, { draft: { post_text: req.body.post_text, comment_text: req.body.comment_text, actually_used: !!req.body.actually_used, validation: v } });
+  const prevDraft = typeof p.draft === 'string' ? db.J(p.draft, {}) : (p.draft || {});
+  products.patch(uid(req), p.id, { draft: { ...prevDraft, post_text: req.body.post_text, comment_text: req.body.comment_text, actually_used: !!req.body.actually_used, validation: v } });
   res.json({ validation: v });
 });
 r.post('/products/:id/draft/assemble', (req, res) => {

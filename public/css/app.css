@@ -290,3 +290,4 @@ details summary { cursor: pointer; font-weight: 600; color: var(--muted); font-s
 .media.picked { border-color: var(--brand); box-shadow: 0 0 0 1px var(--brand); }
 .card-head h3 svg, .card-head h2 svg { width: 16px; height: 16px; vertical-align: -3px; }
 @media (max-width: 600px) { .hero { padding: 14px 16px; } .hero h1 { font-size: 19px; margin: 2px 0 0; } .hero p { display: none; } }
+.ref-item.on { border-color: #e2602b !important; background: color-mix(in srgb, #e2602b 6%, var(--surface)); }

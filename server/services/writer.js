@@ -2,6 +2,7 @@
 const db = require('../db');
 const gemini = require('../providers/gemini');
 const claude = require('../providers/claude');
+const humanize = require('./humanize');
 const settings = require('../settings');
 const products = require('./products');
 const analysisSvc = require('./analysis');
@@ -81,7 +82,9 @@ function validateDraft({ post_text, comment_text, actually_used = false, link_ur
   if (hasAiMedia && !String(post_text || '').includes(pub.ai_label_text) && !/AI/.test(post_text || '')) {
     issues.push({ code: 'POST_TEXT_INVALID', message: 'AI 연출 미디어가 포함되어 있으나 AI 표시 문구가 없습니다.' });
   }
-  return { ok: issues.length === 0, issues };
+  // AI 느낌 검사 (경고): 광고 고지·AI 표시·링크 문구는 제외하고 본문만 검사
+  const warnings = humanize.detect(post_text, { remove: [pub.disclosure_text, pub.ai_label_text, link_url] }).issues;
+  return { ok: issues.length === 0, issues, warnings };
 }
 
 function productFacts(p) {
@@ -107,26 +110,75 @@ function pickWriter(ownerId) {
   return 'gemini';
 }
 
-/** 실제 반응이 좋았던 수집 쇼핑 글 (말투·리듬 참고용, 링크 제거) */
-function referencePosts(ownerId, limit = 3) {
+const cleanRef = (t) => String(t || '').replace(/https?:\/\/\S+/g, '').replace(/\n{3,}/g, '\n\n').trim();
+
+/**
+ * 벤치마킹 후보: 이 상품을 발견한 원본 인기 글(있으면 맨 앞) + 최근 30일 좋아요가 많은 쇼핑 글, 최대 5개
+ */
+function references(ownerId, productId, limit = 5) {
+  const p = productId ? db.one('SELECT source_post_id FROM products WHERE id = ? AND owner_id = ?', productId, ownerId) : null;
+  const pick = 'id, username, url, text, like_count, reply_count, repost_count, posted_at';
+  const out = [];
+  if (p?.source_post_id) {
+    const src = db.one(`SELECT ${pick} FROM threads_posts WHERE id = ? AND owner_id = ? AND length(text) >= 30`, p.source_post_id, ownerId);
+    if (src) out.push({ ...src, source: true });
+  }
   const since = new Date(Date.now() - 30 * 86400000).toISOString();
-  return db.all(`SELECT text, like_count FROM threads_posts WHERE owner_id = ? AND hidden = 0 AND is_shopping = 1
+  const rows = db.all(`SELECT ${pick} FROM threads_posts WHERE owner_id = ? AND hidden = 0 AND is_shopping = 1
       AND COALESCE(reject_reasons, '') NOT LIKE '%EXCLUDED_TERM%' AND length(text) BETWEEN 40 AND 500 AND posted_at >= ?
-      ORDER BY like_count DESC NULLS LAST, id DESC LIMIT ?`, ownerId, since, limit)
-    .map((r) => String(r.text).replace(/https?:\/\/\S+/g, '').replace(/\n{3,}/g, '\n\n').trim()).filter((t) => t.length >= 30);
+      ORDER BY like_count DESC NULLS LAST, id DESC LIMIT ?`, ownerId, since, limit + 1);
+  for (const r of rows) if (out.length < limit && !out.some((x) => x.id === r.id)) out.push({ ...r, source: false });
+  return out.map((r) => ({ ...r, text: cleanRef(r.text) })).filter((r) => r.text.length >= 30);
 }
 
-/** 사람이 쓴 것 같은 글을 위한 금지·권장 규칙 */
-const HUMAN_RULES = [
-  '광고 문구처럼 시작하지 마세요("오늘 소개할 제품은", "여러분~", "꿀템 공유합니다" 등 금지).',
-  '"강력 추천", "인생템", "놓치지 마세요", "~해보세요!" 같은 상투적 홍보 표현을 쓰지 마세요.',
-  '이모지는 0~2개, 느낌표는 1개 이하. 해시태그는 1개 이하.',
-  '매끄러운 요약문 대신 실제 사람이 툭 던지듯 짧은 줄로 쓰세요. 한 줄은 대체로 25자 이내.',
-  '확인된 사실 범위 안에서 구체적인 상황·숫자 하나를 넣어 생생하게 쓰세요.',
-  '마지막 줄은 댓글을 부르는 짧은 말(질문·공감)로 끝내되 "링크는 댓글에" 같은 문구는 쓰지 마세요(서버가 처리).',
-];
+/** 선택한 참고 글 (지정 없으면 상위 3개, 빈 배열이면 참고 안 함) */
+function pickReferences(ownerId, productId, ids) {
+  const all = references(ownerId, productId, 5);
+  if (Array.isArray(ids)) {
+    const want = [...new Set(ids.map(Number).filter(Number.isInteger))].slice(0, 5);
+    const chosen = [];
+    for (const id of want) {
+      const hit = all.find((r) => r.id === id);
+      if (hit) { chosen.push(hit); continue; }
+      const r = db.one('SELECT id, username, url, text, like_count, reply_count, repost_count, posted_at FROM threads_posts WHERE id = ? AND owner_id = ?', id, ownerId);
+      if (r && cleanRef(r.text).length >= 30) chosen.push({ ...r, text: cleanRef(r.text), source: false });
+    }
+    return chosen;
+  }
+  return all.slice(0, 3);
+}
 
-async function generate(ownerId, productId, { actually_used = false, extra = '', style, comment_template, persona } = {}) {
+const BENCHMARK_FIELDS = { hook: '참고 글들의 첫 줄 훅 방식', structure: '줄 수·호흡·전개 구조', tone: '말투·어휘 특징', ending: '마무리 방식' };
+
+/** 모델 호출 (Claude 우선, 미연결 시 Gemini) — 비용을 함께 돌려준다 */
+async function callWriter(ownerId, provider, { system, prompt }) {
+  if (provider === 'claude') {
+    const r = await claude.generateJSON({
+      ownerId, system, prompt,
+      schema: {
+        type: 'object', additionalProperties: false, required: ['benchmark', 'post_text', 'topic'],
+        properties: {
+          benchmark: { type: 'object', additionalProperties: false, required: Object.keys(BENCHMARK_FIELDS), properties: Object.fromEntries(Object.entries(BENCHMARK_FIELDS).map(([k, d]) => [k, { type: 'string', description: d }])) },
+          post_text: { type: 'string' }, topic: { type: 'string' },
+        },
+      },
+    });
+    return { json: r.json, model: r.model, cost: { krw: r.cost_krw || 0, status: 'actual_usage', provider: 'anthropic' } };
+  }
+  const r = await gemini.generateJSON({
+    ownerId, parts: [{ text: prompt }], system, temperature: 0.8,
+    schema: {
+      type: 'OBJECT', required: ['benchmark', 'post_text', 'topic'],
+      properties: {
+        benchmark: { type: 'OBJECT', required: Object.keys(BENCHMARK_FIELDS), properties: Object.fromEntries(Object.keys(BENCHMARK_FIELDS).map((k) => [k, { type: 'STRING' }])) },
+        post_text: { type: 'STRING' }, topic: { type: 'STRING' },
+      },
+    },
+  });
+  return { json: r.json, model: r.model, cost: { krw: settings.getSection('budget').gemini_call_krw || 0, status: 'estimated', provider: 'gemini' } };
+}
+
+async function generate(ownerId, productId, { actually_used = false, extra = '', style, comment_template, persona, reference_ids } = {}) {
   const p = products.getOwned(productId, ownerId);
   const aff = db.J(p.affiliate, {});
   if (!aff.shorten_url) throw new AppError('VALIDATION', { message: '파트너스 링크가 아직 생성되지 않았습니다.', hint: '쿠팡 매칭 단계에서 동일 상품을 선택하면 자동으로 생성됩니다.' });
@@ -156,43 +208,62 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
       extra ? `추가 요청: ${extra}` : '',
     ].filter(Boolean).join('\n'),
   }];
-  const refs = referencePosts(ownerId);
+  const refs = pickReferences(ownerId, productId, reference_ids);
+  const refTexts = refs.map((r) => r.text);
   const prompt = [
     parts[0].text,
-    '사람이 쓴 것 같은 자연스러운 글을 위한 규칙:',
-    ...HUMAN_RULES.map((x) => `- ${x}`),
-    ...(refs.length ? ['', '아래는 Threads에서 실제로 반응이 좋았던 쇼핑 글입니다. 말투·줄바꿈·리듬만 참고하고, 문장이나 표현을 그대로 베끼지 마세요. 다른 상품의 내용은 절대 섞지 마세요.',
-      ...refs.map((t, i) => `[참고 글 ${i + 1}]\n${t}`)] : []),
+    '',
+    '[필수 규칙 — AI가 쓴 티가 나지 않게]',
+    ...humanize.RULES.map((x) => `- ${x}`),
+    ...(refs.length ? [
+      '',
+      '[벤치마킹 — 아래는 Threads에서 실제로 반응이 좋았던 쇼핑 글입니다]',
+      ...refs.map((r, i) => `[참고 글 ${i + 1}] (좋아요 ${r.like_count ?? '?'} · 댓글 ${r.reply_count ?? '?'})\n${r.text}`),
+      '',
+      '작성 순서:',
+      '1단계) 참고 글들이 왜 반응이 좋았는지 분석해 benchmark 에 적으세요: 첫 줄 훅 방식(hook), 줄 수·호흡·전개(structure), 말투·어휘(tone), 마무리 방식(ending).',
+      '2단계) 그 패턴을 이 상품에 맞게 적용해 완전히 새로운 글을 쓰세요. 구조와 리듬은 따라 하되 문장·표현은 베끼지 말고(같은 문장 12자 이상 금지), 참고 글의 상품 내용은 절대 섞지 마세요.',
+    ] : [
+      '',
+      '참고할 인기 글이 없으니 benchmark 에는 이 글에 적용한 훅·구조·말투·마무리 전략을 적으세요.',
+    ]),
     '',
     'post_text 에는 게시물 본문만, topic 에는 이 글의 주제를 10자 이내로 넣으세요.',
   ].join('\n');
-  const system = '당신은 Threads에서 반응이 좋은 쇼핑 글을 쓰는 카피라이터입니다. 실제 사람이 쓴 것 같은 자연스러운 한국어 구어체로 씁니다. 공정거래위원회 추천·보증 심사지침을 준수하고, 확인된 사실만 서술합니다.';
+  const system = '당신은 Threads에서 반응이 좋은 쇼핑 글을 쓰는 카피라이터입니다. 잘된 실제 글을 분석해 그 구조와 리듬을 새 글에 적용하고, 실제 사람이 쓴 것 같은 자연스러운 한국어 구어체로 씁니다. 공정거래위원회 추천·보증 심사지침을 준수하고, 확인된 사실만 서술합니다.';
   const writerProvider = pickWriter(ownerId);
-  let r;
-  let cost;
-  if (writerProvider === 'claude') {
-    r = await claude.generateJSON({
-      ownerId, system, prompt,
-      schema: { type: 'object', properties: { post_text: { type: 'string' }, topic: { type: 'string' } }, required: ['post_text', 'topic'], additionalProperties: false },
-    });
-    cost = { krw: r.cost_krw, status: 'actual_usage', provider: 'anthropic' };
-  } else {
-    r = await gemini.generateJSON({
-      ownerId, parts: [{ text: prompt }],
-      schema: { type: 'OBJECT', properties: { post_text: { type: 'STRING' }, topic: { type: 'STRING' } }, required: ['post_text', 'topic'] },
-      system, temperature: 0.8,
-    });
-    cost = { krw: settings.getSection('budget').gemini_call_krw, status: 'estimated', provider: 'gemini' };
+  const costs = [];
+  let r = await callWriter(ownerId, writerProvider, { system, prompt });
+  costs.push(r);
+  if (!r.json?.post_text || typeof r.json.post_text !== 'string') throw new AppError('PROVIDER_BAD_RESPONSE', { provider: r.cost.provider, detail: '본문 없음' });
+  // AI 느낌 검사 → 문제가 있으면 고칠 점을 알려 주고 1회 재작성
+  const humanOpts = { tone: per.tone, refs: refTexts };
+  let check = humanize.detect(r.json.post_text, humanOpts);
+  let revised = false;
+  if (!check.ok) {
+    const fix = await callWriter(ownerId, writerProvider, {
+      system,
+      prompt: `${prompt}\n\n[1차 작성본]\n${r.json.post_text}\n\n[고칠 점 — AI가 쓴 티가 나는 부분]\n${check.issues.map((i) => `- ${i.message}`).join('\n')}\n\n위 문제를 모두 고쳐 같은 상품으로 다시 쓰세요. 좋은 부분(훅·구조)은 살리세요.`,
+    }).catch(() => null);
+    if (fix?.json?.post_text) { costs.push(fix); r = { ...fix, json: { ...fix.json, benchmark: fix.json.benchmark || r.json.benchmark } }; revised = true; }
   }
-  if (!r.json?.post_text || typeof r.json.post_text !== 'string') throw new AppError('PROVIDER_BAD_RESPONSE', { provider: cost.provider, detail: '본문 없음' });
-  if (cost.krw > 0) {
-    db.run(`INSERT INTO budget_ledger (owner_id, job_id, transaction_type, provider, model_id, billing_unit, quantity, actual_krw, reconciliation_status, note)
-            VALUES (?, NULL, 'settle', ?, ?, 'call', 1, ?, ?, ?)`, ownerId, cost.provider, r.model, cost.krw, cost.status, `글 작성 · 상품 #${productId}`);
-  }
+  // 남은 기계적 문제(이모지·느낌표·대시 등)는 서버에서 정리
+  const cleaned = humanize.cleanup(r.json.post_text);
+  check = humanize.detect(cleaned, humanOpts);
+  const totalKrw = costs.reduce((acc, c) => acc + (c.cost.krw || 0), 0);
+  costs.forEach((c, i) => {
+    if (c.cost.krw > 0) {
+      db.run(`INSERT INTO budget_ledger (owner_id, job_id, transaction_type, provider, model_id, billing_unit, quantity, actual_krw, reconciliation_status, note)
+              VALUES (?, NULL, 'settle', ?, ?, 'call', 1, ?, ?, ?)`, ownerId, c.cost.provider, c.model, c.cost.krw, c.cost.status, `글 작성${i ? ' (AI 느낌 보정)' : ''} · 상품 #${productId}`);
+    }
+  });
+  r.json.post_text = cleaned;
   const tpl = Number(comment_template) || per.comment_template || 1;
   const d = assemble({ post: r.json.post_text, comment: buildComment(p, tpl), link: aff.shorten_url, hasAi, pub, commentHasLink: true });
   const v = validateDraft({ ...d, actually_used, link_url: aff.shorten_url, hasAiMedia: hasAi });
-  const draft = { ...d, actually_used, style: style || per.style, comment_template: tpl, topic: r.json.topic, generated_by: r.model, generated_at: db.now(), cost_krw: cost.krw ?? null, reference_posts: refs.length, validation: v };
+  const draft = { ...d, actually_used, style: style || per.style, comment_template: tpl, topic: r.json.topic, generated_by: r.model, generated_at: db.now(), cost_krw: totalKrw, benchmark: r.json.benchmark || null,
+    references: refs.map((x) => ({ id: x.id, username: x.username, like_count: x.like_count })), reference_posts: refs.length,
+    human_check: { ok: check.ok, revised, issues: check.issues }, validation: v };
   products.patch(ownerId, productId, { draft, stage: 'write' });
   return draft;
 }
@@ -212,4 +283,4 @@ function assemble({ post, comment, link, hasAi, pub = settings.getSection('publi
   return { post_text: body, comment_text: cmt };
 }
 
-module.exports = { generate, assemble, validateDraft, findFakeReview, hasDisclosure, buildComment, getPersona, savePersona, STYLES, COMMENT_TEMPLATES, MAX_POST };
+module.exports = { generate, references, assemble, validateDraft, findFakeReview, hasDisclosure, buildComment, getPersona, savePersona, STYLES, COMMENT_TEMPLATES, MAX_POST };

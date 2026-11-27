@@ -501,7 +501,8 @@ test('글 작성: Claude 연결 시 Sonnet 5.5로 작성(구조화 출력·effor
   assert.equal(b.thinking, undefined, '사고는 기본(적응형)');
   const h = sent[0].headers instanceof Headers ? Object.fromEntries(sent[0].headers) : Object.fromEntries(Object.entries(sent[0].headers).map(([k, v]) => [k.toLowerCase(), v]));
   assert.ok(String(h['anthropic-beta']).includes('server-side-fallback-2026-07-01'));
-  assert.ok(b.messages[0].content.includes('상투적 홍보 표현'), '사람 같은 글 규칙 포함');
+  assert.ok(b.messages[0].content.includes('[필수 규칙 — AI가 쓴 티가 나지 않게]'), '사람 같은 글 규칙 포함');
+  assert.ok(b.output_config.format.schema.required.includes('benchmark'), '벤치마킹 분석 필드');
   assert.equal(draft.generated_by, 'claude-sonnet-5-5');
   // 3000×$2 + 1000×$10 = $0.016 × 1500 = 24원
   assert.equal(draft.cost_krw, 24);
@@ -516,4 +517,53 @@ test('글 작성: Claude 연결 시 Sonnet 5.5로 작성(구조화 출력·effor
   await assert.rejects(() => writer.generate(OWNER, productId, {}), (e) => e.code === 'PROVIDER_PAYMENT_REQUIRED');
   mk.restore();
   creds.remove(OWNER, 'anthropic');
+});
+
+test('AI 느낌 검사: 상투어·이모지·느낌표·대시·말투·베끼기 감지와 서버 정리', () => {
+  const humanize = require('../server/services/humanize');
+  const bad = '여러분 이거 강력 추천해요!!\n완벽한 수납 — 인생템 😍😍😍\n지금 바로 확인해보세요!';
+  const codes = humanize.detect(bad, { tone: '친근한 반말' }).issues.map((i) => i.code);
+  for (const c of ['AI_PHRASE', 'AI_EMOJI', 'AI_EXCLAIM', 'AI_PUNCT']) assert.ok(codes.includes(c), c);
+  assert.ok(humanize.detect('정리 끝났습니다.\n편해요', { tone: '친근한 반말' }).issues.some((i) => i.code === 'AI_TONE'));
+  assert.ok(humanize.detect('현관이 좁아서 신발이 늘 엉망이었는데', { refs: ['우리집 현관이 좁아서 신발이 늘 엉망이었는데 이걸로'] }).issues.some((i) => i.code === 'AI_COPY'));
+  const c = humanize.cleanup('좋아!! 진짜!\n😀😀😀😀 — 끝 #a #b');
+  assert.equal((c.match(/\p{Extended_Pictographic}/gu) || []).length, 2);
+  assert.equal((c.match(/!/g) || []).length, 1);
+  assert.ok(!/—/.test(c) && !c.includes('#b'));
+  assert.ok(humanize.detect('아침마다 현관 신발 정리하느라 5분씩 썼거든\n이거 붙이고 나서 그냥 쓱 넣어\n너네 현관은 어때?', { tone: '친근한 반말' }).ok, '자연스러운 글은 통과');
+});
+
+test('글 작성: 인기 글 벤치마킹(선택) + AI 느낌 감지 시 1회 재작성 후 통과', async () => {
+  const U = OWNER;
+  const since = new Date(Date.now() - 2 * 86400000).toISOString();
+  for (let i = 0; i < 6; i++) {
+    db.run(`INSERT OR REPLACE INTO threads_posts (owner_id, remote_id, username, text, media, posted_at, observed_at, like_count, reply_count, repost_count, is_shopping, shopping_signals, status, reject_reasons, provider)
+      VALUES (?,?,?,?, '[]', ?, ?, ?, 5, 0, 1, '["쿠팡"]', 'accepted', '[]', 'tikhub')`, U, `bm${i}`, `u${i}`, `자취 3년차인데 이건 진짜 몰랐다 ${i}\n좁은 방에서 제일 거슬리던 게 이거였거든\n다들 어떻게 해?`, since, db.now(), 1000 - i);
+  }
+  const refs = writer.references(U, productId, 5);
+  assert.equal(refs.length, 5);
+  assert.ok(refs[0].like_count >= refs[1].like_count);
+  creds.save(U, 'anthropic', { api_key: 'sk-ant-test-key-0123456789' });
+  const bodies = [];
+  const reply = (obj) => json(200, { id: 'm', type: 'message', role: 'assistant', model: 'claude-sonnet-5-5', stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify(obj) }], usage: { input_tokens: 2000, output_tokens: 500 } });
+  const bm = { hook: '혼잣말형 첫 줄', structure: '3줄', tone: '반말', ending: '질문' };
+  const mk = mockFetch([[/api\.anthropic\.com\/v1\/messages/, (u, o) => {
+    const b = JSON.parse(o.body); bodies.push(b);
+    return bodies.length === 1
+      ? reply({ benchmark: bm, post_text: '여러분 이거 강력 추천해요!!\n현관 정리 끝', topic: '현관' })
+      : reply({ benchmark: bm, post_text: '현관 신발 정리하느라 매일 5분 썼거든\n이거 하나 붙이고 끝\n너네는 어떻게 해?', topic: '현관' });
+  }]]);
+  const pick = [refs[1].id, refs[3].id];
+  const d = await writer.generate(U, productId, { reference_ids: pick });
+  mk.restore();
+  assert.equal(bodies.length, 2, 'AI 느낌 감지 → 재작성 1회');
+  const p1 = bodies[0].messages[0].content;
+  assert.ok(p1.includes('[벤치마킹') && p1.includes(refs[1].text.split('\n')[0]) && !p1.includes(refs[0].text.split('\n')[0]), '선택한 글만 예시로');
+  assert.ok(bodies[1].messages[0].content.includes('[고칠 점'), '고칠 점 전달');
+  assert.ok(d.human_check.ok && d.human_check.revised);
+  assert.deepEqual(d.benchmark, bm);
+  assert.equal(d.reference_posts, 2);
+  assert.equal(d.cost_krw, 2 * Math.ceil((2000 * 2 + 500 * 10) / 1e6 * 1500), '두 번 호출 비용 합산');
+  assert.ok(!d.post_text.includes('여러분'));
+  creds.remove(U, 'anthropic');
 });

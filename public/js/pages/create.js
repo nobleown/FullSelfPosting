@@ -478,8 +478,11 @@ const riskBadge = (r) => ({ low: '<span class="badge ok">낮음</span>', medium:
 // ================= 4. 글 작성 =================
 async function stepWrite(env) {
   const { id, p, body, gate, abInfo, preview } = env;
-  const { persona, styles, comment_templates: tpls } = await api.get('/persona');
+  const [{ persona, styles, comment_templates: tpls }, refsRes] = await Promise.all([api.get('/persona'), api.get(`/products/${id}/references`).catch(() => ({ items: [] }))]);
+  const refs = refsRes.items || [];
   const d = p().draft || {};
+  const prevRefIds = (d.references || []).map((r) => r.id);
+  const refChecked = new Set(prevRefIds.length ? prevRefIds.filter((x) => refs.some((r) => r.id === x)) : refs.slice(0, 3).map((r) => r.id));
   const st = { style: d.style || persona.style, tpl: d.comment_template || persona.comment_template, used: !!d.actually_used };
   let validation = d.validation || null;
   gate.ok = () => validation?.ok;
@@ -494,6 +497,13 @@ async function stepWrite(env) {
         <div><div class="hint">직업</div><div class="chips">${chips('job', ['직장인', '자영업', '사업', '주부', '학생', '무관'], persona.job)}</div></div>
         <div><div class="hint">말투</div><div class="chips">${chips('tone', ['친근한 반말', '다정한 존댓말', '담백한 정보체', '유머러스'], persona.tone)}</div></div>
       </div></div>
+    <div class="card"><div class="card-head"><div><h2>벤치마킹할 인기 글</h2><div class="hint">실제로 반응이 좋았던 쇼핑 글이에요. 체크한 글의 훅·구조·말투를 분석해 이 상품에 맞게 새로 써요. (최대 5개)</div></div></div>
+      ${refs.length ? `<div class="stack" id="refs" style="gap:8px">${refs.map((r) => `<label class="ref-item ${refChecked.has(r.id) ? 'on' : ''}" style="display:flex;gap:10px;align-items:flex-start;border:1px solid var(--border);border-radius:12px;padding:10px;cursor:pointer">
+        <input type="checkbox" data-ref="${r.id}" ${refChecked.has(r.id) ? 'checked' : ''} style="margin-top:3px">
+        <div style="min-width:0;flex:1"><div class="row" style="gap:6px;font-size:12.5px"><b>@${esc(r.username || '알 수 없음')}</b>${r.source ? '<span class="badge brand">이 상품을 찾은 원본 글</span>' : ''}<span class="faint">♥ ${n(r.like_count)} · 💬 ${n(r.reply_count)}</span>${r.url ? `<a href="${esc(r.url)}" target="_blank" rel="noopener" class="faint" onclick="event.stopPropagation()">원본</a>` : ''}</div>
+          <div style="white-space:pre-line;font-size:13px;margin-top:4px;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden">${esc(r.text)}</div></div></label>`).join('')}</div>`
+    : '<div class="hint">아직 수집된 인기 쇼핑 글이 없어요. 인기 쇼핑 스레드에서 "지금 수집"을 하면 여기 예시로 나와요. (예시 없이도 AI 느낌 방지 규칙은 항상 적용돼요)</div>'}
+    </div>
     <div class="card"><div class="card-head"><h2>AI 생성기 선택</h2></div>
       <div class="gen-grid">${Object.entries(styles).map(([k, s]) => `<button type="button" class="gen ${st.style === k ? 'on' : ''}" data-style="${k}"><b>${esc(s.label)}</b><small>${esc(s.desc)}</small>${st.style === k ? '<span class="badge brand">선택됨</span>' : ''}</button>`).join('')}</div>
       <label class="row hint" style="margin-top:10px"><input type="checkbox" id="used" ${st.used ? 'checked' : ''}> 이 상품을 실제로 사용해 봤어요 (체크하지 않으면 후기처럼 보이는 표현을 막아요)</label>
@@ -511,7 +521,8 @@ async function stepWrite(env) {
   const sync = () => { preview.text = post.value; preview.comment = cmt.value; env.drawPreview(); body.querySelector('#cnt').textContent = `${[...post.value].length} / 500자`; };
   const drawVal = () => {
     const v = validation;
-    body.querySelector('#val').innerHTML = !v ? '' : v.ok ? '<div class="alert ok">✓ 검사 통과: 광고 고지·링크·표현 기준을 충족해요.</div>' : `<div class="alert bad"><b>수정이 필요해요</b><ul>${v.issues.map((i) => `<li>${esc(i.message)}</li>`).join('')}</ul></div>`;
+    body.querySelector('#val').innerHTML = (!v ? '' : v.ok ? '<div class="alert ok">✓ 검사 통과: 광고 고지·링크·표현 기준을 충족해요.</div>' : `<div class="alert bad"><b>수정이 필요해요</b><ul>${v.issues.map((i) => `<li>${esc(i.message)}</li>`).join('')}</ul></div>`)
+      + (v?.warnings?.length ? `<div class="alert warn" style="margin-top:8px"><b>AI가 쓴 것처럼 보일 수 있는 부분</b><ul>${v.warnings.map((i) => `<li>${esc(i.message)}</li>`).join('')}</ul></div>` : '');
     abInfo.textContent = v?.ok ? '✓ 검사 통과' : '검사 필요';
   };
   const validate = debounce(async () => {
@@ -529,11 +540,28 @@ async function stepWrite(env) {
       cmt.value = (await api.post(`/products/${id}/comment`, { template: st.tpl })).comment_text; sync(); validate();
     };
   });
+  body.querySelectorAll('[data-ref]').forEach((cb) => {
+    cb.onchange = () => {
+      const on = body.querySelectorAll('[data-ref]:checked');
+      if (on.length > 5) { cb.checked = false; toast('벤치마킹 글은 최대 5개까지 고를 수 있어요.', 'bad'); }
+      cb.closest('.ref-item').classList.toggle('on', cb.checked);
+    };
+  });
+  const showGen = (dr) => {
+    const bm = dr.benchmark;
+    const hc = dr.human_check;
+    body.querySelector('#genOut').innerHTML = `
+      ${bm ? `<div class="alert info" style="margin-top:10px"><b>벤치마킹 포인트${dr.reference_posts ? ` (인기 글 ${dr.reference_posts}개 분석)` : ''}</b><ul style="margin:6px 0 0">
+        <li>훅: ${esc(bm.hook)}</li><li>구조: ${esc(bm.structure)}</li><li>말투: ${esc(bm.tone)}</li><li>마무리: ${esc(bm.ending)}</li></ul></div>` : ''}
+      ${hc ? `<div class="hint" style="margin-top:8px">${hc.ok ? '✓ AI 느낌 검사 통과' : '⚠ AI 느낌 검사: 아래 경고를 확인하세요'}${hc.revised ? ' · AI 티 나는 표현을 자동으로 고쳐 다시 썼어요' : ''}</div>` : ''}
+      <div class="hint" style="margin-top:4px">작성 모델 ${esc(dr.generated_by || '')}${dr.cost_krw != null ? ` · 비용 약 ${dr.cost_krw}원` : ''}</div>`;
+  };
+  if (d.post_text && (d.benchmark || d.human_check)) showGen(d);
   body.querySelector('#gen').onclick = (e) => busy(e.currentTarget, async () => {
     try {
-      const r = await api.post(`/products/${id}/write`, { style: st.style, comment_template: st.tpl, persona: personaVal(), actually_used: used.checked, extra: body.querySelector('#extra').value });
+      const r = await api.post(`/products/${id}/write`, { style: st.style, comment_template: st.tpl, persona: personaVal(), actually_used: used.checked, extra: body.querySelector('#extra').value, reference_ids: [...body.querySelectorAll('[data-ref]:checked')].map((x) => Number(x.dataset.ref)) });
       post.value = r.draft.post_text; cmt.value = r.draft.comment_text; validation = r.draft.validation; sync(); drawVal();
-      body.querySelector('#genOut').innerHTML = `<div class="hint" style="margin-top:8px">작성 모델 ${esc(r.draft.generated_by || '')}${r.draft.cost_krw != null ? ` · 비용 약 ${r.draft.cost_krw}원` : ''}${r.draft.reference_posts ? ` · 인기 글 ${r.draft.reference_posts}개 말투 참고` : ''}</div>`;
+      showGen(r.draft);
     } catch (x) { body.querySelector('#genOut').innerHTML = errorBox(x); }
   });
   if (!cmt.value && p().affiliate?.shorten_url) cmt.value = (await api.post(`/products/${id}/comment`, { template: st.tpl })).comment_text;

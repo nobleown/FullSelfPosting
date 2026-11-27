@@ -207,3 +207,31 @@ test('Gemini 분석 스키마 검증: 필수 누락 시 실행 불가', () => {
   const bad = analysis.validate(analysis.ANALYSIS_SCHEMA.properties.generation_risk_level, 'extreme');
   assert.equal(bad.length, 1);
 });
+
+test('Threads 토큰 사전 진단: 이메일 ID·Facebook 토큰·짧은 토큰 거부, 정상 토큰 허용', () => {
+  const creds = require('../server/credentials');
+  const ok = 'THAA' + 'x'.repeat(60);
+  assert.throws(() => creds.validateThreadsSecret({ access_token: ok, user_id: 'nobleown@naver.com' }), (e) => e.code === 'VALIDATION' && /숫자/.test(e.message));
+  assert.throws(() => creds.validateThreadsSecret({ access_token: 'EAAB' + 'x'.repeat(60) }), (e) => /Facebook/.test(e.message));
+  assert.throws(() => creds.validateThreadsSecret({ access_token: 'abc123' }), (e) => /짧습니다/.test(e.message));
+  assert.throws(() => creds.validateThreadsSecret({ access_token: `${ok} ` + 'y' }), (e) => /공백/.test(e.message));
+  assert.doesNotThrow(() => creds.validateThreadsSecret({ access_token: ok }));
+  assert.doesNotThrow(() => creds.validateThreadsSecret({ access_token: ok, user_id: '1234567890' }));
+});
+
+test('Meta OAuth 오류(400 + code 190)는 인증 실패로 분류', async () => {
+  const m = mockFetch([[/graph\.threads\.net/, () => json(400, { error: { message: 'Invalid OAuth access token - Cannot parse access token', type: 'OAuthException', code: 190 } })]]);
+  await assert.rejects(http.request('threads', 'https://graph.threads.net/v1.0/me'), (e) => e.code === 'PROVIDER_AUTH_FAILED');
+  m.restore();
+});
+
+test('댓글 양식: 공정위 문구·링크·상품명 치환', () => {
+  const writer2 = require('../server/services/writer');
+  const disc = settings.getSection('publishing').disclosure_text;
+  const p = { title: '테스트 상품', matched_candidate_id: null, affiliate: JSON.stringify({ shorten_url: 'https://link.coupang.com/a/X' }) };
+  for (let i = 1; i <= writer2.COMMENT_TEMPLATES.length; i++) {
+    const c = writer2.buildComment(p, i);
+    assert.ok(c.includes(disc) && c.includes('https://link.coupang.com/a/X'), `양식 ${i}`);
+    assert.ok(!/\{\w+\}/.test(c));
+  }
+});

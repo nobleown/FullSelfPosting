@@ -30,13 +30,19 @@ npm start              # http://localhost:8080
 ```
 
 ```bash
-npm test               # 자동 테스트 31개 (FFmpeg 필요)
+npm test               # 자동 테스트 34개 (FFmpeg 필요)
 ```
 
 1. 처음 가입한 계정이 운영자가 됩니다. `ADMIN_EMAIL`/`ADMIN_PASSWORD`로 미리 지정할 수도 있습니다.
 2. **API 연결** 화면에서 각 키를 등록하고 연결 테스트를 실행하세요. 테스트는 모두 무과금 요청입니다. TikHub나 Threads가 처음 연결되면 인기 게시물 자동 수집이 1회 실행됩니다.
 3. **운영자 관리 → AI 제작 설정**에서 모델별 현재 공식 단가를 확인한 뒤 “확인·저장”을 누르세요. **가격 확인 전에는 유료 AI 호출이 차단됩니다.**
 4. 같은 화면 아래에 있는 “Gemini 호출 비용 추정치를 확인했습니다”를 체크하세요.
+
+## 운영 배포 (현재)
+
+- GitHub: `nobleown/FullSelfPosting`의 main 브랜치에 push하면 Render가 자동으로 다시 배포해요.
+- Render: `fullselfposting` 서비스(Docker, 싱가포르 리전, Starter 플랜, `/data` 디스크 5GB)
+- 도메인: `fullselfposting.kr`과 `www`를 Cloudflare DNS에서 CNAME으로 `fullselfposting.onrender.com`에 연결했어요(DNS only). HTTPS 인증서는 Render가 발급해요.
 
 ## 배포 요구사항
 
@@ -62,6 +68,18 @@ public/                            SPA (index.html, css/app.css, js/app.js, js/p
 test/                              unit / pipeline(e2e) / api 테스트
 docs/DEVELOPMENT_REPORT.md         개발 보고서·검증 결과·미해결 사항
 ```
+
+## 화면 구성
+
+메인 기능은 **쇼핑 스레드 만들기** 한 화면에서 5단계로 진행해요. 오른쪽에 Threads 모바일 미리보기와 API 연결 상태가 함께 표시돼요.
+
+1. **상품 발견**: 상품명이나 Threads 게시물 주소를 입력하거나, 인기 쇼핑 스레드 추천 목록에서 고릅니다.
+2. **쿠팡 매칭**: 쿠팡에서 자동으로 검색하고 동일 상품을 판정해요. 상품을 선택하면 파트너스 링크 생성·검증과 쿠팡 원문 이미지 확보까지 자동으로 진행돼요.
+3. **이미지 선택**: Gemini가 원문을 분석하고 AI 실사 이미지·영상을 생성해요(100원 상한). 게시할 미디어와 순서를 고릅니다.
+4. **글 작성**: 계정 페르소나, AI 생성기(글 스타일), 첫 댓글 양식 6종을 고르면 공정위 문구와 링크가 자동으로 들어가고 검사까지 해요.
+5. **발행**: 즉시 발행하거나 KST 기준으로 예약 발행해요. 발행 전 확인 창이 뜹니다.
+
+그 밖의 메뉴는 대시보드, 인기 쇼핑 스레드, 작업 목록, 예약 관리, API 연결, 내 정보, 운영자 관리예요.
 
 ## 주요 설계 원칙 (작업지시서 반영)
 

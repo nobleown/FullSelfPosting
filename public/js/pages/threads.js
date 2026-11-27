@@ -106,7 +106,7 @@ export async function render({ el, setTitle }) {
     busy(b, async () => {
       try {
         const r = await api.post('/products', { post_id: Number(b.dataset.pick) });
-        location.hash = `#/work/${r.product.id}/match`;
+        location.hash = `#/create/${r.product.id}/match`;
       } catch (x) { toast(x.message, 'bad'); }
     });
   });

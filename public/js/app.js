@@ -5,12 +5,9 @@ const state = { user: null, cleanup: null };
 const NAV = [
   { group: '작업' },
   { href: '#/', icon: 'home', label: '대시보드', match: /^#\/?$/ },
+  { href: '#/create', icon: 'spark', label: '쇼핑 스레드 만들기', match: /^#\/(create|work)/ },
   { href: '#/threads', icon: 'fire', label: '인기 쇼핑 스레드' },
-  { href: '#/stage/match', icon: 'link', label: '상품 매칭' },
-  { href: '#/stage/assets', icon: 'image', label: '콘텐츠 수집' },
-  { href: '#/stage/produce', icon: 'spark', label: 'AI 콘텐츠 제작' },
-  { href: '#/stage/edit', icon: 'film', label: '콘텐츠 편집' },
-  { href: '#/stage/write', icon: 'pen', label: '게시글 작성' },
+  { href: '#/drafts', icon: 'pen', label: '작업 목록' },
   { href: '#/schedule', icon: 'calendar', label: '예약 관리' },
   { group: '설정' },
   { href: '#/connections', icon: 'plug', label: 'API 연결' },
@@ -19,8 +16,8 @@ const NAV = [
 ];
 const BOTTOM = [
   { href: '#/', icon: 'home', label: '홈', match: /^#\/?$/ },
+  { href: '#/create', icon: 'spark', label: '만들기', match: /^#\/(create|work)/ },
   { href: '#/threads', icon: 'fire', label: '인기' },
-  { href: '#/stage/produce', icon: 'spark', label: '제작', match: /^#\/(stage|work)/ },
   { href: '#/schedule', icon: 'calendar', label: '예약' },
   { href: '#/connections', icon: 'plug', label: '설정', match: /^#\/(connections|me|admin)/ },
 ];
@@ -28,8 +25,9 @@ const BOTTOM = [
 const ROUTES = [
   [/^#\/?$/, () => import('./pages/dashboard.js')],
   [/^#\/threads$/, () => import('./pages/threads.js')],
-  [/^#\/stage\/(\w+)$/, () => import('./pages/stage.js'), ['stage']],
-  [/^#\/work\/(\d+)(?:\/(\w+))?$/, () => import('./pages/work.js'), ['id', 'step']],
+  [/^#\/create(?:\/(\d+)(?:\/(\w+))?)?$/, () => import('./pages/create.js'), ['id', 'step']],
+  [/^#\/drafts$/, () => import('./pages/stage.js')],
+  [/^#\/(?:work\/(\d+)(?:\/\w+)?|stage\/\w+)$/, () => import('./pages/redirect.js'), ['id']],
   [/^#\/schedule$/, () => import('./pages/schedule.js')],
   [/^#\/connections$/, () => import('./pages/connections.js')],
   [/^#\/me$/, () => import('./pages/me.js')],

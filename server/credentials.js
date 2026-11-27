@@ -10,7 +10,7 @@ const { AppError } = require('./errors');
  */
 const PROVIDERS = {
   gemini: { label: 'Gemini API', fields: ['api_key'], desc: '상품 분석·촬영 설계·프롬프트·본문 작성·품질 검수' },
-  threads: { label: 'Meta Threads API', fields: ['access_token', 'user_id'], desc: '게시물 게시·댓글·키워드 검색(권한 승인 시)' },
+  threads: { label: 'Meta Threads API', fields: ['access_token'], optional: ['user_id'], desc: '게시물 게시·댓글·키워드 검색(권한 승인 시)' },
   tikhub: { label: 'TikHub API', fields: ['api_key'], desc: 'Threads 인기 게시물 지표 수집·샤오홍슈/도우인 소재 검색' },
   coupang: { label: '쿠팡파트너스 API', fields: ['access_key', 'secret_key'], desc: '상품 검색·파트너스 링크 생성' },
   fal: { label: 'fal.ai', fields: ['api_key'], desc: 'AI 실사 이미지·영상 생성' },
@@ -29,6 +29,11 @@ function save(ownerId, provider, secretObj, meta = {}) {
     if (!merged[f] || typeof merged[f] !== 'string') throw new AppError('VALIDATION', { message: `${f} 값이 필요합니다.`, fields: [f] });
     merged[f] = merged[f].trim();
   }
+  for (const f of PROVIDERS[provider].optional || []) {
+    if (typeof merged[f] === 'string') merged[f] = merged[f].trim();
+    if (!merged[f]) delete merged[f];
+  }
+  if (provider === 'threads') validateThreadsSecret(merged);
   const enc = sec.encrypt(JSON.stringify(merged));
   db.run(
     `INSERT INTO credentials (owner_id, provider, enc_secret, meta, status, updated_at) VALUES (?,?,?,?, 'untested', ?)
@@ -36,6 +41,16 @@ function save(ownerId, provider, secretObj, meta = {}) {
        last_error_code = NULL, last_error_message = NULL, updated_at = excluded.updated_at`,
     ownerId, provider, enc, db.S({ ...(existing ? db.J(existing.meta, {}) : {}), ...meta }), db.now(),
   );
+}
+
+/** Threads 토큰·사용자 ID 형식 사전 진단 (잘못 입력한 값을 저장 전에 안내) */
+function validateThreadsSecret(s) {
+  const t = s.access_token;
+  if (/\s/.test(t)) throw new AppError('VALIDATION', { message: '토큰에 공백·줄바꿈이 포함되어 있습니다.', hint: '토큰 문자열만 정확히 복사해 붙여넣으세요.', fields: ['access_token'] });
+  if (/^EAA/.test(t)) throw new AppError('VALIDATION', { message: 'Facebook/Instagram용 토큰입니다. Threads API 토큰이 필요합니다.', hint: 'Meta 개발자 앱의 “Threads API” 사용 사례에서 발급한 토큰(보통 TH로 시작)을 입력하세요.', fields: ['access_token'] });
+  if (/^\d+\|/.test(t) || /^[0-9a-f]{32}$/i.test(t)) throw new AppError('VALIDATION', { message: '앱 ID/앱 시크릿으로 보입니다. 사용자 액세스 토큰이 필요합니다.', hint: 'Threads API 설정의 사용자 토큰 생성기에서 발급한 토큰을 입력하세요.', fields: ['access_token'] });
+  if (t.length < 40) throw new AppError('VALIDATION', { message: `토큰이 너무 짧습니다(${t.length}자). 전체 토큰을 복사했는지 확인하세요.`, fields: ['access_token'] });
+  if (s.user_id && !/^\d+$/.test(s.user_id)) throw new AppError('VALIDATION', { message: 'Threads 사용자 ID는 숫자입니다(이메일·계정명 아님).', hint: '비워두면 토큰으로 자동 확인합니다.', fields: ['user_id'] });
 }
 
 function remove(ownerId, provider) {
@@ -83,11 +98,11 @@ function list(ownerId) {
     if (row) {
       try {
         const s = JSON.parse(sec.decrypt(row.enc_secret));
-        masked = Object.fromEntries(def.fields.map((f) => [f, f === 'user_id' ? s[f] : sec.mask(s[f])]));
+        masked = Object.fromEntries([...def.fields, ...(def.optional || [])].map((f) => [f, f === 'user_id' ? s[f] : sec.mask(s[f])]));
       } catch { masked = {}; }
     }
     return {
-      provider, label: def.label, desc: def.desc, fields: def.fields,
+      provider, label: def.label, desc: def.desc, fields: def.fields, optional: def.optional || [],
       configured: !!row, scope: own ? 'own' : glob ? 'shared' : null,
       status: row?.status || 'not_configured', last_tested_at: row?.last_tested_at || null,
       last_error_code: row?.last_error_code || null, last_error_message: row?.last_error_message || null,
@@ -96,4 +111,4 @@ function list(ownerId) {
   });
 }
 
-module.exports = { PROVIDERS, save, remove, resolve, setStatus, updateMeta, replaceSecretField, list };
+module.exports = { PROVIDERS, validateThreadsSecret, save, remove, resolve, setStatus, updateMeta, replaceSecretField, list };

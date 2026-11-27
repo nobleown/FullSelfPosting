@@ -8,11 +8,49 @@ const { AppError } = require('../errors');
 
 /**
  * 게시글·광고 고지·댓글 작성 (Gemini) + 서버 검증
+ * - 쿠팡 상품 원문(상품명·가격·카테고리·상품 이미지 분석)에서 확인된 특징·장점만 사용한다.
  * - 실제 사용하지 않았으면 실사용 후기처럼 단정하지 않는다.
  * - 경제적 이해관계(쿠팡파트너스) 고지를 본문에 반드시 포함한다.
  */
 const FAKE_REVIEW_PATTERNS = ['내돈내산', '직접 써', '직접 사용', '써보니', '써 보니', '사용해보니', '사용해 보니', '써봤', '써 봤', '실사용', '제가 쓰', '저는 매일 쓰', '한 달 써', '일주일 써', '구매해서 써', '사서 써'];
 const MAX_POST = 500;
+
+/** 글 스타일 (AI 생성기) */
+const STYLES = {
+  hook: { label: '공감 훅형', desc: '첫 줄 강한 공감 → 짧은 해결 제시 (3~6줄)', prompt: '첫 줄은 독자가 "내 얘기다" 싶은 생활 속 불편을 반말 구어체로 짧게 던지고, 이어서 이 상품이 어떤 점에서 도움이 되는지 2~4줄로 보여주세요. 마지막 줄은 궁금증을 남기세요.' },
+  info: { label: '정보 정리형', desc: '핵심 특징·장점을 깔끔하게 정리', prompt: '상품의 확인된 특징과 장점을 3~5개 짧은 줄로 정리하세요. 이모지는 줄 머리에 1개 이하. 과장 없이 담백하게.' },
+  story: { label: '일상 스토리형', desc: '상황 → 고민 → 발견의 짧은 이야기', prompt: '누구나 겪을 법한 일상 상황 하나로 시작해 고민을 보여주고, 이런 상품이 있다는 걸 알게 된 흐름으로 4~7줄 이야기처럼 쓰세요. 직접 사용했다고 단정하지 마세요.' },
+  list: { label: '꿀템 추천형', desc: '"이런 분께 추천" 리스트', prompt: '"이런 분께 추천" 형식으로 대상 3가지를 짧게 나열하고, 각 대상에게 도움이 되는 확인된 특징을 연결하세요.' },
+  review: { label: '실사용 후기형', desc: '실제 사용한 경우에만', prompt: '작성자가 실제 사용한 경험을 바탕으로 좋았던 점 2~3가지와 아쉬운 점 1가지를 솔직하게 쓰세요.', requiresUsed: true },
+};
+
+/** 첫 댓글 양식 ({disclosure} {link} {product} {price}) */
+const COMMENT_TEMPLATES = [
+  { label: '양식 1 · 기본', body: '{disclosure}\n\n🔗 {product}\n{link}' },
+  { label: '양식 2 · 상품정보', body: '{disclosure}\n━━━━━━━━━━\n✅ 상품 정보 ✅\n{product}\n{price}\n\n👉 {link}' },
+  { label: '양식 3 · 짧게', body: '정보는 여기 👉 {link}\n\n{disclosure}' },
+  { label: '양식 4 · 하트', body: '{disclosure}\n━━━━━━━━━━\n✅ 상품 정보 ✅\n❤️ {product}\n❤️ {link}' },
+  { label: '양식 5 · 질문 유도', body: '궁금하신 분들 많아서 남겨요!\n{link}\n\n{disclosure}' },
+  { label: '양식 6 · 가격 강조', body: '💰 {price}\n📦 {product}\n🔗 {link}\n\n{disclosure}' },
+];
+
+const PERSONA_DEFAULT = { age: '무관', gender: '무관', job: '무관', tone: '친근한 반말', style: 'hook', comment_template: 1 };
+
+function getPersona(userId) {
+  const row = db.one('SELECT value FROM settings WHERE key = ?', `persona:${userId}`);
+  return { ...PERSONA_DEFAULT, ...(row ? db.J(row.value, {}) : {}) };
+}
+
+function savePersona(userId, p) {
+  const clean = {
+    age: String(p.age || '무관').slice(0, 20), gender: String(p.gender || '무관').slice(0, 10), job: String(p.job || '무관').slice(0, 20),
+    tone: String(p.tone || PERSONA_DEFAULT.tone).slice(0, 30), style: STYLES[p.style] ? p.style : 'hook',
+    comment_template: Math.min(COMMENT_TEMPLATES.length, Math.max(1, Number(p.comment_template) || 1)),
+  };
+  db.run(`INSERT INTO settings (key, value, updated_by) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')`,
+    `persona:${userId}`, db.S(clean), userId);
+  return clean;
+}
 
 function findFakeReview(text) {
   const t = String(text || '');
@@ -21,7 +59,7 @@ function findFakeReview(text) {
 
 function hasDisclosure(text, disclosure) {
   const t = String(text || '');
-  return t.includes(disclosure) || /쿠팡\s*파트너스/.test(t) && /수수료/.test(t);
+  return t.includes(disclosure) || (/쿠팡\s*파트너스/.test(t) && /수수료/.test(t));
 }
 
 function validateDraft({ post_text, comment_text, actually_used = false, link_url, hasAiMedia = false }) {
@@ -45,40 +83,62 @@ function validateDraft({ post_text, comment_text, actually_used = false, link_ur
   return { ok: issues.length === 0, issues };
 }
 
-async function generate(ownerId, productId, { tone = '친근한', actually_used = false, extra = '' } = {}) {
+function productFacts(p) {
+  const cand = p.matched_candidate_id ? db.one('SELECT name, price, is_rocket FROM coupang_candidates WHERE id = ?', p.matched_candidate_id) : null;
+  return { name: cand?.name || p.title, price: cand?.price ? `${Number(cand.price).toLocaleString('ko-KR')}원${cand.is_rocket ? ' · 로켓배송' : ''}` : '', rocket: !!cand?.is_rocket };
+}
+
+function buildComment(p, templateId) {
+  const pub = settings.getSection('publishing');
+  const aff = db.J(p.affiliate, {});
+  const f = productFacts(p);
+  const t = COMMENT_TEMPLATES[(templateId || 1) - 1] || COMMENT_TEMPLATES[0];
+  return t.body.replace('{disclosure}', pub.disclosure_text).replace('{link}', aff.shorten_url || '[파트너스 링크]')
+    .replace('{product}', f.name).replace('{price}', f.price ? `가격 ${f.price} (변동 가능)` : '').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+async function generate(ownerId, productId, { actually_used = false, extra = '', style, comment_template, persona } = {}) {
   const p = products.getOwned(productId, ownerId);
   const aff = db.J(p.affiliate, {});
-  if (!aff.shorten_url) throw new AppError('VALIDATION', { message: '파트너스 링크가 아직 생성되지 않았습니다.', hint: '상품 매칭 단계에서 동일 상품 확인 후 링크를 생성하세요.' });
+  if (!aff.shorten_url) throw new AppError('VALIDATION', { message: '파트너스 링크가 아직 생성되지 않았습니다.', hint: '쿠팡 매칭 단계에서 동일 상품을 선택하면 자동으로 생성됩니다.' });
+  const per = { ...getPersona(ownerId), ...(persona || {}) };
+  const st = STYLES[style || per.style] || STYLES.hook;
+  if (st.requiresUsed && !actually_used) throw new AppError('FAKE_REVIEW_RISK', { message: '실사용 후기형은 실제로 사용한 경우에만 쓸 수 있습니다.', hint: '“실제로 사용해 봤습니다”를 체크하거나 다른 스타일을 선택하세요.' });
   const pub = settings.getSection('publishing');
   const a = analysisSvc.latest(productId)?.analysis;
-  const cand = p.matched_candidate_id ? db.one('SELECT name, price FROM coupang_candidates WHERE id = ?', p.matched_candidate_id) : null;
+  const f = productFacts(p);
   const hasAi = !!db.one("SELECT id FROM media_assets WHERE product_id = ? AND ai_generated = 1 AND include_in_post = 1 AND deleted_at IS NULL LIMIT 1", productId);
   const parts = [{
     text: [
-      `Threads 쇼핑 게시물 본문과 첫 댓글을 한국어로 작성하세요. 어조: ${tone}.`,
-      `상품: ${cand?.name || p.title}`,
-      `확인된 특징(이것만 사실로 서술): ${(a?.verified_features || []).join(' / ') || '(분석 없음 — 상품명 범위 내에서만 서술)'}`,
-      `확인되지 않은 특징(서술 금지 또는 '~라고 소개됨' 수준): ${(a?.unverified_features || []).join(' / ')}`,
-      actually_used ? '작성자는 실제로 사용해 봤습니다.' : '작성자는 이 상품을 직접 사용하지 않았습니다. "써보니", "내돈내산", "직접 사용" 등 실사용 후기 표현을 절대 쓰지 마세요. 정보 소개·추천 톤으로 작성하세요.',
-      '과장·허위 효능·최상급 단정 금지. 본문은 350자 이내, 줄바꿈 활용, 해시태그는 1개 이하.',
-      '본문에는 링크를 넣지 마세요(서버가 정책에 따라 삽입). 댓글은 구매 안내 한두 문장.',
+      'Threads 쇼핑 게시물 본문을 한국어로 작성하세요. Threads 특유의 짧은 줄바꿈, 구어체, 스크롤을 멈추게 하는 첫 줄이 중요합니다.',
+      `작성자 페르소나: 연령 ${per.age}, 성별 ${per.gender}, 직업 ${per.job}, 말투 ${per.tone}. (무관이면 중립)`,
+      `글 스타일: ${st.label} — ${st.prompt}`,
+      `쿠팡 상품명(원문): ${f.name}`,
+      f.price ? `가격: ${f.price}` : '',
+      `상품 원문·이미지 분석에서 확인된 특징(이것만 사실로 서술): ${(a?.verified_features || []).join(' / ') || '(분석 없음 — 상품명에서 알 수 있는 범위만)'}`,
+      `확인된 장점·매력 포인트: ${(a?.visual_selling_points || []).join(' / ')}`,
+      `확인되지 않은 특징(단정 금지): ${(a?.unverified_features || []).join(' / ')}`,
+      a?.usage_environment ? `사용 환경: ${a.usage_environment}` : '',
+      actually_used ? '작성자는 실제로 사용해 봤습니다.' : '작성자는 이 상품을 직접 사용하지 않았습니다. "써보니", "내돈내산", "직접 사용" 등 실사용 후기 표현을 절대 쓰지 마세요.',
+      '과장·허위 효능·최상급 단정·가격 단정 금지. 본문은 300자 이내. 해시태그는 1개 이하. 링크와 광고 고지는 넣지 마세요(서버가 삽입).',
       extra ? `추가 요청: ${extra}` : '',
     ].filter(Boolean).join('\n'),
   }];
   const r = await gemini.generateJSON({
     ownerId, parts,
-    schema: { type: 'OBJECT', properties: { post_text: { type: 'STRING' }, comment_text: { type: 'STRING' }, cta: { type: 'STRING' } }, required: ['post_text', 'comment_text', 'cta'] },
-    system: '당신은 신뢰를 중시하는 커머스 카피라이터입니다. 공정거래위원회 추천·보증 심사지침을 준수합니다.', temperature: 0.6,
+    schema: { type: 'OBJECT', properties: { post_text: { type: 'STRING' }, topic: { type: 'STRING' } }, required: ['post_text', 'topic'] },
+    system: '당신은 Threads에서 반응이 좋은 쇼핑 글을 쓰는 카피라이터입니다. 공정거래위원회 추천·보증 심사지침을 준수합니다.', temperature: 0.8,
   });
-  const d = assemble({ post: r.json.post_text, comment: r.json.comment_text, link: aff.shorten_url, hasAi, pub });
+  const tpl = Number(comment_template) || per.comment_template || 1;
+  const d = assemble({ post: r.json.post_text, comment: buildComment(p, tpl), link: aff.shorten_url, hasAi, pub, commentHasLink: true });
   const v = validateDraft({ ...d, actually_used, link_url: aff.shorten_url, hasAiMedia: hasAi });
-  const draft = { ...d, actually_used, tone, generated_by: r.model, generated_at: db.now(), validation: v };
+  const draft = { ...d, actually_used, style: style || per.style, comment_template: tpl, topic: r.json.topic, generated_by: r.model, generated_at: db.now(), validation: v };
   products.patch(ownerId, productId, { draft, stage: 'write' });
   return draft;
 }
 
 /** 서버측 조립: 고지 문구·AI 표시·링크 위치 정책 적용 */
-function assemble({ post, comment, link, hasAi, pub = settings.getSection('publishing') }) {
+function assemble({ post, comment, link, hasAi, pub = settings.getSection('publishing'), commentHasLink = false }) {
   let body = String(post || '').trim();
   let cmt = String(comment || '').trim();
   const tail = [];
@@ -88,8 +148,8 @@ function assemble({ post, comment, link, hasAi, pub = settings.getSection('publi
   const reserve = tail.join('\n').length + 2;
   if ([...body].length + reserve > MAX_POST) body = [...body].slice(0, MAX_POST - reserve - 1).join('') + '…';
   body = `${body}\n\n${tail.join('\n')}`;
-  if (pub.link_placement === 'comment' && link) cmt = `${cmt}\n👉 ${link}`.trim();
+  if (pub.link_placement === 'comment' && link && !(commentHasLink && cmt.includes(link))) cmt = `${cmt}\n👉 ${link}`.trim();
   return { post_text: body, comment_text: cmt };
 }
 
-module.exports = { generate, assemble, validateDraft, findFakeReview, hasDisclosure, MAX_POST };
+module.exports = { generate, assemble, validateDraft, findFakeReview, hasDisclosure, buildComment, getPersona, savePersona, STYLES, COMMENT_TEMPLATES, MAX_POST };

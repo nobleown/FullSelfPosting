@@ -196,6 +196,29 @@ async function createAffiliateLink(ownerId, productId) {
   return products.decorate(db.one('SELECT * FROM products WHERE id = ?', productId));
 }
 
+/** 쿠팡 상품 대표 이미지를 기준 소재로 자동 확보 (파트너스 홍보용 상품 이미지) */
+async function importCoupangImages(ownerId, productId) {
+  const p = products.getOwned(productId, ownerId);
+  const c = p.matched_candidate_id ? db.one('SELECT * FROM coupang_candidates WHERE id = ?', p.matched_candidate_id) : null;
+  if (!c?.image) return { imported: 0, errors: ['쿠팡 상품 이미지 URL 없음'] };
+  const urls = [];
+  const big = c.image.replace(/\/\d+x\d+ex\//, '/492x492ex/');
+  if (big !== c.image) urls.push(big);
+  urls.push(c.image);
+  const errors = [];
+  for (const url of urls) {
+    try {
+      await assets.importFromUrl({ ownerId, productId, url, kind: 'original_image', sourceType: 'coupang', rights: 'supplier', rightsNote: `쿠팡파트너스 상품 이미지 (상품 ID ${c.coupang_product_id})` });
+      db.run('UPDATE media_assets SET is_cover = CASE WHEN id = (SELECT MAX(id) FROM media_assets WHERE product_id = ?) THEN 1 ELSE is_cover END WHERE product_id = ?', productId, productId);
+      return { imported: 1, url, errors };
+    } catch (e) {
+      if (e.code === 'ASSET_DUPLICATE') return { imported: 0, duplicate: true, errors };
+      errors.push(`${url}: ${e.message}`);
+    }
+  }
+  return { imported: 0, errors };
+}
+
 function verifyAffiliate(d, productId) {
   const issues = [];
   const passed = [];
@@ -206,4 +229,4 @@ function verifyAffiliate(d, productId) {
   return { ok: issues.length === 0, issues, passed };
 }
 
-module.exports = { scoreCandidate, specTokens, extractAttributes, searchCandidates, rescore, visualCompare, listCandidates, confirmMatch, createAffiliateLink, verifyAffiliate };
+module.exports = { importCoupangImages, scoreCandidate, specTokens, extractAttributes, searchCandidates, rescore, visualCompare, listCandidates, confirmMatch, createAffiliateLink, verifyAffiliate };

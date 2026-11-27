@@ -23,7 +23,7 @@ const ffmpeg = require('../server/services/ffmpeg');
 
 const OWNER = 1;
 db.run("INSERT INTO users (id, email, name, password_hash, role) VALUES (1, 'owner@x.co', '테스터', 'x', 'admin')");
-for (const [p, s] of [['gemini', { api_key: 'g-key-123456789' }], ['tikhub', { api_key: 't-key-123456789' }], ['coupang', { access_key: 'ak-123456789', secret_key: 'sk-123456789' }], ['fal', { api_key: 'f-key-123456789' }], ['threads', { access_token: 'th-token-123456789', user_id: '777' }]]) creds.save(OWNER, p, s);
+for (const [p, s] of [['gemini', { api_key: 'g-key-123456789' }], ['tikhub', { api_key: 't-key-123456789' }], ['coupang', { access_key: 'ak-123456789', secret_key: 'sk-123456789' }], ['fal', { api_key: 'f-key-123456789' }], ['threads', { access_token: 'THAAtesttoken0123456789abcdefghijklmnopqrstuvwxyz', user_id: '777' }]]) creds.save(OWNER, p, s);
 
 // 가격 확인 (운영자 확인 절차를 테스트에서 수행)
 const m = settings.getSection('models');
@@ -91,6 +91,7 @@ function apiMock(extra = []) {
     [/requests\/img-req-1$/, () => json(200, { images: [{ url: 'https://fal.media/out/ai.jpg' }] })],
     [/requests\/vid-req-1$/, () => json(200, { video: { url: 'https://fal.media/out/ai.mp4' } })],
     [/fal\.media\/out\/ai\.jpg/, () => bin(aiImageFile, 'image/jpeg')],
+    [/^https:\/\/img\/c\.jpg/, () => bin(makeImage(dir, 'coupang.jpg', 'yellow'), 'image/jpeg')],
     [/fal\.media\/out\/ai\.mp4/, () => bin(aiVideoFile, 'video/mp4')],
   ]);
 }
@@ -139,6 +140,12 @@ test('T10/T11 상품 매칭: 다른 규격 차단, 동일 상품만 연결 + 파
   assert.throws(() => matching.confirmMatch(OWNER, productId, diff.id), (e) => e.code === 'MATCH_NOT_SAME');
   matching.confirmMatch(OWNER, productId, same.id);
   const linked = await matching.createAffiliateLink(OWNER, productId);
+  const imp = await matching.importCoupangImages(OWNER, productId);
+  assert.equal(imp.imported, 1, JSON.stringify(imp));
+  assert.equal(imp.url, 'https://img/c.jpg');
+  const ci = db.one("SELECT * FROM media_assets WHERE product_id = ? AND source_type = 'coupang'", productId);
+  assert.equal(ci.rights_status, 'supplier');
+  db.run('UPDATE media_assets SET deleted_at = ? WHERE id = ?', db.now(), ci.id); // 이후 테스트는 직접 확보 소재로 진행
   mk.restore();
   assert.equal(linked.affiliate.shorten_url, 'https://link.coupang.com/a/TEST1');
   assert.equal(linked.stage, 'assets');
@@ -298,7 +305,7 @@ test('T22~T24 게시글 생성 → 혼합 캐러셀 게시 → 자동 댓글 →
   const job = production.getJob(fullJobId, OWNER);
   const finalId = job.outcomes.finals.main.asset_id;
   const aiImg = job.scenes.find((s) => s.scene_type === 'ai_image').generated_asset_id;
-  const orig = db.one("SELECT id FROM media_assets WHERE product_id = ? AND kind = 'original_image' AND rights_status != 'unverified' ORDER BY id LIMIT 1", productId).id;
+  const orig = db.one("SELECT id FROM media_assets WHERE product_id = ? AND kind = 'original_image' AND rights_status != 'unverified' AND deleted_at IS NULL ORDER BY id LIMIT 1", productId).id;
   const pub = publisher.schedule(OWNER, productId, { media_asset_ids: [aiImg, finalId, orig], post_text: draft.post_text, comment_text: draft.comment_text, scheduled_at: new Date(Date.now() - 1000).toISOString() });
   assert.equal(pub.publication_status, 'scheduled');
   assert.throws(() => publisher.schedule(OWNER, productId, { media_asset_ids: [aiImg, finalId, orig], post_text: draft.post_text, comment_text: draft.comment_text }), (e) => e.code === 'CONFLICT');

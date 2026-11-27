@@ -11,7 +11,7 @@ export async function render({ el, setTitle }) {
 
   el.innerHTML = `
   <div class="page-head"><div><h1>오늘의 작업 현황</h1><p>수집 → 매칭 → 제작 → 예약까지 한 화면에서 확인하세요.</p></div>
-    <a class="btn primary" href="#/threads">인기 쇼핑 스레드 보기</a></div>
+    <a class="btn primary" href="#/create">쇼핑 스레드 만들기</a></div>
 
   ${notConnected.length ? `<div class="alert warn" style="margin-bottom:14px"><b>연결이 필요한 API ${notConnected.length}개</b>
     ${notConnected.map((x) => `${esc(x.label)} ${statusBadge(x.status, x.configured ? (x.status === 'error' ? '오류' : '테스트 필요') : '미연결')}`).join(' · ')}
@@ -37,7 +37,7 @@ export async function render({ el, setTitle }) {
     <div class="card">
       <div class="card-head"><h2>단계별 상품</h2></div>
       <div class="grid grid-3">
-        ${STAGES.map((s) => `<a class="stat" href="#/stage/${s.id === 'schedule' ? 'write' : s.id}" style="color:inherit"><span class="label">${s.label}</span><span class="value" style="font-size:20px">${n(d.products[s.id] || 0)}</span></a>`).join('')}
+        ${STAGES.map((s) => `<a class="stat" href="#/drafts" style="color:inherit"><span class="label">${s.label}</span><span class="value" style="font-size:20px">${n(d.products[s.id] || 0)}</span></a>`).join('')}
       </div>
     </div>
   </div>
@@ -45,7 +45,7 @@ export async function render({ el, setTitle }) {
   <div class="grid grid-2" style="margin-top:14px">
     <div class="card">
       <div class="card-head"><h2>진행 중인 제작</h2></div>
-      ${d.active_jobs.length ? `<div class="stack">${d.active_jobs.map((j) => `<a class="row between" href="#/work/${j.product_id}/produce" style="color:inherit"><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(j.title)}</span>${statusBadge('running', j.status_label)}</a>`).join('')}</div>` : empty('진행 중인 제작이 없습니다.')}
+      ${d.active_jobs.length ? `<div class="stack">${d.active_jobs.map((j) => `<a class="row between" href="#/create/${j.product_id}/media" style="color:inherit"><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(j.title)}</span>${statusBadge('running', j.status_label)}</a>`).join('')}</div>` : empty('진행 중인 제작이 없습니다.')}
     </div>
     <div class="card">
       <div class="card-head"><h2>다가오는 예약</h2><a class="btn sm" href="#/schedule">전체</a></div>

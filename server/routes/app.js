@@ -89,6 +89,11 @@ r.post('/connections/:provider/test', a(async (req, res) => {
   }
 }));
 
+r.post('/connections/threads/exchange', a(async (req, res) => {
+  const out = await providers.threads.exchangeToken(uid(req), req.body.short_token, req.body.app_secret);
+  res.json({ ok: true, ...out, items: creds.list(uid(req)) });
+}));
+
 r.post('/connections/threads/refresh', a(async (req, res) => {
   const out = await providers.threads.refreshToken(uid(req));
   res.json({ ok: true, ...out, items: creds.list(uid(req)) });
@@ -127,7 +132,28 @@ r.post('/products/:id/attributes/extract', auth.requireFeature('match'), a(async
 r.post('/products/:id/coupang/search', auth.requireFeature('match'), a(async (req, res) => res.json(await matching.searchCandidates(uid(req), int(req.params.id), req.body.keyword))));
 r.post('/products/:id/coupang/rescore', (req, res) => res.json({ candidates: matching.rescore(uid(req), int(req.params.id)) }));
 r.post('/products/:id/coupang/:cid/visual', a(async (req, res) => res.json({ candidates: await matching.visualCompare(uid(req), int(req.params.id), int(req.params.cid)) })));
-r.post('/products/:id/coupang/:cid/confirm', (req, res) => res.json({ product: matching.confirmMatch(uid(req), int(req.params.id), int(req.params.cid), { userConfirmed: !!req.body.user_confirmed }) }));
+r.post('/products/:id/coupang/:cid/confirm', a(async (req, res) => {
+  const pid = int(req.params.id);
+  let product = matching.confirmMatch(uid(req), pid, int(req.params.cid), { userConfirmed: !!req.body.user_confirmed });
+  // 동일 상품 확정 후 파트너스 링크 생성과 원문 이미지 확보를 이어서 실행 (실패해도 매칭은 유지)
+  const steps = {};
+  try { product = await matching.createAffiliateLink(uid(req), pid); steps.affiliate = { ok: true }; } catch (e) { steps.affiliate = { ok: false, error: e.toJSON ? e.toJSON() : { message: e.message } }; }
+  try { steps.images = await matching.importCoupangImages(uid(req), pid); } catch (e) { steps.images = { imported: 0, errors: [e.message] }; }
+  res.json({ product: products.decorate(products.getOwned(pid, uid(req))), steps });
+}));
+r.post('/products/:id/coupang/images', a(async (req, res) => res.json(await matching.importCoupangImages(uid(req), int(req.params.id)))));
+/** 상품 발견: Threads 게시물 주소 또는 상품명 */
+r.post('/products/discover', auth.requireFeature('collect'), a(async (req, res) => {
+  const q = String(req.body.query || '').trim();
+  if (!q) throw new AppError('VALIDATION', { message: 'Threads 게시물 주소 또는 상품명을 입력하세요.' });
+  if (/^https?:\/\//.test(q)) {
+    if (!collector.parseThreadsUrl(q)) throw new AppError('POST_URL_INVALID');
+    const r2 = await collector.inspectUrl(uid(req), q);
+    const product = products.createFromPost(uid(req), r2.post.id);
+    return res.json({ product, post: r2.post, evaluation: r2.evaluation });
+  }
+  return res.json({ product: products.createManual(uid(req), q) });
+}));
 r.post('/products/:id/affiliate', a(async (req, res) => res.json({ product: await matching.createAffiliateLink(uid(req), int(req.params.id)) })));
 
 // ---------------- 소재 ----------------
@@ -272,6 +298,14 @@ r.post('/products/:id/draft/assemble', (req, res) => {
   const aff = db.J(p.affiliate, {});
   const hasAi = !!db.one('SELECT id FROM media_assets WHERE product_id = ? AND ai_generated = 1 AND include_in_post = 1 AND deleted_at IS NULL LIMIT 1', p.id);
   res.json(writer.assemble({ post: req.body.post_text, comment: req.body.comment_text, link: aff.shorten_url, hasAi }));
+});
+
+// ---------------- 글쓰기 페르소나 ----------------
+r.get('/persona', (req, res) => res.json({ persona: writer.getPersona(uid(req)), styles: writer.STYLES, comment_templates: writer.COMMENT_TEMPLATES.map((t, i) => ({ id: i + 1, label: t.label, preview: t.body })) }));
+r.put('/persona', (req, res) => res.json({ persona: writer.savePersona(uid(req), req.body || {}) }));
+r.post('/products/:id/comment', (req, res) => {
+  const p = products.getOwned(int(req.params.id), uid(req));
+  res.json({ comment_text: writer.buildComment(p, Number(req.body.template) || 1) });
 });
 
 // ---------------- 예약·게시 ----------------

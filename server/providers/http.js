@@ -53,7 +53,9 @@ async function request(provider, url, { method = 'GET', headers = {}, body, time
     try { parsed = text ? JSON.parse(text) : null; } catch { parsed = text; }
   }
   if (!res.ok) {
-    const code = classifyStatus(res.status);
+    let code = classifyStatus(res.status);
+    const oauth = parsed && typeof parsed === 'object' && (parsed.error?.type === 'OAuthException' || parsed.error?.code === 190);
+    if (oauth && [400, 401, 403].includes(res.status)) code = 'PROVIDER_AUTH_FAILED';
     logUsage(ownerId, provider, label, res.status, false, code, Date.now() - started);
     throw new AppError(code, { provider, detail: scrub(`HTTP ${res.status}: ${extractMessage(parsed)}`) });
   }

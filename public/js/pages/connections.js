@@ -3,10 +3,10 @@ import { api, esc, dt, errorBox, busy, toast, statusBadge, confirmBox } from '..
 const FIELD_LABEL = { api_key: 'API Key', access_token: 'Access Token (장기 토큰)', user_id: 'Threads 사용자 ID', access_key: 'Access Key', secret_key: 'Secret Key' };
 const GUIDE = {
   gemini: 'Google AI Studio 에서 발급한 API 키. 연결 테스트는 모델 목록 조회(무과금)로 확인합니다.',
-  threads: 'Meta 개발자 앱의 Threads 장기 액세스 토큰과 사용자 ID. 게시(threads_content_publish)·댓글(threads_manage_replies) 권한이 필요하며, 키워드 검색은 threads_keyword_search 승인 시에만 사용됩니다.',
+  threads: 'Meta 개발자 앱 → 사용 사례 “Threads API 액세스” → 설정의 사용자 토큰 생성기에서 발급한 토큰(보통 TH로 시작)을 넣으세요. 사용자 ID는 토큰으로 자동 확인합니다(이메일 아님). 게시·댓글 권한(threads_content_publish, threads_manage_replies)이 필요합니다.',
   tikhub: 'TikHub 대시보드의 API 토큰. 401=토큰 오류, 402=잔액/구독 부족, 400=요청 형식(엔드포인트) 오류로 구분해 안내합니다.',
   coupang: '쿠팡파트너스 > 추가 기능 > Open API 의 Access/Secret Key. 상품 검색 API는 시간당 호출 제한이 있습니다.',
-  fal: 'fal.ai 대시보드의 API 키. 연결 테스트는 생성 비용이 발생하지 않는 상태 조회로만 확인합니다.',
+  fal: 'fal.ai 대시보드 → API Keys 의 키 1개로 이미지·영상 모델을 모두 호출합니다(키는 모델별이 아님). 어떤 모델·화질을 쓸지는 이 사이트가 요청마다 정합니다. 연결 테스트는 무과금 상태 조회로만 확인합니다.',
 };
 const STATUS_LABEL = { connected: '연결됨', error: '오류', untested: '테스트 필요', not_configured: '미연결' };
 
@@ -18,6 +18,7 @@ export async function render({ el, setTitle, user }) {
       <div class="page-head"><div><h1>API 연결</h1><p>비밀값은 서버에 암호화 저장되며 화면에는 마스킹된 값만 표시됩니다.</p></div></div>
       <div class="grid grid-2">${items.map(card).join('')}</div>`;
     el.querySelectorAll('form[data-p]').forEach(bind);
+    bindExchange();
   }
   function card(c) {
     return `<div class="card" id="c-${c.provider}">
@@ -38,7 +39,28 @@ export async function render({ el, setTitle, user }) {
           <span class="spacer"></span>
           ${c.configured && c.scope === 'own' ? '<button type="button" class="btn ghost danger" data-act="del">삭제</button>' : ''}
         </div>
-      </form></div>`;
+      </form>
+      ${c.provider === 'threads' ? `<details style="margin-top:12px"><summary>단기 토큰을 60일 장기 토큰으로 변환</summary>
+        <form class="stack" data-exchange style="margin-top:10px">
+          <div class="field"><label>단기 토큰 (사용자 토큰 생성기에서 발급, 1시간 유효)</label><input class="input" name="short_token" type="password" autocomplete="off" required></div>
+          <div class="field"><label>Threads 앱 시크릿 (앱 설정 → 기본 설정의 “Threads 앱 시크릿”)</label><input class="input" name="app_secret" type="password" autocomplete="off" required></div>
+          <p class="hint" style="margin:0">앱 시크릿은 변환에만 쓰고 저장하지 않아요. 변환된 장기 토큰이 자동 저장되고 만료 전에 자동 갱신돼요.</p>
+          <div class="xout"></div><button class="btn" data-busy="변환 중…">변환 후 저장</button></form></details>` : ''}
+    </div>`;
+  }
+  function bindExchange() {
+    el.querySelectorAll('form[data-exchange]').forEach((f) => {
+      f.onsubmit = (e) => {
+        e.preventDefault();
+        busy(e.submitter, async () => {
+          try {
+            await api.post('/connections/threads/exchange', Object.fromEntries(new FormData(f)));
+            toast('장기 토큰으로 변환해 저장했어요. 연결 테스트를 실행합니다.');
+            await test(null, null, 'threads');
+          } catch (x) { f.querySelector('.xout').innerHTML = errorBox(x); }
+        });
+      };
+    });
   }
   function bind(form) {
     const p = form.dataset.p;

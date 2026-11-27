@@ -24,7 +24,7 @@ export async function render({ el, setTitle }) {
     if (!groups.active.length && poll) { clearInterval(poll); poll = null; }
   };
   const card = (x) => `<div class="card">
-    <div class="row between"><div style="min-width:0"><a href="#/work/${x.product_id}/schedule" style="font-weight:700;color:inherit">${esc(x.product_title)}</a>
+    <div class="row between"><div style="min-width:0"><a href="#/create/${x.product_id}/publish" style="font-weight:700;color:inherit">${esc(x.product_title)}</a>
       <div class="hint">${dt(x.scheduled_at)} · 미디어 ${x.media_asset_ids.length}개 · 시도 ${x.attempts}회</div></div>${statusBadge(x.publication_status, x.status_label)}</div>
     <div style="white-space:pre-wrap;font-size:13.5px;margin-top:8px;max-height:80px;overflow:hidden;color:var(--muted)">${esc(x.post_text)}</div>
     ${x.last_error_message ? `<div class="alert ${x.publication_status === 'verify_needed' ? 'warn' : 'bad'}" style="margin-top:8px">${esc(x.last_error_message)}<div class="code">${esc(x.last_error_code || '')}</div></div>` : ''}

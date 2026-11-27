@@ -144,3 +144,33 @@ test('Threads OAuth: 콜백 주소 1개 고정, 쿠키 없는 콜백도 state로
   res = await fetch(`${base}/api/connections/threads/oauth/callback?state=${state}&code=x`, { redirect: 'manual' });
   assert.ok(res.headers.get('location').startsWith('/#/connections?threads=error'));
 });
+
+test('Threads 앱 제거·삭제 콜백: 서명 검증 후 해당 사용자 연결 삭제, 확인 코드 반환', async () => {
+  const crypto = require('node:crypto');
+  const creds = require('../server/credentials');
+  const admin = client();
+  await admin.call('POST', '/api/auth/login', { email: 'admin@x.co', password: PW });
+  const r0 = await admin.call('GET', '/api/connections/threads/app');
+  assert.equal(r0.body.delete_url, 'https://fullselfposting.onrender.com/api/connections/threads/meta/delete');
+  const uid = db.one("SELECT id FROM users WHERE email = 'admin@x.co'").id;
+  const mk = () => { creds.save(uid, 'threads', { access_token: 'THAA' + 'x'.repeat(60) }); creds.updateMeta(creds.resolve(uid, 'threads')._row.id, { threads_user_id: '555' }); };
+  const sign = (obj, secret = 'app-secret-abcdef') => {
+    const payload = Buffer.from(JSON.stringify(obj)).toString('base64url');
+    return `${crypto.createHmac('sha256', secret).update(payload).digest('base64url')}.${payload}`;
+  };
+  const post = (path, sr) => fetch(`${base}/api/connections/threads/meta/${path}`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ signed_request: sr }) });
+  mk();
+  let res = await post('uninstall', sign({ algorithm: 'HMAC-SHA256', user_id: '555' }, 'wrong-secret'));
+  assert.equal(res.status, 400, '위조 서명 거부');
+  assert.ok(creds.resolve(uid, 'threads', { required: false }));
+  res = await post('uninstall', sign({ algorithm: 'HMAC-SHA256', user_id: '555' }));
+  assert.equal(res.status, 200);
+  assert.equal(creds.resolve(uid, 'threads', { required: false }), null);
+  mk();
+  res = await post('delete', sign({ algorithm: 'HMAC-SHA256', user_id: '555' }));
+  const body = await res.json();
+  assert.ok(body.confirmation_code && body.url.includes(body.confirmation_code));
+  assert.equal(creds.resolve(uid, 'threads', { required: false }), null);
+  const page = await fetch(`${base}/api/connections/threads/meta/status?code=${body.confirmation_code}`);
+  assert.ok((await page.text()).includes('삭제 완료'));
+});

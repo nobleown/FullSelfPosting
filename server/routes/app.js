@@ -49,7 +49,7 @@ r.get('/connections/threads/oauth/start', (req, res) => {
 });
 r.get('/connections/threads/app', (req, res) => {
   const a = creds.resolve(0, 'threads_app', { required: false });
-  res.json({ configured: !!a, app_id: a ? a.app_id : null, is_admin: req.user.role === 'admin', callback_url: `${config.threadsRedirectBase}${OAUTH_CALLBACK_PATH}` });
+  res.json({ configured: !!a, app_id: a ? a.app_id : null, is_admin: req.user.role === 'admin', callback_url: `${config.threadsRedirectBase}${OAUTH_CALLBACK_PATH}`, uninstall_url: `${config.threadsRedirectBase}/api/connections/threads/meta/uninstall`, delete_url: `${config.threadsRedirectBase}/api/connections/threads/meta/delete` });
 });
 r.put('/connections/threads/app', (req, res) => {
   if (req.user.role !== 'admin') throw new AppError('FORBIDDEN');

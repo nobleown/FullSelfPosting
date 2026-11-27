@@ -53,6 +53,7 @@ function createApp() {
   app.use('/api', express.json({ limit: '2mb' }), auth.loadUser, auth.csrf);
   app.use('/api/auth', require('./routes/auth'));
   app.use('/api/admin', require('./routes/admin'));
+  app.use('/api', require('./routes/oauth'));
   app.use('/api', require('./routes/app'));
   app.use('/api', (_req, _res, next) => next(new AppError('NOT_FOUND')));
 

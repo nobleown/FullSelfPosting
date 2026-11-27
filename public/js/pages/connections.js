@@ -66,8 +66,8 @@ export async function render({ el, setTitle, user, query }) {
         <form class="stack" id="thApp" style="margin-top:8px">
           <div class="grid grid-2"><div class="field"><label>Threads 앱 ID</label><input class="input" name="app_id" placeholder="${app.configured ? esc(app.app_id) : '숫자'}" autocomplete="off"></div>
             <div class="field"><label>Threads 앱 시크릿</label><input class="input" name="app_secret" type="password" placeholder="${app.configured ? '변경 시에만 입력' : ''}" autocomplete="off"></div></div>
-          <div class="hint">Meta 개발자 앱 → 사용 사례 “Threads API 액세스” → 설정에서 아래 주소를 <b>리디렉션 콜백 URL</b>에 모두 추가하세요.</div>
-          ${app.callback_urls.map((u) => `<input class="input mono" value="${esc(u)}" readonly onclick="this.select()">`).join('')}
+          <div class="hint">Meta 개발자 앱 → 사용 사례 “Threads API 액세스” → 설정의 <b>리디렉션 콜백 URL</b>에 아래 주소 <b>하나만</b> 넣으세요. fullselfposting.kr에서 연결해도 이 주소로 처리된 뒤 원래 화면으로 돌아와요.</div>
+          <input class="input mono" value="${esc(app.callback_url)}" readonly onclick="this.select()">
           <div class="thAppOut"></div><button class="btn">앱 정보 저장</button></form></details>` : ''}
     </div>`;
     box.querySelector('#thConnect').onclick = async () => {

@@ -124,3 +124,23 @@ test('API 미연결 시 가짜 데이터 대신 원인·해결 방법 반환', a
   const posts = await c.call('GET', '/api/threads/posts');
   assert.deepEqual(posts.body.items, []);
 });
+
+test('Threads OAuth: 콜백 주소 1개 고정, 쿠키 없는 콜백도 state로 처리 후 시작 도메인으로 복귀', async () => {
+  const admin = client();
+  await admin.call('POST', '/api/auth/login', { email: 'admin@x.co', password: PW });
+  let r = await admin.call('PUT', '/api/connections/threads/app', { app_id: '1234567890', app_secret: 'app-secret-abcdef' });
+  assert.equal(r.status, 200);
+  r = await admin.call('GET', '/api/connections/threads/app');
+  assert.equal(r.body.callback_url, 'https://fullselfposting.onrender.com/api/connections/threads/oauth/callback');
+  r = await admin.call('GET', '/api/connections/threads/oauth/start', null, { headers: { 'x-forwarded-proto': 'https' } });
+  const auth = new URL(r.body.url);
+  assert.equal(auth.searchParams.get('redirect_uri'), 'https://fullselfposting.onrender.com/api/connections/threads/oauth/callback');
+  const state = auth.searchParams.get('state');
+  // 다른 도메인(쿠키 없음)으로 돌아오는 콜백: 사용자가 거부한 경우
+  let res = await fetch(`${base}/api/connections/threads/oauth/callback?state=${state}&error=access_denied`, { redirect: 'manual' });
+  assert.equal(res.status, 302);
+  assert.ok(res.headers.get('location').startsWith(`${base.replace('http:', 'https:')}/#/connections?threads=error`), res.headers.get('location'));
+  // state는 1회용
+  res = await fetch(`${base}/api/connections/threads/oauth/callback?state=${state}&code=x`, { redirect: 'manual' });
+  assert.ok(res.headers.get('location').startsWith('/#/connections?threads=error'));
+});

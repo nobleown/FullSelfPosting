@@ -590,3 +590,24 @@ test('수집: TikHub 일시 오류(400 "Please retry")는 재시도, 2페이지 
   const d = collector.diagnostics(OWNER);
   assert.ok(d.total >= 1 && 'max_likes' in d);
 });
+
+test('쿠팡 매칭: "추가 확인 필요" 후보도 체크 없이 선택, "쿠팡 ↗"은 파트너스 링크(생성 후 재사용)', async () => {
+  // 선택된 상품은 이미 만든 파트너스 링크를 그대로 사용 (API 호출 없음)
+  const sel = products.getOwned(productId, OWNER);
+  assert.equal(await matching.candidatePartnerLink(OWNER, productId, sel.matched_candidate_id), 'https://link.coupang.com/a/TEST1');
+  // 별도 상품: review 후보 선택 + 미선택 후보 링크 생성·캐시
+  const pid = Number(db.run("INSERT INTO products (owner_id, title) VALUES (?, '리뷰 후보 테스트')", OWNER).lastInsertRowid);
+  const cid = Number(db.run("INSERT INTO coupang_candidates (product_id, coupang_product_id, name, verdict, score) VALUES (?, '777', '후보', 'review', 0)", pid).lastInsertRowid);
+  const did = Number(db.run("INSERT INTO coupang_candidates (product_id, coupang_product_id, name, verdict, score) VALUES (?, '888', '다른 규격', 'different', 0)", pid).lastInsertRowid);
+  assert.throws(() => matching.confirmMatch(OWNER, pid, did), (e) => e.code === 'MATCH_NOT_SAME');
+  let calls = 0;
+  const mk = mockFetch([[/deeplink/, () => { calls++; return json(200, { rCode: '0', data: [{ originalUrl: 'https://www.coupang.com/vp/products/777', shortenUrl: 'https://link.coupang.com/a/P777', landingUrl: 'https://link.coupang.com/re/AFFSDP?lptag=AF1&pageKey=777' }] }); }]]);
+  creds.save(OWNER, 'coupang', { access_key: 'ak-test', secret_key: 'sk-test' });
+  const u1 = await matching.candidatePartnerLink(OWNER, pid, cid);
+  const u2 = await matching.candidatePartnerLink(OWNER, pid, cid);
+  mk.restore();
+  assert.equal(u1, 'https://link.coupang.com/a/P777');
+  assert.equal(u2, u1);
+  assert.equal(calls, 1, '두 번째는 저장된 링크 재사용');
+  assert.equal(matching.confirmMatch(OWNER, pid, cid).match_status, 'matched_manual');
+});

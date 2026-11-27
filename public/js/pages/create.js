@@ -151,7 +151,7 @@ async function stepMatch(env) {
         <dt>파트너스 링크</dt><dd>${p().affiliate?.shorten_url ? `<a class="mono" href="${esc(p().affiliate.shorten_url)}" target="_blank" rel="noopener">${esc(p().affiliate.shorten_url)}</a> <span class="badge ok">상품 ID 검증</span>` : '<button class="btn sm primary" id="affBtn" data-busy="생성 중…">링크 생성</button>'}</dd></dl>
         <div id="affOut"></div></div>` : ''}
       <div class="card">
-        <div class="card-head"><div><h2>쿠팡에서 동일 상품 찾기</h2><div class="hint">브랜드·모델·규격·색상이 모두 일치해야 동일 상품으로 판정돼요. 유사 상품은 연결할 수 없어요.</div></div></div>
+        <div class="card-head"><div><h2>쿠팡에서 동일 상품 찾기</h2><div class="hint">일치도와 판정 근거를 참고해 고르세요. 규격·색상이 명확히 다른 상품은 선택할 수 없어요.</div></div></div>
         <form class="row" id="search"><input class="input" id="kw" value="${esc(a.search_queries?.[0] || [a.brand, a.model, a.product_name].filter(Boolean).join(' ') || p().title)}" style="flex:1;min-width:200px"><button class="btn primary" data-busy="검색 중…">쿠팡 검색</button></form>
         <details style="margin-top:10px"><summary>상품 식별 정보 (판정 기준)</summary>
           <form class="grid grid-3" id="attrs" style="margin-top:10px">${[['product_name', '품목명'], ['brand', '브랜드'], ['model', '모델명'], ['spec', '규격'], ['color', '색상'], ['shape', '핵심 단어']].map(([k, l]) => `<div class="field"><label>${l}</label><input class="input" name="${k}" value="${esc(a[k] || '')}"></div>`).join('')}</form>
@@ -174,15 +174,23 @@ async function stepMatch(env) {
       b.onclick = () => busy(b, async () => {
         const cid = b.dataset.pick;
         try {
-          const r = await api.post(`/products/${id}/coupang/${cid}/confirm`, { user_confirmed: !!body.querySelector(`#conf-${cid}`)?.checked });
+          const r = await api.post(`/products/${id}/coupang/${cid}/confirm`, {});
           await env.reload(); draw();
           if (r.steps.affiliate?.ok === false) body.querySelector('#affOut').innerHTML = errorBox(r.steps.affiliate.error, { title: '파트너스 링크 생성 실패' });
           else toast(`동일 상품 연결 완료 · 링크 생성${r.steps.images?.imported ? ' · 원문 이미지 확보' : ''}`);
         } catch (x) { body.querySelector(`#co-${cid}`).innerHTML = errorBox(x); }
       });
     });
-    body.querySelectorAll('[data-visual]').forEach((b) => {
-      b.onclick = () => busy(b, async () => { try { await api.post(`/products/${id}/coupang/${b.dataset.visual}/visual`); await env.reload(); draw(); } catch (x) { body.querySelector(`#co-${b.dataset.visual}`).innerHTML = errorBox(x); } });
+    // "쿠팡 ↗": 쿠팡파트너스 단축 링크로 열기 (새 창은 클릭 즉시 열어 팝업 차단을 피함)
+    body.querySelectorAll('[data-plink]').forEach((b) => {
+      b.onclick = async () => {
+        const cid = b.dataset.plink;
+        const w = window.open('about:blank', '_blank');
+        try {
+          const r = await api.post(`/products/${id}/coupang/${cid}/link`, {});
+          if (w) w.location.href = r.url; else location.href = r.url;
+        } catch (x) { if (w) w.close(); body.querySelector(`#co-${cid}`).innerHTML = errorBox(x, { title: '파트너스 링크를 만들지 못했어요' }); }
+      };
     });
     const aff = body.querySelector('#affBtn');
     if (aff) aff.onclick = () => busy(aff, async () => { try { await api.post(`/products/${id}/affiliate`); await env.reload(); draw(); } catch (x) { body.querySelector('#affOut').innerHTML = errorBox(x); } });
@@ -205,9 +213,7 @@ function candCard(c, selectedId) {
         </tbody></table></div></details>
         <div class="row">
           ${c.verdict !== 'different' && !sel ? `<button class="btn sm primary" data-pick="${c.id}" data-busy="연결 중…">이 상품 선택</button>` : ''}
-          ${c.verdict === 'review' && !sel ? `<label class="row hint" style="gap:4px"><input type="checkbox" id="conf-${c.id}">근거를 확인했고 동일 상품이 맞아요</label>` : ''}
-          <button class="btn sm" data-visual="${c.id}" data-busy="비교 중…">AI 이미지 비교</button>
-          ${c.url ? `<a class="btn sm ghost" href="${esc(c.url)}" target="_blank" rel="noopener">쿠팡 ↗</a>` : ''}
+          <button type="button" class="btn sm ghost" data-plink="${c.id}" title="쿠팡파트너스 링크로 열기">쿠팡 ↗</button>
         </div><div id="co-${c.id}"></div>
       </div></div></div>`;
 }

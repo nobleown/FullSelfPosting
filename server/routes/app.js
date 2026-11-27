@@ -145,13 +145,14 @@ r.post('/products/:id/coupang/rescore', (req, res) => res.json({ candidates: mat
 r.post('/products/:id/coupang/:cid/visual', a(async (req, res) => res.json({ candidates: await matching.visualCompare(uid(req), int(req.params.id), int(req.params.cid)) })));
 r.post('/products/:id/coupang/:cid/confirm', a(async (req, res) => {
   const pid = int(req.params.id);
-  let product = matching.confirmMatch(uid(req), pid, int(req.params.cid), { userConfirmed: !!req.body.user_confirmed });
+  let product = matching.confirmMatch(uid(req), pid, int(req.params.cid));
   // 동일 상품 확정 후 파트너스 링크 생성과 원문 이미지 확보를 이어서 실행 (실패해도 매칭은 유지)
   const steps = {};
   try { product = await matching.createAffiliateLink(uid(req), pid); steps.affiliate = { ok: true }; } catch (e) { steps.affiliate = { ok: false, error: e.toJSON ? e.toJSON() : { message: e.message } }; }
   try { steps.images = await matching.importCoupangImages(uid(req), pid); } catch (e) { steps.images = { imported: 0, errors: [e.message] }; }
   res.json({ product: products.decorate(products.getOwned(pid, uid(req))), steps });
 }));
+r.post('/products/:id/coupang/:cid/link', a(async (req, res) => res.json({ url: await matching.candidatePartnerLink(uid(req), int(req.params.id), int(req.params.cid)) })));
 r.post('/products/:id/coupang/images', a(async (req, res) => res.json(await matching.importCoupangImages(uid(req), int(req.params.id)))));
 /** 상품 발견: Threads 게시물 주소 또는 상품명 */
 r.post('/products/discover', auth.requireFeature('collect'), a(async (req, res) => {

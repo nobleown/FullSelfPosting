@@ -167,14 +167,12 @@ function listCandidates(productId) {
     .map((c) => ({ ...c, evidence: db.J(c.evidence, []) }));
 }
 
-function confirmMatch(ownerId, productId, candidateId, { userConfirmed = false } = {}) {
+/** 동일 상품 선택: 규격·색상 등이 명확히 다른 후보(different)만 막고, 나머지는 사용자가 고르면 바로 연결 */
+function confirmMatch(ownerId, productId, candidateId) {
   products.getOwned(productId, ownerId);
   const c = db.one('SELECT * FROM coupang_candidates WHERE id = ? AND product_id = ?', candidateId, productId);
   if (!c) throw new AppError('NOT_FOUND');
-  if (c.verdict === 'different' || c.verdict === 'unchecked') throw new AppError('MATCH_NOT_SAME');
-  if (c.verdict === 'review' && !userConfirmed) {
-    throw new AppError('MATCH_NOT_SAME', { message: '자동 판정이 “추가 확인 필요”인 후보입니다.', hint: '근거 표를 확인하고 동일 상품임을 직접 확인했다면 확인 체크 후 다시 선택하세요.' });
-  }
+  if (c.verdict === 'different') throw new AppError('MATCH_NOT_SAME');
   db.run("UPDATE products SET matched_candidate_id = ?, match_status = ?, affiliate = '{}', updated_at = ? WHERE id = ?",
     c.id, c.verdict === 'same' ? 'matched' : 'matched_manual', db.now(), productId);
   return products.decorate(db.one('SELECT * FROM products WHERE id = ?', productId));
@@ -194,6 +192,23 @@ async function createAffiliateLink(ownerId, productId) {
   const affiliate = { shorten_url: d.shortenUrl, landing_url: d.landingUrl || null, original_url: d.originalUrl || productUrl, coupang_product_id: c.coupang_product_id, verified_at: db.now(), checks: checks.passed };
   db.run('UPDATE products SET affiliate = ?, stage = CASE WHEN stage = \'match\' THEN \'assets\' ELSE stage END, updated_at = ? WHERE id = ?', db.S(affiliate), db.now(), productId);
   return products.decorate(db.one('SELECT * FROM products WHERE id = ?', productId));
+}
+
+/** 후보 상품의 쿠팡파트너스 단축 링크 (한 번 만들면 저장해 재사용) */
+async function candidatePartnerLink(ownerId, productId, candidateId) {
+  const p = products.getOwned(productId, ownerId);
+  const c = db.one('SELECT * FROM coupang_candidates WHERE id = ? AND product_id = ?', candidateId, productId);
+  if (!c) throw new AppError('NOT_FOUND');
+  const aff = typeof p.affiliate === 'string' ? db.J(p.affiliate, {}) : (p.affiliate || {});
+  if (p.matched_candidate_id === c.id && aff.shorten_url) return aff.shorten_url;
+  if (c.partner_url) return c.partner_url;
+  const productUrl = `https://www.coupang.com/vp/products/${c.coupang_product_id}`;
+  const d = (await coupang.deeplink(ownerId, [productUrl]))[0];
+  if (!d?.shortenUrl) throw new AppError('PROVIDER_BAD_RESPONSE', { provider: 'coupang', detail: 'shortenUrl 없음' });
+  const checks = verifyAffiliate(d, c.coupang_product_id);
+  if (!checks.ok) throw new AppError('AFFILIATE_LINK_MISMATCH', { detail: checks.issues.join(', ') });
+  db.run('UPDATE coupang_candidates SET partner_url = ? WHERE id = ?', d.shortenUrl, c.id);
+  return d.shortenUrl;
 }
 
 /** 쿠팡 상품 대표 이미지를 기준 소재로 자동 확보 (파트너스 홍보용 상품 이미지) */
@@ -229,4 +244,4 @@ function verifyAffiliate(d, productId) {
   return { ok: issues.length === 0, issues, passed };
 }
 
-module.exports = { importCoupangImages, scoreCandidate, specTokens, extractAttributes, searchCandidates, rescore, visualCompare, listCandidates, confirmMatch, createAffiliateLink, verifyAffiliate };
+module.exports = { candidatePartnerLink, importCoupangImages, scoreCandidate, specTokens, extractAttributes, searchCandidates, rescore, visualCompare, listCandidates, confirmMatch, createAffiliateLink, verifyAffiliate };

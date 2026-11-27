@@ -1,4 +1,4 @@
-import { api, esc, dt, ago, n, errorBox, busy, toast, empty, icon, statusBadge } from '../core.js';
+import { api, esc, dt, ago, n, errorBox, busy, toast, empty, icon, statusBadge, modal } from '../core.js';
 
 function postCard(p) {
   const thumb = p.media?.[0]?.thumb || (p.media?.[0]?.type === 'image' ? p.media[0].url : null);
@@ -20,64 +20,80 @@ function postCard(p) {
 }
 
 const METRICS = [['likes', '좋아요'], ['replies', '댓글'], ['reposts', '리포스트']];
-const DEFAULT_FILTER = { days: 7, sort: 'likes', on: { likes: true, replies: false, reposts: false }, min: { likes: 100, replies: 10, reposts: 10 } };
-const FKEY = 'ta.threads.filter';
-function loadFilter() {
-  try {
-    const f = JSON.parse(localStorage.getItem(FKEY) || 'null');
-    if (f && f.on && f.min && Object.values(f.on).some(Boolean)) return { ...DEFAULT_FILTER, ...f, on: { ...DEFAULT_FILTER.on, ...f.on }, min: { ...DEFAULT_FILTER.min, ...f.min } };
-  } catch { /* 저장소 사용 불가 */ }
-  return structuredClone(DEFAULT_FILTER);
-}
-function saveFilter(f) { try { localStorage.setItem(FKEY, JSON.stringify(f)); } catch { /* 무시 */ } }
+const SORT_KEY = 'ta.threads.sort';
+const getSort = () => { try { return localStorage.getItem(SORT_KEY) || 'likes'; } catch { return 'likes'; } };
+const setSort = (v) => { try { localStorage.setItem(SORT_KEY, v); } catch { /* 무시 */ } };
+const filterSummary = (f) => [`최근 ${f.days}일`, ...METRICS.filter(([k]) => f[k].on).map(([k, l]) => `${l} ${n(f[k].min)}+`)].join(' · ');
 
 export async function render({ el, setTitle }) {
   setTitle('인기 쇼핑 스레드');
-  const f = loadFilter();
+  let filter = (await api.get('/threads/filter')).filter;
+  let sort = getSort();
+  let q = '';
   let page = 1;
   let polling = null;
 
   el.innerHTML = `
-    <div class="page-head"><div><h1>인기 쇼핑 스레드</h1><p>수집한 쇼핑 게시물을 기간과 반응 지표로 검색해요. 다이소 상품은 제외돼요.</p></div>
+    <div class="page-head"><div><h1>인기 쇼핑 스레드</h1><p>수집한 쇼핑 게시물을 상품명과 저장한 필터로 검색해요. 다이소 상품은 제외돼요.</p></div>
       <button class="btn primary" id="collect" data-busy="수집 중…">${icon('refresh')}지금 수집</button></div>
-    <div id="status"></div>
     <div class="card">
-      <div class="card-head"><div><h2>검색 필터</h2><div class="hint">기간은 항상 적용되고, 체크한 항목은 모두 만족(AND)하는 게시물만 보여줘요. 좋아요·댓글·리포스트 중 최소 1개는 체크해야 해요.</div></div></div>
-      <form id="filter" class="stack" style="gap:12px">
-        <div class="row" style="gap:10px;flex-wrap:wrap;align-items:center">
-          <label style="width:96px;flex-shrink:0"><b>기간</b></label>
-          <select class="input" name="days" style="width:auto">${[1, 3, 7, 14, 30].map((d) => `<option value="${d}" ${f.days === d ? 'selected' : ''}>최근 ${d}일</option>`).join('')}</select>
-        </div>
-        ${METRICS.map(([k, label]) => `<div class="row" style="gap:10px;flex-wrap:wrap;align-items:center">
-          <label class="row" style="gap:6px;width:96px;flex-shrink:0;cursor:pointer"><input type="checkbox" name="on_${k}" ${f.on[k] ? 'checked' : ''}><b>${label}</b></label>
-          <input class="input" type="number" min="0" step="1" inputmode="numeric" name="min_${k}" value="${f.min[k]}" style="width:120px" ${f.on[k] ? '' : 'disabled'}>
-          <span class="hint">개 이상</span></div>`).join('')}
-        <div class="row"><button class="btn primary" data-busy="검색 중…">${icon('search')}검색</button><span class="hint" id="filterHint"></span></div>
+      <form id="searchForm" class="row" style="gap:8px;flex-wrap:nowrap">
+        <input class="input" id="q" placeholder="상품명" style="flex:1;min-width:0" autocomplete="off" enterkeyhint="search">
+        <button class="btn primary" data-busy="검색 중…">${icon('search')}검색</button>
+        <button type="button" class="btn" id="openFilter" title="검색 필터 설정">${icon('filter')}필터</button>
       </form>
+      <div class="hint" id="filterSummary" style="margin-top:8px"></div>
     </div>
+    <div id="status"></div>
     <div class="card">
       <div class="row between" style="margin-bottom:10px;gap:8px;flex-wrap:wrap">
         <b id="resultHead">검색 결과</b>
-        <div class="seg" id="sort">${[['likes', '좋아요'], ['replies', '댓글'], ['reposts', '리포스트'], ['recent', '최신']].map(([k, l]) => `<button data-sort="${k}" class="${f.sort === k ? 'active' : ''}">${l}</button>`).join('')}</div>
+        <div class="seg" id="sort">${[['likes', '좋아요'], ['replies', '댓글'], ['reposts', '리포스트'], ['recent', '최신']].map(([k, l]) => `<button data-sort="${k}" class="${sort === k ? 'active' : ''}">${l}</button>`).join('')}</div>
       </div>
       <div id="list"></div>
       <div class="row" id="pager" style="justify-content:center;gap:10px;margin-top:12px"></div>
     </div>`;
 
-  const form = el.querySelector('#filter');
-  // 체크박스: 마지막 하나는 끌 수 없음
-  METRICS.forEach(([k]) => {
-    const cb = form.querySelector(`[name=on_${k}]`);
-    cb.onchange = () => {
-      const anyOn = METRICS.some(([m]) => form.querySelector(`[name=on_${m}]`).checked);
-      if (!anyOn) { cb.checked = true; toast('좋아요·댓글·리포스트 중 하나는 꼭 선택해야 해요.', 'bad'); }
-      form.querySelector(`[name=min_${k}]`).disabled = !cb.checked;
+  const showSummary = () => { el.querySelector('#filterSummary').textContent = `적용 중인 필터: ${filterSummary(filter)}`; };
+  showSummary();
+
+  function openFilter() {
+    const m = modal(`
+      <h2 style="margin:0 0 4px">검색 필터</h2>
+      <p class="hint" style="margin:0 0 14px">기간은 항상 적용되고, 체크한 항목은 모두 만족(AND)해야 해요. 좋아요·댓글·리포스트 중 최소 1개는 체크해야 해요. 저장하면 이후 검색에 계속 사용돼요.</p>
+      <form class="stack" style="gap:12px">
+        <div class="row" style="gap:10px;align-items:center"><label style="width:96px;flex-shrink:0"><b>기간</b></label>
+          <select class="input" name="days" style="width:auto">${[1, 3, 7, 14, 30].map((d) => `<option value="${d}" ${filter.days === d ? 'selected' : ''}>최근 ${d}일</option>`).join('')}</select></div>
+        ${METRICS.map(([k, label]) => `<div class="row" style="gap:10px;align-items:center">
+          <label class="row" style="gap:6px;width:96px;flex-shrink:0;cursor:pointer"><input type="checkbox" name="on_${k}" ${filter[k].on ? 'checked' : ''}><b>${label}</b></label>
+          <input class="input" type="number" min="0" step="1" inputmode="numeric" name="min_${k}" value="${filter[k].min}" style="width:120px" ${filter[k].on ? '' : 'disabled'}>
+          <span class="hint">개 이상</span></div>`).join('')}
+        <div class="fout"></div>
+        <div class="row" style="justify-content:flex-end"><button type="button" class="btn" data-close>취소</button><button class="btn primary" data-busy="저장 중…">저장</button></div>
+      </form>`);
+    const form = m.el.querySelector('form');
+    METRICS.forEach(([k]) => {
+      const cb = form.querySelector(`[name=on_${k}]`);
+      cb.onchange = () => {
+        if (!METRICS.some(([x]) => form.querySelector(`[name=on_${x}]`).checked)) { cb.checked = true; toast('좋아요·댓글·리포스트 중 하나는 꼭 선택해야 해요.', 'bad'); }
+        form.querySelector(`[name=min_${k}]`).disabled = !cb.checked;
+      };
+    });
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      const next = { days: Number(form.days.value) };
+      METRICS.forEach(([k]) => { next[k] = { on: form.querySelector(`[name=on_${k}]`).checked, min: Number(form.querySelector(`[name=min_${k}]`).value || 0) }; });
+      busy(e.submitter, async () => {
+        try {
+          filter = (await api.put('/threads/filter', { filter: next })).filter;
+          m.close();
+          showSummary();
+          toast('필터를 저장했어요. 이후 검색에 계속 적용돼요.');
+          page = 1;
+          await loadList();
+        } catch (x) { form.querySelector('.fout').innerHTML = errorBox(x); }
+      });
     };
-  });
-  function readForm() {
-    f.days = Number(form.days.value);
-    METRICS.forEach(([k]) => { f.on[k] = form.querySelector(`[name=on_${k}]`).checked; const v = Number(form.querySelector(`[name=min_${k}]`).value); f.min[k] = Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0; });
-    saveFilter(f);
   }
 
   const statusEl = el.querySelector('#status');
@@ -89,10 +105,10 @@ export async function render({ el, setTitle }) {
     statusEl.innerHTML = `
       ${!s.provider ? `<div class="alert warn" style="margin-bottom:14px"><b>수집 공급자가 연결되어 있지 않습니다.</b>TikHub(반응 지표 포함)를 연결하세요. <a href="#/connections">API 연결 →</a></div>` : ''}
       ${failedNewer ? `<div class="alert bad" style="margin-bottom:14px"><b>최근 수집 실패 · ${dt(lf.finished_at || lf.started_at)}</b>${esc(lf.error_message || '')}<div class="code">${esc(lf.error_code || '')}</div></div>` : ''}
-      <div class="grid grid-3" style="margin-bottom:14px">
-        <div class="card stat"><span class="label">상태</span><span class="value" style="font-size:18px">${s.running ? statusBadge('running', '수집 중') : failedNewer ? statusBadge('failed', '최근 실패') : ls ? statusBadge(ls.status, ls.status === 'success' ? '정상' : '일부 실패') : '<span class="badge">기록 없음</span>'}</span><span class="sub">${s.provider ? `공급자 ${esc(s.provider)}` : ''}</span></div>
-        <div class="card stat"><span class="label">마지막 성공 수집</span><span class="value" style="font-size:16px">${ls ? dt(ls.finished_at) : '-'}</span><span class="sub">${ls ? `${ls.trigger === 'auto' ? '자동(최초 연결)' : '수동'} · 키워드 ${ls.keywords.length}개` : ''}</span></div>
-        <div class="card stat"><span class="label">마지막 수집 게시물</span><span class="value">${ls ? n(ls.fetched_count) : '-'}</span><span class="sub">건</span></div>
+      <div class="grid" style="grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:14px">
+        <div class="card stat" style="padding:12px"><span class="label">상태</span><span class="value" style="font-size:18px">${s.running ? statusBadge('running', '수집 중') : failedNewer ? statusBadge('failed', '최근 실패') : ls ? statusBadge(ls.status, ls.status === 'success' ? '정상' : '일부 실패') : '<span class="badge">기록 없음</span>'}</span><span class="sub">${s.provider ? `공급자 ${esc(s.provider)}` : ''}</span></div>
+        <div class="card stat" style="padding:12px"><span class="label">마지막 성공 수집</span><span class="value" style="font-size:16px">${ls ? dt(ls.finished_at) : '-'}</span><span class="sub">${ls ? `${ls.trigger === 'auto' ? '자동(최초 연결)' : '수동'} · 키워드 ${ls.keywords.length}개` : ''}</span></div>
+        <div class="card stat" style="padding:12px"><span class="label">마지막 수집 게시물</span><span class="value">${ls ? n(ls.fetched_count) : '-'}</span><span class="sub">건</span></div>
       </div>`;
     if (s.running && !polling) polling = setInterval(async () => { const st = await api.get('/threads/status'); if (!st.running) { clearInterval(polling); polling = null; loadStatus(); loadList(); } }, 4000);
   }
@@ -100,21 +116,20 @@ export async function render({ el, setTitle }) {
   const listEl = el.querySelector('#list');
   const pagerEl = el.querySelector('#pager');
   async function loadList() {
-    const q = new URLSearchParams({ days: f.days, sort: f.sort, page });
-    METRICS.forEach(([k]) => { if (f.on[k]) q.set(k, f.min[k]); });
+    const qs = new URLSearchParams({ sort, page, ...(q ? { q } : {}) });
     try {
-      const r = await api.get(`/threads/search?${q}`);
+      const r = await api.get(`/threads/search?${qs}`);
       page = r.page;
-      const cond = [`최근 ${f.days}일`, ...METRICS.filter(([k]) => f.on[k]).map(([k, l]) => `${l} ${n(f.min[k])}+`)].join(' · ');
-      el.querySelector('#resultHead').innerHTML = `검색 결과 <span class="faint" style="font-weight:400">${n(r.total)}건 · ${esc(cond)}</span>`;
-      listEl.innerHTML = r.items.length ? `<div class="grid grid-2">${r.items.map(postCard).join('')}</div>` : empty('조건에 맞는 게시물이 없어요.', '기간을 늘리거나 최소 수치를 낮춰 보세요.');
+      el.querySelector('#resultHead').innerHTML = `검색 결과 <span class="faint" style="font-weight:400">${n(r.total)}건${q ? ` · “${esc(q)}”` : ''}</span>`;
+      listEl.innerHTML = r.items.length ? `<div class="grid grid-2">${r.items.map(postCard).join('')}</div>` : empty('조건에 맞는 게시물이 없어요.', q ? '상품명을 바꾸거나 필터 기준을 낮춰 보세요.' : '필터에서 기간을 늘리거나 최소 수치를 낮춰 보세요.');
       pagerEl.innerHTML = r.pages > 1 ? `<button class="btn sm" data-pg="${page - 1}" ${page <= 1 ? 'disabled' : ''}>이전</button><span class="hint">${page} / ${r.pages}</span><button class="btn sm" data-pg="${page + 1}" ${page >= r.pages ? 'disabled' : ''}>다음</button>` : '';
     } catch (x) { listEl.innerHTML = errorBox(x); pagerEl.innerHTML = ''; }
   }
 
-  form.onsubmit = (e) => { e.preventDefault(); readForm(); page = 1; busy(e.submitter, loadList); };
+  el.querySelector('#searchForm').onsubmit = (e) => { e.preventDefault(); q = el.querySelector('#q').value.trim(); page = 1; busy(e.submitter, loadList); };
+  el.querySelector('#openFilter').onclick = openFilter;
   pagerEl.addEventListener('click', (e) => { const b = e.target.closest('[data-pg]'); if (!b || b.disabled) return; page = Number(b.dataset.pg); loadList().then(() => listEl.scrollIntoView({ behavior: 'smooth', block: 'start' })); });
-  el.querySelectorAll('[data-sort]').forEach((b) => { b.onclick = () => { f.sort = b.dataset.sort; saveFilter(f); page = 1; el.querySelectorAll('[data-sort]').forEach((x) => x.classList.toggle('active', x === b)); loadList(); }; });
+  el.querySelectorAll('[data-sort]').forEach((b) => { b.onclick = () => { sort = b.dataset.sort; setSort(sort); page = 1; el.querySelectorAll('[data-sort]').forEach((x) => x.classList.toggle('active', x === b)); loadList(); }; });
   el.querySelector('#collect').onclick = (e) => busy(e.currentTarget, async () => {
     try {
       const r = await api.post('/threads/collect', {});

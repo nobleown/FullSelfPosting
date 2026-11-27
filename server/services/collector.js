@@ -239,7 +239,37 @@ function list(ownerId, { status: st = 'accepted', limit = 100, sort = 'likes' } 
  * 쇼핑 신호가 없는 글·다이소 등 제외어 포함 글·시각 오류 글은 항상 제외한다. 한 페이지 10개.
  */
 const SEARCH_PAGE_SIZE = 10;
-function search(ownerId, { days, likes, replies, reposts, sort = 'likes', page = 1 } = {}) {
+const FILTER_DAYS = [1, 3, 7, 14, 30];
+const DEFAULT_FILTER = { days: 7, likes: { on: true, min: 100 }, replies: { on: false, min: 10 }, reposts: { on: false, min: 10 } };
+function normalizeFilter(f = {}) {
+  const out = { days: FILTER_DAYS.includes(Number(f.days)) ? Number(f.days) : null };
+  if (!out.days) throw new AppError('VALIDATION', { message: `기간은 ${FILTER_DAYS.join('·')}일 중에서 선택하세요.`, fields: ['days'] });
+  for (const k of ['likes', 'replies', 'reposts']) {
+    const v = f[k] || {};
+    const min = Number(v.min ?? DEFAULT_FILTER[k].min);
+    if (!Number.isFinite(min) || min < 0 || min > 10000000) throw new AppError('VALIDATION', { message: '최소 수치는 0 이상의 숫자로 입력하세요.', fields: [k] });
+    out[k] = { on: !!v.on, min: Math.floor(min) };
+  }
+  if (!out.likes.on && !out.replies.on && !out.reposts.on) throw new AppError('VALIDATION', { message: '좋아요·댓글·리포스트 중 하나 이상을 선택하세요.' });
+  return out;
+}
+function getFilter(ownerId) {
+  const row = db.one('SELECT value FROM settings WHERE key = ?', `threads_filter:${ownerId}`);
+  try { return row ? normalizeFilter(db.J(row.value, {})) : structuredClone(DEFAULT_FILTER); } catch { return structuredClone(DEFAULT_FILTER); }
+}
+function saveFilter(ownerId, f) {
+  const n = normalizeFilter(f);
+  db.run(`INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`, `threads_filter:${ownerId}`, db.S(n), db.now());
+  return n;
+}
+/** 저장된 필터 + 상품명(검색어)로 검색 */
+function searchSaved(ownerId, { q, sort, page } = {}) {
+  const f = getFilter(ownerId);
+  return { ...search(ownerId, { days: f.days, likes: f.likes.on ? f.likes.min : undefined, replies: f.replies.on ? f.replies.min : undefined, reposts: f.reposts.on ? f.reposts.min : undefined, q, sort, page }), filter: f };
+}
+
+function search(ownerId, { days, likes, replies, reposts, q, sort = 'likes', page = 1 } = {}) {
   const d = Number(days);
   if (!Number.isInteger(d) || d < 1 || d > 30) throw new AppError('VALIDATION', { message: '기간은 1~30일 사이로 선택하세요.', fields: ['days'] });
   const metrics = [['like_count', likes], ['reply_count', replies], ['repost_count', reposts]].filter(([, v]) => v !== undefined && v !== null && v !== '');
@@ -254,6 +284,14 @@ function search(ownerId, { days, likes, replies, reposts, sort = 'likes', page =
     where.push(`${col} IS NOT NULL AND ${col} >= ?`);
     args.push(Math.floor(min));
   }
+  const term = String(q || '').trim().slice(0, 100);
+  if (term) {
+    // 상품명: 공백으로 나눈 단어가 본문에 모두 포함 (AND)
+    for (const w of term.split(/\s+/).slice(0, 5)) {
+      where.push("text LIKE ? ESCAPE '\\'");
+      args.push(`%${w.replace(/[\\%_]/g, (c) => `\\${c}`)}%`);
+    }
+  }
   const order = { likes: 'like_count DESC', replies: 'reply_count DESC', reposts: 'repost_count DESC', recent: 'posted_at DESC' }[sort] || 'like_count DESC';
   const total = db.one(`SELECT COUNT(*) AS c FROM threads_posts WHERE ${where.join(' AND ')}`, ...args).c;
   const pages = Math.max(1, Math.ceil(total / SEARCH_PAGE_SIZE));
@@ -262,4 +300,4 @@ function search(ownerId, { days, likes, replies, reposts, sort = 'likes', page =
   return { items: rows.map(decoratePost), total, page: pg, pages, page_size: SEARCH_PAGE_SIZE };
 }
 
-module.exports = { search, parseThreadsUrl, evaluatePost, shoppingSignals, run, inspectUrl, status, maybeAutoCollect, list, decoratePost, REASONS };
+module.exports = { search, searchSaved, getFilter, saveFilter, DEFAULT_FILTER, parseThreadsUrl, evaluatePost, shoppingSignals, run, inspectUrl, status, maybeAutoCollect, list, decoratePost, REASONS };

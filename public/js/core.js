@@ -130,6 +130,7 @@ export function debounce(fn, ms = 600) {
 
 export const ICONS = {
   search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
+  filter: '<path d="M3 5h18l-7 8v6l-4 2v-8z"/>',
   home: '<path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/>',
   fire: '<path d="M12 22c4.4 0 7-3 7-7 0-3-2-6-4-8 0 2-1 3.5-2.5 3.5C11 10.5 12 6 9 3 9 7 5 9.5 5 15c0 4 2.6 7 7 7Z"/>',
   link: '<path d="M10 13a5 5 0 0 0 7.07 0l3-3a5 5 0 0 0-7.07-7.07l-1.5 1.5"/><path d="M14 11a5 5 0 0 0-7.07 0l-3 3a5 5 0 0 0 7.07 7.07l1.5-1.5"/>',

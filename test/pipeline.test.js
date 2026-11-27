@@ -426,7 +426,8 @@ test('Gemini 모델 종료(404) 시 사용 가능한 모델로 자동 교체 후
   const gemini = require('../server/providers/gemini');
   const L = (ids) => ids.map((id) => ({ id, methods: ['generateContent'] }));
   assert.equal(gemini.pickTextModel(L(['gemini-2.0-flash', 'gemini-3.0-flash', 'gemini-3.5-flash-preview', 'gemini-3.0-flash-image', 'gemini-3.0-pro'])), 'gemini-3.0-flash');
-  assert.equal(gemini.pickTextModel(L(['gemini-flash-latest', 'gemini-3-flash-lite'])), 'gemini-flash-latest');
+  assert.equal(gemini.pickTextModel(L(['gemini-3.5-flash', 'gemini-3.1-flash-lite', 'gemini-2.5-flash-lite', 'gemini-3.5-flash-lite-preview'])), 'gemini-3.1-flash-lite', '비용 우선: 안정판 flash-lite 최신');
+  assert.equal(gemini.pickTextModel(L(['gemini-flash-latest', 'gemini-flash-lite-latest'])), 'gemini-flash-lite-latest');
   assert.equal(gemini.pickTextModel(L(['gemini-3-pro', 'text-embedding-004'])), 'gemini-3-pro');
   db.run("DELETE FROM settings WHERE key = 'gemini_auto_model'");
   const old = settings.getSection('models').gemini_text_model;
@@ -434,7 +435,7 @@ test('Gemini 모델 종료(404) 시 사용 가능한 모델로 자동 교체 후
   const mk = mockFetch([
     [/\/models\?pageSize/, () => json(200, { models: [{ name: 'models/gemini-3.0-flash', supportedGenerationMethods: ['generateContent'] }, { name: 'models/gemini-2.0-flash', supportedGenerationMethods: ['generateContent'] }] })],
     [new RegExp(`models/${old}:generateContent`), (u) => { called.push(u); return json(404, { error: { code: 404, message: 'model not found', status: 'NOT_FOUND' } }); }],
-    [/models\/gemini-3\.0-flash:generateContent/, (u) => { called.push(u); return json(200, { candidates: [{ content: { parts: [{ text: '{"ok":true}' }] } }] }); }],
+    [/models\/gemini-3\.0-flash:generateContent/, (u, o) => { called.push(u); assert.ok(String(o.body).includes('"thinkingLevel":"low"'), 'Gemini 3: 사고 수준 low'); return json(200, { candidates: [{ content: { parts: [{ text: '{"ok":true}' }] } }] }); }],
   ]);
   const r = await gemini.generateJSON({ ownerId: OWNER, parts: [{ text: 'hi' }] });
   assert.equal(r.model, 'gemini-3.0-flash');
@@ -444,4 +445,36 @@ test('Gemini 모델 종료(404) 시 사용 가능한 모델로 자동 교체 후
   mk.restore();
   assert.equal(called.filter((u) => u.includes(old)).length, 1, '두 번째 호출부터 바로 새 모델');
   db.run("DELETE FROM settings WHERE key = 'gemini_auto_model'");
+});
+
+test('Gemini: 사고 설정 미지원(400) 모델은 설정 없이 재시도', async () => {
+  const gemini = require('../server/providers/gemini');
+  const bodies = [];
+  const mk = mockFetch([
+    [/models\/gemini-3\.1-flash-lite:generateContent/, (u, o) => {
+      bodies.push(String(o.body));
+      if (bodies.length === 1) return json(400, { error: { code: 400, message: 'Thinking level is not supported for this model.', status: 'INVALID_ARGUMENT' } });
+      return json(200, { candidates: [{ content: { parts: [{ text: '{"a":1}' }] } }] });
+    }],
+  ]);
+  const r = await gemini.generateJSON({ ownerId: OWNER, model: 'gemini-3.1-flash-lite', parts: [{ text: 'x' }] });
+  mk.restore();
+  assert.deepEqual(r.json, { a: 1 });
+  assert.ok(bodies[0].includes('thinkingConfig') && !bodies[1].includes('thinkingConfig'));
+});
+
+test('인기 쇼핑 스레드: 필터 저장 후 상품명 검색에 계속 적용', () => {
+  const U = 777;
+  assert.deepEqual(collector.getFilter(U), collector.DEFAULT_FILTER);
+  assert.throws(() => collector.saveFilter(U, { days: 7, likes: { on: false }, replies: { on: false }, reposts: { on: false } }), (e) => e.code === 'VALIDATION');
+  assert.throws(() => collector.saveFilter(U, { days: 5, likes: { on: true, min: 1 } }), (e) => e.code === 'VALIDATION');
+  collector.saveFilter(U, { days: 7, likes: { on: true, min: 100 }, replies: { on: true, min: 10 }, reposts: { on: false, min: 3 } });
+  db.run("UPDATE threads_posts SET text = '무선 청소기 추천템 쿠팡' WHERE owner_id = ? AND remote_id IN ('s0','s1')", U);
+  db.run("UPDATE threads_posts SET text = '100%_청소기' WHERE owner_id = ? AND remote_id = 's2'", U);
+  let r = collector.searchSaved(U, {});
+  assert.equal(r.total, 12, '저장 필터(좋아요100·댓글10·7일) 적용');
+  r = collector.searchSaved(U, { q: '청소기' });
+  assert.equal(r.total, 3);
+  assert.equal(collector.searchSaved(U, { q: '무선 청소기' }).total, 2, '단어 AND');
+  assert.equal(collector.searchSaved(U, { q: '100%_' }).total, 1, '% _ 문자 그대로 검색');
 });

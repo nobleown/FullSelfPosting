@@ -24,23 +24,24 @@ async function listModels(ownerId) {
 }
 
 /**
- * 텍스트(분석·작성)용 모델 자동 선택: 안정판 gemini-X.Y-flash 중 최신 → flash-latest 별칭 → 기타 flash → pro.
- * 미리보기·경량·이미지·음성·임베딩 모델은 제외한다.
+ * 텍스트(분석·작성)용 모델 자동 선택 — 비용 우선.
+ * 안정판 gemini-X.Y-flash-lite 최신 → flash-lite-latest → 안정판 flash → flash-latest → 기타 flash → pro.
+ * 미리보기·이미지·음성·임베딩 모델은 제외한다.
  */
+const PICKER_VERSION = 2;
 function pickTextModel(models) {
   const gen = models.filter((m) => !m.methods.length || m.methods.includes('generateContent')).map((m) => m.id);
-  const bad = /(image|tts|audio|live|embed|vision|aqa|lite|thinking|exp|preview|robotics|computer|nano|veo|imagen|gemma|learnlm)/i;
+  const bad = /(image|tts|audio|live|embed|vision|aqa|thinking|exp|preview|robotics|computer|nano|veo|imagen|gemma|learnlm)/i;
   const ver = (id) => Number((id.match(/^gemini-(\d+(?:\.\d+)?)/) || [])[1] || 0);
-  const byVer = (a, b) => ver(b) - ver(a);
-  const stableFlash = gen.filter((id) => /^gemini-\d+(\.\d+)?-flash$/.test(id)).sort(byVer);
-  if (stableFlash.length) return stableFlash[0];
-  if (gen.includes('gemini-flash-latest')) return 'gemini-flash-latest';
-  const flash = gen.filter((id) => /flash/i.test(id) && !bad.test(id)).sort(byVer);
-  if (flash.length) return flash[0];
-  const pro = gen.filter((id) => /^gemini-\d+(\.\d+)?-pro$/.test(id)).sort(byVer);
-  if (pro.length) return pro[0];
-  if (gen.includes('gemini-pro-latest')) return 'gemini-pro-latest';
-  return null;
+  const newest = (re) => gen.filter((id) => re.test(id)).sort((a, b) => ver(b) - ver(a))[0];
+  return newest(/^gemini-\d+(\.\d+)?-flash-lite$/)
+    || (gen.includes('gemini-flash-lite-latest') ? 'gemini-flash-lite-latest' : null)
+    || newest(/^gemini-\d+(\.\d+)?-flash$/)
+    || (gen.includes('gemini-flash-latest') ? 'gemini-flash-latest' : null)
+    || gen.filter((id) => /flash/i.test(id) && !bad.test(id)).sort((a, b) => ver(b) - ver(a))[0]
+    || newest(/^gemini-\d+(\.\d+)?-pro$/)
+    || (gen.includes('gemini-pro-latest') ? 'gemini-pro-latest' : null)
+    || null;
 }
 
 /** 실제로 쓸 텍스트 모델: 설정 모델이 종료되어 자동 교체된 기록이 있으면 그 모델 */
@@ -48,7 +49,7 @@ function textModel() {
   const configured = settings.getSection('models').gemini_text_model;
   const row = db.one('SELECT value FROM settings WHERE key = ?', 'gemini_auto_model');
   const auto = row ? db.J(row.value, null) : null;
-  return auto && auto.from === configured && auto.to ? auto.to : configured;
+  return auto && auto.from === configured && auto.to && auto.picker === PICKER_VERSION ? auto.to : configured;
 }
 
 async function resolveTextModel(ownerId, failed) {
@@ -56,7 +57,7 @@ async function resolveTextModel(ownerId, failed) {
   if (!picked || picked === failed) return null;
   const configured = settings.getSection('models').gemini_text_model;
   db.run(`INSERT INTO settings (key, value, updated_at) VALUES ('gemini_auto_model', ?, ?)
-    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`, db.S({ from: configured, to: picked, failed, at: new Date().toISOString() }), db.now());
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`, db.S({ from: configured, to: picked, failed, picker: PICKER_VERSION, at: new Date().toISOString() }), db.now());
   return picked;
 }
 
@@ -70,6 +71,24 @@ async function withTextModel(ownerId, explicit, fn) {
     const next = await resolveTextModel(ownerId, m).catch(() => null);
     if (!next) throw e;
     return fn(next);
+  }
+}
+
+/**
+ * 사고(thinking) 토큰은 출력 요금으로 과금되므로 낮게 설정한다 (Gemini 3 이상: thinkingLevel=low).
+ * 모델이 지원하지 않아 400이 나면 설정 없이 1회 재시도한다.
+ */
+function thinkingFor(m) {
+  const major = Number((m.match(/^gemini-(\d+)/) || [])[1] || 0);
+  return major >= 3 ? { thinkingLevel: 'low' } : null;
+}
+async function withThinking(m, fn) {
+  const t = thinkingFor(m);
+  try {
+    return await fn(t);
+  } catch (e) {
+    if (t && e.code === 'PROVIDER_BAD_REQUEST' && /thinking/i.test(`${e.message} ${e.detail || ''}`)) return fn(null);
+    throw e;
   }
 }
 
@@ -105,13 +124,15 @@ async function generateJSON({ ownerId, model, system, parts, schema, temperature
 
 async function generateJSONWith({ ownerId, m, system, parts, schema, temperature, timeoutMs }) {
   const c = creds.resolve(ownerId, 'gemini');
-  const body = {
-    contents: [{ role: 'user', parts }],
-    generationConfig: { responseMimeType: 'application/json', temperature, ...(schema ? { responseSchema: schema } : {}) },
-  };
-  if (system) body.systemInstruction = { parts: [{ text: system }] };
-  const r = await request('gemini', `${base()}/models/${encodeURIComponent(m)}:generateContent`, {
-    method: 'POST', headers: { 'x-goog-api-key': c.api_key, 'content-type': 'application/json' }, body, ownerId, timeoutMs,
+  const r = await withThinking(m, (thinking) => {
+    const body = {
+      contents: [{ role: 'user', parts }],
+      generationConfig: { responseMimeType: 'application/json', temperature, ...(schema ? { responseSchema: schema } : {}), ...(thinking ? { thinkingConfig: thinking } : {}) },
+    };
+    if (system) body.systemInstruction = { parts: [{ text: system }] };
+    return request('gemini', `${base()}/models/${encodeURIComponent(m)}:generateContent`, {
+      method: 'POST', headers: { 'x-goog-api-key': c.api_key, 'content-type': 'application/json' }, body, ownerId, timeoutMs,
+    });
   });
   const text = (r.body?.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('');
   if (!text) {
@@ -150,11 +171,11 @@ async function groundedSearch({ ownerId, model, prompt, timeoutMs = 90000 }) {
 
 async function groundedSearchWith({ ownerId, m, prompt, timeoutMs }) {
   const c = creds.resolve(ownerId, 'gemini');
-  const r = await request('gemini', `${base()}/models/${encodeURIComponent(m)}:generateContent`, {
+  const r = await withThinking(m, (thinking) => request('gemini', `${base()}/models/${encodeURIComponent(m)}:generateContent`, {
     method: 'POST', headers: { 'x-goog-api-key': c.api_key, 'content-type': 'application/json' },
-    body: { contents: [{ role: 'user', parts: [{ text: prompt }] }], tools: [{ google_search: {} }], generationConfig: { temperature: 0.2 } },
+    body: { contents: [{ role: 'user', parts: [{ text: prompt }] }], tools: [{ google_search: {} }], generationConfig: { temperature: 0.2, ...(thinking ? { thinkingConfig: thinking } : {}) } },
     ownerId, timeoutMs,
-  });
+  }));
   const cand = r.body?.candidates?.[0];
   const text = (cand?.content?.parts || []).map((p) => p.text || '').join('');
   if (!text) throw new AppError('PROVIDER_BAD_RESPONSE', { provider: 'gemini', detail: `검색 응답 없음: ${cand?.finishReason || r.body?.promptFeedback?.blockReason || 'empty'}` });

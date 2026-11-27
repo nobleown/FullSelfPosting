@@ -172,7 +172,7 @@ function references(ownerId, productId, limit = 5) {
     if (src) out.push({ ...src, source: true });
   }
   const since = new Date(Date.now() - 30 * 86400000).toISOString();
-  const rows = db.all(`SELECT ${pick} FROM threads_posts WHERE owner_id = ? AND hidden = 0 AND is_shopping = 1
+  const rows = db.all(`SELECT ${pick} FROM threads_posts WHERE owner_id = ? AND hidden = 0 AND is_shopping = 1 AND (item_type IS NULL OR item_type = 'product')
       AND COALESCE(reject_reasons, '') NOT LIKE '%EXCLUDED_TERM%' AND length(text) BETWEEN 40 AND 500 AND posted_at >= ?
       ORDER BY like_count DESC NULLS LAST, id DESC LIMIT ?`, ownerId, since, limit + 1);
   for (const r of rows) if (out.length < limit && !out.some((x) => x.id === r.id)) out.push({ ...r, source: false });

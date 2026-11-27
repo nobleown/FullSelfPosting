@@ -32,7 +32,7 @@ async function refreshTokens() {
 let lastCollectCheck = 0;
 /** TikHub를 연결한 회원의 인기 게시물을 주기적으로 자동 수집 (10분마다 확인) */
 function scheduledCollect() {
-  if (Date.now() - lastCollectCheck < 10 * 60000) return;
+  if (lastCollectCheck && Date.now() - lastCollectCheck < 10 * 60000) return;
   lastCollectCheck = Date.now();
   const collector = require('./services/collector');
   const owners = db.all("SELECT DISTINCT owner_id FROM credentials WHERE provider = 'tikhub' AND owner_id > 0").map((r) => r.owner_id);
@@ -40,6 +40,8 @@ function scheduledCollect() {
     for (const u of db.all("SELECT id FROM users WHERE role = 'admin'")) if (!owners.includes(u.id)) owners.push(u.id);
   }
   for (const o of owners) collector.maybeScheduledCollect(o);
+  // 아직 상품 분류가 안 된 수집 글을 백그라운드로 분류 (Gemini 연결 시)
+  for (const { owner_id: o } of db.all("SELECT DISTINCT owner_id FROM threads_posts WHERE is_shopping = 1 AND (item_type IS NULL OR item_type = 'service_hint')")) collector.classifyPending(o).catch(() => {});
 }
 
 async function tickAll() {

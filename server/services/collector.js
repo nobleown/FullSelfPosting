@@ -69,12 +69,23 @@ function evaluatePost(p, cfg, nowMs = Date.now()) {
   return { status: reasons.length ? 'rejected' : 'accepted', reasons, is_shopping: signals.length > 0, signals };
 }
 
+/**
+ * 상품이 아닌 글(서비스·교육·부업·앱 홍보 등) 1차 키워드 판별. AI 분류가 최종 판단한다.
+ * 광고 고지 문구("쿠팡 파트너스 활동의 일환")는 상품 글에도 들어가므로 "파트너스"만으로는 판단하지 않는다.
+ */
+const NON_PRODUCT_RE = /(부업|N잡|투잡|부수입|수익화|월\s?\d+\s?만\s?원?\s?(벌|수익)|돈\s?버는|무자본|퇴사|재테크|주식|코인|앱테크|강의|강좌|수강|클래스\s?(모집|오픈)|전자책|컨설팅|코칭|멘토링|노하우\s?(공유|알려)|팔로워\s?(늘|모으)|인스타\s?키우|블로그\s?(수익|키우)|파트너스\s?(하세요|시작|수익|로\s?돈)|오픈\s?채팅|카톡방|무료\s?나눔|이벤트\s?참여|대출|보험\s?(가입|추천)|분양|채용|구인)/;
+function looksNonProduct(text) {
+  return NON_PRODUCT_RE.test(String(text || '').replace(/쿠팡\s?파트너스\s?활동의\s?일환[^\n]*/g, ''));
+}
+/** 추천·검색에 쓰는 조건: 상품으로 분류됐거나 아직 분류 전(키워드상 상품 아님 표시가 없는 것) */
+const PRODUCT_ONLY_SQL = "(item_type IS NULL OR item_type = 'product')";
+
 function upsertPost(ownerId, p, ev, provider, runId, metricsSource) {
   const observed = db.now();
   db.run(
     `INSERT INTO threads_posts (owner_id, remote_id, shortcode, url, username, text, media, posted_at, observed_at, like_count, reply_count, repost_count, quote_count,
-       metrics_source, provider, run_id, is_shopping, shopping_signals, status, reject_reasons)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+       metrics_source, provider, run_id, is_shopping, shopping_signals, status, reject_reasons, item_type)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
      ON CONFLICT(owner_id, remote_id) DO UPDATE SET
        url = COALESCE(excluded.url, url), text = excluded.text, media = excluded.media, posted_at = COALESCE(excluded.posted_at, posted_at),
        observed_at = excluded.observed_at,
@@ -84,6 +95,7 @@ function upsertPost(ownerId, p, ev, provider, runId, metricsSource) {
        is_shopping = excluded.is_shopping, shopping_signals = excluded.shopping_signals, status = excluded.status, reject_reasons = excluded.reject_reasons`,
     ownerId, p.remote_id, p.shortcode, p.url, p.username, p.text, db.S(p.media || []), p.posted_at, observed,
     p.like_count, p.reply_count, p.repost_count, p.quote_count, metricsSource, provider, runId, ev.is_shopping ? 1 : 0, db.S(ev.signals), ev.status, db.S(ev.reasons),
+    ev.is_shopping && looksNonProduct(p.text) ? 'service_hint' : null,
   );
   return db.one('SELECT * FROM threads_posts WHERE owner_id = ? AND remote_id = ?', ownerId, p.remote_id);
 }
@@ -189,6 +201,7 @@ async function run(ownerId, trigger = 'manual', { keywords } = {}) {
     db.run(`UPDATE collection_runs SET status = ?, fetched_count = ?, accepted_count = ?, rejected_count = ?, rejection_summary = ?, error_code = ?, error_message = ?, finished_at = ? WHERE id = ?`,
       status, seen.size, accepted, rejected, db.S({ reasons: summary, errors }), firstErr?.code || null,
       firstErr ? `${firstErr.message}${firstErr.detail ? ` (${firstErr.detail})` : ''}` : null, db.now(), runId);
+    if (process.env.NODE_ENV !== 'test') classifyPending(ownerId).catch(() => {});
     return getRun(runId);
   } catch (e) {
     db.run('UPDATE collection_runs SET status = ?, error_code = ?, error_message = ?, finished_at = ? WHERE id = ?', 'failed', e.code || 'UNKNOWN', e.message, db.now(), runId);
@@ -323,7 +336,7 @@ function search(ownerId, { days, likes, replies, reposts, q, sort = 'likes', pag
   if (!Number.isInteger(d) || d < 1 || d > 30) throw new AppError('VALIDATION', { message: '기간은 1~30일 사이로 선택하세요.', fields: ['days'] });
   const metrics = [['like_count', likes], ['reply_count', replies], ['repost_count', reposts]].filter(([, v]) => v !== undefined && v !== null && v !== '');
   if (!metrics.length) throw new AppError('VALIDATION', { message: '좋아요·댓글·리포스트 중 하나 이상을 선택하세요.' });
-  const where = ['owner_id = ?', 'hidden = 0', 'is_shopping = 1', 'posted_at IS NOT NULL', 'posted_at >= ?', 'posted_at <= ?',
+  const where = ['owner_id = ?', 'hidden = 0', 'is_shopping = 1', PRODUCT_ONLY_SQL, 'posted_at IS NOT NULL', 'posted_at >= ?', 'posted_at <= ?',
     "COALESCE(reject_reasons, '') NOT LIKE '%EXCLUDED_TERM%'"];
   const now = Date.now();
   const args = [ownerId, new Date(now - d * 86400000).toISOString(), new Date(now + 5 * 60000).toISOString()];
@@ -372,13 +385,17 @@ function hotReasons(p, h) {
 }
 function hotPicks(ownerId, limit = 5) {
   const now = Date.now();
-  const pick = (days) => db.all(`SELECT * FROM threads_posts WHERE owner_id = ? AND hidden = 0 AND is_shopping = 1 AND posted_at IS NOT NULL
+  const pick = (days) => db.all(`SELECT * FROM threads_posts WHERE owner_id = ? AND hidden = 0 AND is_shopping = 1 AND ${PRODUCT_ONLY_SQL} AND posted_at IS NOT NULL
       AND posted_at >= ? AND posted_at <= ? AND like_count IS NOT NULL AND COALESCE(reject_reasons, '') NOT LIKE '%EXCLUDED_TERM%'
       AND id NOT IN (SELECT source_post_id FROM products WHERE owner_id = ? AND source_post_id IS NOT NULL)`,
   ownerId, new Date(now - days * 86400000).toISOString(), new Date(now + 5 * 60000).toISOString(), ownerId);
   let rows = pick(14);
   if (rows.length < limit) rows = pick(30);
-  const scored = rows.map((p) => ({ p, h: hotScore(p, now) })).sort((a, b) => b.h.score - a.h.score);
+  let scored = rows.map((p) => ({ p, h: hotScore(p, now) })).sort((a, b) => b.h.score - a.h.score);
+  // 반응이 거의 없는 글(반응 점수 20 미만)은 뒤로: 기준을 넘는 글이 충분하면 그것만 사용
+  const solid = scored.filter((x) => x.h.eng >= 20);
+  if (solid.length >= limit) scored = solid;
+  else scored = [...solid, ...scored.filter((x) => x.h.eng < 20)];
   const out = [];
   const users = new Set();
   for (const { p, h } of scored) {
@@ -395,7 +412,7 @@ function hotPicks(ownerId, limit = 5) {
 const TREND_STOP = new Set(['그리고', '진짜', '너무', '이거', '이건', '정말', '완전', '그냥', '제가', '저는', '우리', '이렇게', '있어요', '있는', '하는', '해서', '했는데', '근데', '추천', '추천템', '쿠팡', '링크', '댓글', '구매', '제품', '상품', '정보', '프로필', '내돈내산', '꿀템', '살림템', '사용', '사세요', '할인', '최저가', '쇼핑', '득템', '강추', '여기', '이번', '오늘', '하나', '같아요', '있음', '없음', '좋아요', '좋은', '좋아', '하면', '해요', '합니다', '입니다', '있습니다', '때문에', '어디서', '샀어요', '샀냐', '궁금', '공유']);
 function trends(ownerId, { days = 7, limit = 12 } = {}) {
   const since = new Date(Date.now() - days * 86400000).toISOString();
-  const rows = db.all(`SELECT text, like_count, reply_count, repost_count FROM threads_posts WHERE owner_id = ? AND hidden = 0 AND is_shopping = 1
+  const rows = db.all(`SELECT text, like_count, reply_count, repost_count FROM threads_posts WHERE owner_id = ? AND hidden = 0 AND is_shopping = 1 AND ${PRODUCT_ONLY_SQL}
       AND posted_at >= ? AND COALESCE(reject_reasons, '') NOT LIKE '%EXCLUDED_TERM%'`, ownerId, since);
   const score = new Map();
   const count = new Map();
@@ -413,4 +430,53 @@ function trends(ownerId, { days = 7, limit = 12 } = {}) {
     .map(([word, sc]) => ({ word, posts: count.get(word), score: Math.round(sc * 10) / 10 }));
 }
 
-module.exports = { hotPicks, hotScore, trends, maybeScheduledCollect, diagnostics, search, searchSaved, getFilter, saveFilter, DEFAULT_FILTER, parseThreadsUrl, evaluatePost, shoppingSignals, run, inspectUrl, status, maybeAutoCollect, list, decoratePost, REASONS };
+/**
+ * AI 상품 분류: 쇼핑 글이 실제 구매 가능한 "물건"을 소개하는지 Gemini 로 판별해 item_type 저장.
+ * 미분류(NULL)·키워드 추정(service_hint) 글을 25개씩 묶어 처리 (호출당 비용 추정치 기록).
+ */
+const classifying = new Set();
+async function classifyPending(ownerId, { max = 200 } = {}) {
+  if (classifying.has(ownerId)) return { classified: 0, skipped: 'running' };
+  if (!creds.resolve(ownerId, 'gemini', { required: false })) return { classified: 0, skipped: 'no_gemini' };
+  classifying.add(ownerId);
+  const gemini = require('../providers/gemini');
+  let done = 0;
+  try {
+    while (done < max) {
+      const rows = db.all(`SELECT id, text FROM threads_posts WHERE owner_id = ? AND is_shopping = 1 AND (item_type IS NULL OR item_type = 'service_hint')
+          ORDER BY posted_at DESC LIMIT 25`, ownerId);
+      if (!rows.length) break;
+      const list = rows.map((r) => `[${r.id}] ${String(r.text || '').replace(/https?:\/\/\S+/g, '').replace(/\s+/g, ' ').slice(0, 280)}`).join('\n');
+      const r = await gemini.generateJSON({
+        ownerId, temperature: 0,
+        system: '당신은 쇼핑 콘텐츠 분류기입니다. Threads 게시물이 쿠팡 등에서 살 수 있는 "물건(실물 상품)"을 소개·추천하는지 판별합니다.',
+        parts: [{ text: `각 게시물을 분류하세요.\n- product: 실물 상품(생활용품·주방·뷰티·식품·가전·패션·육아·반려 등)을 소개·추천·후기\n- service: 앱·플랫폼·구독·대출·보험·여행·숙소 등 서비스나 앱 홍보\n- education: 부업·재테크·수익화·쿠팡파트너스 하는 법·강의·전자책·노하우·마케팅 교육\n- other: 그 밖(일상·이벤트·나눔·채용 등)\n본문에 광고 고지("쿠팡 파트너스 활동의 일환…")가 있는 것만으로 education 이 아닙니다. 물건을 소개하면 product 입니다.\n\n${list}` }],
+        schema: { type: 'OBJECT', required: ['items'], properties: { items: { type: 'ARRAY', items: { type: 'OBJECT', required: ['id', 'type'], properties: { id: { type: 'INTEGER' }, type: { type: 'STRING', enum: ['product', 'service', 'education', 'other'] } } } } } },
+      });
+      const ids = new Set(rows.map((x) => x.id));
+      const seen = new Set();
+      for (const it of r.json?.items || []) {
+        if (!ids.has(Number(it.id)) || !['product', 'service', 'education', 'other'].includes(it.type)) continue;
+        db.run('UPDATE threads_posts SET item_type = ? WHERE id = ? AND owner_id = ?', it.type, Number(it.id), ownerId);
+        seen.add(Number(it.id));
+      }
+      // 응답에서 빠진 글은 키워드 추정으로 확정해 무한 반복을 막는다
+      for (const row of rows) if (!seen.has(row.id)) db.run("UPDATE threads_posts SET item_type = ? WHERE id = ?", looksNonProduct(row.text) ? 'other' : 'product', row.id);
+      const cost = settings.getSection('budget').gemini_call_krw || 0;
+      if (cost > 0) {
+        db.run(`INSERT INTO budget_ledger (owner_id, job_id, transaction_type, provider, model_id, billing_unit, quantity, actual_krw, reconciliation_status, note)
+                VALUES (?, NULL, 'settle', 'gemini', ?, 'call', 1, ?, 'estimated', ?)`, ownerId, r.model, cost, `인기 글 상품 분류 ${rows.length}건`);
+      }
+      done += rows.length;
+    }
+    if (done) console.log(`[classify] owner=${ownerId} ${done}건 분류`);
+    return { classified: done };
+  } catch (e) {
+    logError(ownerId, 'collect', e, { step: 'classify' });
+    return { classified: done, error: e.code || e.message };
+  } finally {
+    classifying.delete(ownerId);
+  }
+}
+
+module.exports = { classifyPending, looksNonProduct, hotPicks, hotScore, trends, maybeScheduledCollect, diagnostics, search, searchSaved, getFilter, saveFilter, DEFAULT_FILTER, parseThreadsUrl, evaluatePost, shoppingSignals, run, inspectUrl, status, maybeAutoCollect, list, decoratePost, REASONS };

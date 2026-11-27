@@ -656,3 +656,31 @@ test('핫 TOP5: 최근·짧은 시간 반응 우선, 계정당 1개, 작업 시�
   assert.ok(t.some((x) => x.word === '청소기'), JSON.stringify(t));
   assert.ok(!t.some((x) => x.word === '쿠팡'), '일반 쇼핑어 제외');
 });
+
+test('상품 분류: 부업·교육·앱 홍보 글은 추천·검색에서 제외 (키워드 1차 + AI 최종)', async () => {
+  const U = 779;
+  db.run("INSERT OR IGNORE INTO users (id, email, name, password_hash, role) VALUES (?, 'cls@x.co', 'c', 'x', 'member')", U);
+  const collectorMod = collector;
+  assert.equal(collectorMod.looksNonProduct('100명중 99명이 안합니다. 금요일 저녁 이거 하세요. 1. 쿠팡 파트너스 하세요 월 300만원 수익'), true);
+  assert.equal(collectorMod.looksNonProduct('이 포스팅은 쿠팡 파트너스 활동의 일환으로 수수료를 받습니다\n현관 신발장 정리 끝'), false, '광고 고지는 판단 근거 아님');
+  const ins = (i, text, type = null) => Number(db.run(`INSERT INTO threads_posts (owner_id, remote_id, username, text, media, posted_at, observed_at, like_count, reply_count, repost_count, is_shopping, shopping_signals, status, reject_reasons, provider, item_type)
+     VALUES (?,?,?,?, '[]', ?, ?, 50, 10, 1, 1, '["쿠팡"]', 'accepted', '[]', 'tikhub', ?)`, U, `c${i}`, `c${i}`, text, new Date(Date.now() - 3600000 * (i + 1)).toISOString(), db.now(), type).lastInsertRowid);
+  const prod = ins(1, '주방 수납 선반 이거 하나로 정리 끝 쿠팡 추천템');
+  const app = ins(2, '토스 컬리 앱 이렇게 쓰면 할인 받아요 추천');
+  const hint = ins(3, '부업으로 쿠팡 파트너스 하세요 수익 인증', 'service_hint');
+  creds.save(U, 'gemini', { api_key: 'g-test-key-0123456789' });
+  const mk = mockFetch([[/generateContent/, (u, o) => {
+    const txt = JSON.parse(o.body).contents[0].parts[0].text;
+    const items = [...txt.matchAll(/\[(\d+)\] (.*)/g)].map(([, id, t]) => ({ id: Number(id), type: /토스|컬리|앱/.test(t) ? 'service' : /부업|수익/.test(t) ? 'education' : 'product' }));
+    return geminiReply({ items });
+  }]]);
+  const r = await collector.classifyPending(U);
+  mk.restore();
+  assert.equal(r.classified, 3);
+  const type = (id) => db.one('SELECT item_type FROM threads_posts WHERE id = ?', id).item_type;
+  assert.equal(type(prod), 'product'); assert.equal(type(app), 'service'); assert.equal(type(hint), 'education');
+  const hot = collector.hotPicks(U, 5).map((x) => x.id);
+  assert.deepEqual(hot, [prod], '상품만 추천');
+  assert.equal(collector.search(U, { days: 7, likes: 0 }).total, 1);
+  creds.remove(U, 'gemini');
+});

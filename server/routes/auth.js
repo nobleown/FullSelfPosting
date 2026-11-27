@@ -3,6 +3,7 @@ const express = require('express');
 const db = require('../db');
 const sec = require('../security');
 const auth = require('../auth');
+const config = require('../config');
 const { AppError } = require('../errors');
 
 const r = express.Router();
@@ -23,10 +24,12 @@ r.post('/signup', (req, res) => {
   if (!sec.checkPasswordPolicy(pw)) throw new AppError('WEAK_PASSWORD', { fields: ['password'] });
   auth.rateLimit(`signup:${req.ip}`, 10, 60 * 60000);
   if (db.one('SELECT id FROM users WHERE email = ?', email)) throw new AppError('EMAIL_TAKEN', { fields: ['email'] });
-  const isFirst = !db.one('SELECT id FROM users LIMIT 1');
-  const id = Number(db.run('INSERT INTO users (email, name, password_hash, role) VALUES (?,?,?,?)', email, name, sec.hashPassword(pw), isFirst ? 'admin' : 'member').lastInsertRowid);
+  // ADMIN_EMAIL 이 설정되어 있으면 그 이메일만 운영자로 가입, 없으면 첫 가입자가 운영자
+  const adminEmail = config.adminEmail.toLowerCase();
+  const isAdmin = adminEmail ? email === adminEmail : !db.one('SELECT id FROM users LIMIT 1');
+  const id = Number(db.run('INSERT INTO users (email, name, password_hash, role) VALUES (?,?,?,?)', email, name, sec.hashPassword(pw), isAdmin ? 'admin' : 'member').lastInsertRowid);
   auth.createSession(res, id, req);
-  res.json({ user: auth.publicUser(db.one('SELECT * FROM users WHERE id = ?', id)), first_admin: isFirst });
+  res.json({ user: auth.publicUser(db.one('SELECT * FROM users WHERE id = ?', id)), first_admin: isAdmin });
 });
 
 r.post('/login', (req, res) => {

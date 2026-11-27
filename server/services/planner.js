@@ -103,6 +103,12 @@ function build({ ownerId, productId, rawOptions, analysisRow, alreadySpentKrw = 
     blockers.push({ code: 'REAL_VIDEO_MISSING', message: '현재 상품의 실제 사용 영상이 확보되지 않았습니다.',
       alternatives: ['AI 외관 소개 영상으로 제작(“기존 상품 영상 활용” 해제 후 “AI 실사 영상” 선택)', '기존 이미지 기반 게시', '콘텐츠 수집 단계에서 권리 확인된 실제 영상 추가'] });
   }
+  // 직접 올린 생활 사진(쿠팡 흰 배경 원문이 아닌 것)이 있으면 그 사진으로 영상 가능
+  const lifestyleOriginal = originals.some((x) => x.source_type !== 'coupang');
+  if (o.ai_video && !o.ai_image && !lifestyleOriginal) {
+    blockers.push({ code: 'AI_IMAGE_REQUIRED', message: 'AI 영상은 AI 실사 이미지(생활 공간 사진)에서 시작해요. 흰 배경 상품 사진으로 만들면 배경이 갑자기 바뀌고 부자연스러워요.',
+      alternatives: ['“AI 실사 이미지”도 함께 선택하세요.'] });
+  }
   if (o.ai_video && a.real_video_required && !o.use_real_video) {
     warnings.push({ code: 'REAL_VIDEO_RECOMMENDED', message: '이 상품은 실제 작동 영상이 필요한 상품입니다. AI 영상은 외관 소개 장면으로만 제작되며 기능 시연은 생성하지 않습니다.' });
   }
@@ -156,7 +162,11 @@ function build({ ownerId, productId, rawOptions, analysisRow, alreadySpentKrw = 
       scenes.push({ type: 'image_motion', duration: round(dur), source_asset_id: img?.id, motion: motions[motionIdx % motions.length], purpose: '상품 디테일 강조(이미지 모션 · 실제 작동 아님)' });
     };
     const addAi = (dur) => {
-      scenes.push({ type: 'ai_video', duration: round(dur), purpose: '상품 외관·분위기 소개', template_id: aiTemplate?.id, action: aiTemplate?.allowed_actions?.[0] || '손에 들고 보여주기', camera: aiTemplate?.camera_config?.movement || 'fixed', shared: true });
+      // 저가 영상 모델은 손 표현이 불안정: 작동 영상이 필요한 상품은 손 없이 제품만, 나머지도 한 손 동작 하나만
+      const noHands = a.real_video_required || /버튼|뚜껑|손잡이|시연|설치/.test(aiTemplate?.allowed_actions?.[0] || '');
+      const action = noHands ? 'No people and no hands. The product rests naturally in its real use place; the camera slowly and smoothly pushes in toward the product. No operation or function is shown.'
+        : (aiTemplate?.allowed_actions?.[0] ? `${aiTemplate.allowed_actions[0]} (one hand only)` : 'One hand gently picks up and shows the product (one hand only)');
+      scenes.push({ type: 'ai_video', duration: round(dur), purpose: '상품 외관·분위기 소개', template_id: aiTemplate?.id, action, camera: noHands ? 'slow push-in' : (aiTemplate?.camera_config?.movement || 'fixed'), shared: true });
     };
 
     if (finalKey === 'real' || strategy === 'A') {

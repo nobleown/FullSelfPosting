@@ -708,3 +708,26 @@ test('fal 잔액 소진(403 Exhausted balance)은 잔액 부족으로 안내 / �
   db.run("UPDATE generation_jobs SET job_status = 'completed' WHERE id = ?", jid);
   assert.equal(production.getJob(jid, OWNER).progress.percent, 100);
 });
+
+test('AI 영상 품질: 흰 배경 쿠팡 사진으로는 영상 생성 안 함(비용 미발생), 손은 필요할 때 한 손만', async () => {
+  const analysisSvc = require('../server/services/analysis');
+  const vp = analysisSvc.buildVideoPrompt({ product_name: '에어프라이어' }, null, { action: 'No people and no hands. camera push-in', duration: 5 }, true);
+  assert.ok(vp.prompt.includes('Never show more than one hand') && vp.negative_prompt.includes('duplicated hands'));
+  // 쿠팡 원문만 있는 상품의 영상 단계: AI 이미지 실패 → 영상 미제출
+  const pid = Number(db.run("INSERT INTO products (owner_id, title, stage) VALUES (?, '흰배경 테스트', 'produce')", OWNER).lastInsertRowid);
+  const img = makeImage(dir, 'coupang-white.jpg', 'white');
+  const ca = await assets.saveBuffer({ ownerId: OWNER, productId: pid, buffer: img, kind: 'original_image', sourceType: 'coupang', rights: 'supplier' });
+  const vid = 'fal-ai/longcat-video/distilled/image-to-video/720p';
+  const jid = Number(db.run("INSERT INTO generation_jobs (owner_id, product_id, generation_options, idempotency_key, budget_cap_krw, job_status, plan) VALUES (?, ?, '{}', 'white-1', 150, 'ai_video_pending', ?)",
+    OWNER, pid, JSON.stringify({ options: { ai_image: true, ai_video: true }, reference_asset_id: ca.id, finals: [] })).lastInsertRowid);
+  db.run("INSERT INTO generation_scenes (job_id, scene_order, scene_type, duration, model_id, scene_status, extra) VALUES (?, 1, 'ai_image', 0, 'fal-ai/gpt-image-1.5/edit', 'failed', '{}')", jid);
+  const sid = Number(db.run("INSERT INTO generation_scenes (job_id, scene_order, scene_type, duration, model_id, scene_status, extra) VALUES (?, 2, 'ai_video', 5, ?, 'pending', '{}')", jid, vid).lastInsertRowid);
+  let submitted = 0;
+  const mk = mockFetch([[/queue\.fal\.run/, () => { submitted++; return json(200, { request_id: 'x' }); }]]);
+  await production.advance(jid);
+  mk.restore();
+  assert.equal(submitted, 0, '영상 제출 안 함');
+  const sc = db.one('SELECT scene_status, error_code FROM generation_scenes WHERE id = ?', sid);
+  assert.equal(sc.scene_status, 'failed');
+  assert.equal(sc.error_code, 'AI_IMAGE_REQUIRED');
+});

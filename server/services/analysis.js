@@ -127,7 +127,8 @@ const IMAGE_BASE = `Create a photorealistic UGC-style product photograph using t
 Preserve the original product identity, geometry, color, materials, proportions, branding, buttons, ports, accessories, and all visible structural components.
 Place the product in a natural residential environment appropriate for its verified use.
 Use realistic smartphone photography, soft natural indoor lighting, authentic textures, believable shadows, and simple close-up composition.
-If hands are required, show natural human anatomy, realistic scale, and physically accurate contact with the product.
+Show no hands or people unless holding the product is essential. For appliances and larger items, place the product naturally in its real use context (for example on a kitchen counter with relevant everyday items for its verified use).
+If a hand is essential, show only one natural hand with accurate anatomy, realistic scale, and physically accurate contact with the product.
 Do not redesign the product, invent functions, add unverified accessories, change the product color, or generate false packaging.
 No promotional graphics, artificial advertising effects, unnecessary text, or exaggerated visual styling.
 The result should resemble a genuine everyday product photograph while preserving the exact identity of the reference product.`;
@@ -136,7 +137,7 @@ const VIDEO_BASE = `Create a short, photorealistic UGC-style product showcase or
 PRODUCT IDENTITY: Preserve the exact product shown in the reference image. Maintain its original geometry, color, dimensions, materials, branding, logos, buttons, ports, components, and functional structure throughout the entire video.
 CAMERA: Natural smartphone photography. Close-up framing. Mostly static camera or minimal smooth camera movement. Keep the product clearly visible and centered in the safe framing area.
 ENVIRONMENT: Use an ordinary residential environment with natural indoor lighting, realistic shadows, authentic textures, and a clean but believable background.
-HUMAN INTERACTION: When required, show only natural human hands and arms. Ensure accurate hand anatomy, realistic grip, correct contact points, believable physical interaction, and appropriate product scale.
+HUMAN INTERACTION: Show a hand ONLY if the SINGLE ACTION explicitly mentions a hand or holding. Otherwise show no people, no hands and no arms at all. Never show more than one hand. If a hand is shown, it must have accurate anatomy, a realistic grip, correct contact points and appropriate product scale.
 ACTION: Perform only one simple product-related action that is supported by the reference image and verified product information.
 Do not invent product functions, mechanisms, packaging, accessories, installation methods, or operating results.
 TEMPORAL CONSISTENCY: Keep the product geometry, background, lighting, materials, and visible structural components consistent throughout the clip.
@@ -144,7 +145,7 @@ STYLE: Authentic everyday product footage rather than cinematic advertising. Nat
 COMPOSITION: Keep essential product details and hands within the safe area for a final 3:4 portrait social media video.
 OUTPUT: No added subtitles, promotional text, voiceover, background music, watermarks, or decorative graphics.`;
 
-const NEGATIVE = 'Product deformation, morphing, incorrect product geometry, changing logos, altered colors, additional components, missing buttons, incorrect ports, changing product size, extra fingers, unnatural hands, floating objects, impossible physical movement, incorrect contact, invented product functionality, fake demonstrations, false packaging, unstable backgrounds, sudden lighting changes, exaggerated camera movement, excessive cinematic effects, CGI appearance, excessive retouching, promotional text.';
+const NEGATIVE = 'Product deformation, morphing, incorrect product geometry, changing logos, altered colors, additional components, missing buttons, incorrect ports, changing product size, extra fingers, unnatural hands, duplicated hands, more than one hand, hands appearing suddenly, people or hands when not requested, floating objects, impossible physical movement, incorrect contact, invented product functionality, fake demonstrations, false packaging, unstable backgrounds, sudden lighting changes, exaggerated camera movement, excessive cinematic effects, CGI appearance, excessive retouching, promotional text.';
 
 const PRESERVATION_MARKERS = ['Preserve', 'geometry', 'color', 'branding', 'Do not'];
 

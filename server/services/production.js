@@ -456,7 +456,17 @@ async function stepAiVideo(job) {
       const passed = scenesOf(job.id, 'ai_image').find((x) => x.validation_status === 'PASS' && x.generated_asset_id);
       if (passed) refAsset = db.one('SELECT * FROM media_assets WHERE id = ?', passed.generated_asset_id);
     }
-    if (!refAsset) refAsset = db.one('SELECT * FROM media_assets WHERE id = ?', plan.reference_asset_id);
+    if (!refAsset) {
+      const orig = db.one('SELECT * FROM media_assets WHERE id = ?', plan.reference_asset_id);
+      if (orig && orig.source_type !== 'coupang') refAsset = orig; // 직접 올린 생활 사진은 그대로 사용
+    }
+    if (!refAsset) {
+      // 흰 배경 상품 사진(쿠팡 원문)에서 바로 영상을 만들면 배경이 갑자기 바뀌고 손이 어색해져 품질이 크게 떨어진다
+      if (s.extra.reserve_id) budget.release(s.extra.reserve_id, 'AI 실사 이미지 없음 · 영상 생성 안 함');
+      sceneUpdate(s.id, { scene_status: 'failed', submit_state: 'none', error_code: 'AI_IMAGE_REQUIRED', error_message: 'AI 실사 이미지가 없어 영상을 만들지 않았어요(비용 미발생). 흰 배경 상품 사진으로 만들면 부자연스러워요. “실패한 것만 다시 생성”으로 이미지부터 다시 만드세요.' });
+      setStatus(job.id, nextAfter(job, 'ai_video'));
+      return;
+    }
     const analysis = analysisSvc.latest(job.product_id)?.analysis;
     const tpl = templates.get(plan.template_id);
     const pr = analysisSvc.buildVideoPrompt(analysis, tpl, { purpose: s.purpose, action: s.action, camera: s.camera, duration: s.duration }, vcfg.supports_negative_prompt);

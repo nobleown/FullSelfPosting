@@ -56,7 +56,14 @@ function createApp() {
   app.use('/api', require('./routes/app'));
   app.use('/api', (_req, _res, next) => next(new AppError('NOT_FOUND')));
 
-  app.use(express.static(path.join(config.root, 'public'), { index: 'index.html', maxAge: config.nodeEnv === 'production' ? '1h' : 0 }));
+  // 화면 코드(HTML/JS/CSS)는 매번 변경 여부를 확인(ETag)해 배포 직후 옛 코드가 실행되지 않게 한다.
+  app.use(express.static(path.join(config.root, 'public'), {
+    index: 'index.html',
+    setHeaders: (res, file) => {
+      if (/\.(html|js|css)$/.test(file)) res.setHeader('Cache-Control', 'no-cache');
+      else res.setHeader('Cache-Control', config.nodeEnv === 'production' ? 'public, max-age=86400' : 'no-cache');
+    },
+  }));
   app.get('*', (_req, res) => res.sendFile(path.join(config.root, 'public', 'index.html')));
 
   // 오류 처리: 원인 + 해결 방법을 한국어로 반환

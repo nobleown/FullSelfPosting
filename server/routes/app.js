@@ -57,6 +57,8 @@ r.get('/dashboard', (req, res) => {
 
 // ---------------- API 연결 ----------------
 r.get('/connections', (req, res) => res.json({ items: creds.list(uid(req)) }));
+// 구버전 화면 코드(브라우저 캐시) 호환용: 삭제된 OAuth 설정 조회가 오류를 내지 않도록 '미사용'으로 응답
+r.get('/connections/threads/app', (req, res) => res.json({ configured: false, removed: true, app_id: null, is_admin: false, callback_url: '', callback_urls: [] }));
 
 r.put('/connections/:provider', (req, res) => {
   if (creds.PROVIDERS[req.params.provider]?.hidden) throw new AppError('NOT_FOUND');

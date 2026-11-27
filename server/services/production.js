@@ -1,0 +1,705 @@
+'use strict';
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const db = require('../db');
+const settings = require('../settings');
+const config = require('../config');
+const fal = require('../providers/fal');
+const gemini = require('../providers/gemini');
+const sec = require('../security');
+const assets = require('./assets');
+const analysisSvc = require('./analysis');
+const planner = require('./planner');
+const budget = require('./budget');
+const review = require('./review');
+const templates = require('./templates');
+const ffmpeg = require('./ffmpeg');
+const products = require('./products');
+const { AppError } = require('../errors');
+const { logError } = require('./logs');
+
+/**
+ * 비동기 제작 작업 상태 머신 (작업지시서 제16장)
+ * 브라우저를 닫아도 서버 워커가 진행하며, 재시작 시 DB 상태로 복원한다.
+ */
+const STATUS_LABEL = {
+  queued: '제작 대기', analyzing: '상품 분석 중', selecting_template: '촬영 템플릿 선택 중', planning_scenes: '장면 구성 중',
+  checking_assets: '소재 확인 중', checking_budget: '제작비 확인 중', budget_reserved: '예산 예약 완료', fetching_real_video: '기존 상품 영상 확보 중',
+  generating_ai_image: 'AI 실사 이미지 생성 중', ai_video_pending: 'AI 영상 생성 대기', generating_ai_video: 'AI 영상 생성 중',
+  downloading: '생성 파일 다운로드 중', editing: '영상 편집 중', reviewing: '품질 검수 중', completed: '제작 완료', partial_failed: '일부 제작 실패',
+  failed: '제작 실패', budget_blocked: '예산 초과로 중단', needs_review: '사용자 검토 필요', settlement_pending: '비용 정산 대기', cancelled: '작업 취소',
+};
+const TERMINAL = ['completed', 'partial_failed', 'failed', 'budget_blocked', 'needs_review', 'settlement_pending', 'cancelled'];
+const UNKNOWN_BILLING = ['PROVIDER_NETWORK', 'PROVIDER_TIMEOUT', 'PROVIDER_UNAVAILABLE'];
+
+// ---------------- 생성 ----------------
+function idempotencyKey(ownerId, productId, plan, analysisId) {
+  const tpl = plan.template_id ? templates.get(plan.template_id) : null;
+  const basis = [ownerId, productId, JSON.stringify(plan.options), plan.reference_asset_id, plan.template_id, tpl?.template_version,
+    plan.ai_video?.model_id, plan.target_seconds, plan.ai_video?.resolution, analysisSvc.PROMPT_VERSION, analysisId].join('|');
+  return crypto.createHash('sha256').update(basis).digest('hex');
+}
+
+function previewPlan(ownerId, productId, rawOptions) {
+  products.getOwned(productId, ownerId);
+  const analysisRow = analysisSvc.latest(productId);
+  const alreadySpent = analysisRow && !analysisRow.attributed_job_id ? analysisRow.cost_krw : 0;
+  return planner.build({ ownerId, productId, rawOptions, analysisRow, alreadySpentKrw: alreadySpent });
+}
+
+function createJob(ownerId, productId, rawOptions) {
+  const p = products.getOwned(productId, ownerId);
+  const analysisRow = analysisSvc.latest(productId);
+  const alreadySpent = analysisRow && !analysisRow.attributed_job_id ? analysisRow.cost_krw : 0;
+  const plan = planner.build({ ownerId, productId, rawOptions, analysisRow, alreadySpentKrw: alreadySpent });
+  if (plan.blockers.length) {
+    const b = plan.blockers[0];
+    throw new AppError(b.code, { message: b.message, alternatives: b.alternatives, detail: plan.blockers.slice(1).map((x) => x.message).join(' / ') || undefined });
+  }
+  if (!plan.finals.length && !plan.ai_images.length) {
+    // 선택 없음: 기존 이미지 기반 게시물 — 유료 작업 없음
+    products.patch(ownerId, productId, { options: plan.options, stage: 'edit' });
+    return { job: null, plan, message: '선택된 제작 옵션이 없어 기존 이미지 기반 게시물로 진행합니다.' };
+  }
+  let key = idempotencyKey(ownerId, productId, plan, analysisRow?.id);
+  const existing = db.one('SELECT * FROM generation_jobs WHERE idempotency_key = ?', key);
+  if (existing && existing.job_status !== 'cancelled') return { job: getJob(existing.id, ownerId), plan: db.J(existing.plan, {}), duplicate: true };
+  if (existing) key = `${key}:${Date.now()}`;
+
+  const cap = settings.getSection('budget').video_cap_krw;
+  const jobId = db.tx(() => {
+    const r = db.run(`INSERT INTO generation_jobs (owner_id, product_id, generation_options, plan, job_status, selected_model, reference_asset_id, template_id, prompt_version,
+                       idempotency_key, budget_cap_krw, estimated_cost) VALUES (?,?,?,?, 'queued', ?,?,?,?,?,?,?)`,
+    ownerId, productId, db.S(plan.options), db.S(plan), plan.ai_video?.model_id || null, plan.reference_asset_id, plan.template_id, analysisSvc.PROMPT_VERSION,
+    key, cap, plan.estimate.total_krw);
+    const id = Number(r.lastInsertRowid);
+    let order = 0;
+    for (const img of plan.ai_images) {
+      db.run(`INSERT INTO generation_scenes (job_id, scene_order, scene_type, purpose, template_id, duration, model_id, extra) VALUES (?,?,?,?,?,?,?,?)`,
+        id, ++order, 'ai_image', img.purpose, img.template_id, 0, img.model_id, db.S({ attempts: 0 }));
+    }
+    if (plan.ai_video) {
+      const s = plan.finals.flatMap((f) => f.scenes).find((x) => x.type === 'ai_video');
+      db.run(`INSERT INTO generation_scenes (job_id, scene_order, scene_type, purpose, template_id, action, camera, duration, model_id, extra) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+        id, ++order, 'ai_video', s?.purpose || '상품 외관 소개', plan.template_id, s?.action || null, s?.camera || null, plan.ai_video.gen_seconds, plan.ai_video.model_id,
+        db.S({ attempts: 0, input: plan.ai_video.input, billed_seconds: plan.ai_video.billed_seconds }));
+    }
+    for (const f of plan.finals) {
+      for (const s of f.scenes) {
+        if (s.type === 'ai_video') continue;
+        db.run(`INSERT INTO generation_scenes (job_id, scene_order, scene_type, purpose, template_id, action, duration, source_asset_id, extra) VALUES (?,?,?,?,?,?,?,?,?)`,
+          id, ++order, s.type, s.purpose, s.template_id || null, s.action || null, s.duration, s.source_asset_id || null, db.S({ final_key: f.key, start: s.start || 0, motion: s.motion }));
+      }
+    }
+    if (analysisRow && !analysisRow.attributed_job_id && analysisRow.cost_krw > 0) {
+      budget.recordSpent({ ownerId, jobId: id, provider: 'gemini', modelId: analysisRow.analysis_model, krw: analysisRow.cost_krw, note: '상품 분석(사전 실행)' });
+      db.run('UPDATE product_analysis SET attributed_job_id = ? WHERE id = ?', id, analysisRow.id);
+    }
+    return id;
+  });
+  products.patch(ownerId, productId, { options: plan.options, stage: 'produce' });
+  return { job: getJob(jobId, ownerId), plan };
+}
+
+// ---------------- 조회 ----------------
+function getJob(id, ownerId) {
+  const j = db.one('SELECT * FROM generation_jobs WHERE id = ?', id);
+  if (!j || (ownerId != null && j.owner_id !== ownerId)) throw new AppError('NOT_FOUND');
+  const scenes = db.all('SELECT * FROM generation_scenes WHERE job_id = ? ORDER BY scene_order', id).map((s) => ({ ...s, extra: db.J(s.extra, {}) }));
+  const ledger = db.all('SELECT id, transaction_type, provider, model_id, billing_unit, quantity, usd_micros, exchange_rate, reserved_krw, actual_krw, reconciliation_status, note, created_at FROM budget_ledger WHERE job_id = ? ORDER BY id', id);
+  return {
+    ...j,
+    status_label: STATUS_LABEL[j.job_status] || j.job_status,
+    terminal: TERMINAL.includes(j.job_status),
+    generation_options: db.J(j.generation_options, {}),
+    plan: db.J(j.plan, {}),
+    outcomes: db.J(j.outcomes, {}),
+    scenes: scenes.map((s) => ({ ...s, extra: { ...s.extra, status_url: undefined, response_url: undefined, cancel_url: undefined } })),
+    ledger,
+    totals: budget.jobTotals(id),
+  };
+}
+
+// ---------------- 상태 갱신 헬퍼 ----------------
+function setStatus(jobId, status, patch = {}) {
+  const sets = ['job_status = ?', 'updated_at = ?'];
+  const vals = [status, db.now()];
+  for (const [k, v] of Object.entries(patch)) { sets.push(`${k} = ?`); vals.push(v); }
+  if (TERMINAL.includes(status)) { sets.push('completed_at = ?'); vals.push(db.now()); }
+  db.run(`UPDATE generation_jobs SET ${sets.join(', ')} WHERE id = ?`, ...vals, jobId);
+}
+
+function sceneUpdate(id, patch) {
+  const sets = [];
+  const vals = [];
+  for (const [k, v] of Object.entries(patch)) {
+    if (k === 'extra') { sets.push('extra = ?'); vals.push(db.S(v)); } else { sets.push(`${k} = ?`); vals.push(v); }
+  }
+  db.run(`UPDATE generation_scenes SET ${sets.join(', ')} WHERE id = ?`, ...vals, id);
+}
+
+const scenesOf = (jobId, type) => db.all('SELECT * FROM generation_scenes WHERE job_id = ? AND scene_type = ? ORDER BY scene_order', jobId, type).map((s) => ({ ...s, extra: db.J(s.extra, {}) }));
+const outcomesOf = (job) => db.J(db.one('SELECT outcomes FROM generation_jobs WHERE id = ?', job.id).outcomes, {});
+const saveOutcomes = (jobId, o) => db.run('UPDATE generation_jobs SET outcomes = ? WHERE id = ?', db.S(o), jobId);
+
+function geminiCall(job) {
+  const o = outcomesOf(job);
+  o.gemini_calls = (o.gemini_calls || 0) + 1;
+  saveOutcomes(job.id, o);
+}
+
+function dataUri(asset) {
+  return `data:${asset.mime};base64,${assets.readFile(asset).toString('base64')}`;
+}
+
+/** fal 에 전달할 이미지 URL: 공개 HTTPS 서명 URL 우선, 없으면 data URI */
+function imageUrlFor(asset) {
+  if (config.publicBaseUrl.startsWith('https://')) return `${config.publicBaseUrl}/m/${sec.signMediaToken(asset.id, 3 * 3600)}`;
+  return dataUri(asset);
+}
+
+// ---------------- 예산 예약 ----------------
+function reserveAll(job) {
+  const plan = db.J(job.plan, {});
+  const est = budget.estimate({
+    aiImages: plan.ai_images.map((x) => ({ model_id: x.model_id })),
+    aiVideos: plan.ai_video ? [{ model_id: plan.ai_video.model_id, option: { billed_seconds: plan.ai_video.billed_seconds, usd_micros: plan.estimate.items.find((i) => i.model_id === plan.ai_video.model_id)?.usd_micros } }] : [],
+    geminiCalls: 0, needsFfmpeg: false,
+  });
+  if (est.pricing_unverified.length) throw new AppError('PRICING_UNVERIFIED', { detail: est.pricing_unverified.join(', ') });
+  const reserves = {};
+  const itemsByScene = [];
+  const imgScenes = scenesOf(job.id, 'ai_image');
+  const vidScenes = scenesOf(job.id, 'ai_video');
+  plan.estimate.items.forEach((it) => {
+    if (it.model_id === plan.ai_video?.model_id) itemsByScene.push({ scene: vidScenes[0], item: it });
+  });
+  const imgItems = plan.estimate.items.filter((i) => i.label === 'AI 실사 이미지 생성');
+  imgScenes.forEach((s, i) => itemsByScene.push({ scene: s, item: imgItems[i] }));
+  try {
+    for (const { scene, item } of itemsByScene) {
+      if (!scene || !item) continue;
+      const rid = budget.reserve({ ownerId: job.owner_id, jobId: job.id, sceneId: scene.id, item, capKrw: job.budget_cap_krw });
+      sceneUpdate(scene.id, { estimated_cost: budget.itemMaxKrw(item), extra: { ...scene.extra, reserve_id: rid } });
+    }
+    for (const it of plan.estimate.items.filter((i) => ['gemini', 'internal'].includes(i.provider) && i.usd_micros === 0)) {
+      reserves[it.model_id] = budget.reserve({ ownerId: job.owner_id, jobId: job.id, item: it, capKrw: job.budget_cap_krw });
+    }
+  } catch (e) {
+    releaseOpen(job.id, '예약 실패로 해제');
+    throw e;
+  }
+  const o = outcomesOf(job);
+  o.reserves = reserves;
+  saveOutcomes(job.id, o);
+}
+
+function releaseOpen(jobId, note) {
+  for (const r of db.all("SELECT id FROM budget_ledger WHERE job_id = ? AND transaction_type = 'reserve' AND reconciliation_status = 'open'", jobId)) budget.release(r.id, note);
+}
+
+// ---------------- 단계 처리 ----------------
+async function advance(jobId) {
+  const job = db.one('SELECT * FROM generation_jobs WHERE id = ?', jobId);
+  if (!job || TERMINAL.includes(job.job_status)) return;
+  if (job.cancel_requested) return handleCancel(job);
+  try {
+    switch (job.job_status) {
+      case 'queued': return stepPrepare(job);
+      case 'checking_budget': return stepBudget(job);
+      case 'budget_reserved':
+      case 'fetching_real_video': return stepRealVideo(job);
+      case 'generating_ai_image': return stepAiImages(job);
+      case 'ai_video_pending':
+      case 'generating_ai_video':
+      case 'downloading': return stepAiVideo(job);
+      case 'editing': return stepEdit(job);
+      case 'reviewing': return stepReview(job);
+      default: return undefined;
+    }
+  } catch (e) {
+    logError(job.owner_id, 'production', e, { job_id: job.id, status: job.job_status });
+    if (e.code === 'BUDGET_EXCEEDED' || e.code === 'PRICING_UNVERIFIED') {
+      setStatus(job.id, 'budget_blocked', { error_code: e.code, error_message: `${e.message}${e.detail ? ` (${e.detail})` : ''}` });
+      return undefined;
+    }
+    setStatus(job.id, 'failed', { error_code: e.code || 'UNKNOWN', error_message: `${e.message}${e.detail ? ` (${e.detail})` : ''}` });
+    finalizeBilling(db.one('SELECT * FROM generation_jobs WHERE id = ?', job.id));
+    return undefined;
+  }
+}
+
+function stepPrepare(job) {
+  // 분석·템플릿·장면 구성은 계획 단계에서 서버 규칙으로 확정됨 → 소재 권리 재확인
+  setStatus(job.id, 'checking_assets');
+  const plan = db.J(job.plan, {});
+  const ids = new Set([plan.reference_asset_id, ...plan.finals.flatMap((f) => f.scenes.map((s) => s.source_asset_id))].filter(Boolean));
+  for (const id of ids) {
+    const a = db.one('SELECT * FROM media_assets WHERE id = ? AND deleted_at IS NULL', id);
+    if (!a) throw new AppError('ASSETS_INSUFFICIENT', { message: `소재 #${id}이(가) 삭제되었습니다.` });
+    if (!assets.USABLE_RIGHTS.includes(a.rights_status)) throw new AppError('RIGHTS_UNVERIFIED', { detail: `소재 #${id}` });
+  }
+  setStatus(job.id, 'checking_budget');
+}
+
+function stepBudget(job) {
+  reserveAll(job);
+  setStatus(job.id, 'budget_reserved', { billing_status: 'reserved' });
+}
+
+function nextAfter(job, stage) {
+  const order = ['real', 'ai_image', 'ai_video', 'edit'];
+  const has = {
+    real: scenesOf(job.id, 'real_video').length > 0,
+    ai_image: scenesOf(job.id, 'ai_image').some((s) => !['done', 'failed', 'skipped'].includes(s.scene_status)),
+    ai_video: scenesOf(job.id, 'ai_video').some((s) => !['done', 'failed', 'skipped'].includes(s.scene_status)),
+    edit: true,
+  };
+  for (const st of order.slice(order.indexOf(stage) + 1)) {
+    if (!has[st]) continue;
+    return { real: 'fetching_real_video', ai_image: 'generating_ai_image', ai_video: 'ai_video_pending', edit: 'editing' }[st];
+  }
+  return 'editing';
+}
+
+function stepRealVideo(job) {
+  const scenes = scenesOf(job.id, 'real_video');
+  for (const s of scenes) {
+    const a = db.one('SELECT * FROM media_assets WHERE id = ? AND deleted_at IS NULL', s.source_asset_id);
+    if (!a) sceneUpdate(s.id, { scene_status: 'failed', error_code: 'REAL_VIDEO_MISSING', error_message: '실제 영상 소재 없음' });
+    else sceneUpdate(s.id, { scene_status: 'done' });
+  }
+  setStatus(job.id, nextAfter(job, 'real'));
+}
+
+async function stepAiImages(job) {
+  const plan = db.J(job.plan, {});
+  const analysis = analysisSvc.latest(job.product_id)?.analysis;
+  const ref = db.one('SELECT * FROM media_assets WHERE id = ?', plan.reference_asset_id);
+  const refs = analysisSvc.referenceImages(job.product_id, job.owner_id).slice(0, 3);
+  const mcfg = settings.getSection('models');
+  for (const s of scenesOf(job.id, 'ai_image')) {
+    if (['done', 'failed', 'skipped'].includes(s.scene_status)) continue;
+    const cfg = mcfg.image[s.model_id];
+    const tpl = templates.get(s.template_id);
+    if (s.scene_status === 'pending') {
+      if (s.submit_state === 'submitting') return failUnknown(job, s);
+      const prompt = analysisSvc.buildImagePrompt(analysis, tpl);
+      sceneUpdate(s.id, { submit_state: 'submitting', generation_prompt: prompt });
+      if (cfg.provider === 'gemini') {
+        let out;
+        try {
+          out = await gemini.editImage({ ownerId: job.owner_id, model: s.model_id, prompt, images: refs.map((r) => ({ buffer: assets.readFile(r), mime: r.mime })) });
+        } catch (e) { return submitError(job, s, e); }
+        sceneUpdate(s.id, { submit_state: 'sync', scene_status: 'running' });
+        await finishImage(job, s, out.buffer, refs, ref);
+        continue;
+      }
+      let sub;
+      try {
+        sub = await fal.submit(job.owner_id, s.model_id, { prompt, image_urls: refs.map(imageUrlFor), num_images: 1, aspect_ratio: '3:4', output_format: 'jpeg' });
+      } catch (e) { return submitError(job, s, e); }
+      sceneUpdate(s.id, { submit_state: 'submitted', provider_request_id: sub.request_id, scene_status: 'running', extra: { ...s.extra, ...sub } });
+      return undefined; // 다음 틱에서 상태 조회
+    }
+    if (s.scene_status === 'running' || s.scene_status === 'download_failed') {
+      const ref2 = { request_id: s.provider_request_id, status_url: s.extra.status_url, response_url: s.extra.response_url };
+      if (s.scene_status === 'running') {
+        const st = await fal.status(job.owner_id, s.model_id, ref2);
+        if (st.status !== 'COMPLETED') { sceneUpdate(s.id, { extra: { ...s.extra, provider_status: st.status, queue_position: st.queue_position ?? null } }); return undefined; }
+      }
+      let url;
+      try {
+        const res = await fal.result(job.owner_id, s.model_id, ref2);
+        url = res.images?.[0]?.url || res.image?.url;
+        if (!url) throw new AppError('GENERATION_FAILED', { provider: 'fal', detail: res.detail ? JSON.stringify(res.detail).slice(0, 300) : '결과 이미지 없음' });
+      } catch (e) {
+        if (e.code === 'GENERATION_FAILED' || e.code === 'PROVIDER_BAD_REQUEST') return generationFailed(job, s, e);
+        throw e;
+      }
+      let buf;
+      try { buf = await fal.download(job.owner_id, url); } catch (e) { return downloadFailed(job, s, e, url); }
+      await finishImage(job, s, buf, refs, ref);
+    }
+  }
+  if (scenesOf(job.id, 'ai_image').every((s) => ['done', 'failed', 'skipped'].includes(s.scene_status))) setStatus(job.id, nextAfter(job, 'ai_image'));
+  return undefined;
+}
+
+async function finishImage(job, s, buf, refs, ref) {
+  const reserveId = s.extra.reserve_id;
+  const actual = reserveId ? budget.settle(reserveId, { status: 'unit_based', note: 'AI 이미지 생성 (과금 단위 기준)' }) : 0;
+  const asset = await assets.saveBuffer({ ownerId: job.owner_id, productId: job.product_id, buffer: buf, kind: 'ai_image', sourceType: 'ai_generation',
+    rights: 'ai_from_verified', rightsNote: `기준 소재 #${ref?.id}`, aiGenerated: true, model: s.model_id, jobId: job.id, costKrw: actual || 0, allowDuplicate: true });
+  sceneUpdate(s.id, { generated_asset_id: asset.id, actual_cost: actual || 0, scene_status: 'done', submit_state: s.submit_state === 'submitting' ? 'sync' : s.submit_state });
+  try {
+    geminiCall(job);
+    const r = await review.reviewImage(job.owner_id, asset, refs);
+    sceneUpdate(s.id, { validation_status: r.status });
+  } catch (e) {
+    // 검수 실패(네트워크 등): 원본 보존, 검수만 재시도 가능
+    sceneUpdate(s.id, { validation_status: 'error', error_code: e.code, error_message: e.message });
+  }
+}
+
+function submitError(job, s, e) {
+  if (UNKNOWN_BILLING.includes(e.code)) return failUnknown(job, s, e);
+  // 명확한 4xx 거절 → 생성 미제출 → 예약 해제
+  if (s.extra.reserve_id) budget.release(s.extra.reserve_id, `요청 거절(${e.code})로 미과금`);
+  sceneUpdate(s.id, { submit_state: 'rejected', scene_status: 'failed', error_code: e.code, error_message: `${e.message}${e.detail ? ` (${e.detail})` : ''}` });
+  logError(job.owner_id, 'production', e, { job_id: job.id, scene_id: s.id });
+  return undefined;
+}
+
+function failUnknown(job, s, e) {
+  if (s.extra.reserve_id) budget.markPending(s.extra.reserve_id, '제출 결과 불명확 — 정산 대기');
+  sceneUpdate(s.id, { submit_state: 'unknown', scene_status: 'failed', error_code: 'SUBMIT_UNKNOWN', error_message: `유료 요청 제출 결과 확인 불가${e ? ` (${e.code})` : ''}. 중복 과금 방지를 위해 자동 재전송하지 않습니다.` });
+  return undefined;
+}
+
+function generationFailed(job, s, e) {
+  // 실패 생성의 과금 여부는 공급자 정산으로 확인 → 정산 대기
+  if (s.extra.reserve_id) budget.markPending(s.extra.reserve_id, '생성 실패 — 공급자 과금 여부 확인 필요');
+  sceneUpdate(s.id, { scene_status: 'failed', error_code: 'GENERATION_FAILED', error_message: `${e.message}${e.detail ? ` (${e.detail})` : ''}` });
+  return undefined;
+}
+
+function downloadFailed(job, s, e, url) {
+  const tries = (s.extra.download_tries || 0) + 1;
+  sceneUpdate(s.id, { scene_status: tries >= 3 ? 'failed' : 'download_failed', error_code: 'DOWNLOAD_FAILED', error_message: e.message, extra: { ...s.extra, download_tries: tries, result_url: url } });
+  if (tries >= 3 && s.extra.reserve_id) budget.settle(s.extra.reserve_id, { status: 'unit_based', note: '생성 완료·다운로드 실패 (과금됨)' });
+  return undefined;
+}
+
+async function stepAiVideo(job) {
+  const [s] = scenesOf(job.id, 'ai_video');
+  if (!s || ['done', 'failed', 'skipped'].includes(s.scene_status)) { setStatus(job.id, nextAfter(job, 'ai_video')); return; }
+  const plan = db.J(job.plan, {});
+  const vcfg = settings.getSection('models').video[s.model_id];
+  if (!vcfg) throw new AppError('MODEL_DISABLED', { detail: s.model_id });
+  const endpoint = vcfg.endpoint || s.model_id;
+
+  if (s.scene_status === 'pending') {
+    if (s.submit_state === 'submitting') return failUnknown(job, s);
+    // 기준 이미지: 검수 통과한 AI 이미지 우선 (AI 이미지 옵션 선택 시에만)
+    let refAsset = null;
+    if (plan.options.ai_image) {
+      const passed = scenesOf(job.id, 'ai_image').find((x) => x.validation_status === 'PASS' && x.generated_asset_id);
+      if (passed) refAsset = db.one('SELECT * FROM media_assets WHERE id = ?', passed.generated_asset_id);
+    }
+    if (!refAsset) refAsset = db.one('SELECT * FROM media_assets WHERE id = ?', plan.reference_asset_id);
+    const analysis = analysisSvc.latest(job.product_id)?.analysis;
+    const tpl = templates.get(plan.template_id);
+    const pr = analysisSvc.buildVideoPrompt(analysis, tpl, { purpose: s.purpose, action: s.action, camera: s.camera, duration: s.duration }, vcfg.supports_negative_prompt);
+    const input = { image_url: imageUrlFor(refAsset), prompt: pr.prompt, ...(s.extra.input || {}), ...(vcfg.extra_input || {}) };
+    if (pr.negative_prompt) input.negative_prompt = pr.negative_prompt;
+    if (vcfg.family === 'longcat') { input.fps = vcfg.fps; input.enable_prompt_expansion = false; }
+    if (vcfg.family === 'mischief') input.resolution = vcfg.resolution;
+    sceneUpdate(s.id, { submit_state: 'submitting', generation_prompt: pr.prompt, source_asset_id: refAsset.id });
+    setStatus(job.id, 'generating_ai_video', { reference_asset_id: refAsset.id });
+    let sub;
+    try { sub = await fal.submit(job.owner_id, endpoint, input); } catch (e) { submitError(job, s, e); setStatus(job.id, nextAfter(job, 'ai_video')); return; }
+    sceneUpdate(s.id, { submit_state: 'submitted', provider_request_id: sub.request_id, scene_status: 'running', extra: { ...s.extra, ...sub } });
+    return;
+  }
+  const ref = { request_id: s.provider_request_id, status_url: s.extra.status_url, response_url: s.extra.response_url };
+  if (s.scene_status === 'running') {
+    const st = await fal.status(job.owner_id, endpoint, ref);
+    if (st.status !== 'COMPLETED') {
+      sceneUpdate(s.id, { extra: { ...s.extra, provider_status: st.status, queue_position: st.queue_position ?? null } });
+      if (job.job_status !== 'generating_ai_video') setStatus(job.id, 'generating_ai_video');
+      return;
+    }
+    setStatus(job.id, 'downloading');
+  }
+  let url = s.extra.result_url;
+  if (!url) {
+    try {
+      const res = await fal.result(job.owner_id, endpoint, ref);
+      url = res.video?.url || res.videos?.[0]?.url;
+      if (!url) throw new AppError('GENERATION_FAILED', { provider: 'fal', detail: res.detail ? JSON.stringify(res.detail).slice(0, 300) : '결과 영상 없음' });
+    } catch (e) {
+      if (['GENERATION_FAILED', 'PROVIDER_BAD_REQUEST'].includes(e.code)) { generationFailed(job, s, e); setStatus(job.id, 'editing'); return; }
+      throw e;
+    }
+  }
+  let buf;
+  try { buf = await fal.download(job.owner_id, url); } catch (e) {
+    downloadFailed(job, s, e, url);
+    if ((s.extra.download_tries || 0) + 1 >= 3) setStatus(job.id, 'editing');
+    return;
+  }
+  const actual = s.extra.reserve_id ? budget.settle(s.extra.reserve_id, { status: 'unit_based', note: `AI 영상 ${s.extra.billed_seconds}초 (과금 단위 기준)` }) : 0;
+  const asset = await assets.saveBuffer({ ownerId: job.owner_id, productId: job.product_id, buffer: buf, kind: 'ai_video', sourceType: 'ai_generation',
+    rights: 'ai_from_verified', rightsNote: `기준 소재 #${s.source_asset_id}`, aiGenerated: true, model: s.model_id, jobId: job.id, costKrw: actual || 0, allowDuplicate: true });
+  sceneUpdate(s.id, { generated_asset_id: asset.id, actual_cost: actual || 0, scene_status: 'done', extra: { ...s.extra, result_url: url } });
+  setStatus(job.id, 'editing');
+}
+
+/** 최종 영상 편집 (AI 재생성 없이 기존 결과물 재사용) */
+async function stepEdit(job) {
+  const plan = db.J(job.plan, {});
+  const out = plan.output;
+  const o = outcomesOf(job);
+  o.finals = o.finals || {};
+  const aiScene = scenesOf(job.id, 'ai_video')[0];
+  const aiAsset = aiScene?.generated_asset_id ? db.one('SELECT * FROM media_assets WHERE id = ?', aiScene.generated_asset_id) : null;
+  for (const f of plan.finals) {
+    if (o.finals[f.key]?.asset_id) continue;
+    const needsAi = f.scenes.some((s) => s.type === 'ai_video');
+    if (needsAi && !aiAsset) { o.finals[f.key] = { status: 'failed', error: 'AI 영상 생성 실패로 이 영상을 편집할 수 없습니다.' }; continue; }
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), `ta-job${job.id}-`));
+    try {
+      const clips = [];
+      let i = 0;
+      let framingNote = null;
+      for (const s of f.scenes) {
+        const clip = path.join(tmp, `c${i++}.mp4`);
+        if (s.type === 'real_video') {
+          const a = db.one('SELECT * FROM media_assets WHERE id = ?', s.source_asset_id);
+          const framing = ffmpeg.decideFraming(a.width, a.height, out.width, out.height, null);
+          await ffmpeg.normalizeClip(assets.absPath(a.storage_key), clip, { w: out.width, h: out.height, fps: out.fps, start: s.start || 0, duration: s.duration, framing });
+        } else if (s.type === 'ai_video') {
+          let bbox = null;
+          if (aiAsset.width > aiAsset.height) {
+            try { geminiCall(job); bbox = await review.framingBox(job.owner_id, assets.absPath(aiAsset.storage_key), aiAsset.duration || 3); } catch { bbox = null; }
+          }
+          const framing = ffmpeg.decideFraming(aiAsset.width, aiAsset.height, out.width, out.height, bbox);
+          framingNote = framing.reason || framing.mode;
+          await ffmpeg.normalizeClip(assets.absPath(aiAsset.storage_key), clip, { w: out.width, h: out.height, fps: out.fps, start: 0, duration: Math.min(s.duration, aiAsset.duration || s.duration), framing });
+        } else if (s.type === 'image_motion') {
+          const a = db.one('SELECT * FROM media_assets WHERE id = ?', s.source_asset_id);
+          await ffmpeg.imageMotion(assets.absPath(a.storage_key), clip, { w: out.width, h: out.height, fps: out.fps, duration: s.duration, motion: s.motion });
+        }
+        clips.push(clip);
+      }
+      const final = path.join(tmp, 'final.mp4');
+      await ffmpeg.concat(clips, final, { maxDuration: Math.min(10, f.target_seconds + 0.05) });
+      const info = await ffmpeg.probe(final);
+      const v = ffmpeg.validateOutputSpec(info);
+      if (!v.ok) throw new AppError('FILE_CORRUPT', { detail: v.issues.join(', ') });
+      const srcMeta = needsAi && aiAsset ? { width: Math.min(aiAsset.width, info.width), height: Math.min(aiAsset.height, info.height), fps: aiAsset.fps } : null;
+      const realRights = f.scenes.filter((s) => s.type !== 'ai_video').map((s) => db.one('SELECT rights_status FROM media_assets WHERE id = ?', s.source_asset_id)?.rights_status);
+      const saved = await assets.saveBuffer({ ownerId: job.owner_id, productId: job.product_id, buffer: fs.readFileSync(final), kind: 'final_video', sourceType: 'edit',
+        rights: needsAi ? 'ai_from_verified' : (realRights[0] || 'owned'), rightsNote: `${f.label} · ${plan.composition_summary?.find((x) => x.startsWith(f.label)) || ''}`,
+        aiGenerated: needsAi, model: needsAi ? aiScene.model_id : null, jobId: job.id, allowDuplicate: true, sourceMeta: srcMeta });
+      o.finals[f.key] = { status: 'edited', asset_id: saved.id, label: f.label, duration: info.duration, framing: framingNote };
+    } catch (e) {
+      o.finals[f.key] = { status: 'failed', error: `${e.message}${e.detail ? ` (${e.detail})` : ''}`, code: e.code || 'ENCODE_FAILED' };
+      logError(job.owner_id, 'edit', e, { job_id: job.id, final: f.key });
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }
+  const fresh = outcomesOf(job); // geminiCall 이 갱신한 호출 수 보존
+  fresh.finals = o.finals;
+  saveOutcomes(job.id, fresh);
+  setStatus(job.id, 'reviewing');
+}
+
+async function stepReview(job) {
+  const o = outcomesOf(job);
+  const refs = analysisSvc.referenceImages(job.product_id, job.owner_id).slice(0, 3);
+  for (const [key, f] of Object.entries(o.finals || {})) {
+    if (!f.asset_id || f.review) continue;
+    const a = db.one('SELECT * FROM media_assets WHERE id = ?', f.asset_id);
+    try {
+      if (a.ai_generated) geminiCall(job);
+      const r = await review.reviewVideo(job.owner_id, a, refs);
+      f.review = r.status;
+      f.score = r.total;
+    } catch (e) {
+      f.review = 'error';
+      f.review_error = e.message;
+    }
+    o.finals[key] = f;
+    const fresh = outcomesOf(job);
+    fresh.finals = o.finals;
+    saveOutcomes(job.id, fresh);
+  }
+  finalize(db.one('SELECT * FROM generation_jobs WHERE id = ?', job.id));
+}
+
+function finalizeBilling(job) {
+  const o = outcomesOf(job);
+  const b = settings.getSection('budget');
+  const calls = o.gemini_calls || 0;
+  for (const [modelId, rid] of Object.entries(o.reserves || {})) {
+    const row = db.one('SELECT * FROM budget_ledger WHERE id = ?', rid);
+    if (!row || row.reconciliation_status === 'closed') continue;
+    if (row.provider === 'gemini') {
+      if (calls === 0) budget.release(rid, 'Gemini 호출 없음');
+      else budget.settle(rid, { actualKrw: Math.min(row.reserved_krw, budget.itemMaxKrw({ krw_milli: calls * b.gemini_call_krw * 1000, taxable: true })), status: 'estimated', note: `Gemini ${calls}회` });
+    } else if (modelId === 'ffmpeg') {
+      if (Object.values(o.finals || {}).some((f) => f.asset_id || f.status === 'failed')) budget.settle(rid, { status: 'estimated' }); else budget.release(rid, '편집 미실행');
+    } else {
+      budget.settle(rid, { status: 'estimated' });
+    }
+  }
+  // 아직 제출되지 않은 장면의 예약은 해제
+  for (const s of db.all("SELECT * FROM generation_scenes WHERE job_id = ? AND scene_type IN ('ai_image','ai_video') AND submit_state IN ('none')", job.id)) {
+    const rid = db.J(s.extra, {}).reserve_id;
+    if (rid) budget.release(rid, '미제출 장면');
+  }
+  const t = budget.jobTotals(job.id);
+  const billing = t.pending > 0 ? 'pending' : 'settled';
+  db.run('UPDATE generation_jobs SET actual_cost = ?, billing_status = ? WHERE id = ?', t.spent, billing, job.id);
+  return { totals: t, billing };
+}
+
+function finalize(job) {
+  const plan = db.J(job.plan, {});
+  const o = outcomesOf(job);
+  const imgs = scenesOf(job.id, 'ai_image');
+  const vid = scenesOf(job.id, 'ai_video')[0];
+  const finals = Object.values(o.finals || {});
+  const result = {
+    ai_image: plan.options.ai_image ? (imgs.some((s) => s.validation_status === 'PASS') ? 'ok' : imgs.some((s) => s.generated_asset_id && s.validation_status !== 'FAIL') ? 'review' : 'failed') : 'not_selected',
+    ai_video: plan.options.ai_video ? (vid?.generated_asset_id ? 'ok' : 'failed') : 'not_selected',
+    real_video: plan.options.use_real_video ? (finals.some((f) => f.asset_id) || !plan.finals.length ? 'ok' : 'failed') : 'not_selected',
+    finals: finals.map((f) => ({ label: f.label, status: f.status, review: f.review, score: f.score })),
+  };
+  const anyFail = Object.entries(result).some(([k, v]) => k !== 'finals' && v === 'failed') || finals.some((f) => f.status === 'failed' || f.review === 'FAIL');
+  const anyUsable = finals.some((f) => f.asset_id && f.review !== 'FAIL') || imgs.some((s) => s.generated_asset_id && s.validation_status !== 'FAIL');
+  const anyReview = finals.some((f) => f.review === 'REVIEW' || f.review === 'error') || imgs.some((s) => ['REVIEW', 'error'].includes(s.validation_status));
+  const aiInvolved = plan.options.ai_image || plan.options.ai_video;
+  let status;
+  if (anyFail) status = anyUsable ? 'partial_failed' : 'failed';
+  else if (anyReview || (aiInvolved && settings.getSection('production').operator_review_required)) status = 'needs_review';
+  else status = 'completed';
+  o.result = result;
+  saveOutcomes(job.id, o);
+  const bill = finalizeBilling(job);
+  if (bill.billing === 'pending' && status === 'completed') status = 'settlement_pending';
+  const err = anyFail ? firstError(job.id, o) : null;
+  setStatus(job.id, status, { error_code: err?.code || null, error_message: err?.message || null });
+  if (anyUsable || status === 'completed') products.patch(job.owner_id, job.product_id, { stage: 'edit' });
+}
+
+function firstError(jobId, o) {
+  const s = db.one("SELECT error_code, error_message FROM generation_scenes WHERE job_id = ? AND scene_status = 'failed' ORDER BY scene_order LIMIT 1", jobId);
+  if (s) return { code: s.error_code, message: s.error_message };
+  const f = Object.values(o.finals || {}).find((x) => x.status === 'failed' || x.review === 'FAIL');
+  if (f) return { code: f.code || (f.review === 'FAIL' ? 'QA_FAILED' : 'ENCODE_FAILED'), message: f.error || `${f.label}: 품질 검수 불합격` };
+  return null;
+}
+
+// ---------------- 사용자 조작 ----------------
+function requestCancel(jobId, ownerId) {
+  const j = getJob(jobId, ownerId);
+  if (j.terminal) throw new AppError('CONFLICT', { message: '이미 종료된 작업입니다.' });
+  db.run('UPDATE generation_jobs SET cancel_requested = 1 WHERE id = ?', jobId);
+  return getJob(jobId, ownerId);
+}
+
+async function handleCancel(job) {
+  for (const s of scenesOf(job.id, 'ai_image').concat(scenesOf(job.id, 'ai_video'))) {
+    if (s.scene_status === 'running' && s.provider_request_id) {
+      const vcfg = settings.getSection('models').video[s.model_id];
+      try { await fal.cancel(job.owner_id, vcfg?.endpoint || s.model_id, { request_id: s.provider_request_id, cancel_url: s.extra.cancel_url }); } catch { /* 취소 실패도 정산 대기 유지 */ }
+      if (s.extra.reserve_id) budget.markPending(s.extra.reserve_id, '제출 후 취소 — 공급자 과금 여부 확인 필요');
+      sceneUpdate(s.id, { scene_status: 'cancelled' });
+    } else if (!['done', 'failed'].includes(s.scene_status)) {
+      if (s.extra.reserve_id && s.submit_state === 'none') budget.release(s.extra.reserve_id, '실행 전 취소');
+      sceneUpdate(s.id, { scene_status: 'cancelled' });
+    }
+  }
+  const bill = finalizeBilling(job);
+  setStatus(job.id, 'cancelled', { billing_status: bill.billing });
+}
+
+/** 실패 장면만 재생성 (같은 작업 ID 유지, 남은 예산 내) */
+function retry(jobId, ownerId, sceneIds) {
+  const j = getJob(jobId, ownerId);
+  if (!j.terminal || j.job_status === 'cancelled') throw new AppError('JOB_NOT_RETRYABLE');
+  const failed = j.scenes.filter((s) => ['ai_image', 'ai_video'].includes(s.scene_type) && s.scene_status === 'failed' && (!sceneIds?.length || sceneIds.includes(s.id)));
+  if (!failed.length) throw new AppError('JOB_NOT_RETRYABLE');
+  const plan = j.plan;
+  const b = settings.getSection('budget');
+  db.tx(() => {
+    for (const s of failed) {
+      if (s.submit_state === 'unknown') throw new AppError('JOB_NOT_RETRYABLE', { message: '제출 결과가 불명확한 장면은 운영자 정산 확인 전 재생성할 수 없습니다.' });
+      const item = plan.estimate.items.find((i) => i.model_id === s.model_id);
+      if (!item) throw new AppError('JOB_NOT_RETRYABLE');
+      const t = budget.jobTotals(jobId);
+      const need = budget.itemMaxKrw(item) + budget.itemMaxKrw({ krw_milli: 2 * b.gemini_call_krw * 1000, taxable: true });
+      if (t.committed + need > j.budget_cap_krw) throw new AppError('BUDGET_EXCEEDED', { detail: `남은 예산 ${j.budget_cap_krw - t.committed}원 < 재생성 예상 ${need}원` });
+    }
+  });
+  for (const s of failed) {
+    const item = plan.estimate.items.find((i) => i.model_id === s.model_id);
+    const rid = budget.reserve({ ownerId, jobId, sceneId: s.id, item, capKrw: j.budget_cap_krw });
+    sceneUpdate(s.id, { scene_status: 'pending', submit_state: 'none', provider_request_id: null, error_code: null, error_message: null, generated_asset_id: null,
+      validation_status: 'unchecked', extra: { ...db.J(db.one('SELECT extra FROM generation_scenes WHERE id = ?', s.id).extra, {}), reserve_id: rid, attempts: (s.extra.attempts || 0) + 1, result_url: null, download_tries: 0 } });
+  }
+  const gid = budget.reserve({ ownerId, jobId, item: { label: '재생성 검수 Gemini', provider: 'gemini', model_id: settings.getSection('models').gemini_text_model, billing_unit: 'call', quantity: 2, usd_micros: 0, krw_milli: 2 * b.gemini_call_krw * 1000, taxable: true }, capKrw: j.budget_cap_krw });
+  const o = j.outcomes;
+  o.reserves = { ...(o.reserves || {}), [`retry_gemini_${Date.now()}`]: gid };
+  // 재생성된 AI 영상이 들어가는 편집본만 다시 편집
+  if (failed.some((s) => s.scene_type === 'ai_video')) for (const k of Object.keys(o.finals || {})) if (o.finals[k].status === 'failed') delete o.finals[k];
+  saveOutcomes(jobId, o);
+  setStatus(jobId, failed.some((s) => s.scene_type === 'ai_image') ? 'generating_ai_image' : 'ai_video_pending', { completed_at: null, error_code: null, error_message: null });
+  return getJob(jobId, ownerId);
+}
+
+/** 재편집 (영상 구간 수정 등) — AI API 재호출 없음 */
+function recompose(jobId, ownerId) {
+  const j = getJob(jobId, ownerId);
+  if (!j.terminal || j.job_status === 'cancelled') throw new AppError('CONFLICT', { message: '진행 중이거나 취소된 작업은 재편집할 수 없습니다.' });
+  const b = settings.getSection('budget');
+  budget.reserve({ ownerId, jobId, item: { label: '재편집 연산', provider: 'internal', model_id: 'ffmpeg', billing_unit: 'job', quantity: 1, usd_micros: 0, krw_milli: b.ffmpeg_job_krw * 1000, taxable: false }, capKrw: j.budget_cap_krw });
+  const o = j.outcomes;
+  for (const f of Object.values(o.finals || {})) if (f.asset_id) db.run('UPDATE media_assets SET deleted_at = ? WHERE id = ?', db.now(), f.asset_id);
+  // 사용자가 수정한 실제 영상 구간 반영
+  const plan = j.plan;
+  for (const f of plan.finals) for (const s of f.scenes) {
+    if (s.type !== 'real_video') continue;
+    const a = db.one('SELECT trim_start, trim_end, duration FROM media_assets WHERE id = ?', s.source_asset_id);
+    if (a?.trim_start != null) {
+      s.start = a.trim_start;
+      if (a.trim_end != null) s.duration = Math.max(1, Math.min(s.duration, a.trim_end - a.trim_start));
+    }
+  }
+  o.finals = {};
+  o.gemini_calls = o.gemini_calls || 0;
+  db.run('UPDATE generation_jobs SET plan = ? WHERE id = ?', db.S(plan), jobId);
+  saveOutcomes(jobId, o);
+  setStatus(jobId, 'editing', { completed_at: null });
+  return getJob(jobId, ownerId);
+}
+
+/** 품질 재검수 (원본 보존, 검수만 재시도) */
+function revalidate(jobId, ownerId) {
+  const j = getJob(jobId, ownerId);
+  if (!j.terminal) throw new AppError('CONFLICT');
+  const o = j.outcomes;
+  const targets = Object.values(o.finals || {}).filter((f) => f.asset_id);
+  const b = settings.getSection('budget');
+  const n = targets.length || 1;
+  const gid = budget.reserve({ ownerId, jobId, item: { label: '재검수 Gemini', provider: 'gemini', model_id: settings.getSection('models').gemini_text_model, billing_unit: 'call', quantity: n, usd_micros: 0, krw_milli: n * b.gemini_call_krw * 1000, taxable: true }, capKrw: j.budget_cap_krw });
+  o.reserves = { ...(o.reserves || {}), [`revalidate_${Date.now()}`]: gid };
+  for (const f of targets) delete f.review;
+  saveOutcomes(jobId, o);
+  setStatus(jobId, 'reviewing', { completed_at: null });
+  return getJob(jobId, ownerId);
+}
+
+/** 워커: 진행 가능한 작업 처리 */
+let ticking = false;
+async function tick() {
+  if (ticking) return;
+  ticking = true;
+  try {
+    const jobs = db.all(`SELECT id FROM generation_jobs WHERE job_status NOT IN (${TERMINAL.map(() => '?').join(',')}) AND (lock_until IS NULL OR lock_until < ?) ORDER BY id LIMIT 10`, ...TERMINAL, db.now());
+    for (const { id } of jobs) {
+      db.run('UPDATE generation_jobs SET lock_until = ? WHERE id = ?', new Date(Date.now() + 5 * 60000).toISOString(), id);
+      try { await advance(id); } finally { db.run('UPDATE generation_jobs SET lock_until = NULL WHERE id = ?', id); }
+    }
+  } finally {
+    ticking = false;
+  }
+}
+
+module.exports = { STATUS_LABEL, TERMINAL, previewPlan, createJob, getJob, advance, tick, requestCancel, retry, recompose, revalidate, finalize };

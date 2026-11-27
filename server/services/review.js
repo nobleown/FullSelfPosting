@@ -1,0 +1,124 @@
+'use strict';
+const db = require('../db');
+const gemini = require('../providers/gemini');
+const settings = require('../settings');
+const assets = require('./assets');
+const ffmpeg = require('./ffmpeg');
+
+/**
+ * Gemini 기반 품질 검수 (작업지시서 제14장)
+ * 배점: 동일성 35 / 자연스러움 25 / 형태 안정성 15 / 손 상호작용 10 / 구도·카메라 10 / 선명도 5
+ * 손이 없으면 상호작용 배점을 다른 항목에 비례 배분. 즉시 탈락 조건은 점수와 무관하게 FAIL.
+ */
+const REVIEW_VERSION = 'review-v1';
+const WEIGHTS = { identity: 35, realism: 25, consistency: 15, interaction: 10, camera: 10, clarity: 5 };
+const CRITICAL = ['다른 상품 등장', '상품 형태 심각한 변형', '버튼·주요 구조 변경', '브랜드·로고 왜곡', '판매 옵션과 다른 색상', '존재하지 않는 기능 표현', '실제와 다른 설치 방법', '허위 작동·시연', '심각한 손가락·인체 왜곡', '동일 상품 확인 불가'];
+
+const SCORE = { type: 'INTEGER' };
+const REVIEW_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    identity: SCORE, realism: SCORE, consistency: SCORE, interaction: SCORE, camera: SCORE, clarity: SCORE,
+    hands_present: { type: 'BOOLEAN' },
+    critical_failures: { type: 'ARRAY', items: { type: 'STRING', enum: CRITICAL } },
+    failure_reasons: { type: 'ARRAY', items: { type: 'STRING' } },
+    uncertain_items: { type: 'ARRAY', items: { type: 'STRING' } },
+  },
+  required: ['identity', 'realism', 'consistency', 'interaction', 'camera', 'clarity', 'hands_present', 'critical_failures', 'failure_reasons', 'uncertain_items'],
+};
+
+function computeScore(s) {
+  const w = { ...WEIGHTS };
+  if (!s.hands_present) {
+    const extra = w.interaction;
+    delete w.interaction;
+    const rest = Object.values(w).reduce((a, b) => a + b, 0);
+    for (const k of Object.keys(w)) w[k] = w[k] + (extra * w[k]) / rest;
+  }
+  let total = 0;
+  for (const [k, wt] of Object.entries(w)) total += (Math.max(0, Math.min(100, Number(s[k]) || 0)) / 100) * wt;
+  return Math.round(total);
+}
+
+function classify(total, critical, passScore) {
+  if (critical) return 'FAIL';
+  if (total >= passScore) return 'PASS';
+  if (total >= passScore - 15) return 'REVIEW';
+  return 'FAIL';
+}
+
+function store(assetId, model, s, total, status, technical = {}) {
+  db.run(`INSERT INTO quality_reviews (asset_id, review_model, review_version, identity_score, realism_score, consistency_score, interaction_score, camera_score,
+            clarity_score, total_score, critical_failure, review_status, failure_reasons, uncertain_items, technical) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+  assetId, model, REVIEW_VERSION, s.identity ?? null, s.realism ?? null, s.consistency ?? null, s.hands_present ? s.interaction : null, s.camera ?? null, s.clarity ?? null,
+  total, (s.critical_failures || []).length ? 1 : 0, status,
+  db.S([...(s.critical_failures || []).map((c) => `[즉시 탈락] ${c}`), ...(s.failure_reasons || [])]), db.S(s.uncertain_items || []), db.S(technical));
+  db.run('UPDATE media_assets SET quality_score = ?, validation_status = ? WHERE id = ?', total, status.toLowerCase(), assetId);
+  return { asset_id: assetId, total, status, failure_reasons: s.failure_reasons, critical: s.critical_failures };
+}
+
+async function gem(ownerId, intro, refs, targets) {
+  const parts = [{ text: intro }];
+  for (const r of refs) parts.push(gemini.imagePart(assets.readFile(r), r.mime));
+  parts.push({ text: '--- 검수 대상 ---' });
+  for (const t of targets) parts.push(gemini.imagePart(t.buffer, t.mime));
+  return gemini.generateJSON({ ownerId, parts, schema: REVIEW_SCHEMA, system: '당신은 엄격한 커머스 콘텐츠 품질 검수자입니다. 불확실하면 uncertain_items 에 기록하고 높은 점수를 주지 마세요.' });
+}
+
+const INTRO = (what) => `처음 이미지들은 실제 판매 상품의 기준 이미지입니다. 이후 ${what}이(가) 같은 상품을 정확히 재현하는지 0~100점으로 평가하세요.
+항목: identity(실제 상품과의 동일성: 형태·색상·재질·비율·버튼·로고·단자·구성품), realism(실제 스마트폰 촬영 같은 자연스러움), consistency(상품 형태 안정성),
+interaction(손과 상품의 자연스러운 접촉; 손이 없으면 hands_present=false), camera(구도·카메라 움직임), clarity(해상도·선명도).
+즉시 탈락 조건에 해당하면 critical_failures 에 기록하세요.`;
+
+async function reviewImage(ownerId, asset, refs) {
+  const passScore = settings.getSection('production').qa_pass_score;
+  const r = await gem(ownerId, INTRO('AI 생성 이미지'), refs, [{ buffer: assets.readFile(asset), mime: asset.mime }]);
+  const s = r.json;
+  const total = computeScore(s);
+  const st = classify(total, (s.critical_failures || []).length > 0, passScore);
+  return store(asset.id, r.model, s, total, st);
+}
+
+async function reviewVideo(ownerId, asset, refs) {
+  const passScore = settings.getSection('production').qa_pass_score;
+  const file = assets.absPath(asset.storage_key);
+  const info = await ffmpeg.probe(file);
+  const tech = ffmpeg.validateOutputSpec(info);
+  if (!tech.ok) {
+    const s = { identity: 0, realism: 0, consistency: 0, interaction: 0, camera: 0, clarity: 0, hands_present: false, critical_failures: [], failure_reasons: tech.issues.map((i) => `[규격] ${i}`), uncertain_items: [] };
+    return store(asset.id, 'ffprobe', s, 0, 'FAIL', { ...tech, info });
+  }
+  if (!asset.ai_generated && !hasAiScene(asset)) {
+    // 실제 영상만으로 편집된 영상: 규격 검증 통과 시 PASS (권리 확인 소재)
+    const s = { identity: 100, realism: 100, consistency: 100, interaction: 100, camera: 100, clarity: 100, hands_present: true, critical_failures: [], failure_reasons: [], uncertain_items: [] };
+    return store(asset.id, 'ffprobe', s, 100, 'PASS', { ...tech, info, note: '실제 영상 편집본: 규격 검증만 수행' });
+  }
+  const frames = await ffmpeg.extractFrames(file, info.duration);
+  const r = await gem(ownerId, `${INTRO('영상의 시작·25%·50%·75%·마지막 프레임')}\n시간에 따라 상품 형태가 변하면 consistency 를 낮게 주세요. 이미지 모션 구간은 실제 작동처럼 보이면 안 됩니다.`, refs, frames);
+  const s = r.json;
+  const total = computeScore(s);
+  const st = classify(total, (s.critical_failures || []).length > 0, passScore);
+  return store(asset.id, r.model, s, total, st, { ...tech, info, frames: frames.map((f) => f.at) });
+}
+
+function hasAiScene(asset) {
+  if (!asset.job_id) return false;
+  const job = db.one('SELECT plan FROM generation_jobs WHERE id = ?', asset.job_id);
+  const plan = db.J(job?.plan, {});
+  return (plan.finals || []).some((f) => f.scenes.some((s) => s.type === 'ai_video'));
+}
+
+/** 가로형 AI 영상 → 3:4 변환 전 상품·손 영역 탐지 */
+async function framingBox(ownerId, file, duration) {
+  const [frame] = await ffmpeg.extractFrames(file, duration, [0.5]);
+  const r = await gemini.generateJSON({
+    ownerId,
+    parts: [{ text: '이 프레임에서 상품과 손이 모두 포함되는 최소 영역을 0~1 비율 좌표(x1,y1,x2,y2)로 반환하세요.' }, gemini.imagePart(frame.buffer, frame.mime)],
+    schema: { type: 'OBJECT', properties: { x1: { type: 'NUMBER' }, y1: { type: 'NUMBER' }, x2: { type: 'NUMBER' }, y2: { type: 'NUMBER' } }, required: ['x1', 'y1', 'x2', 'y2'] },
+  });
+  const b = r.json;
+  if (![b.x1, b.x2].every((v) => v >= 0 && v <= 1) || b.x2 <= b.x1) return null;
+  return b;
+}
+
+module.exports = { computeScore, classify, reviewImage, reviewVideo, framingBox, WEIGHTS, CRITICAL, REVIEW_SCHEMA };

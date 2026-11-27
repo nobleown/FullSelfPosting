@@ -1,0 +1,153 @@
+'use strict';
+const db = require('./db');
+
+/**
+ * 운영 설정 기본값.
+ * - 가격 정보는 작업지시서 작성 당시 공개 단가이며 verified=false 상태로 시작한다.
+ *   운영자가 현재 공식 단가를 확인하고 저장(verified=true)하기 전에는 유료 호출을 승인하지 않는다.
+ * - 엔드포인트 경로는 공급자 API 변경에 대응할 수 있도록 설정으로 관리한다.
+ */
+const DEFAULTS = {
+  budget: {
+    video_cap_krw: 100,          // 영상 1개당 직접 변동비 상한 (100 초과 불가)
+    usd_krw_rate: 1500,          // 보수적 기준 환율
+    usd_krw_rate_actual: 0,      // 실제 결제 예상 환율 (더 높으면 이 값 사용)
+    contingency_bps: 1000,       // 가격 변동 예비비 10%
+    fees_bps: 1000,              // 확인된 세금·결제 수수료 (해외 디지털 서비스 부가세 10% 기본)
+    gemini_call_krw: 2,          // Gemini 분석/검수 1회 추정 비용
+    ffmpeg_job_krw: 1,           // 편집 변동 연산비
+    storage_job_krw: 1,          // 저장/전송 변동비
+    auto_paid_retry: false,      // 자동 유료 재시도 (기본 비활성)
+    allow_auto_cost_optimize: false,
+    gemini_cost_verified: false,
+  },
+  models: {
+    video: {
+      'fal-ai/longcat-video/distilled/image-to-video/480p': {
+        label: 'LongCat Video Distilled 480p', provider: 'fal', family: 'longcat', resolution: '480p',
+        enabled: true, role: 'primary', billing_unit: 'second', usd_per_unit_micros: 5000,
+        fps: 30, frame_choices: [162], supports_negative_prompt: true, orientation: 'any',
+        out_width: 480, out_height: 640, pricing_verified: false, pricing_version: '2026-11 문서 기준',
+      },
+      'fal-ai/longcat-video/distilled/image-to-video/720p': {
+        label: 'LongCat Video Distilled 720p', provider: 'fal', family: 'longcat', resolution: '720p',
+        enabled: true, role: 'primary', billing_unit: 'second', usd_per_unit_micros: 10000,
+        fps: 30, frame_choices: [162], supports_negative_prompt: true, orientation: 'any',
+        out_width: 720, out_height: 960, pricing_verified: false, pricing_version: '2026-11 문서 기준',
+      },
+      'tbc/mischief-1/image-to-video:480p': {
+        label: 'Mischief 1 480p (가로형)', provider: 'fal', family: 'mischief', endpoint: 'tbc/mischief-1/image-to-video', resolution: '480p',
+        enabled: true, role: 'fallback', billing_unit: 'second', usd_per_unit_micros: 5000,
+        fps: 16, duration_choices: [3, 5], supports_negative_prompt: false, orientation: 'landscape',
+        out_width: 832, out_height: 480, pricing_verified: false, pricing_version: '2026-11 문서 기준',
+      },
+      'tbc/mischief-1/image-to-video:720p': {
+        label: 'Mischief 1 720p (가로형)', provider: 'fal', family: 'mischief', endpoint: 'tbc/mischief-1/image-to-video', resolution: '720p',
+        enabled: true, role: 'fallback', billing_unit: 'second', usd_per_unit_micros: 10000,
+        fps: 16, duration_choices: [3, 5], supports_negative_prompt: false, orientation: 'landscape',
+        out_width: 1280, out_height: 720, pricing_verified: false, pricing_version: '2026-11 문서 기준',
+      },
+    },
+    image: {
+      'meta/muse-image/edit': {
+        label: 'Meta Muse Image Edit (fal)', provider: 'fal', enabled: true,
+        billing_unit: 'image', usd_per_unit_micros: 10000, pricing_verified: false, pricing_version: '가정값',
+      },
+      'gemini-2.5-flash-image': {
+        label: 'Gemini 이미지 편집 (Nano Banana 계열)', provider: 'gemini', enabled: true,
+        billing_unit: 'image', usd_per_unit_micros: 39000, pricing_verified: false, pricing_version: '가정값',
+      },
+    },
+    default_image_model: 'meta/muse-image/edit',
+    primary_video_family: 'longcat',
+    fallback_video_family: 'mischief',
+    gemini_text_model: 'gemini-2.5-flash',
+  },
+  production: {
+    default_duration: 'auto',     // 5 | 7 | 10 | auto
+    default_quality: 'auto',      // auto | 480p | 720p
+    default_image_count: 1,
+    max_image_count: 4,
+    output_width: 720,
+    output_height: 960,
+    output_fps: 30,
+    qa_pass_score: 85,
+    operator_review_required: true,  // 신규 모델 도입 초기 운영자 직접 검수
+    feature_ai_image: true,
+    feature_ai_video: true,
+  },
+  collection: {
+    keywords: ['쿠팡 추천템', '살림템', '자취템', '꿀템 추천', '내돈내산', '주방용품 추천', '생활용품 추천', '육아템', '캠핑용품', '정리템'],
+    days: 7,
+    min_likes: 100,
+    min_replies: 10,
+    min_reposts: 0,
+    exclude_terms: ['다이소', 'daiso', 'DAISO'],
+    shopping_terms: ['쿠팡', 'coupang', '링크', '구매', '구입', '추천템', '꿀템', '살림템', '내돈내산', '할인', '최저가', '제품', '상품', '프로필', '댓글에', '어디서 샀', '정보는', '쇼핑', '득템', '사세요', '강추'],
+    max_pages_per_keyword: 2,
+  },
+  endpoints: {
+    // TikHub (https://api.tikhub.io) — 실제 경로는 TikHub 문서에서 확인 후 운영자 설정에서 수정
+    tikhub_base: 'https://api.tikhub.io',
+    tikhub_threads_search: '/api/v1/threads/web/search_top',
+    tikhub_threads_search_param: 'query',
+    tikhub_threads_post_detail: '/api/v1/threads/web/fetch_post_detail',
+    tikhub_threads_post_param: 'post_id',
+    tikhub_threads_post_url_param: 'url',
+    tikhub_xhs_search: '/api/v1/xiaohongshu/web/search_notes',
+    tikhub_xhs_search_param: 'keyword',
+    tikhub_douyin_search: '/api/v1/douyin/web/fetch_video_search_result',
+    tikhub_douyin_search_param: 'keyword',
+    tikhub_user_check: '/api/v1/tikhub/user/get_user_info',
+    threads_graph_base: 'https://graph.threads.net/v1.0',
+    gemini_base: 'https://generativelanguage.googleapis.com/v1beta',
+    fal_queue_base: 'https://queue.fal.run',
+    coupang_base: 'https://api-gateway.coupang.com',
+  },
+  publishing: {
+    link_placement: 'comment',  // comment | body
+    disclosure_text: '이 포스팅은 쿠팡 파트너스 활동의 일환으로, 이에 따른 일정액의 수수료를 제공받습니다.',
+    ai_label_text: 'AI로 연출한 이미지·영상이 포함되어 있습니다.',
+    auto_publish_requires_pass: true,
+  },
+  member_defaults: {
+    shared_credentials: true, // 회원이 운영자 공용 API 키를 사용할 수 있는지
+    features: { collect: true, match: true, produce: true, publish: true },
+  },
+};
+
+function deepMerge(base, over) {
+  if (Array.isArray(base) || typeof base !== 'object' || base === null) return over === undefined ? base : over;
+  const out = { ...base };
+  for (const k of Object.keys(over || {})) out[k] = deepMerge(base[k], over[k]);
+  return out;
+}
+
+function getSection(name) {
+  const row = db.one('SELECT value FROM settings WHERE key = ?', name);
+  return deepMerge(DEFAULTS[name] || {}, row ? db.J(row.value, {}) : {});
+}
+
+function all() {
+  return Object.fromEntries(Object.keys(DEFAULTS).map((k) => [k, getSection(k)]));
+}
+
+function saveSection(name, value, userId) {
+  if (!(name in DEFAULTS)) throw new Error(`unknown settings section ${name}`);
+  const merged = deepMerge(getSection(name), value);
+  if (name === 'budget') {
+    // 100원 상한은 운영자도 초과 설정 불가
+    merged.video_cap_krw = Math.max(1, Math.min(100, Math.floor(Number(merged.video_cap_krw) || 100)));
+    merged.usd_krw_rate = Math.max(1000, Math.floor(Number(merged.usd_krw_rate) || 1500));
+    merged.contingency_bps = Math.max(0, Math.floor(Number(merged.contingency_bps) || 0));
+    merged.fees_bps = Math.max(0, Math.floor(Number(merged.fees_bps) || 0));
+  }
+  db.run(
+    `INSERT INTO settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
+    name, db.S(merged), db.now(), userId ?? null,
+  );
+  return merged;
+}
+
+module.exports = { DEFAULTS, getSection, saveSection, all, deepMerge };

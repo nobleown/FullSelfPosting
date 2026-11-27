@@ -1,0 +1,22 @@
+{
+  "name": "thread-autopilot",
+  "version": "1.0.0",
+  "description": "스레드 오토파일럿 - Threads 쿠팡파트너스 콘텐츠 제작·게시 자동화",
+  "main": "server/index.js",
+  "directories": {
+    "doc": "docs",
+    "test": "test"
+  },
+  "scripts": {
+    "start": "node --no-warnings server/index.js",
+    "dev": "node --no-warnings --watch server/index.js",
+    "test": "node --no-warnings --test test/*.test.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2"
+  },
+  "private": true,
+  "engines": {
+    "node": ">=22.13"
+  }
+}

@@ -1,0 +1,26 @@
+# Render Blueprint — 대시보드 New > Blueprint 에서 이 저장소를 선택하면 자동 구성됩니다.
+services:
+  - type: web
+    name: fullselfposting
+    runtime: docker
+    plan: starter            # 영구 디스크(SQLite·미디어)는 유료 플랜 필요
+    region: singapore        # 한국과 가장 가까운 리전
+    healthCheckPath: /healthz
+    disk:
+      name: data
+      mountPath: /data
+      sizeGB: 5
+    domains:
+      - fullselfposting.kr
+      - www.fullselfposting.kr
+    envVars:
+      - key: APP_SECRET
+        generateValue: true  # 암호화 키 자동 생성 (변경 금지)
+      - key: PUBLIC_BASE_URL
+        value: https://fullselfposting.kr
+      - key: SECURE_COOKIES
+        value: "1"
+      - key: ADMIN_EMAIL
+        sync: false          # 배포 시 대시보드에서 입력
+      - key: ADMIN_PASSWORD
+        sync: false

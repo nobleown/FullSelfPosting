@@ -1,0 +1,198 @@
+'use strict';
+const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const config = require('../config');
+const { AppError } = require('../errors');
+
+/**
+ * FFmpeg 편집 엔진 (작업지시서 제13장)
+ * 최종 출력: 3:4 / 720×960(최소 540×720) / 5~10초 / H.264 yuv420p / 무음 / faststart
+ */
+function exec(bin, args, { timeoutMs = 180000, binary = false } = {}) {
+  return new Promise((resolve, reject) => {
+    let p;
+    try {
+      p = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (e) {
+      return reject(new AppError('FFMPEG_MISSING', { detail: e.message }));
+    }
+    const out = [];
+    let err = '';
+    const t = setTimeout(() => p.kill('SIGKILL'), timeoutMs);
+    p.stdout.on('data', (d) => out.push(d));
+    p.stderr.on('data', (d) => { err = (err + d.toString()).slice(-4000); });
+    p.on('error', (e) => { clearTimeout(t); reject(new AppError('FFMPEG_MISSING', { detail: e.message })); });
+    p.on('close', (code) => {
+      clearTimeout(t);
+      const buf = Buffer.concat(out);
+      if (code === 0) resolve(binary ? buf : buf.toString());
+      else reject(new AppError('ENCODE_FAILED', { detail: err.split('\n').filter(Boolean).slice(-3).join(' | ') }));
+    });
+  });
+}
+
+const ff = (args, o) => exec(config.ffmpegPath, ['-hide_banner', '-loglevel', 'error', '-y', ...args], o);
+
+async function available() {
+  try {
+    const v = await exec(config.ffmpegPath, ['-version'], { timeoutMs: 10000 });
+    return { ok: true, version: v.split('\n')[0] };
+  } catch (e) {
+    return { ok: false, error: e.detail || e.message };
+  }
+}
+
+async function probe(file) {
+  let json;
+  try {
+    json = JSON.parse(await exec(config.ffprobePath, ['-v', 'error', '-print_format', 'json', '-show_streams', '-show_format', file], { timeoutMs: 30000 }));
+  } catch (e) {
+    throw new AppError('FILE_CORRUPT', { detail: e.detail || e.message });
+  }
+  const v = (json.streams || []).find((s) => s.codec_type === 'video');
+  const a = (json.streams || []).find((s) => s.codec_type === 'audio');
+  const fpsStr = v?.avg_frame_rate && v.avg_frame_rate !== '0/0' ? v.avg_frame_rate : v?.r_frame_rate;
+  let fps = null;
+  if (fpsStr && fpsStr.includes('/')) {
+    const [n, d] = fpsStr.split('/').map(Number);
+    fps = d ? Math.round((n / d) * 100) / 100 : null;
+  }
+  const duration = Number(json.format?.duration || v?.duration) || null;
+  return {
+    width: v?.width || null, height: v?.height || null, fps, duration,
+    codec: v?.codec_name || null, pix_fmt: v?.pix_fmt || null, has_audio: !!a,
+    format: json.format?.format_name || null,
+    is_image: /image2|png_pipe|jpeg_pipe|webp_pipe|mjpeg/.test(json.format?.format_name || '') || ['mjpeg', 'png', 'webp'].includes(v?.codec_name) && (!duration || duration < 0.1),
+  };
+}
+
+/** 지각 해시(dHash 64bit) — 중복/유사 이미지 판정 */
+async function dhash(file) {
+  const raw = await ff(['-i', file, '-frames:v', '1', '-vf', 'scale=9:8:flags=area,format=gray', '-f', 'rawvideo', 'pipe:1'], { binary: true, timeoutMs: 30000 });
+  if (raw.length < 72) return null;
+  let bits = '';
+  for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) bits += raw[y * 9 + x] > raw[y * 9 + x + 1] ? '1' : '0';
+  return BigInt(`0b${bits}`).toString(16).padStart(16, '0');
+}
+
+function hamming(a, b) {
+  if (!a || !b) return 64;
+  let x = BigInt(`0x${a}`) ^ BigInt(`0x${b}`);
+  let c = 0;
+  while (x) { c += Number(x & 1n); x >>= 1n; }
+  return c;
+}
+
+async function thumbnail(input, out, atSec = 0.5) {
+  await ff(['-ss', String(atSec), '-i', input, '-frames:v', '1', '-vf', 'scale=360:-2', '-q:v', '4', out], { timeoutMs: 30000 });
+  return out;
+}
+
+/**
+ * 프레이밍 결정: 가로형 소스를 3:4로 변환할 때 단순 중앙 크롭을 사용하지 않는다.
+ * bbox(상품+손 영역, 0~1 비율)가 크롭 창 안에 들어가면 그 위치로 크롭, 아니면 안전 패딩.
+ */
+function decideFraming(srcW, srcH, outW, outH, bbox) {
+  const srcRatio = srcW / srcH;
+  const outRatio = outW / outH;
+  if (Math.abs(srcRatio - outRatio) < 0.01) return { mode: 'scale' };
+  if (srcRatio < outRatio) return { mode: 'crop_v', y: 0.5 }; // 더 세로형 → 위아래 소폭 크롭
+  const cropWidthRatio = outRatio / srcRatio; // 소스 가로 대비 크롭 창 비율
+  if (!bbox) return { mode: 'pad', reason: '상품 위치 정보 없음 → 손실 방지를 위해 안전 패딩' };
+  const bw = bbox.x2 - bbox.x1;
+  if (bw > cropWidthRatio * 0.95) return { mode: 'pad', reason: '상품/손 영역이 3:4 크롭 창보다 넓음 → 안전 패딩' };
+  const center = (bbox.x1 + bbox.x2) / 2;
+  const x = Math.min(Math.max(center - cropWidthRatio / 2, 0), 1 - cropWidthRatio);
+  return { mode: 'crop', x: x / (1 - cropWidthRatio || 1), reason: '상품 중심 크롭' };
+}
+
+function framingFilter(framing, w, h, fps) {
+  const base = `fps=${fps},setsar=1`;
+  switch (framing.mode) {
+    case 'crop':
+      return `scale=-2:${h}:flags=lanczos,crop=${w}:${h}:(iw-${w})*${framing.x.toFixed(4)}:0,${base}`;
+    case 'crop_v':
+      return `scale=${w}:-2:flags=lanczos,crop=${w}:${h}:0:(ih-${h})*${(framing.y ?? 0.5).toFixed(4)},${base}`;
+    case 'pad':
+      // 흐린 배경 + 원본 전체(contain) — 상품 정보 손실 방지
+      return `split=2[bg][fg];[bg]scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h},boxblur=20:2,eq=brightness=-0.04[b];[fg]scale=${w}:${h}:force_original_aspect_ratio=decrease:flags=lanczos[f];[b][f]overlay=(W-w)/2:(H-h)/2,${base}`;
+    default:
+      return `scale=${w}:${h}:flags=lanczos,${base}`;
+  }
+}
+
+const ENC = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p', '-an'];
+
+/** 클립 정규화: 구간 자르기 + 프레이밍 + fps 통일 + 무음 */
+async function normalizeClip(input, out, { w, h, fps, start = 0, duration, framing }) {
+  const args = [];
+  if (start > 0) args.push('-ss', String(start));
+  args.push('-i', input);
+  if (duration) args.push('-t', String(duration));
+  args.push('-filter_complex', `[0:v]${framingFilter(framing || { mode: 'pad' }, w, h, fps)}[v]`, '-map', '[v]', ...ENC, out);
+  await ff(args);
+  return out;
+}
+
+/** 이미지 모션: 단순 줌/이동만 허용 (실제 작동 영상처럼 보이지 않도록) */
+async function imageMotion(image, out, { w, h, fps, duration, motion = 'zoom_in' }) {
+  const frames = Math.max(1, Math.round(duration * fps));
+  const z = {
+    zoom_in: `z='min(1+0.10*on/${frames},1.10)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'`,
+    zoom_out: `z='max(1.10-0.10*on/${frames},1.0)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'`,
+    pan_lr: `z='1.08':x='(iw-iw/zoom)*on/${frames}':y='ih/2-(ih/zoom/2)'`,
+    pan_ud: `z='1.08':x='iw/2-(iw/zoom/2)':y='(ih-ih/zoom)*on/${frames}'`,
+  }[motion] || '';
+  const pre = `split=2[bg][fg];[bg]scale=${w * 2}:${h * 2}:force_original_aspect_ratio=increase,crop=${w * 2}:${h * 2},boxblur=30:2[b];[fg]scale=${w * 2}:${h * 2}:force_original_aspect_ratio=decrease[f];[b][f]overlay=(W-w)/2:(H-h)/2`;
+  await ff(['-loop', '1', '-i', image, '-filter_complex', `[0:v]${pre},zoompan=${z}:d=${frames}:s=${w}x${h}:fps=${fps},setsar=1,format=yuv420p[v]`, '-map', '[v]', '-frames:v', String(frames), ...ENC, out]);
+  return out;
+}
+
+async function concat(clips, out, { maxDuration } = {}) {
+  if (clips.length === 1 && !maxDuration) {
+    await ff(['-i', clips[0], '-c', 'copy', '-movflags', '+faststart', out]);
+    return out;
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ta-concat-'));
+  const list = path.join(dir, 'list.txt');
+  fs.writeFileSync(list, clips.map((c) => `file '${c.replace(/'/g, "'\\''")}'`).join('\n'));
+  const args = ['-f', 'concat', '-safe', '0', '-i', list];
+  if (maxDuration) args.push('-t', String(maxDuration));
+  args.push(...ENC, '-movflags', '+faststart', out);
+  try {
+    await ff(args);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  return out;
+}
+
+/** 검수용 프레임 추출: 시작·25·50·75%·마지막 */
+async function extractFrames(video, duration, points = [0, 0.25, 0.5, 0.75, 1]) {
+  const frames = [];
+  for (const p of points) {
+    const t = Math.max(0, Math.min(duration - 0.1, duration * p));
+    const buf = await ff(['-ss', t.toFixed(2), '-i', video, '-frames:v', '1', '-vf', 'scale=480:-2', '-f', 'image2pipe', '-vcodec', 'mjpeg', 'pipe:1'], { binary: true, timeoutMs: 30000 });
+    frames.push({ at: Number(t.toFixed(2)), buffer: buf, mime: 'image/jpeg' });
+  }
+  return frames;
+}
+
+/** 최종 출력 규격 검증 */
+function validateOutputSpec(info, { minW = 540, minH = 720 } = {}) {
+  const issues = [];
+  if (!info.width || !info.height) issues.push('영상 스트림 없음');
+  else {
+    if (info.width * 4 !== info.height * 3) issues.push(`화면 비율 3:4 아님 (${info.width}×${info.height})`);
+    if (info.width < minW || info.height < minH) issues.push(`최소 해상도 미달 (${info.width}×${info.height})`);
+  }
+  if (!(info.duration >= 4.9 && info.duration <= 10.1)) issues.push(`영상 길이 5~10초 아님 (${info.duration?.toFixed?.(2)}초)`);
+  if (info.codec !== 'h264') issues.push(`코덱 H.264 아님 (${info.codec})`);
+  if (info.pix_fmt !== 'yuv420p') issues.push(`픽셀 형식 yuv420p 아님 (${info.pix_fmt})`);
+  if (info.has_audio) issues.push('음성 트랙 포함');
+  return { ok: issues.length === 0, issues };
+}
+
+module.exports = { available, probe, dhash, hamming, thumbnail, decideFraming, framingFilter, normalizeClip, imageMotion, concat, extractFrames, validateOutputSpec, ff };

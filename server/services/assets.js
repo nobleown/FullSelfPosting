@@ -1,0 +1,146 @@
+'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const config = require('../config');
+const db = require('../db');
+const ffmpeg = require('./ffmpeg');
+const { request } = require('../providers/http');
+const { AppError } = require('../errors');
+
+const MAX_BYTES = 200 * 1024 * 1024;
+const RIGHTS = {
+  unverified: '권리 미확인',
+  owned: '직접 촬영·소유',
+  licensed: '사용 허락 받음',
+  supplier: '제조사·공급업체 제공(허가)',
+  ai_from_verified: '권리 확인 소재 기반 AI 생성',
+};
+const USABLE_RIGHTS = ['owned', 'licensed', 'supplier', 'ai_from_verified'];
+const KINDS = ['original_image', 'original_video', 'ai_image', 'ai_video', 'final_video', 'motion_clip'];
+
+function sniff(buf) {
+  const h = buf.subarray(0, 16);
+  if (h[0] === 0xff && h[1] === 0xd8) return { mime: 'image/jpeg', ext: 'jpg', type: 'image' };
+  if (h.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return { mime: 'image/png', ext: 'png', type: 'image' };
+  if (h.subarray(0, 4).toString() === 'RIFF' && h.subarray(8, 12).toString() === 'WEBP') return { mime: 'image/webp', ext: 'webp', type: 'image' };
+  if (h.subarray(4, 8).toString() === 'ftyp') {
+    const brand = h.subarray(8, 12).toString();
+    if (/^(heic|heix|mif1|avif)/.test(brand)) return null;
+    return brand.startsWith('qt') ? { mime: 'video/quicktime', ext: 'mov', type: 'video' } : { mime: 'video/mp4', ext: 'mp4', type: 'video' };
+  }
+  if (h[0] === 0x1a && h[1] === 0x45 && h[2] === 0xdf && h[3] === 0xa3) return { mime: 'video/webm', ext: 'webm', type: 'video' };
+  return null;
+}
+
+const absPath = (key) => path.join(config.storageDir, key);
+
+/**
+ * 파일 저장 + 메타데이터 기록.
+ * 동일 해시 파일이 같은 상품에 이미 있으면 ASSET_DUPLICATE (allowDuplicate=true 면 기존 항목 반환)
+ */
+async function saveBuffer({ ownerId, productId, buffer, kind, sourceType, sourceUrl = null, rights = 'unverified', rightsNote = null,
+  aiGenerated = false, model = null, jobId = null, costKrw = 0, allowDuplicate = false, sourceMeta = null }) {
+  if (!KINDS.includes(kind)) throw new AppError('VALIDATION', { message: `알 수 없는 소재 유형: ${kind}` });
+  if (buffer.length > MAX_BYTES) throw new AppError('ASSET_TOO_LARGE');
+  const t = sniff(buffer);
+  if (!t) throw new AppError('ASSET_UNSUPPORTED');
+  const hash = crypto.createHash('sha256').update(buffer).digest('hex');
+  const dup = db.one('SELECT * FROM media_assets WHERE product_id IS ? AND file_hash = ? AND deleted_at IS NULL', productId, hash);
+  if (dup) {
+    if (allowDuplicate) return dup;
+    throw new AppError('ASSET_DUPLICATE', { detail: `소재 #${dup.id}` });
+  }
+  const folder = { original_image: 'original-images', original_video: 'original-videos', ai_image: 'ai-images', ai_video: 'ai-videos', final_video: 'final-videos', motion_clip: 'motion-clips' }[kind];
+  const key = `products/${productId || 'none'}/${folder}/${hash.slice(0, 32)}.${t.ext}`;
+  const file = absPath(key);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  if (!fs.existsSync(file)) fs.writeFileSync(file, buffer); // 동일 해시는 파일 참조 재사용
+
+  let info = {};
+  try { info = await ffmpeg.probe(file); } catch { info = {}; }
+  let dh = null;
+  let thumbKey = null;
+  if (t.type === 'image') {
+    try { dh = await ffmpeg.dhash(file); } catch { dh = null; }
+  } else {
+    try {
+      thumbKey = key.replace(/\.[a-z0-9]+$/, '.thumb.jpg');
+      await ffmpeg.thumbnail(file, absPath(thumbKey), Math.min(0.5, (info.duration || 1) / 2));
+    } catch { thumbKey = null; }
+  }
+  const order = db.one('SELECT COALESCE(MAX(sort_order), 0) + 1 AS n FROM media_assets WHERE product_id IS ?', productId).n;
+  const r = db.run(
+    `INSERT INTO media_assets (owner_id, product_id, job_id, asset_type, kind, source_type, source_url, storage_key, mime, size_bytes, file_hash, dhash,
+      rights_status, rights_note, ai_generated, generation_model, width, height, fps, duration, source_width, source_height, source_fps, sort_order, cost_krw, thumb_key,
+      include_in_post)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    ownerId, productId, jobId, t.type, kind, sourceType, sourceUrl, key, t.mime, buffer.length, hash, dh,
+    rights, rightsNote, aiGenerated ? 1 : 0, model, info.width || null, info.height || null, info.fps || null, info.duration || null,
+    sourceMeta?.width ?? info.width ?? null, sourceMeta?.height ?? info.height ?? null, sourceMeta?.fps ?? info.fps ?? null, order, costKrw, thumbKey,
+    // 게시 기본 포함: 원본 이미지·AI 이미지·최종 편집 영상 (원본/AI 원시 영상은 편집본으로 게시)
+    ['original_image', 'ai_image', 'final_video'].includes(kind) ? 1 : 0,
+  );
+  return db.one('SELECT * FROM media_assets WHERE id = ?', r.lastInsertRowid);
+}
+
+async function importFromUrl({ ownerId, productId, url, kind, sourceType, rights, rightsNote }) {
+  let u;
+  try { u = new URL(url); } catch { throw new AppError('VALIDATION', { message: 'URL 형식이 올바르지 않습니다.' }); }
+  if (!['http:', 'https:'].includes(u.protocol)) throw new AppError('VALIDATION', { message: 'http(s) URL만 사용할 수 있습니다.' });
+  if (/^(localhost|127\.|10\.|192\.168\.|169\.254\.|0\.0\.0\.0|\[?::1)/.test(u.hostname)) throw new AppError('VALIDATION', { message: '내부 주소는 사용할 수 없습니다.' });
+  let buf;
+  try {
+    const r = await request('download', url, { raw: true, ownerId, timeoutMs: 120000, endpointLabel: `download ${u.host}` });
+    buf = r.body;
+  } catch (e) {
+    throw new AppError('IMAGE_URL_FETCH_FAILED', { detail: e.detail || e.message });
+  }
+  const t = sniff(buf);
+  if (!t) throw new AppError('ASSET_UNSUPPORTED');
+  const k = kind || (t.type === 'image' ? 'original_image' : 'original_video');
+  return saveBuffer({ ownerId, productId, buffer: buf, kind: k, sourceType, sourceUrl: url, rights, rightsNote });
+}
+
+function nearDuplicates(productId) {
+  const imgs = db.all("SELECT id, dhash FROM media_assets WHERE product_id = ? AND asset_type = 'image' AND deleted_at IS NULL AND dhash IS NOT NULL", productId);
+  const pairs = [];
+  for (let i = 0; i < imgs.length; i++) {
+    for (let j = i + 1; j < imgs.length; j++) {
+      const d = ffmpeg.hamming(imgs[i].dhash, imgs[j].dhash);
+      if (d <= 6) pairs.push({ a: imgs[i].id, b: imgs[j].id, distance: d });
+    }
+  }
+  return pairs;
+}
+
+function listForProduct(productId, ownerId) {
+  const rows = db.all('SELECT * FROM media_assets WHERE product_id = ? AND owner_id = ? AND deleted_at IS NULL ORDER BY sort_order, id', productId, ownerId);
+  const reviews = db.all(`SELECT q.* FROM quality_reviews q JOIN media_assets a ON a.id = q.asset_id WHERE a.product_id = ? ORDER BY q.id DESC`, productId);
+  const latest = new Map();
+  for (const r of reviews) if (!latest.has(r.asset_id)) latest.set(r.asset_id, r);
+  return rows.map((a) => decorate(a, latest.get(a.id)));
+}
+
+function decorate(a, review) {
+  return {
+    ...a,
+    rights_label: RIGHTS[a.rights_status] || a.rights_status,
+    usable: USABLE_RIGHTS.includes(a.rights_status),
+    url: `/api/assets/${a.id}/file`,
+    thumb_url: a.thumb_key ? `/api/assets/${a.id}/thumb` : (a.asset_type === 'image' ? `/api/assets/${a.id}/file` : null),
+    review: review ? { ...review, failure_reasons: db.J(review.failure_reasons, []), uncertain_items: db.J(review.uncertain_items, []), technical: db.J(review.technical, {}) } : null,
+  };
+}
+
+function getOwned(id, ownerId) {
+  const a = db.one('SELECT * FROM media_assets WHERE id = ? AND deleted_at IS NULL', id);
+  if (!a || a.owner_id !== ownerId) throw new AppError('NOT_FOUND');
+  return a;
+}
+
+function readFile(a) {
+  return fs.readFileSync(absPath(a.storage_key));
+}
+
+module.exports = { sniff, saveBuffer, importFromUrl, nearDuplicates, listForProduct, decorate, getOwned, readFile, absPath, RIGHTS, USABLE_RIGHTS, KINDS, MAX_BYTES };

@@ -1,0 +1,237 @@
+'use strict';
+const db = require('../db');
+const settings = require('../settings');
+const creds = require('../credentials');
+const tikhub = require('../providers/tikhub');
+const threadsApi = require('../providers/threads');
+const { AppError } = require('../errors');
+const { logError } = require('./logs');
+
+/**
+ * 인기 쇼핑 스레드 수집 (게시물 단위 평가).
+ * - 모든 후보를 저장하고 필터별 제외 이유를 기록한다.
+ * - 공급자 오류는 실패로 기록하며 0건 성공으로 위장하지 않는다.
+ * - 반응 지표가 없으면 0으로 간주하지 않고 '지표 누락'으로 제외한다.
+ */
+const REASONS = {
+  NO_TIMESTAMP: '게시 시각 정보 없음',
+  OLDER_THAN_WINDOW: '최근 기간 밖 게시물',
+  FUTURE_TIMESTAMP: '게시 시각이 미래로 표시됨(시간대 오류 의심)',
+  EXCLUDED_TERM: '제외 키워드 포함(다이소 등)',
+  NOT_SHOPPING: '쇼핑 게시물 신호 없음',
+  METRICS_MISSING: '반응 지표 누락(공급자 미제공)',
+  LOW_LIKES: '좋아요 기준 미달',
+  LOW_REPLIES: '댓글 기준 미달',
+  LOW_REPOSTS: '리포스트 기준 미달',
+};
+
+/** threads.net / threads.com 게시물 URL 정규화 */
+function parseThreadsUrl(input) {
+  let u;
+  try { u = new URL(String(input).trim()); } catch { return null; }
+  if (!/(^|\.)threads\.(net|com)$/.test(u.hostname)) return null;
+  const m = u.pathname.match(/^\/@([A-Za-z0-9._]+)\/post\/([A-Za-z0-9_-]+)/) || u.pathname.match(/^\/t\/([A-Za-z0-9_-]+)/);
+  if (!m) return null;
+  const username = m.length === 3 ? m[1] : null;
+  const code = m.length === 3 ? m[2] : m[1];
+  return { username, code, canonical: username ? `https://www.threads.com/@${username}/post/${code}` : `https://www.threads.com/t/${code}` };
+}
+
+function shoppingSignals(text, cfg) {
+  const t = String(text || '').toLowerCase();
+  const sig = cfg.shopping_terms.filter((w) => t.includes(w.toLowerCase()));
+  if (/coupa\.ng|link\.coupang\.com|coupang\.com/.test(t)) sig.push('쿠팡 링크');
+  return [...new Set(sig)];
+}
+
+function evaluatePost(p, cfg, nowMs = Date.now()) {
+  const reasons = [];
+  const add = (code, detail) => reasons.push({ code, label: REASONS[code], detail });
+  if (!p.posted_at) add('NO_TIMESTAMP');
+  else {
+    const t = new Date(p.posted_at).getTime();
+    if (t > nowMs + 5 * 60000) add('FUTURE_TIMESTAMP', p.posted_at);
+    else if (t < nowMs - cfg.days * 86400000) add('OLDER_THAN_WINDOW', `${cfg.days}일 기준, 게시 ${p.posted_at}`);
+  }
+  const text = `${p.text || ''}`;
+  const excluded = cfg.exclude_terms.filter((w) => text.toLowerCase().includes(w.toLowerCase()));
+  if (excluded.length) add('EXCLUDED_TERM', excluded.join(', '));
+  const signals = shoppingSignals(text, cfg);
+  if (!signals.length) add('NOT_SHOPPING');
+  const missing = [];
+  if (cfg.min_likes > 0 && p.like_count == null) missing.push('좋아요');
+  if (cfg.min_replies > 0 && p.reply_count == null) missing.push('댓글');
+  if (cfg.min_reposts > 0 && p.repost_count == null) missing.push('리포스트');
+  if (missing.length) add('METRICS_MISSING', missing.join('·'));
+  if (p.like_count != null && p.like_count < cfg.min_likes) add('LOW_LIKES', `${p.like_count} < ${cfg.min_likes}`);
+  if (p.reply_count != null && p.reply_count < cfg.min_replies) add('LOW_REPLIES', `${p.reply_count} < ${cfg.min_replies}`);
+  if (p.repost_count != null && p.repost_count < cfg.min_reposts) add('LOW_REPOSTS', `${p.repost_count} < ${cfg.min_reposts}`);
+  return { status: reasons.length ? 'rejected' : 'accepted', reasons, is_shopping: signals.length > 0, signals };
+}
+
+function upsertPost(ownerId, p, ev, provider, runId, metricsSource) {
+  const observed = db.now();
+  db.run(
+    `INSERT INTO threads_posts (owner_id, remote_id, shortcode, url, username, text, media, posted_at, observed_at, like_count, reply_count, repost_count, quote_count,
+       metrics_source, provider, run_id, is_shopping, shopping_signals, status, reject_reasons)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+     ON CONFLICT(owner_id, remote_id) DO UPDATE SET
+       url = COALESCE(excluded.url, url), text = excluded.text, media = excluded.media, posted_at = COALESCE(excluded.posted_at, posted_at),
+       observed_at = excluded.observed_at,
+       like_count = COALESCE(excluded.like_count, like_count), reply_count = COALESCE(excluded.reply_count, reply_count),
+       repost_count = COALESCE(excluded.repost_count, repost_count), quote_count = COALESCE(excluded.quote_count, quote_count),
+       metrics_source = COALESCE(excluded.metrics_source, metrics_source), provider = excluded.provider, run_id = excluded.run_id,
+       is_shopping = excluded.is_shopping, shopping_signals = excluded.shopping_signals, status = excluded.status, reject_reasons = excluded.reject_reasons`,
+    ownerId, p.remote_id, p.shortcode, p.url, p.username, p.text, db.S(p.media || []), p.posted_at, observed,
+    p.like_count, p.reply_count, p.repost_count, p.quote_count, metricsSource, provider, runId, ev.is_shopping ? 1 : 0, db.S(ev.signals), ev.status, db.S(ev.reasons),
+  );
+  return db.one('SELECT * FROM threads_posts WHERE owner_id = ? AND remote_id = ?', ownerId, p.remote_id);
+}
+
+function pickProvider(ownerId) {
+  if (creds.resolve(ownerId, 'tikhub', { required: false })) return 'tikhub';
+  const t = creds.resolve(ownerId, 'threads', { required: false });
+  if (t && t._meta.keyword_search === 'granted') return 'threads';
+  throw new AppError('COLLECT_NO_PROVIDER');
+}
+
+const running = new Set();
+
+async function run(ownerId, trigger = 'manual', { keywords } = {}) {
+  if (running.has(ownerId)) throw new AppError('COLLECT_ALREADY_RUNNING');
+  const provider = pickProvider(ownerId);
+  const cfg = settings.getSection('collection');
+  const kws = (keywords && keywords.length ? keywords : cfg.keywords).slice(0, 30);
+  const runId = Number(db.run('INSERT INTO collection_runs (owner_id, trigger, provider, keywords) VALUES (?,?,?,?)', ownerId, trigger, provider, db.S(kws)).lastInsertRowid);
+  running.add(ownerId);
+  const seen = new Map();
+  const errors = [];
+  try {
+    for (const kw of kws) {
+      try {
+        if (provider === 'tikhub') {
+          let cursor;
+          for (let page = 0; page < cfg.max_pages_per_keyword; page++) {
+            const r = await tikhub.searchThreads(ownerId, kw, cursor);
+            r.posts.forEach((p) => seen.set(p.remote_id, p));
+            if (!r.next || r.next === cursor) break;
+            cursor = r.next;
+          }
+        } else {
+          const since = Math.floor((Date.now() - cfg.days * 86400000) / 1000);
+          const items = await threadsApi.keywordSearch(ownerId, kw, { since });
+          for (const it of items) {
+            seen.set(String(it.id), {
+              remote_id: String(it.id), shortcode: it.shortcode || null, url: it.permalink || null, username: it.username || null,
+              text: it.text || '', posted_at: it.timestamp ? new Date(it.timestamp).toISOString() : null,
+              like_count: null, reply_count: null, repost_count: null, quote_count: null,
+              media: it.media_url ? [{ type: it.media_type === 'VIDEO' ? 'video' : 'image', url: it.media_url }] : [],
+            });
+          }
+        }
+      } catch (e) {
+        errors.push({ keyword: kw, code: e.code || 'UNKNOWN', message: e.message, detail: e.detail });
+        logError(ownerId, 'collect', e, { keyword: kw, provider });
+        // 인증/결제 오류는 이후 키워드도 동일하게 실패하므로 즉시 중단
+        if (['PROVIDER_AUTH_FAILED', 'PROVIDER_PAYMENT_REQUIRED', 'PROVIDER_NOT_CONFIGURED'].includes(e.code)) break;
+      }
+    }
+    let accepted = 0;
+    let rejected = 0;
+    const summary = {};
+    for (const p of seen.values()) {
+      const ev = evaluatePost(p, cfg);
+      upsertPost(ownerId, p, ev, provider, runId, provider === 'tikhub' ? 'tikhub' : null);
+      if (ev.status === 'accepted') accepted++;
+      else {
+        rejected++;
+        for (const r of ev.reasons) summary[r.code] = (summary[r.code] || 0) + 1;
+      }
+    }
+    const status = errors.length === 0 ? 'success' : (seen.size > 0 ? 'partial' : 'failed');
+    const firstErr = errors[0];
+    db.run(`UPDATE collection_runs SET status = ?, fetched_count = ?, accepted_count = ?, rejected_count = ?, rejection_summary = ?, error_code = ?, error_message = ?, finished_at = ? WHERE id = ?`,
+      status, seen.size, accepted, rejected, db.S({ reasons: summary, errors }), firstErr?.code || null,
+      firstErr ? `${firstErr.message}${firstErr.detail ? ` (${firstErr.detail})` : ''}` : null, db.now(), runId);
+    return getRun(runId);
+  } catch (e) {
+    db.run('UPDATE collection_runs SET status = ?, error_code = ?, error_message = ?, finished_at = ? WHERE id = ?', 'failed', e.code || 'UNKNOWN', e.message, db.now(), runId);
+    throw e;
+  } finally {
+    running.delete(ownerId);
+  }
+}
+
+/** 사용자가 제공한 원문 URL 진단: 실제 게시물 ID·지표·URL 조회 후 정확한 제외 이유 표시 */
+async function inspectUrl(ownerId, url) {
+  const parsed = parseThreadsUrl(url);
+  if (!parsed) throw new AppError('POST_URL_INVALID');
+  if (!creds.resolve(ownerId, 'tikhub', { required: false })) {
+    throw new AppError('COLLECT_NO_PROVIDER', { message: '타인 게시물의 반응 지표 조회에는 TikHub 연결이 필요합니다.', hint: 'Threads 공식 API는 본인 게시물 외의 좋아요·댓글 수를 제공하지 않습니다. API 연결에서 TikHub를 등록하세요.' });
+  }
+  const runId = Number(db.run('INSERT INTO collection_runs (owner_id, trigger, provider, keywords) VALUES (?,?,?,?)', ownerId, 'url', 'tikhub', db.S([parsed.canonical])).lastInsertRowid);
+  try {
+    let posts = await tikhub.threadsPostDetail(ownerId, { url: parsed.canonical });
+    if (!posts.length) posts = await tikhub.threadsPostDetail(ownerId, { postId: parsed.code });
+    // 응답에 답글 등 다른 게시물이 섞일 수 있으므로 shortcode 일치 항목 우선
+    const target = posts.find((p) => p.shortcode === parsed.code) || null;
+    if (!target) {
+      db.run('UPDATE collection_runs SET status = ?, fetched_count = ?, error_code = ?, error_message = ?, finished_at = ? WHERE id = ?',
+        'failed', posts.length, 'PROVIDER_BAD_RESPONSE', `응답 ${posts.length}건 중 코드 ${parsed.code} 게시물 없음`, db.now(), runId);
+      throw new AppError('PROVIDER_BAD_RESPONSE', { provider: 'tikhub', message: '공급자 응답에서 해당 게시물을 찾지 못했습니다.', detail: `응답 게시물 ${posts.length}건, 코드 ${parsed.code} 불일치` });
+    }
+    if (!target.url) target.url = parsed.canonical;
+    const cfg = settings.getSection('collection');
+    const ev = evaluatePost(target, cfg);
+    const row = upsertPost(ownerId, target, ev, 'tikhub', runId, 'tikhub');
+    db.run('UPDATE collection_runs SET status = ?, fetched_count = 1, accepted_count = ?, rejected_count = ?, rejection_summary = ?, finished_at = ? WHERE id = ?',
+      'success', ev.status === 'accepted' ? 1 : 0, ev.status === 'rejected' ? 1 : 0, db.S({ reasons: Object.fromEntries(ev.reasons.map((r) => [r.code, 1])) }), db.now(), runId);
+    return { post: decoratePost(row), evaluation: ev };
+  } catch (e) {
+    if (e.code !== 'PROVIDER_BAD_RESPONSE') {
+      db.run('UPDATE collection_runs SET status = ?, error_code = ?, error_message = ?, finished_at = ? WHERE id = ? AND finished_at IS NULL', 'failed', e.code || 'UNKNOWN', e.message, db.now(), runId);
+    }
+    throw e;
+  }
+}
+
+function getRun(id) {
+  const r = db.one('SELECT * FROM collection_runs WHERE id = ?', id);
+  return r && { ...r, keywords: db.J(r.keywords, []), rejection_summary: db.J(r.rejection_summary, {}) };
+}
+
+function status(ownerId) {
+  const lastSuccess = db.one("SELECT * FROM collection_runs WHERE owner_id = ? AND trigger != 'url' AND status IN ('success','partial') ORDER BY id DESC LIMIT 1", ownerId);
+  const lastFailure = db.one("SELECT * FROM collection_runs WHERE owner_id = ? AND status = 'failed' ORDER BY id DESC LIMIT 1", ownerId);
+  const last = db.one('SELECT * FROM collection_runs WHERE owner_id = ? ORDER BY id DESC LIMIT 1', ownerId);
+  let provider = null;
+  try { provider = pickProvider(ownerId); } catch { provider = null; }
+  return {
+    running: running.has(ownerId),
+    provider,
+    last_success: lastSuccess ? getRun(lastSuccess.id) : null,
+    last_failure: lastFailure ? getRun(lastFailure.id) : null,
+    last_run: last ? getRun(last.id) : null,
+  };
+}
+
+/** API 최초 정상 연결 시 1회 자동 수집 */
+function maybeAutoCollect(ownerId) {
+  const any = db.one("SELECT id FROM collection_runs WHERE owner_id = ? AND trigger != 'url' AND status IN ('success','partial') LIMIT 1", ownerId);
+  if (any || running.has(ownerId)) return false;
+  try { pickProvider(ownerId); } catch { return false; }
+  run(ownerId, 'auto').catch((e) => logError(ownerId, 'collect', e, { trigger: 'auto' }));
+  return true;
+}
+
+function decoratePost(r) {
+  return { ...r, media: db.J(r.media, []), shopping_signals: db.J(r.shopping_signals, []), reject_reasons: db.J(r.reject_reasons, []) };
+}
+
+function list(ownerId, { status: st = 'accepted', limit = 100, sort = 'likes' } = {}) {
+  const order = { likes: 'like_count DESC', replies: 'reply_count DESC', recent: 'posted_at DESC', reposts: 'repost_count DESC' }[sort] || 'like_count DESC';
+  const rows = db.all(`SELECT * FROM threads_posts WHERE owner_id = ? AND status = ? AND hidden = 0 ORDER BY ${order} NULLS LAST, id DESC LIMIT ?`, ownerId, st, Math.min(500, limit));
+  return rows.map(decoratePost);
+}
+
+module.exports = { parseThreadsUrl, evaluatePost, shoppingSignals, run, inspectUrl, status, maybeAutoCollect, list, decoratePost, REASONS };

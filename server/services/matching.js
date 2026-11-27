@@ -1,0 +1,209 @@
+'use strict';
+const db = require('../db');
+const coupang = require('../providers/coupang');
+const gemini = require('../providers/gemini');
+const assets = require('./assets');
+const products = require('./products');
+const { AppError } = require('../errors');
+
+/**
+ * 쿠팡 동일 상품 매칭 (유사 상품을 동일 상품으로 오인하지 않도록 규칙 기반 차단)
+ * 판정: same(동일) / review(추가 확인 필요) / different(불일치·연결 불가)
+ */
+const COLORS = ['화이트', '흰색', '블랙', '검정', '검은색', '그레이', '회색', '베이지', '아이보리', '네이비', '블루', '파랑', '레드', '빨강', '핑크', '그린', '초록', '민트', '옐로우', '노랑', '브라운', '갈색', '실버', '골드', '퍼플', '보라', '오렌지', '투명', '크림', '카키', '차콜'];
+const COLOR_GROUPS = [['화이트', '흰색'], ['블랙', '검정', '검은색'], ['그레이', '회색'], ['블루', '파랑'], ['레드', '빨강'], ['그린', '초록'], ['옐로우', '노랑'], ['브라운', '갈색'], ['퍼플', '보라']];
+
+const norm = (s) => String(s || '').toLowerCase().replace(/[\s\-_/·.,()[\]{}]+/g, '');
+const colorKey = (c) => (COLOR_GROUPS.find((g) => g.includes(c)) || [c])[0];
+
+function specTokens(s) {
+  const out = [];
+  const re = /(\d+(?:\.\d+)?)\s*(cm|mm|m|ml|l|g|kg|단|칸|인치|inch|개입|개|매|w|v|mah|구|p|팩)/gi;
+  let m;
+  while ((m = re.exec(String(s || '')))) out.push({ value: Number(m[1]), unit: m[2].toLowerCase(), raw: m[0] });
+  return out;
+}
+
+function scoreCandidate(attrs, cand) {
+  const name = String(cand.name || '');
+  const n = norm(name);
+  const evidence = [];
+  let critical = false;
+  let score = 0;
+  let weight = 0;
+  const push = (field, expected, found, result, w) => {
+    evidence.push({ field, expected, found, result });
+    if (result !== 'unknown') weight += w;
+    if (result === 'match') score += w;
+    if (result === 'mismatch' && ['브랜드', '모델', '규격'].includes(field)) critical = true;
+  };
+
+  if (attrs.brand) {
+    const ok = n.includes(norm(attrs.brand)) || (attrs.brand_aliases || []).some((b) => n.includes(norm(b)));
+    push('브랜드', attrs.brand, ok ? attrs.brand : '상품명에 없음', ok ? 'match' : 'mismatch', 25);
+  } else push('브랜드', '(미확인)', '-', 'unknown', 0);
+
+  if (attrs.model) {
+    const ok = n.includes(norm(attrs.model));
+    push('모델', attrs.model, ok ? attrs.model : '상품명에 없음', ok ? 'match' : 'mismatch', 30);
+  } else push('모델', '(미확인)', '-', 'unknown', 0);
+
+  const want = specTokens(attrs.spec);
+  if (want.length) {
+    const have = specTokens(name);
+    for (const w of want) {
+      const same = have.find((h) => h.unit === w.unit && h.value === w.value);
+      const conflict = have.find((h) => h.unit === w.unit && h.value !== w.value);
+      push('규격', w.raw, same ? same.raw : conflict ? conflict.raw : '표기 없음', same ? 'match' : conflict ? 'mismatch' : 'unknown', 15);
+    }
+  }
+
+  if (attrs.color) {
+    const wantC = colorKey(COLORS.find((c) => String(attrs.color).includes(c)) || attrs.color);
+    const found = COLORS.filter((c) => name.includes(c)).map(colorKey);
+    if (!found.length) push('색상', attrs.color, '상품명에 색상 없음(옵션 선택 필요)', 'unknown', 0);
+    else if (found.includes(wantC)) push('색상', attrs.color, wantC, 'match', 10);
+    else push('색상', attrs.color, found.join(', '), found.length > 1 ? 'unknown' : 'mismatch', 10);
+  }
+
+  const kw = String(attrs.shape || attrs.product_name || '').split(/\s+/).filter((w) => w.length >= 2);
+  if (kw.length) {
+    const hit = kw.filter((w) => n.includes(norm(w)));
+    const ratio = hit.length / kw.length;
+    push('형상·품목', kw.join(' '), hit.join(' ') || '일치 단어 없음', ratio >= 0.6 ? 'match' : ratio >= 0.3 ? 'unknown' : 'mismatch', 20);
+  }
+
+  const pct = weight ? Math.round((score / weight) * 100) : 0;
+  const strongId = (!attrs.brand || evidence.find((e) => e.field === '브랜드')?.result === 'match')
+    && attrs.model && evidence.find((e) => e.field === '모델')?.result === 'match';
+  let verdict;
+  if (critical || evidence.some((e) => e.result === 'mismatch' && e.field === '색상')) verdict = 'different';
+  else if (strongId && pct >= 80) verdict = 'same';
+  else verdict = 'review';
+  return { score: pct, verdict, evidence };
+}
+
+/** Gemini 로 원본 게시물에서 상품 식별 속성 추출 (사실/추정 구분) */
+async function extractAttributes(ownerId, productId) {
+  const p = products.getOwned(productId, ownerId);
+  const post = p.source_post_id ? db.one('SELECT text FROM threads_posts WHERE id = ?', p.source_post_id) : null;
+  const imgs = db.all("SELECT * FROM media_assets WHERE product_id = ? AND asset_type='image' AND deleted_at IS NULL ORDER BY sort_order LIMIT 3", productId);
+  const parts = [{ text: `다음 Threads 쇼핑 게시물에서 판매 상품을 식별하세요. 텍스트나 이미지로 확인되지 않는 값은 빈 문자열로 두고 추정하지 마세요.\n상품명(사용자 입력): ${p.title}\n게시물 본문:\n${post?.text || '(없음)'}` }];
+  for (const a of imgs) parts.push(gemini.imagePart(assets.readFile(a), a.mime));
+  const schema = {
+    type: 'OBJECT',
+    properties: {
+      product_name: { type: 'STRING' }, brand: { type: 'STRING' }, model: { type: 'STRING' }, spec: { type: 'STRING' },
+      color: { type: 'STRING' }, shape: { type: 'STRING' }, category: { type: 'STRING' },
+      search_queries: { type: 'ARRAY', items: { type: 'STRING' } }, evidence: { type: 'STRING' },
+    },
+    required: ['product_name', 'brand', 'model', 'spec', 'color', 'shape', 'category', 'search_queries'],
+  };
+  const r = await gemini.generateJSON({ ownerId, parts, schema, system: '당신은 이커머스 상품 식별 전문가입니다. 확인 가능한 정보만 사용합니다.' });
+  const attrs = r.json;
+  return products.patch(ownerId, productId, { attributes: { ...attrs, extracted_by: r.model, extracted_at: db.now() } });
+}
+
+async function searchCandidates(ownerId, productId, keyword) {
+  const p = products.getOwned(productId, ownerId);
+  const attrs = db.J(p.attributes, {});
+  const q = (keyword || attrs.search_queries?.[0] || [attrs.brand, attrs.model, attrs.product_name].filter(Boolean).join(' ') || p.title).trim();
+  if (!q) throw new AppError('VALIDATION', { message: '검색어가 필요합니다.' });
+  const items = await coupang.search(ownerId, q, 10);
+  if (!items.length) throw new AppError('COUPANG_NO_RESULT', { detail: q });
+  for (const it of items) {
+    const s = scoreCandidate(attrs, it);
+    db.run(`INSERT INTO coupang_candidates (product_id, coupang_product_id, name, price, image, url, is_rocket, score, verdict, evidence)
+            VALUES (?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(product_id, coupang_product_id) DO UPDATE SET name=excluded.name, price=excluded.price, image=excluded.image, url=excluded.url,
+              is_rocket=excluded.is_rocket, score=excluded.score, verdict=excluded.verdict, evidence=excluded.evidence`,
+    productId, it.coupang_product_id, it.name, it.price, it.image, it.url, it.is_rocket, s.score, s.verdict, db.S(s.evidence));
+  }
+  return { query: q, candidates: listCandidates(productId) };
+}
+
+function rescore(ownerId, productId) {
+  const p = products.getOwned(productId, ownerId);
+  const attrs = db.J(p.attributes, {});
+  for (const c of db.all('SELECT * FROM coupang_candidates WHERE product_id = ?', productId)) {
+    const s = scoreCandidate(attrs, c);
+    const ev = db.J(c.evidence, []).filter((e) => e.field === 'AI 이미지 비교');
+    db.run('UPDATE coupang_candidates SET score = ?, verdict = ?, evidence = ? WHERE id = ?', s.score,
+      ev.some((e) => e.result === 'mismatch') ? 'different' : s.verdict, db.S([...s.evidence, ...ev]), c.id);
+  }
+  return listCandidates(productId);
+}
+
+/** Gemini 이미지 비교: 원본 게시물 이미지 vs 쿠팡 상품 이미지 */
+async function visualCompare(ownerId, productId, candidateId) {
+  products.getOwned(productId, ownerId);
+  const c = db.one('SELECT * FROM coupang_candidates WHERE id = ? AND product_id = ?', candidateId, productId);
+  if (!c) throw new AppError('NOT_FOUND');
+  const imgs = db.all("SELECT * FROM media_assets WHERE product_id = ? AND kind='original_image' AND deleted_at IS NULL ORDER BY sort_order LIMIT 2", productId);
+  if (!imgs.length) throw new AppError('ASSETS_INSUFFICIENT', { message: '비교할 원본 상품 이미지가 없습니다.', hint: '콘텐츠 수집 단계에서 원본 이미지를 먼저 확보하세요.' });
+  const { request } = require('../providers/http');
+  let cimg;
+  try { cimg = (await request('download', c.image, { raw: true, ownerId, timeoutMs: 30000 })).body; } catch (e) { throw new AppError('IMAGE_URL_FETCH_FAILED', { detail: e.detail }); }
+  const sn = assets.sniff(cimg);
+  const parts = [{ text: `첫 번째 그룹은 원본 게시물의 상품 이미지, 마지막 이미지는 쿠팡 상품 "${c.name}" 이미지입니다. 브랜드·모델·형상·구조·색상·규격이 동일한 상품인지 판단하세요. 비슷하지만 다른 상품이면 same_product=false.` }];
+  for (const a of imgs) parts.push(gemini.imagePart(assets.readFile(a), a.mime));
+  parts.push(gemini.imagePart(cimg, sn?.mime || 'image/jpeg'));
+  const r = await gemini.generateJSON({
+    ownerId, parts,
+    schema: { type: 'OBJECT', properties: { same_product: { type: 'BOOLEAN' }, confidence: { type: 'NUMBER' }, differences: { type: 'ARRAY', items: { type: 'STRING' } }, matched_points: { type: 'ARRAY', items: { type: 'STRING' } } }, required: ['same_product', 'confidence', 'differences', 'matched_points'] },
+  });
+  const v = r.json;
+  const ev = db.J(c.evidence, []).filter((e) => e.field !== 'AI 이미지 비교');
+  const result = v.same_product && v.confidence >= 0.8 ? 'match' : (!v.same_product && v.confidence >= 0.6 ? 'mismatch' : 'unknown');
+  ev.push({ field: 'AI 이미지 비교', expected: '동일 외형', found: v.same_product ? `동일 (${Math.round(v.confidence * 100)}%) ${v.matched_points.slice(0, 3).join(', ')}` : `차이: ${v.differences.slice(0, 3).join(', ')}`, result });
+  let verdict = c.verdict;
+  if (result === 'mismatch') verdict = 'different';
+  db.run('UPDATE coupang_candidates SET evidence = ?, verdict = ? WHERE id = ?', db.S(ev), verdict, c.id);
+  return listCandidates(productId);
+}
+
+function listCandidates(productId) {
+  return db.all('SELECT * FROM coupang_candidates WHERE product_id = ? ORDER BY CASE verdict WHEN \'same\' THEN 0 WHEN \'review\' THEN 1 ELSE 2 END, score DESC', productId)
+    .map((c) => ({ ...c, evidence: db.J(c.evidence, []) }));
+}
+
+function confirmMatch(ownerId, productId, candidateId, { userConfirmed = false } = {}) {
+  products.getOwned(productId, ownerId);
+  const c = db.one('SELECT * FROM coupang_candidates WHERE id = ? AND product_id = ?', candidateId, productId);
+  if (!c) throw new AppError('NOT_FOUND');
+  if (c.verdict === 'different' || c.verdict === 'unchecked') throw new AppError('MATCH_NOT_SAME');
+  if (c.verdict === 'review' && !userConfirmed) {
+    throw new AppError('MATCH_NOT_SAME', { message: '자동 판정이 “추가 확인 필요”인 후보입니다.', hint: '근거 표를 확인하고 동일 상품임을 직접 확인했다면 확인 체크 후 다시 선택하세요.' });
+  }
+  db.run("UPDATE products SET matched_candidate_id = ?, match_status = ?, affiliate = '{}', updated_at = ? WHERE id = ?",
+    c.id, c.verdict === 'same' ? 'matched' : 'matched_manual', db.now(), productId);
+  return products.decorate(db.one('SELECT * FROM products WHERE id = ?', productId));
+}
+
+/** 공식 파트너스 딥링크 생성 + 동일 상품 연결 검증 */
+async function createAffiliateLink(ownerId, productId) {
+  const p = products.getOwned(productId, ownerId);
+  if (!p.matched_candidate_id) throw new AppError('VALIDATION', { message: '먼저 동일 상품을 선택하세요.' });
+  const c = db.one('SELECT * FROM coupang_candidates WHERE id = ?', p.matched_candidate_id);
+  const productUrl = `https://www.coupang.com/vp/products/${c.coupang_product_id}`;
+  const data = await coupang.deeplink(ownerId, [productUrl]);
+  const d = data[0];
+  if (!d?.shortenUrl) throw new AppError('PROVIDER_BAD_RESPONSE', { provider: 'coupang', detail: 'shortenUrl 없음' });
+  const checks = verifyAffiliate(d, c.coupang_product_id);
+  if (!checks.ok) throw new AppError('AFFILIATE_LINK_MISMATCH', { detail: checks.issues.join(', ') });
+  const affiliate = { shorten_url: d.shortenUrl, landing_url: d.landingUrl || null, original_url: d.originalUrl || productUrl, coupang_product_id: c.coupang_product_id, verified_at: db.now(), checks: checks.passed };
+  db.run('UPDATE products SET affiliate = ?, stage = CASE WHEN stage = \'match\' THEN \'assets\' ELSE stage END, updated_at = ? WHERE id = ?', db.S(affiliate), db.now(), productId);
+  return products.decorate(db.one('SELECT * FROM products WHERE id = ?', productId));
+}
+
+function verifyAffiliate(d, productId) {
+  const issues = [];
+  const passed = [];
+  if (!/^https:\/\/link\.coupang\.com\//.test(d.shortenUrl)) issues.push('공식 단축 링크 도메인 아님'); else passed.push('공식 link.coupang.com 링크');
+  const target = `${d.landingUrl || ''} ${d.originalUrl || ''}`;
+  if (target.includes(`/products/${productId}`) || target.includes(`pageKey=${productId}`) || target.includes(`itemId=`) && target.includes(productId)) passed.push(`상품 ID ${productId} 일치`);
+  else issues.push(`랜딩 URL 에 상품 ID ${productId} 없음`);
+  return { ok: issues.length === 0, issues, passed };
+}
+
+module.exports = { scoreCandidate, specTokens, extractAttributes, searchCandidates, rescore, visualCompare, listCandidates, confirmMatch, createAffiliateLink, verifyAffiliate };

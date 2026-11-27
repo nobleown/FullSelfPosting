@@ -1,0 +1,359 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const { setupEnv, makeImage, makeVideo, mockFetch, json, bin, geminiReply } = require('./helpers');
+
+const dir = setupEnv('pipeline');
+process.env.PUBLIC_BASE_URL = 'https://autopilot.example.com';
+const db = require('../server/db');
+db.open();
+require('../server/services/templates').seed();
+const creds = require('../server/credentials');
+const settings = require('../server/settings');
+const collector = require('../server/services/collector');
+const products = require('../server/services/products');
+const matching = require('../server/services/matching');
+const assets = require('../server/services/assets');
+const analysis = require('../server/services/analysis');
+const production = require('../server/services/production');
+const publisher = require('../server/services/publisher');
+const writer = require('../server/services/writer');
+const ffmpeg = require('../server/services/ffmpeg');
+
+const OWNER = 1;
+db.run("INSERT INTO users (id, email, name, password_hash, role) VALUES (1, 'owner@x.co', '테스터', 'x', 'admin')");
+for (const [p, s] of [['gemini', { api_key: 'g-key-123456789' }], ['tikhub', { api_key: 't-key-123456789' }], ['coupang', { access_key: 'ak-123456789', secret_key: 'sk-123456789' }], ['fal', { api_key: 'f-key-123456789' }], ['threads', { access_token: 'th-token-123456789', user_id: '777' }]]) creds.save(OWNER, p, s);
+
+// 가격 확인 (운영자 확인 절차를 테스트에서 수행)
+const m = settings.getSection('models');
+const patch = { video: {}, image: {} };
+for (const id of Object.keys(m.video)) patch.video[id] = { pricing_verified: true };
+for (const id of Object.keys(m.image)) patch.image[id] = { pricing_verified: true };
+settings.saveSection('models', patch);
+settings.saveSection('budget', { gemini_cost_verified: true });
+settings.saveSection('production', { operator_review_required: false });
+
+const NOW = Math.floor(Date.now() / 1000);
+const aiVideoFile = makeVideo(dir, 'ai.mp4', { size: '480x640', seconds: 5.4, fps: 30 });
+const aiImageFile = makeImage(dir, 'ai.jpg', 'blue', '768x1024');
+
+const ANALYSIS = {
+  product_name: '냉장고 틈새 수납선반', category: '수납용품', product_identity: '화이트 4단 슬림 바퀴형 선반',
+  verified_features: ['4단 구조', '하단 바퀴'], unverified_features: ['하중 20kg'], product_color: '화이트', product_material: 'PP',
+  components: ['선반 본체'], usage_environment: '냉장고 옆 틈새', visual_selling_points: ['슬림한 폭'], generation_risk_level: 'medium',
+  recommended_templates: ['installation', 'hand_showcase', 'final_result'], allowed_ai_actions: ['완료 상태 보여주기'], prohibited_ai_actions: ['설치 과정 생성'],
+  reference_image_ids: [], real_video_required: true,
+  recommended_scene_plan: [{ purpose: '외관', template_id: 'hand_showcase', action: '보여주기', camera: 'fixed', duration: 5, source: 'ai_video' }],
+  recommended_duration: 10, recommended_video_model: 'longcat', estimated_cost: 70, confidence_score: 0.82,
+};
+const PASS_REVIEW = { identity: 95, realism: 92, consistency: 93, interaction: 90, camera: 90, clarity: 85, hands_present: true, critical_failures: [], failure_reasons: [], uncertain_items: [] };
+
+let falSubmits = 0;
+function apiMock(extra = []) {
+  return mockFetch([
+    ...extra,
+    // Gemini: 요청 프롬프트 내용으로 응답 분기
+    [/generativelanguage\.googleapis\.com/, (u, o) => {
+      const body = JSON.parse(o.body);
+      const text = body.contents[0].parts[0].text || '';
+      if (text.includes('판매 상품을 식별')) return geminiReply({ product_name: '냉장고 틈새 수납선반', brand: '스마트홈', model: 'SR-200', spec: '20cm 4단', color: '화이트', shape: '틈새 수납선반', category: '수납', search_queries: ['스마트홈 SR-200 틈새 수납선반'], evidence: '본문' });
+      if (text.includes('UGC) 상품 콘텐츠 제작 계획')) return geminiReply(ANALYSIS);
+      if (text.includes('최소 영역')) return geminiReply({ x1: 0.3, y1: 0.1, x2: 0.6, y2: 0.9 });
+      if (text.includes('실제 판매 상품의 기준 이미지')) return geminiReply(PASS_REVIEW);
+      if (text.includes('Threads 쇼핑 게시물 본문')) return geminiReply({ post_text: '틈새 공간 정리에 딱 맞는 슬림 선반을 소개해요.\n4단 구조라 양념통 정리가 쉬워요.', comment_text: '자세한 정보는 아래에서 확인하세요', cta: '확인' });
+      return json(400, { error: { message: `unexpected prompt ${text.slice(0, 40)}` } });
+    }],
+    // TikHub
+    [/api\.tikhub\.io\/api\/v1\/threads\/web\/search_top/, () => json(200, { code: 200, data: { items: [
+      { post: { pk: '1001', code: 'POPULAR1', taken_at: NOW - 86400, like_count: 3200, caption: { text: '냉장고 틈새 정리 끝! 쿠팡 링크 댓글에' }, user: { username: 'living.pick' }, text_post_app_info: { direct_reply_count: 210, repost_count: 40 }, image_versions2: { candidates: [{ url: 'https://cdn.example/a.jpg' }] } } },
+      { post: { pk: '1002', code: 'OLD1', taken_at: NOW - 10 * 86400, like_count: 9000, caption: { text: '추천템 쿠팡' }, user: { username: 'x' }, text_post_app_info: { direct_reply_count: 500, repost_count: 10 } } },
+      { post: { pk: '1003', code: 'DAISO', taken_at: NOW - 3600, like_count: 5000, caption: { text: '다이소 꿀템 추천' }, user: { username: 'y' }, text_post_app_info: { direct_reply_count: 100, repost_count: 10 } } },
+    ] } })],
+    // Coupang
+    [/api-gateway\.coupang\.com.*products\/search/, () => json(200, { rCode: '0', data: { productData: [
+      { productId: 123, productName: '스마트홈 SR-200 냉장고 틈새 수납선반 20cm 4단 화이트', productPrice: 19900, productImage: 'https://img/c.jpg', productUrl: 'https://link.coupang.com/re/x', isRocket: true },
+      { productId: 456, productName: '스마트홈 SR-200 냉장고 틈새 수납선반 15cm 4단 화이트', productPrice: 17900, productImage: 'https://img/d.jpg', productUrl: 'https://link.coupang.com/re/y', isRocket: false },
+    ] } })],
+    [/api-gateway\.coupang\.com.*deeplink/, () => json(200, { rCode: '0', data: [{ originalUrl: 'https://www.coupang.com/vp/products/123', shortenUrl: 'https://link.coupang.com/a/TEST1', landingUrl: 'https://www.coupang.com/vp/products/123?lptag=AF123' }] })],
+    // fal.ai
+    [(u, o) => /queue\.fal\.run\/meta\/muse-image\/edit$/.test(u) && o.method === 'POST', () => { falSubmits++; return json(200, { request_id: 'img-req-1', status_url: 'https://queue.fal.run/meta/muse-image/requests/img-req-1/status', response_url: 'https://queue.fal.run/meta/muse-image/requests/img-req-1' }); }],
+    [(u, o) => /queue\.fal\.run\/fal-ai\/longcat-video\/distilled\/image-to-video\/480p$/.test(u) && o.method === 'POST', (u, o) => {
+      falSubmits++;
+      const body = JSON.parse(o.body);
+      assert.equal(body.num_frames, 162);
+      assert.equal(body.enable_prompt_expansion, false);
+      assert.match(body.image_url, /^https:\/\/autopilot\.example\.com\/m\//);
+      assert.ok(body.prompt.includes('Preserve the exact product'));
+      return json(200, { request_id: 'vid-req-1', status_url: 'https://queue.fal.run/fal-ai/longcat-video/requests/vid-req-1/status', response_url: 'https://queue.fal.run/fal-ai/longcat-video/requests/vid-req-1', cancel_url: 'https://queue.fal.run/fal-ai/longcat-video/requests/vid-req-1/cancel' });
+    }],
+    [/requests\/(img|vid)-req-1\/status/, () => json(200, { status: 'COMPLETED' })],
+    [/requests\/img-req-1$/, () => json(200, { images: [{ url: 'https://fal.media/out/ai.jpg' }] })],
+    [/requests\/vid-req-1$/, () => json(200, { video: { url: 'https://fal.media/out/ai.mp4' } })],
+    [/fal\.media\/out\/ai\.jpg/, () => bin(aiImageFile, 'image/jpeg')],
+    [/fal\.media\/out\/ai\.mp4/, () => bin(aiVideoFile, 'video/mp4')],
+  ]);
+}
+
+let productId;
+let postRow;
+
+test('T07/T08 수집: 실제 지표 매핑 + 7일·다이소 제외 이유 기록', async () => {
+  const mk = apiMock();
+  settings.saveSection('collection', { keywords: ['살림템'], max_pages_per_keyword: 1 });
+  const run = await collector.run(OWNER, 'manual');
+  mk.restore();
+  assert.equal(run.status, 'success');
+  assert.equal(run.fetched_count, 3);
+  assert.equal(run.accepted_count, 1);
+  assert.equal(run.rejection_summary.reasons.OLDER_THAN_WINDOW, 1);
+  assert.equal(run.rejection_summary.reasons.EXCLUDED_TERM, 1);
+  const [acc] = collector.list(OWNER, { status: 'accepted' });
+  assert.equal(acc.remote_id, '1001');
+  assert.equal(acc.url, 'https://www.threads.com/@living.pick/post/POPULAR1');
+  assert.equal(acc.like_count, 3200);
+  postRow = acc;
+});
+
+test('T06/T09 수집 실패는 0건 성공으로 위장하지 않음 (401 → failed)', async () => {
+  const mk = mockFetch([[/api\.tikhub\.io/, () => json(401, { detail: 'Invalid token' })]]);
+  const run = await collector.run(OWNER, 'manual');
+  mk.restore();
+  assert.equal(run.status, 'failed');
+  assert.equal(run.error_code, 'PROVIDER_AUTH_FAILED');
+  const st = collector.status(OWNER);
+  assert.equal(st.last_success.status, 'success'); // 마지막 성공 시각은 유지
+  assert.equal(st.last_failure.error_code, 'PROVIDER_AUTH_FAILED');
+});
+
+test('T10/T11 상품 매칭: 다른 규격 차단, 동일 상품만 연결 + 파트너스 링크 검증', async () => {
+  const mk = apiMock();
+  const p = products.createFromPost(OWNER, postRow.id);
+  productId = p.id;
+  await matching.extractAttributes(OWNER, productId);
+  const { candidates } = await matching.searchCandidates(OWNER, productId);
+  const same = candidates.find((c) => c.coupang_product_id === '123');
+  const diff = candidates.find((c) => c.coupang_product_id === '456');
+  assert.equal(same.verdict, 'same');
+  assert.equal(diff.verdict, 'different');
+  assert.throws(() => matching.confirmMatch(OWNER, productId, diff.id), (e) => e.code === 'MATCH_NOT_SAME');
+  matching.confirmMatch(OWNER, productId, same.id);
+  const linked = await matching.createAffiliateLink(OWNER, productId);
+  mk.restore();
+  assert.equal(linked.affiliate.shorten_url, 'https://link.coupang.com/a/TEST1');
+  assert.equal(linked.stage, 'assets');
+});
+
+test('T12 소재: 업로드·해시 중복 차단·권리 미확인 소재는 제작 불가', async () => {
+  const img = makeImage(dir, 'orig1.jpg', 'red');
+  const a1 = await assets.saveBuffer({ ownerId: OWNER, productId, buffer: img, kind: 'original_image', sourceType: 'xiaohongshu', sourceUrl: 'https://www.xiaohongshu.com/explore/abc' });
+  await assert.rejects(assets.saveBuffer({ ownerId: OWNER, productId, buffer: img, kind: 'original_image', sourceType: 'upload' }), (e) => e.code === 'ASSET_DUPLICATE');
+  assert.equal(a1.rights_status, 'unverified');
+  assert.ok(a1.dhash);
+  await assert.rejects(analysis.analyze(OWNER, productId), (e) => e.code === 'ASSETS_INSUFFICIENT');
+  db.run("UPDATE media_assets SET rights_status = 'supplier' WHERE id = ?", a1.id);
+  const a2 = await assets.saveBuffer({ ownerId: OWNER, productId, buffer: makeImage(dir, 'orig2.jpg', 'green'), kind: 'original_image', sourceType: 'upload', rights: 'owned' });
+  const v = await assets.saveBuffer({ ownerId: OWNER, productId, buffer: makeVideo(dir, 'real.mp4', { size: '540x960', seconds: 9 }), kind: 'original_video', sourceType: 'upload', rights: 'licensed' });
+  assert.equal(v.asset_type, 'video');
+  assert.ok(v.thumb_key);
+  assert.ok(a2.id);
+});
+
+test('T13 선택하지 않은 옵션은 실행·과금하지 않음 (기존 영상만 → AI 호출 0회)', async () => {
+  falSubmits = 0;
+  const mk = apiMock();
+  const out = production.createJob(OWNER, productId, { use_real_video: true, duration: 7 });
+  assert.equal(out.plan.strategy, 'A');
+  assert.equal(out.plan.ai_video, null);
+  for (let i = 0; i < 10; i++) await production.advance(out.job.id);
+  mk.restore();
+  const j = production.getJob(out.job.id, OWNER);
+  assert.equal(falSubmits, 0);
+  assert.equal(j.job_status, 'completed', `${j.job_status} ${j.error_message}`);
+  const fin = db.one('SELECT * FROM media_assets WHERE id = ?', j.outcomes.finals.main.asset_id);
+  assert.equal(fin.width, 720);
+  assert.equal(fin.height, 960);
+  assert.ok(fin.duration >= 6.9 && fin.duration <= 7.1, `duration ${fin.duration}`);
+  assert.equal(fin.validation_status, 'pass');
+  assert.ok(mk.calls.every((c) => !/fal\.run/.test(c.url)));
+});
+
+let fullJobId;
+test('T14~T19 전체 선택: 분석 → 예산 예약 → AI 이미지 → AI 영상(AI 이미지 기준) → FFmpeg 혼합 편집 → 검수 (100원 이내)', async () => {
+  falSubmits = 0;
+  const mk = apiMock();
+  const an = await analysis.analyze(OWNER, productId);
+  assert.ok(an.analysis.reference_image_ids.length >= 1, '존재하지 않는 이미지 ID 제거 후 기본값');
+  // 720p 고화질 요청은 예산 초과 → 차단 + 대안 제시
+  const p720 = production.previewPlan(OWNER, productId, { use_real_video: true, ai_image: true, ai_video: true, duration: 10, quality: '720p' });
+  assert.ok(p720.blockers.some((b) => b.code === 'BUDGET_EXCEEDED'));
+  assert.ok(p720.blockers[0].alternatives.some((x) => x.patch.quality === '480p' && x.feasible));
+  assert.throws(() => production.createJob(OWNER, productId, { use_real_video: true, ai_image: true, ai_video: true, duration: 10, quality: '720p' }), (e) => e.code === 'BUDGET_EXCEEDED');
+
+  const opts = { use_real_video: true, ai_image: true, ai_video: true, duration: 10, quality: 'auto', image_count: 1 };
+  const out = production.createJob(OWNER, productId, opts);
+  assert.equal(out.plan.strategy, 'C');
+  assert.equal(out.plan.ai_video.resolution, '480p', '자동 최적화 → 예산 내 480p');
+  assert.ok(out.plan.estimate.total_krw <= 100, `estimate ${out.plan.estimate.total_krw}`);
+  assert.deepEqual(out.plan.composition_summary, ['혼합 편집 영상: 실제 영상 5초 + AI 영상 5초 = 최종 10초']);
+  // 중복 클릭 → 같은 작업 반환 (T16)
+  const dup = production.createJob(OWNER, productId, opts);
+  assert.equal(dup.duplicate, true);
+  assert.equal(dup.job.id, out.job.id);
+  fullJobId = out.job.id;
+  for (let i = 0; i < 20; i++) {
+    await production.advance(fullJobId);
+    if (production.getJob(fullJobId, OWNER).terminal) break;
+  }
+  mk.restore();
+  const j = production.getJob(fullJobId, OWNER);
+  assert.equal(j.job_status, 'completed', `${j.job_status}: ${j.error_message}`);
+  assert.equal(falSubmits, 2, 'AI 이미지 1회 + AI 영상 1회');
+  const vidScene = j.scenes.find((s) => s.scene_type === 'ai_video');
+  const imgScene = j.scenes.find((s) => s.scene_type === 'ai_image');
+  assert.equal(vidScene.provider_request_id, 'vid-req-1');
+  assert.equal(vidScene.source_asset_id, imgScene.generated_asset_id, '검수 통과 AI 이미지를 영상 기준으로 사용');
+  const fin = db.one('SELECT * FROM media_assets WHERE id = ?', j.outcomes.finals.main.asset_id);
+  const info = await ffmpeg.probe(assets.absPath(fin.storage_key));
+  assert.deepEqual(ffmpeg.validateOutputSpec(info), { ok: true, issues: [] });
+  assert.ok(info.duration >= 9.9 && info.duration <= 10.1);
+  assert.equal(fin.source_width, 480, '480p 원본 해상도를 별도 기록');
+  assert.ok(j.totals.spent <= 100, `spent ${j.totals.spent}`);
+  assert.equal(j.totals.reserved, 0);
+  assert.equal(j.billing_status, 'settled');
+  assert.ok(j.ledger.some((l) => l.transaction_type === 'settle' && l.note === '상품 분석(사전 실행)'));
+});
+
+test('T15 가격 미확인 모델은 호출 전 차단', () => {
+  settings.saveSection('models', { video: { 'fal-ai/longcat-video/distilled/image-to-video/480p': { pricing_verified: false } } });
+  const plan = production.previewPlan(OWNER, productId, { ai_video: true, duration: 5, quality: '480p' });
+  settings.saveSection('models', { video: { 'fal-ai/longcat-video/distilled/image-to-video/480p': { pricing_verified: true } } });
+  assert.ok(plan.blockers.some((b) => b.code === 'PRICING_UNVERIFIED'));
+});
+
+test('T20 품질 FAIL 영상은 게시 차단 + 실패 시 기존 소재 보존 / 실패 장면만 재생성', async () => {
+  let reviewCalls = 0;
+  const bad = { ...PASS_REVIEW, identity: 40, critical_failures: ['버튼·주요 구조 변경'], failure_reasons: ['버튼 위치가 다름'] };
+  const mk = apiMock([
+    [/generativelanguage.*/, (u, o) => {
+      const text = JSON.parse(o.body).contents[0].parts[0].text;
+      if (text.includes('실제 판매 상품의 기준 이미지')) { reviewCalls++; return geminiReply(bad); }
+      if (text.includes('최소 영역')) return geminiReply({ x1: 0.3, y1: 0.1, x2: 0.6, y2: 0.9 });
+      return json(500, {});
+    }],
+    [(u, o) => /longcat.*480p$/.test(u) && o.method === 'POST', () => json(422, { detail: [{ msg: 'image too small' }] })],
+  ]);
+  const out = production.createJob(OWNER, productId, { ai_video: true, duration: 5, quality: '480p' });
+  for (let i = 0; i < 15; i++) { await production.advance(out.job.id); if (production.getJob(out.job.id, OWNER).terminal) break; }
+  mk.restore();
+  const j = production.getJob(out.job.id, OWNER);
+  assert.equal(j.job_status, 'failed');
+  const sc = j.scenes.find((s) => s.scene_type === 'ai_video');
+  assert.equal(sc.error_code, 'PROVIDER_BAD_REQUEST');
+  assert.equal(sc.submit_state, 'rejected');
+  assert.equal(j.totals.reserved, 0, '명확한 거절 → 예약 해제');
+  assert.ok(j.totals.spent <= 100);
+  // 재생성 (같은 작업 ID, 남은 예산 내)
+  const rj = production.retry(out.job.id, OWNER);
+  assert.equal(rj.id, out.job.id);
+  assert.equal(rj.job_status, 'ai_video_pending');
+  const mk2 = apiMock([[/generativelanguage.*/, (u, o) => {
+    const text = JSON.parse(o.body).contents[0].parts[0].text;
+    if (text.includes('최소 영역')) return geminiReply({ x1: 0.3, y1: 0.1, x2: 0.6, y2: 0.9 });
+    reviewCalls++;
+    return geminiReply(bad);
+  }]]);
+  for (let i = 0; i < 15; i++) { await production.advance(out.job.id); if (production.getJob(out.job.id, OWNER).terminal) break; }
+  mk2.restore();
+  const j2 = production.getJob(out.job.id, OWNER);
+  assert.equal(j2.job_status, 'failed', '검수 FAIL → 제작 실패');
+  const fin = db.one('SELECT * FROM media_assets WHERE id = ?', j2.outcomes.finals.main.asset_id);
+  assert.equal(fin.validation_status, 'fail');
+  assert.ok(fs.existsSync(assets.absPath(fin.storage_key)), '실패 결과물도 파일 보존');
+  assert.ok(reviewCalls >= 1);
+  assert.throws(() => publisher.schedule(OWNER, productId, { media_asset_ids: [fin.id], post_text: 'x' }), (e) => e.code === 'QA_FAILED');
+});
+
+test('T16 제출 응답 유실 시 자동 재전송 금지 → 정산 대기', async () => {
+  let submits = 0;
+  const mk = apiMock([[(u, o) => /longcat.*480p$/.test(u) && o.method === 'POST', () => { submits++; throw new TypeError('socket hang up'); }]]);
+  const out = production.createJob(OWNER, productId, { ai_video: true, duration: 7, quality: '480p' });
+  for (let i = 0; i < 12; i++) { await production.advance(out.job.id); if (production.getJob(out.job.id, OWNER).terminal) break; }
+  mk.restore();
+  const j = production.getJob(out.job.id, OWNER);
+  assert.equal(submits, 1);
+  const sc = j.scenes.find((s) => s.scene_type === 'ai_video');
+  assert.equal(sc.error_code, 'SUBMIT_UNKNOWN');
+  assert.ok(j.totals.pending > 0, '과금 불명확 → 예약 유지(정산 대기)');
+  assert.equal(j.billing_status, 'pending');
+  assert.throws(() => production.retry(out.job.id, OWNER), (e) => e.code === 'JOB_NOT_RETRYABLE');
+});
+
+test('T22~T24 게시글 생성 → 혼합 캐러셀 게시 → 자동 댓글 → 중복 게시 방지', async () => {
+  const mk = apiMock();
+  const draft = await writer.generate(OWNER, productId, { actually_used: false });
+  mk.restore();
+  assert.ok(draft.validation.ok, JSON.stringify(draft.validation));
+  assert.ok(draft.comment_text.includes('https://link.coupang.com/a/TEST1'));
+  const job = production.getJob(fullJobId, OWNER);
+  const finalId = job.outcomes.finals.main.asset_id;
+  const aiImg = job.scenes.find((s) => s.scene_type === 'ai_image').generated_asset_id;
+  const orig = db.one("SELECT id FROM media_assets WHERE product_id = ? AND kind = 'original_image' AND rights_status != 'unverified' ORDER BY id LIMIT 1", productId).id;
+  const pub = publisher.schedule(OWNER, productId, { media_asset_ids: [aiImg, finalId, orig], post_text: draft.post_text, comment_text: draft.comment_text, scheduled_at: new Date(Date.now() - 1000).toISOString() });
+  assert.equal(pub.publication_status, 'scheduled');
+  assert.throws(() => publisher.schedule(OWNER, productId, { media_asset_ids: [aiImg, finalId, orig], post_text: draft.post_text, comment_text: draft.comment_text }), (e) => e.code === 'CONFLICT');
+
+  let n = 0;
+  const created = [];
+  let videoPolls = 0;
+  const th = mockFetch([
+    [(u, o) => /graph\.threads\.net\/v1\.0\/777\/threads\?/.test(u) && o.method === 'POST', (u) => {
+      const q = new URL(u).searchParams;
+      created.push(Object.fromEntries(q));
+      return json(200, { id: `c${++n}` });
+    }],
+    [/graph\.threads\.net\/v1\.0\/c\d+\?fields=id%2Cstatus/, (u) => {
+      const id = u.match(/\/(c\d+)\?/)[1];
+      if (id === 'c2' && videoPolls++ < 1) return json(200, { id, status: 'IN_PROGRESS' });
+      return json(200, { id, status: 'FINISHED' });
+    }],
+    [/threads_publish\?creation_id=c4/, () => json(200, { id: 'POST999' })],
+    [/threads_publish\?creation_id=c5/, () => json(200, { id: 'REPLY111' })],
+    [/graph\.threads\.net\/v1\.0\/POST999\?fields=id%2Cpermalink/, () => json(200, { id: 'POST999', permalink: 'https://www.threads.com/@me/post/ABC' })],
+  ]);
+  await publisher.tick(); // 컨테이너 3개 생성, 영상 처리 중 → 대기
+  let p = publisher.getOwned(OWNER, pub.id);
+  assert.equal(p.publication_status, 'waiting_media');
+  await publisher.tick(); // 처리 완료 → 캐러셀 → 게시 → 댓글
+  th.restore();
+  p = publisher.getOwned(OWNER, pub.id);
+  assert.equal(p.publication_status, 'published', p.last_error_message);
+  assert.equal(p.platform_post_id, 'POST999');
+  assert.equal(p.comment_id, 'REPLY111');
+  assert.equal(p.permalink, 'https://www.threads.com/@me/post/ABC');
+  assert.equal(created.length, 5, '미디어 3 + 캐러셀 1 + 댓글 1 (재시도 시 재생성 없음)');
+  assert.equal(created[0].media_type, 'IMAGE');
+  assert.equal(created[1].media_type, 'VIDEO');
+  assert.equal(created[0].is_carousel_item, 'true');
+  assert.match(created[1].video_url, /^https:\/\/autopilot\.example\.com\/m\//);
+  assert.equal(created[3].media_type, 'CAROUSEL');
+  assert.equal(created[3].children, 'c1,c2,c3');
+  assert.equal(created[4].reply_to_id, 'POST999');
+  assert.throws(() => publisher.schedule(OWNER, productId, { media_asset_ids: [aiImg, finalId, orig], post_text: draft.post_text, comment_text: draft.comment_text }), (e) => e.code === 'ALREADY_PUBLISHED');
+});
+
+test('T24 게시 응답 유실 → verify_needed (자동 재게시 금지)', async () => {
+  const disc = settings.getSection('publishing').disclosure_text;
+  const pub = publisher.schedule(OWNER, productId, { media_asset_ids: [], post_text: `텍스트 게시 테스트\n${disc}`, comment_text: '👉 https://link.coupang.com/a/TEST1', scheduled_at: new Date(Date.now() - 1000).toISOString() });
+  let publishCalls = 0;
+  const th = mockFetch([
+    [/777\/threads\?/, () => json(200, { id: 't1' })],
+    [/threads_publish/, () => { publishCalls++; throw new TypeError('ECONNRESET'); }],
+  ]);
+  await publisher.tick();
+  await publisher.tick();
+  th.restore();
+  const p = publisher.getOwned(OWNER, pub.id);
+  assert.equal(p.publication_status, 'verify_needed');
+  assert.equal(publishCalls, 1);
+});

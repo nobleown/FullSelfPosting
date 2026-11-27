@@ -1,0 +1,285 @@
+'use strict';
+const express = require('express');
+const fs = require('node:fs');
+const db = require('../db');
+const auth = require('../auth');
+const creds = require('../credentials');
+const settings = require('../settings');
+const collector = require('../services/collector');
+const products = require('../services/products');
+const matching = require('../services/matching');
+const assets = require('../services/assets');
+const analysisSvc = require('../services/analysis');
+const production = require('../services/production');
+const templates = require('../services/templates');
+const writer = require('../services/writer');
+const publisher = require('../services/publisher');
+const ffmpeg = require('../services/ffmpeg');
+const tikhub = require('../providers/tikhub');
+const providers = {
+  gemini: require('../providers/gemini'),
+  threads: require('../providers/threads'),
+  tikhub,
+  coupang: require('../providers/coupang'),
+  fal: require('../providers/fal'),
+};
+const { AppError } = require('../errors');
+const { logError } = require('../services/logs');
+
+const r = express.Router();
+const a = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+const uid = (req) => req.user.id;
+const int = (v) => Number.parseInt(v, 10);
+
+r.use(auth.requireUser);
+
+// ---------------- 대시보드 ----------------
+r.get('/dashboard', (req, res) => {
+  const o = uid(req);
+  const posts = db.one("SELECT COUNT(*) AS accepted, MAX(observed_at) AS last_observed FROM threads_posts WHERE owner_id = ? AND status = 'accepted'", o);
+  const rejected = db.one("SELECT COUNT(*) AS n FROM threads_posts WHERE owner_id = ? AND status = 'rejected'", o).n;
+  const stages = Object.fromEntries(db.all('SELECT stage, COUNT(*) AS n FROM products WHERE owner_id = ? AND archived = 0 GROUP BY stage', o).map((x) => [x.stage, x.n]));
+  const jobs = Object.fromEntries(db.all('SELECT job_status, COUNT(*) AS n FROM generation_jobs WHERE owner_id = ? GROUP BY job_status', o).map((x) => [x.job_status, x.n]));
+  const pubs = Object.fromEntries(db.all('SELECT publication_status, COUNT(*) AS n FROM publication_jobs WHERE owner_id = ? GROUP BY publication_status', o).map((x) => [x.publication_status, x.n]));
+  const upcoming = db.all(`SELECT pj.id, pj.scheduled_at, pj.publication_status, p.title FROM publication_jobs pj JOIN products p ON p.id = pj.product_id
+                           WHERE pj.owner_id = ? AND pj.publication_status IN ('scheduled','publishing','waiting_media') ORDER BY pj.scheduled_at LIMIT 5`, o);
+  const activeJobs = db.all(`SELECT j.id, j.job_status, j.product_id, p.title FROM generation_jobs j JOIN products p ON p.id = j.product_id
+                             WHERE j.owner_id = ? AND j.job_status NOT IN (${production.TERMINAL.map(() => '?').join(',')}) ORDER BY j.id DESC LIMIT 5`, o, ...production.TERMINAL)
+    .map((j) => ({ ...j, status_label: production.STATUS_LABEL[j.job_status] }));
+  const cost = db.one("SELECT COALESCE(SUM(actual_krw),0) AS month FROM budget_ledger WHERE owner_id = ? AND transaction_type='settle' AND created_at >= ?", o, new Date(Date.now() - 30 * 86400000).toISOString()).month;
+  res.json({
+    collection: { ...collector.status(o), accepted: posts.accepted, rejected },
+    products: stages, jobs, publications: pubs, upcoming, active_jobs: activeJobs, cost_30d_krw: cost,
+    connections: creds.list(o).map((c) => ({ provider: c.provider, label: c.label, status: c.status, configured: c.configured })),
+  });
+});
+
+// ---------------- API 연결 ----------------
+r.get('/connections', (req, res) => res.json({ items: creds.list(uid(req)) }));
+
+r.put('/connections/:provider', (req, res) => {
+  const scope = req.body.scope === 'shared' && req.user.role === 'admin' ? 0 : uid(req);
+  creds.save(scope, req.params.provider, req.body.secret || {}, {});
+  res.json({ items: creds.list(uid(req)) });
+});
+
+r.delete('/connections/:provider', (req, res) => {
+  const scope = req.query.scope === 'shared' && req.user.role === 'admin' ? 0 : uid(req);
+  creds.remove(scope, req.params.provider);
+  res.json({ items: creds.list(uid(req)) });
+});
+
+r.post('/connections/:provider/test', a(async (req, res) => {
+  const p = req.params.provider;
+  if (!providers[p]) throw new AppError('NOT_FOUND');
+  const c = creds.resolve(uid(req), p);
+  if (c._scope === 'shared' && req.user.role !== 'admin') {
+    // 공용 키는 회원도 테스트 가능하나 상태 갱신은 동일하게 기록
+  }
+  try {
+    const result = await providers[p].test(uid(req));
+    creds.setStatus(c._row.id, 'connected');
+    let autoCollect = false;
+    if (p === 'tikhub' || p === 'threads') autoCollect = collector.maybeAutoCollect(uid(req));
+    res.json({ ok: true, result, auto_collect_started: autoCollect, items: creds.list(uid(req)) });
+  } catch (e) {
+    creds.setStatus(c._row.id, 'error', e);
+    logError(uid(req), `connection:${p}`, e);
+    throw e;
+  }
+}));
+
+r.post('/connections/threads/refresh', a(async (req, res) => {
+  const out = await providers.threads.refreshToken(uid(req));
+  res.json({ ok: true, ...out, items: creds.list(uid(req)) });
+}));
+
+// ---------------- 인기 쇼핑 스레드 ----------------
+r.get('/threads/status', (req, res) => res.json(collector.status(uid(req))));
+r.get('/threads/posts', (req, res) => res.json({ items: collector.list(uid(req), { status: req.query.status === 'rejected' ? 'rejected' : 'accepted', sort: req.query.sort, limit: int(req.query.limit) || 100 }) }));
+r.get('/threads/runs', (req, res) => res.json({ items: db.all('SELECT * FROM collection_runs WHERE owner_id = ? ORDER BY id DESC LIMIT 20', uid(req)).map((x) => ({ ...x, keywords: db.J(x.keywords, []), rejection_summary: db.J(x.rejection_summary, {}) })) }));
+r.post('/threads/collect', auth.requireFeature('collect'), a(async (req, res) => {
+  const kws = Array.isArray(req.body.keywords) ? req.body.keywords.map(String).filter(Boolean) : undefined;
+  const run = await collector.run(uid(req), 'manual', { keywords: kws });
+  res.json({ run, status: collector.status(uid(req)) });
+}));
+r.post('/threads/inspect', auth.requireFeature('collect'), a(async (req, res) => res.json(await collector.inspectUrl(uid(req), req.body.url))));
+r.post('/threads/posts/:id/hide', (req, res) => {
+  db.run('UPDATE threads_posts SET hidden = 1 WHERE id = ? AND owner_id = ?', int(req.params.id), uid(req));
+  res.json({ ok: true });
+});
+
+// ---------------- 상품 ----------------
+r.get('/products', (req, res) => res.json({ items: products.list(uid(req), { stage: req.query.stage }) }));
+r.post('/products', (req, res) => {
+  const p = req.body.post_id ? products.createFromPost(uid(req), int(req.body.post_id), req.body.title) : products.createManual(uid(req), req.body.title);
+  res.json({ product: p });
+});
+r.get('/products/:id', (req, res) => {
+  const p = products.decorate(products.getOwned(int(req.params.id), uid(req)));
+  res.json({ product: p, analysis: analysisSvc.latest(p.id), candidates: matching.listCandidates(p.id) });
+});
+r.patch('/products/:id', (req, res) => res.json({ product: products.patch(uid(req), int(req.params.id), req.body) }));
+r.delete('/products/:id', (req, res) => { products.archive(uid(req), int(req.params.id)); res.json({ ok: true }); });
+
+// 매칭
+r.post('/products/:id/attributes/extract', auth.requireFeature('match'), a(async (req, res) => res.json({ product: await matching.extractAttributes(uid(req), int(req.params.id)) })));
+r.post('/products/:id/coupang/search', auth.requireFeature('match'), a(async (req, res) => res.json(await matching.searchCandidates(uid(req), int(req.params.id), req.body.keyword))));
+r.post('/products/:id/coupang/rescore', (req, res) => res.json({ candidates: matching.rescore(uid(req), int(req.params.id)) }));
+r.post('/products/:id/coupang/:cid/visual', a(async (req, res) => res.json({ candidates: await matching.visualCompare(uid(req), int(req.params.id), int(req.params.cid)) })));
+r.post('/products/:id/coupang/:cid/confirm', (req, res) => res.json({ product: matching.confirmMatch(uid(req), int(req.params.id), int(req.params.cid), { userConfirmed: !!req.body.user_confirmed }) }));
+r.post('/products/:id/affiliate', a(async (req, res) => res.json({ product: await matching.createAffiliateLink(uid(req), int(req.params.id)) })));
+
+// ---------------- 소재 ----------------
+r.get('/products/:id/assets', (req, res) => {
+  const pid = int(req.params.id);
+  products.getOwned(pid, uid(req));
+  res.json({ items: assets.listForProduct(pid, uid(req)), near_duplicates: assets.nearDuplicates(pid) });
+});
+r.post('/products/:id/assets/upload', express.raw({ type: () => true, limit: assets.MAX_BYTES }), a(async (req, res) => {
+  const pid = int(req.params.id);
+  products.getOwned(pid, uid(req));
+  if (!req.body?.length) throw new AppError('VALIDATION', { message: '파일이 비어 있습니다.' });
+  const t = assets.sniff(req.body);
+  if (!t) throw new AppError('ASSET_UNSUPPORTED');
+  const rights = assets.RIGHTS[req.query.rights] && req.query.rights !== 'ai_from_verified' ? req.query.rights : 'unverified';
+  const asset = await assets.saveBuffer({ ownerId: uid(req), productId: pid, buffer: req.body, kind: t.type === 'image' ? 'original_image' : 'original_video', sourceType: 'upload', sourceUrl: req.query.source_url || null, rights, rightsNote: req.query.note || null });
+  res.json({ asset: assets.decorate(asset) });
+}));
+r.post('/products/:id/assets/import', a(async (req, res) => {
+  const pid = int(req.params.id);
+  products.getOwned(pid, uid(req));
+  const urls = (Array.isArray(req.body.urls) ? req.body.urls : [req.body.url]).filter(Boolean).slice(0, 20);
+  const out = [];
+  for (const url of urls) {
+    try {
+      const asset = await assets.importFromUrl({ ownerId: uid(req), productId: pid, url, sourceType: req.body.source_type || 'url', rights: req.body.rights && req.body.rights !== 'ai_from_verified' ? req.body.rights : 'unverified', rightsNote: req.body.note });
+      out.push({ url, ok: true, asset: assets.decorate(asset) });
+    } catch (e) {
+      out.push({ url, ok: false, error: e.toJSON ? e.toJSON() : { message: e.message } });
+    }
+  }
+  res.json({ results: out });
+}));
+r.post('/products/:id/assets/search-xhs', a(async (req, res) => {
+  const p = products.getOwned(int(req.params.id), uid(req));
+  const attrs = db.J(p.attributes, {});
+  res.json({ items: await tikhub.searchXhs(uid(req), req.body.keyword || attrs.product_name || p.title) });
+}));
+r.post('/products/:id/assets/search-douyin', a(async (req, res) => {
+  const p = products.getOwned(int(req.params.id), uid(req));
+  const attrs = db.J(p.attributes, {});
+  res.json({ items: await tikhub.searchDouyin(uid(req), req.body.keyword || attrs.product_name || p.title) });
+}));
+r.post('/products/:id/assets/reorder', (req, res) => {
+  const pid = int(req.params.id);
+  products.getOwned(pid, uid(req));
+  const ids = (req.body.ids || []).map(Number);
+  db.tx(() => ids.forEach((id, i) => db.run('UPDATE media_assets SET sort_order = ? WHERE id = ? AND product_id = ? AND owner_id = ?', i + 1, id, pid, uid(req))));
+  res.json({ items: assets.listForProduct(pid, uid(req)) });
+});
+r.patch('/assets/:id', (req, res) => {
+  const asset = assets.getOwned(int(req.params.id), uid(req));
+  const sets = [];
+  const vals = [];
+  if (req.body.rights_status !== undefined) {
+    if (!assets.RIGHTS[req.body.rights_status] || req.body.rights_status === 'ai_from_verified') throw new AppError('VALIDATION', { message: '권리 상태 값이 올바르지 않습니다.' });
+    if (asset.ai_generated) throw new AppError('VALIDATION', { message: 'AI 생성물의 권리 상태는 기준 소재를 따릅니다.' });
+    sets.push('rights_status = ?'); vals.push(req.body.rights_status);
+  }
+  if (req.body.rights_note !== undefined) { sets.push('rights_note = ?'); vals.push(String(req.body.rights_note).slice(0, 300)); }
+  if (req.body.include_in_post !== undefined) { sets.push('include_in_post = ?'); vals.push(req.body.include_in_post ? 1 : 0); }
+  if (req.body.trim_start !== undefined) { sets.push('trim_start = ?'); vals.push(req.body.trim_start === null ? null : Math.max(0, Number(req.body.trim_start))); }
+  if (req.body.trim_end !== undefined) { sets.push('trim_end = ?'); vals.push(req.body.trim_end === null ? null : Math.max(0, Number(req.body.trim_end))); }
+  if (req.body.approve === true) {
+    if (asset.validation_status === 'fail') throw new AppError('QA_FAILED', { message: '품질 검수 불합격 소재는 승인할 수 없습니다.' });
+    sets.push('validation_status = ?'); vals.push('approved');
+  }
+  if (req.body.is_cover) db.run('UPDATE media_assets SET is_cover = 0 WHERE product_id = ?', asset.product_id);
+  if (req.body.is_cover !== undefined) { sets.push('is_cover = ?'); vals.push(req.body.is_cover ? 1 : 0); }
+  if (sets.length) db.run(`UPDATE media_assets SET ${sets.join(', ')} WHERE id = ?`, ...vals, asset.id);
+  res.json({ asset: assets.decorate(db.one('SELECT * FROM media_assets WHERE id = ?', asset.id)) });
+});
+r.delete('/assets/:id', (req, res) => {
+  const asset = assets.getOwned(int(req.params.id), uid(req));
+  db.run('UPDATE media_assets SET deleted_at = ?, include_in_post = 0 WHERE id = ?', db.now(), asset.id);
+  res.json({ ok: true });
+});
+function sendFile(res, file, mime, req) {
+  if (!fs.existsSync(file)) throw new AppError('NOT_FOUND');
+  res.setHeader('Cache-Control', 'private, max-age=3600');
+  res.type(mime || 'application/octet-stream');
+  res.sendFile(file, { acceptRanges: true });
+}
+r.get('/assets/:id/file', (req, res) => { const x = assets.getOwned(int(req.params.id), uid(req)); sendFile(res, assets.absPath(x.storage_key), x.mime, req); });
+r.get('/assets/:id/thumb', (req, res) => { const x = assets.getOwned(int(req.params.id), uid(req)); sendFile(res, assets.absPath(x.thumb_key || x.storage_key), x.thumb_key ? 'image/jpeg' : x.mime, req); });
+r.get('/assets/:id/download', (req, res) => {
+  const x = assets.getOwned(int(req.params.id), uid(req));
+  res.download(assets.absPath(x.storage_key), `asset-${x.id}.${x.storage_key.split('.').pop()}`);
+});
+
+// ---------------- AI 제작 (작업지시서 제21장) ----------------
+r.get('/media/models', (req, res) => {
+  const m = settings.getSection('models');
+  res.json({ video: m.video, image: m.image, default_image_model: m.default_image_model, primary_video_family: m.primary_video_family, fallback_video_family: m.fallback_video_family });
+});
+r.get('/media/templates', (req, res) => res.json({ items: templates.list(true) }));
+r.get('/media/capabilities', a(async (req, res) => {
+  const prod = settings.getSection('production');
+  res.json({ ffmpeg: await ffmpeg.available(), production: prod, budget: { cap_krw: settings.getSection('budget').video_cap_krw } });
+}));
+r.post('/media/analyze', auth.requireFeature('produce'), a(async (req, res) => res.json({ analysis: await analysisSvc.analyze(uid(req), int(req.body.product_id)) })));
+r.post('/media/plan', auth.requireFeature('produce'), (req, res) => {
+  const pid = int(req.body.product_id);
+  products.patch(uid(req), pid, { options: req.body.options || {} }); // 선택값 자동저장
+  res.json({ plan: production.previewPlan(uid(req), pid, req.body.options || {}) });
+});
+r.post('/media/estimate', auth.requireFeature('produce'), (req, res) => {
+  const plan = production.previewPlan(uid(req), int(req.body.product_id), req.body.options || {});
+  res.json({ estimate: plan.estimate, blockers: plan.blockers, warnings: plan.warnings, composition: plan.composition_summary });
+});
+r.post('/media/jobs', auth.requireFeature('produce'), (req, res) => res.json(production.createJob(uid(req), int(req.body.product_id), req.body.options || {})));
+r.get('/media/jobs', (req, res) => {
+  const pid = req.query.product_id ? int(req.query.product_id) : null;
+  const rows = pid ? db.all('SELECT id FROM generation_jobs WHERE owner_id = ? AND product_id = ? ORDER BY id DESC LIMIT 20', uid(req), pid)
+    : db.all('SELECT id FROM generation_jobs WHERE owner_id = ? ORDER BY id DESC LIMIT 50', uid(req));
+  res.json({ items: rows.map((x) => production.getJob(x.id, uid(req))) });
+});
+r.get('/media/jobs/:id', (req, res) => res.json({ job: production.getJob(int(req.params.id), uid(req)) }));
+r.post('/media/jobs/:id/cancel', (req, res) => res.json({ job: production.requestCancel(int(req.params.id), uid(req)) }));
+r.post('/media/jobs/:id/retry', (req, res) => res.json({ job: production.retry(int(req.params.id), uid(req), req.body.scene_ids) }));
+r.post('/media/jobs/:id/validate', (req, res) => res.json({ job: production.revalidate(int(req.params.id), uid(req)) }));
+r.post('/media/compose', (req, res) => res.json({ job: production.recompose(int(req.body.job_id), uid(req)) }));
+r.get('/media/assets', (req, res) => {
+  const pid = int(req.query.product_id);
+  products.getOwned(pid, uid(req));
+  res.json({ items: assets.listForProduct(pid, uid(req)) });
+});
+
+// ---------------- 게시글 ----------------
+r.post('/products/:id/write', auth.requireFeature('publish'), a(async (req, res) => res.json({ draft: await writer.generate(uid(req), int(req.params.id), req.body || {}) })));
+r.post('/products/:id/draft/validate', (req, res) => {
+  const p = products.getOwned(int(req.params.id), uid(req));
+  const aff = db.J(p.affiliate, {});
+  const ids = (req.body.media_asset_ids || []).map(Number);
+  const hasAi = ids.length ? !!db.one(`SELECT id FROM media_assets WHERE id IN (${ids.map(() => '?').join(',')}) AND ai_generated = 1`, ...ids) : false;
+  const v = writer.validateDraft({ post_text: req.body.post_text, comment_text: req.body.comment_text, actually_used: !!req.body.actually_used, link_url: aff.shorten_url, hasAiMedia: hasAi });
+  products.patch(uid(req), p.id, { draft: { post_text: req.body.post_text, comment_text: req.body.comment_text, actually_used: !!req.body.actually_used, validation: v } });
+  res.json({ validation: v });
+});
+r.post('/products/:id/draft/assemble', (req, res) => {
+  const p = products.getOwned(int(req.params.id), uid(req));
+  const aff = db.J(p.affiliate, {});
+  const hasAi = !!db.one('SELECT id FROM media_assets WHERE product_id = ? AND ai_generated = 1 AND include_in_post = 1 AND deleted_at IS NULL LIMIT 1', p.id);
+  res.json(writer.assemble({ post: req.body.post_text, comment: req.body.comment_text, link: aff.shorten_url, hasAi }));
+});
+
+// ---------------- 예약·게시 ----------------
+r.get('/publications', (req, res) => res.json({ items: publisher.list(uid(req)) }));
+r.post('/media/publish', auth.requireFeature('publish'), (req, res) => res.json({ publication: publisher.schedule(uid(req), int(req.body.product_id), req.body) }));
+r.post('/publications/:id/retry', (req, res) => res.json({ publication: publisher.retry(uid(req), int(req.params.id)) }));
+r.post('/publications/:id/cancel', (req, res) => res.json({ publication: publisher.cancel(uid(req), int(req.params.id)) }));
+r.post('/publications/:id/reschedule', (req, res) => res.json({ publication: publisher.reschedule(uid(req), int(req.params.id), req.body.scheduled_at) }));
+r.post('/publications/:id/resolve', (req, res) => res.json({ publication: publisher.resolveVerify(uid(req), int(req.params.id), req.body) }));
+
+module.exports = r;

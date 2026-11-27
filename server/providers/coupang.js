@@ -1,0 +1,58 @@
+'use strict';
+const crypto = require('node:crypto');
+const { request } = require('./http');
+const settings = require('../settings');
+const creds = require('../credentials');
+const { AppError } = require('../errors');
+
+const SEARCH_PATH = '/v2/providers/affiliate_open_api/apis/openapi/products/search';
+const DEEPLINK_PATH = '/v2/providers/affiliate_open_api/apis/openapi/v1/deeplink';
+
+/** 쿠팡 Open API HMAC 서명 (CEA algorithm=HmacSHA256) */
+function authorization(method, path, query, accessKey, secretKey, date = new Date()) {
+  const p = (n) => String(n).padStart(2, '0');
+  const signedDate = `${String(date.getUTCFullYear()).slice(2)}${p(date.getUTCMonth() + 1)}${p(date.getUTCDate())}T${p(date.getUTCHours())}${p(date.getUTCMinutes())}${p(date.getUTCSeconds())}Z`;
+  const message = signedDate + method + path + (query || '');
+  const signature = crypto.createHmac('sha256', secretKey).update(message).digest('hex');
+  return `CEA algorithm=HmacSHA256, access-key=${accessKey}, signed-date=${signedDate}, signature=${signature}`;
+}
+
+async function call(ownerId, method, path, query, body) {
+  const c = creds.resolve(ownerId, 'coupang');
+  const url = `${settings.getSection('endpoints').coupang_base}${path}${query ? `?${query}` : ''}`;
+  const r = await request('coupang', url, {
+    method, ownerId, body,
+    headers: { Authorization: authorization(method, path, query, c.access_key, c.secret_key), 'content-type': 'application/json;charset=UTF-8' },
+  });
+  const b = r.body || {};
+  if (b.rCode && String(b.rCode) !== '0') {
+    throw new AppError('PROVIDER_BAD_REQUEST', { provider: 'coupang', detail: `rCode ${b.rCode}: ${b.rMessage || ''}` });
+  }
+  return b;
+}
+
+async function search(ownerId, keyword, limit = 10) {
+  const query = new URLSearchParams({ keyword, limit: String(Math.min(limit, 10)) }).toString();
+  const b = await call(ownerId, 'GET', SEARCH_PATH, query);
+  return (b.data?.productData || []).map((p) => ({
+    coupang_product_id: String(p.productId),
+    name: p.productName,
+    price: p.productPrice != null ? Math.round(Number(p.productPrice)) : null,
+    image: p.productImage,
+    url: p.productUrl,
+    is_rocket: p.isRocket ? 1 : 0,
+    category: p.categoryName,
+  }));
+}
+
+async function deeplink(ownerId, urls) {
+  const b = await call(ownerId, 'POST', DEEPLINK_PATH, '', { coupangUrls: urls });
+  return b.data || [];
+}
+
+async function test(ownerId) {
+  const items = await search(ownerId, '수납선반', 1);
+  return { ok: true, detail: `상품 검색 응답 정상 (${items.length}건). 검색 API는 시간당 호출 제한이 있습니다.` };
+}
+
+module.exports = { authorization, search, deeplink, test };

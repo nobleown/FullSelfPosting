@@ -1,0 +1,183 @@
+'use strict';
+const db = require('../db');
+const gemini = require('../providers/gemini');
+const settings = require('../settings');
+const assets = require('./assets');
+const products = require('./products');
+const templates = require('./templates');
+const { AppError } = require('../errors');
+
+const ANALYSIS_VERSION = 'analysis-v1';
+const PROMPT_VERSION = 'prompt-v1';
+const RISK = ['low', 'medium', 'high', 'very_high'];
+
+/** Gemini responseSchema (OpenAPI 부분집합) — 작업지시서 제4장 5절 필수 항목 */
+const S = { type: 'STRING' };
+const SA = { type: 'ARRAY', items: { type: 'STRING' } };
+const ANALYSIS_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    product_name: S, category: S, product_identity: S,
+    verified_features: SA, unverified_features: SA,
+    product_color: S, product_material: S, components: SA, usage_environment: S, visual_selling_points: SA,
+    generation_risk_level: { type: 'STRING', enum: RISK },
+    recommended_templates: SA, allowed_ai_actions: SA, prohibited_ai_actions: SA,
+    reference_image_ids: { type: 'ARRAY', items: { type: 'INTEGER' } },
+    real_video_required: { type: 'BOOLEAN' },
+    recommended_scene_plan: {
+      type: 'ARRAY',
+      items: { type: 'OBJECT', properties: { purpose: S, template_id: S, action: S, camera: S, duration: { type: 'NUMBER' }, source: { type: 'STRING', enum: ['real_video', 'ai_video', 'image_motion'] } }, required: ['purpose', 'template_id', 'action', 'duration', 'source'] },
+    },
+    recommended_duration: { type: 'INTEGER' },
+    recommended_video_model: S,
+    estimated_cost: { type: 'NUMBER' },
+    confidence_score: { type: 'NUMBER' },
+    product_bbox_hint: S,
+  },
+  required: ['product_name', 'category', 'product_identity', 'verified_features', 'unverified_features', 'product_color', 'product_material', 'components',
+    'usage_environment', 'visual_selling_points', 'generation_risk_level', 'recommended_templates', 'allowed_ai_actions', 'prohibited_ai_actions',
+    'reference_image_ids', 'real_video_required', 'recommended_scene_plan', 'recommended_duration', 'recommended_video_model', 'estimated_cost', 'confidence_score'],
+};
+
+/** 서버측 JSON Schema 검증 (필수 누락·타입 오류 시 실행하지 않음) */
+function validate(schema, value, pathStr = '$') {
+  const errs = [];
+  const t = schema.type;
+  const typeOk = {
+    OBJECT: (v) => v && typeof v === 'object' && !Array.isArray(v),
+    ARRAY: Array.isArray,
+    STRING: (v) => typeof v === 'string',
+    NUMBER: (v) => typeof v === 'number' && Number.isFinite(v),
+    INTEGER: (v) => Number.isInteger(v),
+    BOOLEAN: (v) => typeof v === 'boolean',
+  }[t];
+  if (typeOk && !typeOk(value)) return [`${pathStr}: ${t} 아님`];
+  if (schema.enum && !schema.enum.includes(value)) errs.push(`${pathStr}: 허용값 아님(${value})`);
+  if (t === 'OBJECT') {
+    for (const k of schema.required || []) if (value[k] === undefined || value[k] === null) errs.push(`${pathStr}.${k}: 누락`);
+    for (const [k, s] of Object.entries(schema.properties || {})) if (value[k] !== undefined && value[k] !== null) errs.push(...validate(s, value[k], `${pathStr}.${k}`));
+  }
+  if (t === 'ARRAY' && schema.items) value.forEach((v, i) => errs.push(...validate(schema.items, v, `${pathStr}[${i}]`)));
+  return errs;
+}
+
+function referenceImages(productId, ownerId) {
+  return db.all(`SELECT * FROM media_assets WHERE product_id = ? AND owner_id = ? AND kind = 'original_image' AND deleted_at IS NULL
+                 AND rights_status IN (${assets.USABLE_RIGHTS.map(() => '?').join(',')}) ORDER BY is_cover DESC, sort_order LIMIT 6`, productId, ownerId, ...assets.USABLE_RIGHTS);
+}
+
+async function analyze(ownerId, productId) {
+  const p = products.getOwned(productId, ownerId);
+  const refs = referenceImages(productId, ownerId);
+  if (!refs.length) throw new AppError('ASSETS_INSUFFICIENT');
+  const attrs = db.J(p.attributes, {});
+  const cand = p.matched_candidate_id ? db.one('SELECT name FROM coupang_candidates WHERE id = ?', p.matched_candidate_id) : null;
+  const post = p.source_post_id ? db.one('SELECT text FROM threads_posts WHERE id = ?', p.source_post_id) : null;
+  const realVideos = db.one("SELECT COUNT(*) AS n FROM media_assets WHERE product_id = ? AND kind = 'original_video' AND deleted_at IS NULL", productId).n;
+  const tpl = templates.list(true).map((t) => `${t.id}(${t.name}, 위험도 ${t.risk_level}${t.prefers_real_video ? ', 실제영상 우선' : ''})`).join(', ');
+  const parts = [{
+    text: [
+      '아래 상품을 분석해 AI 실사형(UGC) 상품 콘텐츠 제작 계획을 JSON으로 작성하세요.',
+      '규칙: 이미지·텍스트로 확인 가능한 사실만 verified_features에 넣고, 확인 불가한 성능·효능은 unverified_features에 넣으세요.',
+      '복잡한 기계 동작·전기 작동·절삭·재봉·조립·정확한 설치 과정은 real_video_required=true 로 표시하고 AI 생성 허용 동작에서 제외하세요.',
+      '각 장면은 하나의 단순 동작만 포함합니다. 포장 이미지가 없으면 언박싱형을 추천하지 마세요.',
+      `사용 가능한 촬영 템플릿 ID: ${tpl}`,
+      `기준 이미지 ID 목록(순서대로 첨부): ${refs.map((r) => r.id).join(', ')}`,
+      `확보된 실제 상품 영상 수: ${realVideos}`,
+      `상품명: ${p.title}`,
+      `쿠팡 매칭 상품명: ${cand?.name || '(미매칭)'}`,
+      `식별 속성: ${JSON.stringify({ brand: attrs.brand, model: attrs.model, spec: attrs.spec, color: attrs.color })}`,
+      `원본 게시물 본문: ${(post?.text || '').slice(0, 1500)}`,
+      'recommended_duration 은 5~10 사이 정수, estimated_cost 는 참고용(원)입니다.',
+    ].join('\n'),
+  }];
+  for (const r of refs) parts.push(gemini.imagePart(assets.readFile(r), r.mime));
+  const res = await gemini.generateJSON({ ownerId, parts, schema: ANALYSIS_SCHEMA, system: '당신은 이커머스 상품 분석가이자 UGC 촬영 감독입니다. 허위·과장 없이 확인된 정보만 사용합니다.' });
+  const json = res.json;
+  const errors = validate(ANALYSIS_SCHEMA, json);
+  const costKrw = settings.getSection('budget').gemini_call_krw;
+  if (errors.length) {
+    db.run('INSERT INTO error_logs (owner_id, area, code, message, detail) VALUES (?,?,?,?,?)', ownerId, 'analysis', 'GEMINI_SCHEMA_INVALID', '분석 스키마 오류', db.S(errors.slice(0, 20)));
+    throw new AppError('GEMINI_SCHEMA_INVALID', { detail: errors.slice(0, 5).join('; ') });
+  }
+  // 제공하지 않은 이미지 ID는 제거, 존재하지 않는 템플릿 제거
+  const refIds = new Set(refs.map((r) => r.id));
+  json.reference_image_ids = json.reference_image_ids.filter((id) => refIds.has(id));
+  if (!json.reference_image_ids.length) json.reference_image_ids = [refs[0].id];
+  const tplIds = new Set(templates.list(true).map((t) => t.id));
+  json.recommended_templates = json.recommended_templates.filter((t) => tplIds.has(t));
+  json.recommended_duration = Math.min(10, Math.max(5, Math.round(json.recommended_duration)));
+  const r = db.run(`INSERT INTO product_analysis (product_id, analysis_model, analysis_version, verified_features, unverified_features, generation_risk_level,
+      recommended_templates, allowed_actions, prohibited_actions, analysis_json, cost_krw) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+  productId, res.model, ANALYSIS_VERSION, db.S(json.verified_features), db.S(json.unverified_features), json.generation_risk_level,
+  db.S(json.recommended_templates), db.S(json.allowed_ai_actions), db.S(json.prohibited_ai_actions), db.S(json), costKrw);
+  return latest(productId);
+}
+
+function latest(productId) {
+  const a = db.one('SELECT * FROM product_analysis WHERE product_id = ? ORDER BY id DESC LIMIT 1', productId);
+  return a ? { ...a, analysis: db.J(a.analysis_json, {}) } : null;
+}
+
+// ---------------- 프롬프트 ----------------
+const IMAGE_BASE = `Create a photorealistic UGC-style product photograph using the exact product shown in the reference images.
+Preserve the original product identity, geometry, color, materials, proportions, branding, buttons, ports, accessories, and all visible structural components.
+Place the product in a natural residential environment appropriate for its verified use.
+Use realistic smartphone photography, soft natural indoor lighting, authentic textures, believable shadows, and simple close-up composition.
+If hands are required, show natural human anatomy, realistic scale, and physically accurate contact with the product.
+Do not redesign the product, invent functions, add unverified accessories, change the product color, or generate false packaging.
+No promotional graphics, artificial advertising effects, unnecessary text, or exaggerated visual styling.
+The result should resemble a genuine everyday product photograph while preserving the exact identity of the reference product.`;
+
+const VIDEO_BASE = `Create a short, photorealistic UGC-style product showcase or product demonstration video based on the supplied reference image.
+PRODUCT IDENTITY: Preserve the exact product shown in the reference image. Maintain its original geometry, color, dimensions, materials, branding, logos, buttons, ports, components, and functional structure throughout the entire video.
+CAMERA: Natural smartphone photography. Close-up framing. Mostly static camera or minimal smooth camera movement. Keep the product clearly visible and centered in the safe framing area.
+ENVIRONMENT: Use an ordinary residential environment with natural indoor lighting, realistic shadows, authentic textures, and a clean but believable background.
+HUMAN INTERACTION: When required, show only natural human hands and arms. Ensure accurate hand anatomy, realistic grip, correct contact points, believable physical interaction, and appropriate product scale.
+ACTION: Perform only one simple product-related action that is supported by the reference image and verified product information.
+Do not invent product functions, mechanisms, packaging, accessories, installation methods, or operating results.
+TEMPORAL CONSISTENCY: Keep the product geometry, background, lighting, materials, and visible structural components consistent throughout the clip.
+STYLE: Authentic everyday product footage rather than cinematic advertising. Natural motion, realistic appearance, no artificial visual effects.
+COMPOSITION: Keep essential product details and hands within the safe area for a final 3:4 portrait social media video.
+OUTPUT: No added subtitles, promotional text, voiceover, background music, watermarks, or decorative graphics.`;
+
+const NEGATIVE = 'Product deformation, morphing, incorrect product geometry, changing logos, altered colors, additional components, missing buttons, incorrect ports, changing product size, extra fingers, unnatural hands, floating objects, impossible physical movement, incorrect contact, invented product functionality, fake demonstrations, false packaging, unstable backgrounds, sudden lighting changes, exaggerated camera movement, excessive cinematic effects, CGI appearance, excessive retouching, promotional text.';
+
+const PRESERVATION_MARKERS = ['Preserve', 'geometry', 'color', 'branding', 'Do not'];
+
+function buildImagePrompt(analysis, template) {
+  const a = analysis || {};
+  const lines = [IMAGE_BASE, '', `PRODUCT: ${a.product_name || ''} — ${a.product_identity || ''}`,
+    `VERIFIED FEATURES: ${(a.verified_features || []).join('; ')}`,
+    `COLOR/MATERIAL: ${a.product_color || ''} / ${a.product_material || ''}`,
+    `SETTING: ${a.usage_environment || ''}. ${template ? template.prompt : ''}`,
+    `FORBIDDEN: ${(a.prohibited_ai_actions || []).join('; ')}`];
+  const prompt = lines.join('\n');
+  assertPreserved(prompt);
+  return prompt;
+}
+
+function buildVideoPrompt(analysis, template, scene, supportsNegative) {
+  const a = analysis || {};
+  const lines = [VIDEO_BASE, '',
+    `PRODUCT: ${a.product_name || ''} — ${a.product_identity || ''}. Colors: ${a.product_color || ''}. Material: ${a.product_material || ''}.`,
+    `TEMPLATE: ${template?.name || ''} — ${template?.video_prompt || ''}`,
+    `SCENE PURPOSE: ${scene.purpose || ''}`,
+    `SINGLE ACTION (${scene.duration}s): ${scene.action || 'gentle product showcase'}`,
+    `CAMERA: ${scene.camera || template?.camera_config?.movement || 'fixed'}`,
+    `ENVIRONMENT: ${a.usage_environment || 'ordinary home'}`,
+    `VERIFIED FEATURES ONLY: ${(a.verified_features || []).join('; ')}`,
+    `PRODUCT-SPECIFIC PROHIBITIONS: ${[...(a.prohibited_ai_actions || []), ...(template?.prohibited_actions || [])].join('; ')}`];
+  if (!supportsNegative) lines.push(`AVOID: ${NEGATIVE}`);
+  const prompt = lines.join('\n');
+  assertPreserved(prompt);
+  return { prompt, negative_prompt: supportsNegative ? NEGATIVE : null };
+}
+
+/** 프롬프트 생성 이후 상품 보존 조건 누락 여부 확인 */
+function assertPreserved(prompt) {
+  const missing = PRESERVATION_MARKERS.filter((m) => !prompt.includes(m));
+  if (missing.length) throw new AppError('GEMINI_SCHEMA_INVALID', { message: '프롬프트에 상품 보존 조건이 누락되었습니다.', detail: missing.join(',') });
+}
+
+module.exports = { ANALYSIS_SCHEMA, ANALYSIS_VERSION, PROMPT_VERSION, validate, analyze, latest, referenceImages, buildImagePrompt, buildVideoPrompt, NEGATIVE, RISK };

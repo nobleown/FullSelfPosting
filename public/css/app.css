@@ -291,3 +291,8 @@ details summary { cursor: pointer; font-weight: 600; color: var(--muted); font-s
 .card-head h3 svg, .card-head h2 svg { width: 16px; height: 16px; vertical-align: -3px; }
 @media (max-width: 600px) { .hero { padding: 14px 16px; } .hero h1 { font-size: 19px; margin: 2px 0 0; } .hero p { display: none; } }
 .ref-item.on { border-color: #e2602b !important; background: color-mix(in srgb, #e2602b 6%, var(--surface)); }
+
+.btn.is-disabled { opacity: .45; cursor: not-allowed; filter: grayscale(.3); }
+.task-no { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: var(--brand); color: #fff; font-size: 14px; margin-right: 8px; vertical-align: 2px; }
+.task-card { border-width: 2px; }
+#prepCard .steps-list li { align-items: flex-start; }

@@ -1,10 +1,10 @@
-// 쇼핑 스레드 만들기 — 상품 발견 → 쿠팡 매칭 → 이미지 선택(AI 생성) → 글 작성 → 발행
+// 쇼핑 스레드 만들기 — 상품 발견 → 쿠팡 매칭 → 미디어 생성(AI 이미지·영상) → 글 작성 → 발행
 import { api, esc, dt, ago, n, won, errorBox, busy, toast, modal, confirmBox, debounce, empty, icon, statusBadge, toKstInput, fromKstInput } from '../core.js';
 
 const STEPS = [
   { id: 'discover', label: '상품 발견' },
   { id: 'match', label: '쿠팡 매칭' },
-  { id: 'media', label: '이미지 선택' },
+  { id: 'media', label: '미디어 생성' },
   { id: 'write', label: '글 작성' },
   { id: 'publish', label: '발행' },
 ];
@@ -49,19 +49,30 @@ export async function render(ctx) {
     </div>
     <div class="actionbar">
       ${curIdx > 0 ? `<a class="btn" href="${curIdx === 1 ? '#/create' : `#/create/${id}/${STEPS[curIdx - 1].id}`}">이전</a>` : '<a class="btn" href="#/drafts">작업 목록</a>'}
-      <div class="grow muted" id="abInfo"></div>
+      <div class="grow" style="min-width:0"><div class="muted" id="abInfo"></div><div class="hint" id="nextWhy" style="color:var(--warn)"></div></div>
       ${curIdx > 0 && curIdx < STEPS.length - 1 ? `<button class="btn primary" id="nextBtn">다음: ${STEPS[curIdx + 1].label}</button>` : ''}
     </div>`;
 
   const env = {
     id, p, data: () => data, conn, body: el.querySelector('#stepBody'), abInfo: el.querySelector('#abInfo'),
-    gate: { ok: () => true, msg: '' }, preview,
+    gate: { ok: () => true, msg: '', reason: null }, preview,
     reload: async () => { data = await api.get(`/products/${id}`); return data; },
     drawPreview: () => drawPreview(el.querySelector('#preview'), el.querySelector('#pvCount'), preview),
   };
   const next = el.querySelector('#nextBtn');
+  const why = () => (env.gate.reason ? env.gate.reason() : '') || env.gate.msg || '이 단계를 먼저 완료하세요.';
+  // 다음 버튼: 이 단계의 작업이 끝나야 활성화 (0.4초마다 상태 확인)
+  const syncNext = () => {
+    if (!next) return;
+    const ok = !!env.gate.ok();
+    next.classList.toggle('is-disabled', !ok);
+    next.setAttribute('aria-disabled', String(!ok));
+    const w = el.querySelector('#nextWhy');
+    if (w) w.textContent = ok ? '' : why();
+  };
+  const gateTimer = next ? setInterval(syncNext, 400) : null;
   if (next) next.onclick = async () => {
-    if (!env.gate.ok()) { toast(env.gate.msg || '이 단계를 먼저 완료하세요.', 'bad'); return; }
+    if (!env.gate.ok()) { toast(why(), 'bad'); return; }
     const ns = STEPS[curIdx + 1].id;
     const order = ['match', 'assets', 'produce', 'edit', 'write', 'schedule', 'done'];
     if (order.indexOf(p().stage) < order.indexOf(STEP_TO_STAGE[ns])) await api.patch(`/products/${id}`, { stage: STEP_TO_STAGE[ns] });
@@ -70,7 +81,9 @@ export async function render(ctx) {
   if (id) await loadPreviewMedia(env);
   env.drawPreview();
   const fn = { discover: stepDiscover, match: stepMatch, media: stepMedia, write: stepWrite, publish: stepPublish }[step];
-  return fn(env);
+  const stepCleanup = await fn(env);
+  syncNext();
+  return () => { if (gateTimer) clearInterval(gateTimer); if (typeof stepCleanup === 'function') stepCleanup(); };
 }
 
 function productHead(p) {
@@ -139,12 +152,12 @@ async function stepDiscover(env) {
 async function stepMatch(env) {
   const { id, p, body, gate, abInfo } = env;
   gate.ok = () => !!env.p().affiliate?.shorten_url;
-  gate.msg = '동일 상품을 선택하면 파트너스 링크가 자동으로 만들어져요.';
+  gate.msg = '쿠팡 상품을 선택하면 파트너스 링크가 만들어지고 다음으로 넘어갈 수 있어요.';
   const draw = (searchErr) => {
     const a = p().attributes || {};
     const cands = env.data().candidates;
     const sel = p().matched;
-    abInfo.innerHTML = p().affiliate?.shorten_url ? '✓ 링크 생성 완료' : '동일 상품을 선택하세요';
+    abInfo.innerHTML = p().affiliate?.shorten_url ? '✓ 링크 생성 완료' : '';
     body.innerHTML = `
       ${sel ? `<div class="card" style="border-color:var(--ok)"><div class="card-head"><h2>선택한 쿠팡 상품</h2><span class="badge ok">동일 상품 확인</span></div>
         <dl class="kv"><dt>상품</dt><dd>${esc(sel.name)}</dd><dt>가격</dt><dd>${won(sel.price)}${sel.is_rocket ? ' · 로켓배송' : ''}</dd>
@@ -232,8 +245,12 @@ async function stepMedia(env) {
     template: saved.template || 'auto', mix_mode: saved.mix_mode || 'mixed', auto_optimize: saved.auto_optimize ?? true,
   };
   let plan = null; let planErr = null; let poll = null;
-  gate.ok = () => !(job && !job.terminal);
-  gate.msg = 'AI 제작이 끝날 때까지 기다려 주세요.';
+  const prep = { img: 'idle', info: 'idle', an: 'idle', infoErr: null, anErr: null };
+  const includedCount = () => env.assets.filter((a) => a.include_in_post && a.kind !== 'ai_video' && a.kind !== 'original_video').length;
+  const jobRunning = () => !!(job && !job.terminal);
+  gate.ok = () => !jobRunning() && includedCount() > 0;
+  gate.reason = () => (jobRunning() ? 'AI 제작이 끝날 때까지 기다려 주세요.' : includedCount() === 0 ? '2번에서 게시할 이미지·영상을 1개 이상 고르세요.' : '');
+  gate.msg = '';
   const hasVideo = () => env.assets.some((a) => a.kind === 'original_video' && a.usable);
   if (!hasVideo()) o.use_real_video = false;
 
@@ -246,8 +263,12 @@ async function stepMedia(env) {
     const a = analysis?.analysis;
     const originals = env.assets.filter((x) => x.kind === 'original_image' || x.kind === 'original_video');
     body.innerHTML = `
-      <div class="card">
-        <div class="card-head"><div><h2>① 쿠팡 원문 이미지</h2><div class="hint">선택한 쿠팡 상품의 이미지를 기준으로 분석·생성해요.</div></div>
+      <div class="card" id="prepCard">
+        <div class="card-head"><div><h2>자동 준비</h2><div class="hint">선택한 쿠팡 상품으로 아래 작업을 자동으로 진행해요. 확인만 하면 돼요.</div></div><span id="prepBadge"></span></div>
+        <ul class="steps-list" id="prepList"></ul>
+        <details id="prepDetails" style="margin-top:6px"><summary>자세히 보기 · 직접 보완하기</summary>
+      <div class="card" style="margin-top:10px">
+        <div class="card-head"><div><h2>쿠팡 원문 이미지</h2><div class="hint">선택한 쿠팡 상품의 이미지를 기준으로 분석·생성해요.</div></div>
           <button class="btn sm" id="reimp" data-busy="가져오는 중…">원문 이미지 다시 가져오기</button></div>
         ${originals.length ? `<div class="media-grid">${originals.map(assetMini).join('')}</div>` : '<div class="alert warn">원문 이미지가 없어요. “원문 이미지 다시 가져오기” 또는 아래에서 직접 추가하세요.</div>'}
         <details style="margin-top:10px"><summary>이미지·영상 직접 추가 (업로드 / URL)</summary>
@@ -257,17 +278,19 @@ async function stepMedia(env) {
           </div><div id="addOut"></div></details>
         <div id="impOut"></div>
       </div>
-      <div class="card" id="infoCard"></div>
-      <div class="card">
-        <div class="card-head"><div><h2>③ 촬영 분석 (Gemini)</h2><div class="hint">수집한 정보와 이미지로 AI가 만들기 적합한 장면과 위험도를 판단해요.</div></div>
+      <div class="card" id="infoCard" style="margin-top:10px"></div>
+      <div class="card" style="margin-top:10px">
+        <div class="card-head"><div><h2>촬영 분석 (Gemini)</h2><div class="hint">수집한 정보와 이미지로 AI가 만들기 적합한 장면과 위험도를 판단해요.</div></div>
           <button class="btn ${a ? 'sm' : 'primary'}" id="anBtn" data-busy="분석 중…">${a ? '다시 분석' : '원문 분석하기'}</button></div>
         ${a ? `<div class="grid grid-2"><div><h3>확인된 특징·장점</h3><div class="chips" style="margin-top:6px">${[...a.verified_features, ...a.visual_selling_points].map((f) => `<span class="badge ok">${esc(f)}</span>`).join('') || '<span class="faint">없음</span>'}</div>
             ${a.unverified_features.length ? `<h3 style="margin-top:10px">확인되지 않은 특징 <span class="faint">(글에서 단정하지 않아요)</span></h3><div class="chips" style="margin-top:6px">${a.unverified_features.map((f) => `<span class="badge warn">${esc(f)}</span>`).join('')}</div>` : ''}</div>
           <dl class="kv"><dt>품목</dt><dd>${esc(a.product_name)}</dd><dt>AI 생성 위험도</dt><dd>${riskBadge(a.generation_risk_level)}</dd><dt>추천 촬영</dt><dd>${a.recommended_templates.map((t) => esc(templates.find((x) => x.id === t)?.name || t)).join(', ')}</dd>${a.real_video_required ? '<dt>참고</dt><dd><span class="badge warn">복잡한 작동은 실제 영상 필요</span></dd>' : ''}</dl></div>` : ''}
         <div id="anOut"></div>
       </div>
-      <div class="card">
-        <div class="card-head"><h2>④ AI 실사 콘텐츠 제작 <span class="hint">복수 선택</span></h2></div>
+        </details>
+      </div>
+      <div class="card task-card" id="taskMake">
+        <div class="card-head"><div><h2><span class="task-no">1</span>AI 이미지·영상 만들기 <span class="hint">복수 선택</span></h2><div class="hint">만들 콘텐츠를 고르고 "AI 콘텐츠 생성"을 누르세요. AI 없이 원문 이미지만 써도 돼요.</div></div><span id="makeBadge"></span></div>
         <div class="grid grid-${hasVideo() ? 3 : 2}">
           ${checkCard('ai_image', 'AI 실사 이미지', '생활 공간에서 찍은 듯한 상품 사진', o.ai_image, !prod.feature_ai_image)}
           ${checkCard('ai_video', 'AI 실사 영상', '스마트폰으로 촬영한 듯한 5~10초 UGC 영상', o.ai_video, !prod.feature_ai_video)}
@@ -283,7 +306,7 @@ async function stepMedia(env) {
         <div id="planBox" style="margin-top:14px"></div>
       </div>
       <div id="jobPanel"></div>
-      <div class="card"><div class="card-head"><div><h2>⑤ 게시할 이미지·영상 선택</h2><div class="hint">체크한 순서대로 캐러셀에 올라가요. 2~4개를 권장해요.</div></div></div><div id="pick"></div></div>`;
+      <div class="card task-card" id="taskPick"><div class="card-head"><div><h2><span class="task-no">2</span>게시할 이미지·영상 고르기</h2><div class="hint">선택한 순서대로 캐러셀에 올라가요. 2~4개를 권장해요.</div></div><span id="pickBadge"></span></div><div id="pick"></div></div>`;
 
     body.querySelector('#reimp').onclick = (e) => busy(e.currentTarget, async () => {
       const r = await api.post(`/products/${id}/coupang/images`);
@@ -311,16 +334,44 @@ async function stepMedia(env) {
     seg('#cnt', 'image_count', Number); seg('#qual', 'quality'); seg('#dur', 'duration', Number);
     body.querySelector('#tpl').onchange = (ev) => { o.template = ev.target.value; refreshPlan(); };
     const opt = body.querySelector('#opt'); if (opt) opt.onchange = () => { o.auto_optimize = opt.checked; refreshPlan(); };
-    drawPlan(); drawJob(); drawPick(); drawInfo();
+    drawPlan(); drawJob(); drawPick(); drawInfo(); drawPrep(); drawTasks();
   };
 
-  async function refreshAssets() { await loadPreviewMedia(env); env.drawPreview(); }
+  async function refreshAssets() { await loadPreviewMedia(env); env.drawPreview(); drawPrep(); drawTasks(); }
+
+  const ICON = { done: ['ok', '✓'], running: ['run', '…'], error: ['bad', '!'], idle: ['', '·'] };
+  function drawPrep() {
+    const list = body.querySelector('#prepList');
+    if (!list) return;
+    const a = analysis?.analysis;
+    const imgs = env.assets.filter((x) => x.kind === 'original_image' && !x.deleted_at);
+    const imgState = imgs.length ? 'done' : prep.img === 'running' ? 'running' : prep.img === 'error' ? 'error' : 'idle';
+    const infoState = info ? 'done' : prep.info;
+    const anState = a ? 'done' : prep.an;
+    const row = (st, title, desc) => `<li><span class="ic ${ICON[st][0]}">${ICON[st][1]}</span><div style="min-width:0"><b>${title}</b><div class="hint" style="overflow:hidden;text-overflow:ellipsis">${desc}</div></div></li>`;
+    list.innerHTML = [
+      row(imgState, '쿠팡 원문 이미지', imgs.length ? `${imgs.length}장 확보` : imgState === 'running' ? '가져오는 중…' : '없음 · 자세히 보기에서 다시 가져오거나 직접 추가하세요'),
+      row(infoState, '상품 정보 수집', info ? esc([info.summary, ...(info.benefits || []).slice(0, 2)].filter(Boolean).join(' · ')) : infoState === 'running' ? '웹에서 특징·장점을 찾는 중…' : infoState === 'error' ? `실패 · ${esc(prep.infoErr?.message || '')} (자세히 보기에서 다시 시도)` : '대기 중 (Gemini 연결 필요)'),
+      row(anState, '촬영 분석', a ? `AI 생성 위험도 ${riskBadge(a.generation_risk_level)} · ${esc([...a.verified_features].slice(0, 3).join(', ') || '특징 확인됨')}` : anState === 'running' ? '이미지를 분석하는 중…' : anState === 'error' ? `실패 · ${esc(prep.anErr?.message || '')} (자세히 보기에서 다시 시도)` : '원문 이미지가 있으면 자동으로 분석해요'),
+    ].join('');
+    const allDone = imgState === 'done' && infoState === 'done' && anState === 'done';
+    const anyRun = [imgState, infoState, anState].includes('running');
+    const anyErr = [imgState, infoState, anState].includes('error');
+    body.querySelector('#prepBadge').innerHTML = allDone ? '<span class="badge ok">준비 완료</span>' : anyRun ? '<span class="badge">진행 중</span>' : anyErr ? '<span class="badge warn">확인 필요</span>' : '<span class="badge">대기</span>';
+  }
+  function drawTasks() {
+    const mk = body.querySelector('#makeBadge');
+    const pk = body.querySelector('#pickBadge');
+    const noAi = !o.ai_image && !o.ai_video && !o.use_real_video;
+    if (mk) mk.innerHTML = jobRunning() ? '<span class="badge">생성 중</span>' : job?.terminal && job.job_status !== 'cancelled' ? '<span class="badge ok">완료</span>' : noAi ? '<span class="badge ok">AI 없이 진행</span>' : '<span class="badge warn">해야 할 일</span>';
+    if (pk) pk.innerHTML = includedCount() ? `<span class="badge ok">${includedCount()}개 선택됨</span>` : '<span class="badge warn">해야 할 일</span>';
+  }
 
   let info = p().attributes?.product_info || null;
   function drawInfo(err) {
     const box = body.querySelector('#infoCard');
     if (!box) return;
-    box.innerHTML = `<div class="card-head"><div><h2>② 상품 정보 수집</h2><div class="hint">쿠팡 API는 링크 생성에만 쓰고, 특징·장점은 공개 웹 정보(출처 표시)나 상세페이지 캡처에서 가져와요.</div></div>
+    box.innerHTML = `<div class="card-head"><div><h2>상품 정보 수집</h2><div class="hint">쿠팡 API는 링크 생성에만 쓰고, 특징·장점은 공개 웹 정보(출처 표시)나 상세페이지 캡처에서 가져와요.</div></div>
         <button class="btn ${info ? 'sm' : 'primary'}" id="infoWeb" data-busy="검색 중…">${icon('refresh')}${info ? '웹에서 다시 수집' : '웹에서 자동 수집'}</button></div>
       ${err ? errorBox(err) : ''}
       ${info ? `<div class="stack" style="gap:8px">
@@ -339,7 +390,7 @@ async function stepMedia(env) {
           <textarea class="input" id="capText" placeholder="상세페이지 텍스트 붙여넣기 (선택)" style="min-height:90px"></textarea>
           <button class="btn" id="capBtn" data-busy="분석 중…">캡처·텍스트 분석</button></div></details>`;
     box.querySelector('#infoWeb').onclick = (e) => busy(e.currentTarget, async () => {
-      try { info = (await api.post(`/products/${id}/info/web`)).info; drawInfo(); toast('상품 정보를 수집했어요. 촬영 분석도 다시 하면 반영돼요.'); } catch (x) { drawInfo(x); }
+      try { info = (await api.post(`/products/${id}/info/web`)).info; drawInfo(); drawPrep(); toast('상품 정보를 수집했어요. 촬영 분석도 다시 하면 반영돼요.'); } catch (x) { prep.info = 'error'; prep.infoErr = x; drawInfo(x); drawPrep(); }
     });
     box.querySelector('#capBtn').onclick = (e) => busy(e.currentTarget, async () => {
       const files = [...box.querySelector('#capFiles').files].slice(0, 6);
@@ -397,6 +448,7 @@ async function stepMedia(env) {
         ${finals.map((f) => `<li><span class="ic ${f.review === 'PASS' ? 'ok' : f.status === 'failed' || f.review === 'FAIL' ? 'bad' : 'run'}">${f.review === 'PASS' ? '✓' : f.status === 'failed' || f.review === 'FAIL' ? '!' : '…'}</span><div><b>${esc(f.label || '최종 영상')}</b> <span class="hint">${f.duration ? `${f.duration.toFixed(1)}초` : ''}${f.score != null ? ` · ${f.score}점` : ''}</span>${f.error ? `<div class="hint" style="color:var(--bad)">${esc(f.error)}</div>` : ''}</div></li>`).join('')}</ul>
       <div class="row between" style="margin-top:10px"><span class="hint">사용 ${won(job.totals.spent)}${job.totals.reserved ? ` · 예약 ${won(job.totals.reserved)}` : ''}${job.totals.pending ? ` · 정산 대기 ${won(job.totals.pending)}` : ''} / 최대 ${won(job.budget_cap_krw)}</span>
         <div class="row">${!job.terminal ? '<button class="btn sm danger" id="cancelJob">취소</button>' : ''}${canRetry ? '<button class="btn sm" id="retryJob" data-busy="요청 중…">실패한 것만 다시 생성</button>' : ''}</div></div><div id="jobOut"></div></div>`;
+    drawTasks();
     panel.querySelector('#cancelJob')?.addEventListener('click', async () => { if (await confirmBox('제작을 취소할까요? 이미 제출된 AI 작업 비용은 정산돼요.', { ok: '취소', danger: true })) { job = (await api.post(`/media/jobs/${job.id}/cancel`)).job; drawJob(); } });
     panel.querySelector('#retryJob')?.addEventListener('click', (e) => busy(e.currentTarget, async () => { try { job = (await api.post(`/media/jobs/${job.id}/retry`, {})).job; drawJob(); startPoll(); } catch (x) { panel.querySelector('#jobOut').innerHTML = errorBox(x); } }));
   }
@@ -406,7 +458,7 @@ async function stepMedia(env) {
     if (!box) return;
     const list = env.assets.filter((a) => a.kind !== 'ai_video' && a.kind !== 'original_video');
     const included = list.filter((a) => a.include_in_post);
-    gate.ok = () => !(job && !job.terminal);
+    drawTasks();
     box.innerHTML = list.length ? `<div class="media-grid">${list.map((a) => {
       const order = included.indexOf(a) + 1;
       const needsApprove = a.ai_generated && !['pass', 'approved', 'fail'].includes(a.validation_status);
@@ -446,16 +498,20 @@ async function stepMedia(env) {
   // 원문 이미지가 없으면 자동 확보, 분석이 없고 Gemini 가 연결되어 있으면 자동 분석
   draw();
   if (!env.assets.some((x) => x.kind === 'original_image') && p().matched) {
-    try { const r = await api.post(`/products/${id}/coupang/images`); if (r.imported) { await refreshAssets(); draw(); } } catch { /* 수동 버튼으로 재시도 */ }
+    prep.img = 'running'; drawPrep();
+    try { const r = await api.post(`/products/${id}/coupang/images`); prep.img = r.imported ? 'done' : 'error'; if (r.imported) { await refreshAssets(); draw(); } } catch { prep.img = 'error'; /* 수동 버튼으로 재시도 */ }
+    drawPrep();
   }
   const gem = env.conn.items.find((x) => x.provider === 'gemini');
   if (gem?.status === 'connected' && !info) {
+    prep.info = 'running'; drawPrep();
     const b = body.querySelector('#infoWeb');
-    await busy(b, async () => { try { info = (await api.post(`/products/${id}/info/web`)).info; } catch (x) { drawInfo(x); return; } drawInfo(); });
+    await busy(b, async () => { try { info = (await api.post(`/products/${id}/info/web`)).info; prep.info = 'done'; } catch (x) { prep.info = 'error'; prep.infoErr = x; drawInfo(x); drawPrep(); return; } drawInfo(); drawPrep(); });
   }
   if (!analysis && gem?.status === 'connected' && env.assets.some((x) => x.kind === 'original_image' && x.usable)) {
+    prep.an = 'running'; drawPrep();
     const b = body.querySelector('#anBtn');
-    busy(b, async () => { try { analysis = (await api.post('/media/analyze', { product_id: id })).analysis; draw(); } catch (x) { body.querySelector('#anOut').innerHTML = errorBox(x); } refreshPlan(); });
+    busy(b, async () => { try { analysis = (await api.post('/media/analyze', { product_id: id })).analysis; prep.an = 'done'; draw(); } catch (x) { prep.an = 'error'; prep.anErr = x; body.querySelector('#anOut').innerHTML = errorBox(x); drawPrep(); } refreshPlan(); });
   } else refreshPlan();
   if (job && !job.terminal) startPoll();
   return () => poll && clearInterval(poll);
@@ -482,7 +538,7 @@ async function stepWrite(env) {
   const st = { style: d.style || persona.style, tpl: d.comment_template || persona.comment_template, used: !!d.actually_used };
   let validation = d.validation || null;
   gate.ok = () => validation?.ok;
-  gate.msg = '글 검증을 통과해야 발행할 수 있어요.';
+  gate.msg = '본문을 만들고 검사를 통과해야 발행으로 넘어갈 수 있어요.';
   const chips = (name, opts, cur) => opts.map((v) => `<button type="button" class="pchip ${cur === v ? 'on' : ''}" data-p="${name}" data-v="${esc(v)}">${cur === v ? '✓ ' : ''}${esc(v)}</button>`).join('');
   body.innerHTML = `
     ${!p().affiliate?.shorten_url ? '<div class="alert bad" style="margin-bottom:12px"><b>파트너스 링크가 없어요.</b>쿠팡 매칭 단계에서 동일 상품을 선택하세요.</div>' : ''}

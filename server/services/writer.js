@@ -26,14 +26,19 @@ const STYLES = {
   review: { label: '실사용 후기형', desc: '실제 사용한 경우에만', prompt: '작성자가 실제 사용한 경험을 바탕으로 좋았던 점 2~3가지와 아쉬운 점 1가지를 솔직하게 쓰세요.', requiresUsed: true },
 };
 
-/** 첫 댓글 양식 ({disclosure} {link} {product} {price}) */
+/**
+ * 첫 댓글 양식
+ * {ad_disclosure} = "[광고] " + 공정위 문구, {disclosure} = 공정위 문구, {link} {links} (링크 3줄) {product} {price}
+ * {hook} = 상품 한 줄 소개(AI), {uses} = "이럴 때 좋아" 상황 2줄(AI), {media} = 영상/사진
+ */
 const COMMENT_TEMPLATES = [
-  { label: '양식 1 · 기본', body: '{disclosure}\n\n🔗 {product}\n{link}' },
-  { label: '양식 2 · 상품정보', body: '{disclosure}\n━━━━━━━━━━\n✅ 상품 정보 ✅\n{product}\n{price}\n\n👉 {link}' },
-  { label: '양식 3 · 짧게', body: '정보는 여기 👉 {link}\n\n{disclosure}' },
-  { label: '양식 4 · 하트', body: '{disclosure}\n━━━━━━━━━━\n✅ 상품 정보 ✅\n❤️ {product}\n❤️ {link}' },
-  { label: '양식 5 · 질문 유도', body: '궁금하신 분들 많아서 남겨요!\n{link}\n\n{disclosure}' },
-  { label: '양식 6 · 가격 강조', body: '💰 {price}\n📦 {product}\n🔗 {link}\n\n{disclosure}' },
+  { label: '양식 1 · 기본 (소개+상황)', body: '{ad_disclosure}\n\n📌 {hook}\n\n👇👇 {media} 속 제품 정보 👇👇\n{links}\n\n✅ 이럴 때 좋아\n{uses}' },
+  { label: '양식 2 · 링크만', body: '{disclosure}\n\n🔗 {product}\n{link}' },
+  { label: '양식 3 · 상품정보', body: '{disclosure}\n━━━━━━━━━━\n✅ 상품 정보 ✅\n{product}\n{price}\n\n👉 {link}' },
+  { label: '양식 4 · 짧게', body: '정보는 여기 👉 {link}\n\n{disclosure}' },
+  { label: '양식 5 · 하트', body: '{disclosure}\n━━━━━━━━━━\n✅ 상품 정보 ✅\n❤️ {product}\n❤️ {link}' },
+  { label: '양식 6 · 질문 유도', body: '궁금하신 분들 많아서 남겨요!\n{link}\n\n{disclosure}' },
+  { label: '양식 7 · 가격 강조', body: '💰 {price}\n📦 {product}\n🔗 {link}\n\n{disclosure}' },
 ];
 
 const PERSONA_DEFAULT = { age: '무관', gender: '무관', job: '무관', tone: '친근한 반말', style: 'hook', comment_template: 1 };
@@ -92,13 +97,56 @@ function productFacts(p) {
   return { name: cand?.name || p.title, price: cand?.price ? `${Number(cand.price).toLocaleString('ko-KR')}원${cand.is_rocket ? ' · 로켓배송' : ''}` : '', rocket: !!cand?.is_rocket };
 }
 
-function buildComment(p, templateId) {
+const LINK_REPEAT = 3;
+const EMOJI_RE = /\p{Extended_Pictographic}\uFE0F?/gu;
+
+/** AI가 쓴 댓글 문장 정리: 이모지·글머리표 제거, 길이 제한 */
+function cleanCommentLine(t, max) {
+  const x = humanize.cleanup(String(t || '')).replace(EMOJI_RE, '').replace(/^[\s\-–—•·✅📌]+/, '').replace(/\s+/g, ' ').trim();
+  return [...x].slice(0, max).join('').trim();
+}
+function normalizeCommentParts(parts) {
+  if (!parts) return null;
+  const hook = cleanCommentLine(parts.hook, 40);
+  const uses = (Array.isArray(parts.uses) ? parts.uses : []).map((u) => cleanCommentLine(u, 30)).filter(Boolean).slice(0, 2);
+  return hook || uses.length ? { hook, uses } : null;
+}
+
+/** AI 문장이 없을 때(직접 양식 변경 등) 상품 정보로 채우는 기본 문장 */
+function fallbackCommentParts(p) {
+  const info = db.J(p.attributes, {}).product_info || null;
+  const f = productFacts(p);
+  const uses = (info?.target_users || []).slice(0, 2).map((u) => cleanCommentLine(u, 30)).filter(Boolean);
+  return { hook: cleanCommentLine(info?.summary || f.name, 40), uses };
+}
+
+function hasVideo(productId) {
+  if (!productId) return false;
+  return !!db.one("SELECT id FROM media_assets WHERE product_id = ? AND include_in_post = 1 AND deleted_at IS NULL AND (mime LIKE 'video/%' OR kind LIKE '%video%') LIMIT 1", productId);
+}
+
+function buildComment(p, templateId, parts) {
   const pub = settings.getSection('publishing');
   const aff = db.J(p.affiliate, {});
   const f = productFacts(p);
   const t = COMMENT_TEMPLATES[(templateId || 1) - 1] || COMMENT_TEMPLATES[0];
-  return t.body.replace('{disclosure}', pub.disclosure_text).replace('{link}', aff.shorten_url || '[파트너스 링크]')
-    .replace('{product}', f.name).replace('{price}', f.price ? `가격 ${f.price} (변동 가능)` : '').replace(/\n{3,}/g, '\n\n').trim();
+  const cp = normalizeCommentParts(parts) || normalizeCommentParts((typeof p.draft === 'string' ? db.J(p.draft, {}) : (p.draft || {})).comment_parts) || fallbackCommentParts(p);
+  const link = aff.shorten_url || '[파트너스 링크]';
+  const disc = String(pub.disclosure_text || '').trim();
+  const vars = {
+    ad_disclosure: /^\[광고\]/.test(disc) ? disc : `[광고] ${disc}`,
+    disclosure: disc,
+    links: Array(LINK_REPEAT).fill(link).join('\n'),
+    link,
+    product: f.name,
+    price: f.price ? `가격 ${f.price} (변동 가능)` : '',
+    hook: cp.hook || f.name,
+    uses: cp.uses.map((u) => `- ${u}`).join('\n'),
+    media: hasVideo(p.id) ? '영상' : '사진',
+  };
+  let out = t.body.replace(/\{(\w+)\}/g, (m, k) => (k in vars ? vars[k] : m));
+  if (!cp.uses.length) out = out.replace(/\n*✅ 이럴 때 좋아\n?/, '');
+  return out.replace(/\n{3,}/g, '\n\n').trim();
 }
 
 /** 글 작성 모델 선택: auto = Claude 연결 시 Claude, 아니면 Gemini */
@@ -156,10 +204,12 @@ async function callWriter(ownerId, provider, { system, prompt }) {
     const r = await claude.generateJSON({
       ownerId, system, prompt,
       schema: {
-        type: 'object', additionalProperties: false, required: ['benchmark', 'post_text', 'topic'],
+        type: 'object', additionalProperties: false, required: ['benchmark', 'post_text', 'topic', 'comment_hook', 'comment_uses'],
         properties: {
           benchmark: { type: 'object', additionalProperties: false, required: Object.keys(BENCHMARK_FIELDS), properties: Object.fromEntries(Object.entries(BENCHMARK_FIELDS).map(([k, d]) => [k, { type: 'string', description: d }])) },
           post_text: { type: 'string' }, topic: { type: 'string' },
+          comment_hook: { type: 'string', description: '이 상품이 뭘 하는 물건인지 한 줄 (25자 이내, 반말, 이모지 없이)' },
+          comment_uses: { type: 'array', items: { type: 'string' }, description: '이 상품이 특히 좋은 구체적 상황 2개 (각 20자 이내, "~때"로 끝나게)' },
         },
       },
     });
@@ -168,10 +218,11 @@ async function callWriter(ownerId, provider, { system, prompt }) {
   const r = await gemini.generateJSON({
     ownerId, parts: [{ text: prompt }], system, temperature: 0.8,
     schema: {
-      type: 'OBJECT', required: ['benchmark', 'post_text', 'topic'],
+      type: 'OBJECT', required: ['benchmark', 'post_text', 'topic', 'comment_hook', 'comment_uses'],
       properties: {
         benchmark: { type: 'OBJECT', required: Object.keys(BENCHMARK_FIELDS), properties: Object.fromEntries(Object.keys(BENCHMARK_FIELDS).map((k) => [k, { type: 'STRING' }])) },
         post_text: { type: 'STRING' }, topic: { type: 'STRING' },
+        comment_hook: { type: 'STRING' }, comment_uses: { type: 'ARRAY', items: { type: 'STRING' } },
       },
     },
   });
@@ -229,6 +280,11 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
     ]),
     '',
     'post_text 에는 게시물 본문만, topic 에는 이 글의 주제를 10자 이내로 넣으세요.',
+    '',
+    '[첫 댓글용 문장 — 링크·광고 문구는 서버가 넣어요]',
+    '- comment_hook: 이 상품이 뭘 하는 물건인지 친구한테 말하듯 한 줄. 25자 이내, 반말, 이모지 없이. 예) "방충망 구석에 낀 묵은 때 밀어내는 솔이야"',
+    '- comment_uses: 이 상품이 특히 좋은 구체적인 상황 2개. 각 20자 이내, "~때"로 끝나게, 확인된 특징 범위 안에서. 예) "베란다 방충망에 먼지 쌓였을 때"',
+    '- 본문과 같은 표현을 반복하지 말고, AI 느낌 방지 규칙을 똑같이 지키세요.',
   ].join('\n');
   const system = '당신은 Threads에서 반응이 좋은 쇼핑 글을 쓰는 카피라이터입니다. 잘된 실제 글을 분석해 그 구조와 리듬을 새 글에 적용하고, 실제 사람이 쓴 것 같은 자연스러운 한국어 구어체로 씁니다. 공정거래위원회 추천·보증 심사지침을 준수하고, 확인된 사실만 서술합니다.';
   const writerProvider = pickWriter(ownerId);
@@ -259,9 +315,10 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   });
   r.json.post_text = cleaned;
   const tpl = Number(comment_template) || per.comment_template || 1;
-  const d = assemble({ post: r.json.post_text, comment: buildComment(p, tpl), link: aff.shorten_url, hasAi, pub, commentHasLink: true });
+  const commentParts = normalizeCommentParts({ hook: r.json.comment_hook, uses: r.json.comment_uses });
+  const d = assemble({ post: r.json.post_text, comment: buildComment(p, tpl, commentParts), link: aff.shorten_url, hasAi, pub, commentHasLink: true });
   const v = validateDraft({ ...d, actually_used, link_url: aff.shorten_url, hasAiMedia: hasAi });
-  const draft = { ...d, actually_used, style: style || per.style, comment_template: tpl, topic: r.json.topic, generated_by: r.model, generated_at: db.now(), cost_krw: totalKrw, benchmark: r.json.benchmark || null,
+  const draft = { ...d, actually_used, style: style || per.style, comment_template: tpl, topic: r.json.topic, generated_by: r.model, generated_at: db.now(), cost_krw: totalKrw, benchmark: r.json.benchmark || null, comment_parts: commentParts,
     references: refs.map((x) => ({ id: x.id, username: x.username, like_count: x.like_count })), reference_posts: refs.length,
     human_check: { ok: check.ok, revised, issues: check.issues }, validation: v };
   products.patch(ownerId, productId, { draft, stage: 'write' });

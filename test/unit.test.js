@@ -239,6 +239,12 @@ test('댓글 양식: 공정위 문구·링크·상품명 치환', () => {
     assert.ok(c.includes(disc) && c.includes('https://link.coupang.com/a/X'), `양식 ${i}`);
     assert.ok(!/\{\w+\}/.test(c));
   }
+  // 기본 양식(1번): [광고] 문구 → 📌 한 줄 소개 → 정보 헤더 → 링크 3줄 → ✅ 이럴 때 좋아 + 상황 2줄
+  const c1 = writer2.buildComment(p, 1, { hook: '📌 방충망 구석에 낀 묵은 때 밀어내는 솔이야!!', uses: ['- 베란다 방충망에 먼지 쌓였을 때', '창문 열기 전에 한 번 싹 밀고 싶을 때', '세 번째는 버림'] });
+  assert.equal(c1, `[광고] ${disc}\n\n📌 방충망 구석에 낀 묵은 때 밀어내는 솔이야!\n\n👇👇 사진 속 제품 정보 👇👇\nhttps://link.coupang.com/a/X\nhttps://link.coupang.com/a/X\nhttps://link.coupang.com/a/X\n\n✅ 이럴 때 좋아\n- 베란다 방충망에 먼지 쌓였을 때\n- 창문 열기 전에 한 번 싹 밀고 싶을 때`);
+  // AI 문장이 없으면 상품명으로 소개하고, 상황이 없으면 "이럴 때 좋아" 생략
+  const c2 = writer2.buildComment(p, 1);
+  assert.ok(c2.includes('📌 테스트 상품') && !c2.includes('이럴 때 좋아'));
 });
 
 test('상품 정보 수집: 검색 응답 텍스트에서 JSON 추출·정규화', () => {

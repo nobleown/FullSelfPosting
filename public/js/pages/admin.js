@@ -94,6 +94,7 @@ async function ai(pane) {
   const tierSuffix = (t) => (t ? ` (${TIER[t]})` : '');
   pane.innerHTML = `
     <div class="alert warn" style="margin-bottom:14px"><b>가격 확인 전에는 유료 호출이 차단됩니다.</b>각 모델의 현재 공식 단가를 fal.ai / Google 문서에서 확인한 뒤 “가격 확인됨”으로 저장하세요. 기존 문서의 단가를 현재 단가로 가정하지 않습니다.</div>
+    <div id="falStatus"></div>
     <div class="card"><div class="card-head"><div><h2>모델 가격·활성화</h2><div class="hint">가성비·고품질 표시는 비용 대비 결과 기준의 추천이에요.</div></div></div>
       <div class="model-list">
       ${[...Object.entries(models.video).map(([k, v]) => ['video', k, v]), ...Object.entries(models.image).map(([k, v]) => ['image', k, v])].map(([kind, k, v]) => `<div class="model-row" data-m="${esc(k)}" data-kind="${kind}">
@@ -140,6 +141,14 @@ async function ai(pane) {
       ${templates.map((t) => `<tr><td><b>${esc(t.name)}</b><div class="mono faint">${esc(t.id)}</div></td><td>${esc(t.risk_level)}</td><td>${t.prefers_real_video ? '예' : ''}</td><td>v${t.template_version}</td><td>${t.enabled ? '<span class="badge ok">활성</span>' : '<span class="badge">비활성</span>'}</td><td><button class="btn sm" data-tpl="${esc(t.id)}">편집</button></td></tr>`).join('')}
     </tbody></table></div><button class="btn sm" data-tpl="" style="margin-top:10px">새 템플릿</button></div>`;
 
+  api.get('/admin/models/fal-status').then((st) => {
+    const box = pane.querySelector('#falStatus');
+    if (!box) return;
+    box.innerHTML = st.exhausted
+      ? `<div class="alert warn" style="margin-bottom:14px"><b>fal.ai 크레딧 소진 감지 · ${esc(new Date(st.exhausted.at).toLocaleString('ko-KR'))}</b>AI 이미지는 Gemini(${esc(st.effective)})로 자동 전환되어 만들고 있어요. AI 영상은 충전 전까지 만들 수 없어요. 24시간 뒤 fal.ai를 다시 시도해요.<div style="margin-top:8px"><button class="btn sm" id="falReset">fal.ai 충전함 · 다시 사용</button></div></div>`
+      : `<div class="alert info" style="margin-bottom:14px">AI 이미지는 <b>fal.ai</b>를 먼저 쓰고, 크레딧이 떨어지면 <b>Gemini 이미지</b>로 자동 전환해요. (Gemini 이미지 단가도 “확인·저장”이 필요해요)</div>`;
+    box.querySelector('#falReset')?.addEventListener('click', async () => { await api.post('/admin/models/fal-reset', {}); toast('fal.ai를 다시 먼저 사용해요.'); ai(pane); });
+  }).catch(() => {});
   api.get('/admin/models/choices').then(({ gemini: g, claude: c }) => {
     const gs = pane.querySelector('#gemSel');
     if (gs) {

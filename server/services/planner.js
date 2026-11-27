@@ -1,4 +1,5 @@
 'use strict';
+const imageModel = require('./imageModel');
 const db = require('../db');
 const settings = require('../settings');
 const assets = require('./assets');
@@ -105,6 +106,10 @@ function build({ ownerId, productId, rawOptions, analysisRow, alreadySpentKrw = 
   }
   // 직접 올린 생활 사진(쿠팡 흰 배경 원문이 아닌 것)이 있으면 그 사진으로 영상 가능
   const lifestyleOriginal = originals.some((x) => x.source_type !== 'coupang');
+  if (o.ai_video && imageModel.falExhausted()) {
+    blockers.push({ code: 'PROVIDER_PAYMENT_REQUIRED', message: 'fal.ai 크레딧이 소진되어 AI 영상은 만들 수 없어요. (AI 이미지는 Gemini로 자동 전환되어 계속 만들 수 있어요)',
+      alternatives: ['“AI 실사 영상”을 끄고 이미지로 진행하세요.', 'fal.ai를 충전한 뒤 운영자 관리에서 “fal.ai 다시 사용”을 누르세요.'] });
+  }
   if (o.ai_video && !o.ai_image && !lifestyleOriginal) {
     blockers.push({ code: 'AI_IMAGE_REQUIRED', message: 'AI 영상은 AI 실사 이미지(생활 공간 사진)에서 시작해요. 흰 배경 상품 사진으로 만들면 배경이 갑자기 바뀌고 부자연스러워요.',
       alternatives: ['“AI 실사 이미지”도 함께 선택하세요.'] });
@@ -128,9 +133,9 @@ function build({ ownerId, productId, rawOptions, analysisRow, alreadySpentKrw = 
   const aiImages = [];
   for (let i = 0; i < o.image_count; i++) {
     const tid = a.recommended_templates?.[i % Math.max(1, a.recommended_templates.length)] || aiTemplate?.id || 'hand_showcase';
-    aiImages.push({ order: i + 1, model_id: m.default_image_model, template_id: templates.get(tid)?.prefers_real_video ? (aiTemplate?.id || 'hand_showcase') : tid, purpose: i === 0 ? '대표 실사 이미지' : '사용 환경·디테일 이미지' });
+    aiImages.push({ order: i + 1, model_id: imageModel.effectiveImageModel(), template_id: templates.get(tid)?.prefers_real_video ? (aiTemplate?.id || 'hand_showcase') : tid, purpose: i === 0 ? '대표 실사 이미지' : '사용 환경·디테일 이미지' });
   }
-  if (o.ai_image && !m.image[m.default_image_model]?.enabled) blockers.push({ code: 'MODEL_DISABLED', message: '기본 이미지 생성 모델이 비활성화되어 있습니다.', alternatives: ['운영자 설정에서 이미지 모델을 활성화하세요.'] });
+  if (o.ai_image && !m.image[imageModel.effectiveImageModel()]?.enabled) blockers.push({ code: 'MODEL_DISABLED', message: '기본 이미지 생성 모델이 비활성화되어 있습니다.', alternatives: ['운영자 설정에서 이미지 모델을 활성화하세요.'] });
 
   const realVideo = realVideos[0];
   function scenesFor(aiOpt, finalKey) {

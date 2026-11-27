@@ -1,4 +1,5 @@
 'use strict';
+const imageModel = require('./imageModel');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -355,7 +356,7 @@ async function stepAiImages(job) {
         try {
           out = await gemini.editImage({ ownerId: job.owner_id, model: s.model_id, prompt, images: refs.map((r) => ({ buffer: assets.readFile(r), mime: r.mime })) });
         } catch (e) { return submitError(job, s, e); }
-        sceneUpdate(s.id, { submit_state: 'sync', scene_status: 'running' });
+        sceneUpdate(s.id, { submit_state: 'sync', scene_status: 'running', extra: { ...s.extra, resolved_model: out.model } });
         await finishImage(job, s, out.buffer, refs, ref);
         continue;
       }
@@ -367,7 +368,25 @@ async function stepAiImages(job) {
           ? { prompt, image_url: urls[0], num_images: 1, ...(cfg.extra_input || {}) }
           : { prompt, image_urls: urls, num_images: 1, ...(cfg.extra_input || { aspect_ratio: '3:4', output_format: 'jpeg' }) };
         sub = await fal.submit(job.owner_id, s.model_id, input);
-      } catch (e) { return submitError(job, s, e); }
+        if (imageModel.falExhausted()) imageModel.clearFalExhausted(); // 충전되어 다시 성공
+      } catch (e) {
+        if (e.code === 'PROVIDER_PAYMENT_REQUIRED') {
+          imageModel.markFalExhausted(e.detail);
+          const fb = imageModel.fallbackModel();
+          if (fb) {
+            // 같은 이미지를 Gemini 로 즉시 재생성 (fal 예약 해제 → Gemini 비용으로 다시 예약)
+            if (s.extra.reserve_id) budget.release(s.extra.reserve_id, 'fal.ai 잔액 소진 → Gemini 전환 (fal 미과금)');
+            let rid = null;
+            try {
+              const item = budget.estimate({ aiImages: [{ model_id: fb }], geminiCalls: 0, needsFfmpeg: false }).items.find((i) => i.model_id === fb);
+              if (item) rid = budget.reserve({ ownerId: job.owner_id, jobId: job.id, sceneId: s.id, item, capKrw: job.budget_cap_krw });
+            } catch (re) { return submitError(job, { ...s, extra: { ...s.extra, reserve_id: null } }, re); }
+            sceneUpdate(s.id, { model_id: fb, submit_state: 'none', extra: { ...s.extra, reserve_id: rid, fallback_from: s.model_id } });
+            return undefined; // 다음 틱에서 Gemini 로 생성
+          }
+        }
+        return submitError(job, s, e);
+      }
       sceneUpdate(s.id, { submit_state: 'submitted', provider_request_id: sub.request_id, scene_status: 'running', extra: { ...s.extra, ...sub } });
       return undefined; // 다음 틱에서 상태 조회
     }
@@ -477,7 +496,7 @@ async function stepAiVideo(job) {
     sceneUpdate(s.id, { submit_state: 'submitting', generation_prompt: pr.prompt, source_asset_id: refAsset.id });
     setStatus(job.id, 'generating_ai_video', { reference_asset_id: refAsset.id });
     let sub;
-    try { sub = await fal.submit(job.owner_id, endpoint, input); } catch (e) { submitError(job, s, e); setStatus(job.id, nextAfter(job, 'ai_video')); return; }
+    try { sub = await fal.submit(job.owner_id, endpoint, input); } catch (e) { if (e.code === 'PROVIDER_PAYMENT_REQUIRED') imageModel.markFalExhausted(e.detail); submitError(job, s, e); setStatus(job.id, nextAfter(job, 'ai_video')); return; }
     sceneUpdate(s.id, { submit_state: 'submitted', provider_request_id: sub.request_id, scene_status: 'running', extra: { ...s.extra, ...sub } });
     return;
   }

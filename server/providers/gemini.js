@@ -161,8 +161,27 @@ async function generateJSONWith({ ownerId, m, system, parts, schema, temperature
   }
 }
 
+/** 이미지 편집용 최신 모델 자동 선택: 안정판 flash-image 최신 → 미리보기 flash-image → pro-image (24시간 캐시) */
+function pickImageModel(models) {
+  const gen = models.filter((m) => !m.methods.length || m.methods.includes('generateContent')).map((m) => m.id).filter((id) => /^gemini-/.test(id) && /image/i.test(id) && !/(tts|audio|live|embed|imagen)/i.test(id));
+  const ver = (id) => Number((id.match(/^gemini-(\d+(?:\.\d+)?)/) || [])[1] || 0);
+  const newest = (re) => gen.filter((id) => re.test(id)).sort((a, b) => ver(b) - ver(a))[0];
+  return newest(/^gemini-\d+(\.\d+)?-flash-image$/) || newest(/flash-image/) || newest(/pro-image/) || gen.sort((a, b) => ver(b) - ver(a))[0] || null;
+}
+async function resolveImageModel(ownerId) {
+  const row = db.one("SELECT value FROM settings WHERE key = 'gemini_image_model'");
+  const c = row ? db.J(row.value, null) : null;
+  if (c?.id && Date.now() - new Date(c.at).getTime() < 24 * 3600000) return c.id;
+  const id = pickImageModel(await listModels(ownerId));
+  if (!id) throw new AppError('MODEL_DISABLED', { provider: 'gemini', message: '연결된 Gemini 키로 쓸 수 있는 이미지 생성 모델이 없습니다.' });
+  db.run(`INSERT INTO settings (key, value, updated_at) VALUES ('gemini_image_model', ?, ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`, db.S({ id, at: new Date().toISOString() }), db.now());
+  return id;
+}
+
 /** Gemini 이미지 편집 모델 (Nano Banana 계열). 텍스트 분석 모델을 이미지 모델로 호출하지 않는다. */
 async function editImage({ ownerId, model, prompt, images, timeoutMs = 120000 }) {
+  if (model === 'gemini-image-auto') model = await resolveImageModel(ownerId);
   if (!/image/i.test(model)) throw new AppError('MODEL_DISABLED', { message: '이미지 생성용 Gemini 모델이 아닙니다.', detail: model });
   const c = creds.resolve(ownerId, 'gemini');
   const parts = [{ text: prompt }, ...images.map((i) => imagePart(i.buffer, i.mime))];
@@ -173,7 +192,7 @@ async function editImage({ ownerId, model, prompt, images, timeoutMs = 120000 })
   });
   const out = (r.body?.candidates?.[0]?.content?.parts || []).find((p) => p.inlineData?.data);
   if (!out) throw new AppError('GENERATION_FAILED', { provider: 'gemini', detail: r.body?.candidates?.[0]?.finishReason || '이미지 없음' });
-  return { buffer: Buffer.from(out.inlineData.data, 'base64'), mime: out.inlineData.mimeType || 'image/png' };
+  return { buffer: Buffer.from(out.inlineData.data, 'base64'), mime: out.inlineData.mimeType || 'image/png', model };
 }
 
 /**
@@ -201,4 +220,4 @@ async function groundedSearchWith({ ownerId, m, prompt, timeoutMs }) {
   return { model: m, text, sources, queries: cand?.groundingMetadata?.webSearchQueries || [] };
 }
 
-module.exports = { test, generateJSON, editImage, imagePart, groundedSearch, listModels, pickTextModel, pickQualityModel, textModelChoices, textModel };
+module.exports = { test, generateJSON, editImage, imagePart, groundedSearch, listModels, pickImageModel, resolveImageModel, pickTextModel, pickQualityModel, textModelChoices, textModel };

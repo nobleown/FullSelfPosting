@@ -731,3 +731,35 @@ test('AI 영상 품질: 흰 배경 쿠팡 사진으로는 영상 생성 안 함(
   assert.equal(sc.scene_status, 'failed');
   assert.equal(sc.error_code, 'AI_IMAGE_REQUIRED');
 });
+
+test('이미지 모델: fal.ai 잔액 소진 → 같은 이미지를 Gemini(최신 이미지 모델)로 즉시 재생성, 이후 작업은 처음부터 Gemini', async () => {
+  const imageModel = require('../server/services/imageModel');
+  imageModel.clearFalExhausted();
+  db.run("DELETE FROM settings WHERE key = 'gemini_image_model'");
+  settings.saveSection('models', { image: { 'gemini-image-auto': { pricing_verified: true } } });
+  assert.equal(imageModel.effectiveImageModel(), 'fal-ai/gpt-image-1.5/edit');
+  const pid = Number(db.run("INSERT INTO products (owner_id, title, stage) VALUES (?, '전환 테스트', 'produce')", OWNER).lastInsertRowid);
+  const ref = await assets.saveBuffer({ ownerId: OWNER, productId: pid, buffer: makeImage(dir, 'fb-ref.jpg', 'blue'), kind: 'original_image', sourceType: 'upload', rights: 'owned' });
+  const jid = Number(db.run("INSERT INTO generation_jobs (owner_id, product_id, generation_options, idempotency_key, budget_cap_krw, job_status, plan) VALUES (?, ?, '{}', 'fb-1', 150, 'generating_ai_image', ?)",
+    OWNER, pid, JSON.stringify({ options: { ai_image: true }, reference_asset_id: ref.id, finals: [], ai_images: [] })).lastInsertRowid);
+  const sid = Number(db.run("INSERT INTO generation_scenes (job_id, scene_order, scene_type, duration, model_id, scene_status, extra) VALUES (?, 1, 'ai_image', 0, 'fal-ai/gpt-image-1.5/edit', 'pending', '{}')", jid).lastInsertRowid);
+  const imgB64 = makeImage(dir, 'fb-out.jpg', 'green').toString('base64');
+  const usedModels = [];
+  const mk = apiMock([
+    [/queue\.fal\.run\/fal-ai\/gpt-image-1\.5\/edit$/, () => json(403, { detail: 'User is locked. Reason: Exhausted balance. Top up your balance at fal.ai/dashboard/billing.' })],
+    [/generativelanguage\.googleapis\.com\/v1beta\/models\?/, () => json(200, { models: [{ name: 'models/gemini-3.1-flash-image', supportedGenerationMethods: ['generateContent'] }, { name: 'models/gemini-2.5-flash-image', supportedGenerationMethods: ['generateContent'] }, { name: 'models/gemini-3.1-flash-lite', supportedGenerationMethods: ['generateContent'] }] })],
+    [/models\/gemini-[\d.]+-flash-image:generateContent/, (u) => { usedModels.push(u.match(/models\/([^:]+)/)[1]); return json(200, { candidates: [{ content: { parts: [{ inlineData: { mimeType: 'image/jpeg', data: imgB64 } }] } }] }); }],
+  ]);
+  await production.advance(jid);   // fal 거절 → Gemini 로 전환 예약
+  let sc = db.one('SELECT * FROM generation_scenes WHERE id = ?', sid);
+  assert.equal(sc.model_id, 'gemini-image-auto');
+  assert.ok(imageModel.falExhausted(), '잔액 소진 표시');
+  await production.advance(jid);   // Gemini 로 생성
+  mk.restore();
+  sc = db.one('SELECT * FROM generation_scenes WHERE id = ?', sid);
+  assert.ok(sc.generated_asset_id, JSON.stringify(sc));
+  assert.deepEqual(usedModels, ['gemini-3.1-flash-image'], '최신 안정판 flash-image 자동 선택');
+  assert.equal(imageModel.effectiveImageModel(), 'gemini-image-auto', '이후 작업은 처음부터 Gemini');
+  imageModel.clearFalExhausted();
+  assert.equal(imageModel.effectiveImageModel(), 'fal-ai/gpt-image-1.5/edit', '다시 사용 → fal 우선');
+});

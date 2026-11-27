@@ -157,6 +157,11 @@ const CLAUDE_WRITERS = [
   { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5', tier: 'quality', price: '입력 $2 · 출력 $10 / 100만 토큰' },
   { id: 'claude-opus-5-5', label: 'Claude Opus 5.5', tier: null, price: '입력 $4 · 출력 $20 / 100만 토큰' },
 ];
+r.get('/models/fal-status', (req, res) => {
+  const im = require('../services/imageModel');
+  res.json({ exhausted: im.falExhausted(), fallback: im.fallbackModel(), effective: im.effectiveImageModel() });
+});
+r.post('/models/fal-reset', (req, res) => { require('../services/imageModel').clearFalExhausted(); res.json({ ok: true }); });
 r.get('/models/choices', async (req, res) => {
   const gemini = require('../providers/gemini');
   const m = settings.getSection('models');

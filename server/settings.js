@@ -53,6 +53,11 @@ const DEFAULTS = {
         extra_input: { aspect_ratio: '3:4', output_format: 'jpeg' },
         pricing_verified: false, pricing_version: 'fal 문서 $0.04/장 (2026-11)',
       },
+      'gemini-image-auto': {
+        label: 'Gemini 이미지 (최신 자동 선택)', provider: 'gemini', enabled: true,
+        billing_unit: 'image', usd_per_unit_micros: 39000,
+        pricing_verified: false, pricing_version: 'Google 공식 $0.039/장 (Flash Image 기준) — 확인 필요',
+      },
       'fal-ai/flux-pro/kontext/max': {
         label: 'FLUX.1 Kontext [max]', provider: 'fal', enabled: true,
         billing_unit: 'image', usd_per_unit_micros: 80000, input_style: 'image_url',
@@ -61,6 +66,8 @@ const DEFAULTS = {
       },
     },
     default_image_model: 'fal-ai/gpt-image-1.5/edit',
+    // fal.ai 잔액 소진 시 자동 전환할 이미지 모델 (Gemini, 연결된 키로 쓸 수 있는 최신 이미지 모델을 자동 선택)
+    image_fallback_model: 'gemini-image-auto',
     primary_video_family: 'longcat',
     fallback_video_family: '',
     gemini_text_model: 'gemini-2.5-flash',

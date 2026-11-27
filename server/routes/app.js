@@ -106,6 +106,7 @@ r.post('/connections/threads/refresh', a(async (req, res) => {
 // ---------------- 인기 쇼핑 스레드 ----------------
 r.get('/threads/status', (req, res) => res.json(collector.status(uid(req))));
 r.get('/threads/posts', (req, res) => res.json({ items: collector.list(uid(req), { status: req.query.status === 'rejected' ? 'rejected' : 'accepted', sort: req.query.sort, limit: int(req.query.limit) || 100 }) }));
+r.get('/threads/search', (req, res) => res.json(collector.search(uid(req), { days: int(req.query.days), likes: req.query.likes, replies: req.query.replies, reposts: req.query.reposts, sort: req.query.sort, page: req.query.page })));
 r.get('/threads/runs', (req, res) => res.json({ items: db.all('SELECT * FROM collection_runs WHERE owner_id = ? ORDER BY id DESC LIMIT 20', uid(req)).map((x) => ({ ...x, keywords: db.J(x.keywords, []), rejection_summary: db.J(x.rejection_summary, {}) })) }));
 r.post('/threads/collect', auth.requireFeature('collect'), a(async (req, res) => {
   const kws = Array.isArray(req.body.keywords) ? req.body.keywords.map(String).filter(Boolean) : undefined;

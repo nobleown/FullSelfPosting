@@ -3,22 +3,92 @@ const { request } = require('./http');
 const settings = require('../settings');
 const creds = require('../credentials');
 const { AppError } = require('../errors');
+const db = require('../db');
 
 function base() {
   return settings.getSection('endpoints').gemini_base;
 }
 
-/** 연결 테스트: 모델 목록 조회 (무과금) */
-async function test(ownerId) {
+/** 사용 가능한 모델 목록 (무과금) */
+async function listModels(ownerId) {
   const c = creds.resolve(ownerId, 'gemini');
-  const r = await request('gemini', `${base()}/models?pageSize=100`, { headers: { 'x-goog-api-key': c.api_key }, ownerId });
-  const models = (r.body?.models || []).map((m) => m.name?.replace(/^models\//, '')).filter(Boolean);
-  const textModel = settings.getSection('models').gemini_text_model;
+  const out = [];
+  let token = '';
+  for (let i = 0; i < 5; i++) {
+    const r = await request('gemini', `${base()}/models?pageSize=200${token ? `&pageToken=${encodeURIComponent(token)}` : ''}`, { headers: { 'x-goog-api-key': c.api_key }, ownerId, endpointLabel: 'gemini models' });
+    for (const m of r.body?.models || []) out.push({ id: String(m.name || '').replace(/^models\//, ''), methods: m.supportedGenerationMethods || [] });
+    token = r.body?.nextPageToken;
+    if (!token) break;
+  }
+  return out.filter((m) => m.id);
+}
+
+/**
+ * 텍스트(분석·작성)용 모델 자동 선택: 안정판 gemini-X.Y-flash 중 최신 → flash-latest 별칭 → 기타 flash → pro.
+ * 미리보기·경량·이미지·음성·임베딩 모델은 제외한다.
+ */
+function pickTextModel(models) {
+  const gen = models.filter((m) => !m.methods.length || m.methods.includes('generateContent')).map((m) => m.id);
+  const bad = /(image|tts|audio|live|embed|vision|aqa|lite|thinking|exp|preview|robotics|computer|nano|veo|imagen|gemma|learnlm)/i;
+  const ver = (id) => Number((id.match(/^gemini-(\d+(?:\.\d+)?)/) || [])[1] || 0);
+  const byVer = (a, b) => ver(b) - ver(a);
+  const stableFlash = gen.filter((id) => /^gemini-\d+(\.\d+)?-flash$/.test(id)).sort(byVer);
+  if (stableFlash.length) return stableFlash[0];
+  if (gen.includes('gemini-flash-latest')) return 'gemini-flash-latest';
+  const flash = gen.filter((id) => /flash/i.test(id) && !bad.test(id)).sort(byVer);
+  if (flash.length) return flash[0];
+  const pro = gen.filter((id) => /^gemini-\d+(\.\d+)?-pro$/.test(id)).sort(byVer);
+  if (pro.length) return pro[0];
+  if (gen.includes('gemini-pro-latest')) return 'gemini-pro-latest';
+  return null;
+}
+
+/** 실제로 쓸 텍스트 모델: 설정 모델이 종료되어 자동 교체된 기록이 있으면 그 모델 */
+function textModel() {
+  const configured = settings.getSection('models').gemini_text_model;
+  const row = db.one('SELECT value FROM settings WHERE key = ?', 'gemini_auto_model');
+  const auto = row ? db.J(row.value, null) : null;
+  return auto && auto.from === configured && auto.to ? auto.to : configured;
+}
+
+async function resolveTextModel(ownerId, failed) {
+  const picked = pickTextModel(await listModels(ownerId));
+  if (!picked || picked === failed) return null;
+  const configured = settings.getSection('models').gemini_text_model;
+  db.run(`INSERT INTO settings (key, value, updated_at) VALUES ('gemini_auto_model', ?, ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`, db.S({ from: configured, to: picked, failed, at: new Date().toISOString() }), db.now());
+  return picked;
+}
+
+/** 모델 종료(404) 시 사용 가능한 모델로 자동 교체 후 1회 재시도 (모델을 직접 지정한 호출은 제외) */
+async function withTextModel(ownerId, explicit, fn) {
+  const m = explicit || textModel();
+  try {
+    return await fn(m);
+  } catch (e) {
+    if (explicit || e.code !== 'PROVIDER_ENDPOINT_NOT_FOUND') throw e;
+    const next = await resolveTextModel(ownerId, m).catch(() => null);
+    if (!next) throw e;
+    return fn(next);
+  }
+}
+
+/** 연결 테스트: 모델 목록 조회 (무과금). 설정 모델이 없으면 사용 가능한 모델로 자동 교체 */
+async function test(ownerId) {
+  const list = await listModels(ownerId);
+  const models = list.map((m) => m.id);
+  let current = textModel();
+  let switched = null;
+  if (!models.includes(current)) {
+    const picked = pickTextModel(list);
+    if (picked) { switched = { from: current, to: picked }; current = await resolveTextModel(ownerId, current) || picked; }
+  }
   return {
     ok: true,
-    detail: `사용 가능 모델 ${models.length}개`,
+    detail: `사용 가능 모델 ${models.length}개 · 분석 모델 ${current}${switched ? ` (종료된 ${switched.from} 대신 자동 선택)` : ''}`,
     models: models.slice(0, 50),
-    text_model_available: models.includes(textModel),
+    text_model: current,
+    text_model_available: models.includes(current),
   };
 }
 
@@ -30,8 +100,11 @@ function imagePart(buf, mime) {
  * JSON 구조화 출력. 서버에서 schema 검증은 별도로 수행한다.
  */
 async function generateJSON({ ownerId, model, system, parts, schema, temperature = 0.2, timeoutMs = 90000 }) {
+  return withTextModel(ownerId, model, (m) => generateJSONWith({ ownerId, m, system, parts, schema, temperature, timeoutMs }));
+}
+
+async function generateJSONWith({ ownerId, m, system, parts, schema, temperature, timeoutMs }) {
   const c = creds.resolve(ownerId, 'gemini');
-  const m = model || settings.getSection('models').gemini_text_model;
   const body = {
     contents: [{ role: 'user', parts }],
     generationConfig: { responseMimeType: 'application/json', temperature, ...(schema ? { responseSchema: schema } : {}) },
@@ -72,8 +145,11 @@ async function editImage({ ownerId, model, prompt, images, timeoutMs = 120000 })
  * (구조화 출력과 동시에 쓸 수 없어 텍스트로 받은 뒤 서버에서 JSON 을 추출한다)
  */
 async function groundedSearch({ ownerId, model, prompt, timeoutMs = 90000 }) {
+  return withTextModel(ownerId, model, (m) => groundedSearchWith({ ownerId, m, prompt, timeoutMs }));
+}
+
+async function groundedSearchWith({ ownerId, m, prompt, timeoutMs }) {
   const c = creds.resolve(ownerId, 'gemini');
-  const m = model || settings.getSection('models').gemini_text_model;
   const r = await request('gemini', `${base()}/models/${encodeURIComponent(m)}:generateContent`, {
     method: 'POST', headers: { 'x-goog-api-key': c.api_key, 'content-type': 'application/json' },
     body: { contents: [{ role: 'user', parts: [{ text: prompt }] }], tools: [{ google_search: {} }], generationConfig: { temperature: 0.2 } },
@@ -89,4 +165,4 @@ async function groundedSearch({ ownerId, model, prompt, timeoutMs = 90000 }) {
   return { model: m, text, sources, queries: cand?.groundingMetadata?.webSearchQueries || [] };
 }
 
-module.exports = { test, generateJSON, editImage, imagePart, groundedSearch };
+module.exports = { test, generateJSON, editImage, imagePart, groundedSearch, listModels, pickTextModel, textModel };

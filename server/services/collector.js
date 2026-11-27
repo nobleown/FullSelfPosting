@@ -234,4 +234,32 @@ function list(ownerId, { status: st = 'accepted', limit = 100, sort = 'likes' } 
   return rows.map(decoratePost);
 }
 
-module.exports = { parseThreadsUrl, evaluatePost, shoppingSignals, run, inspectUrl, status, maybeAutoCollect, list, decoratePost, REASONS };
+/**
+ * 사용자 필터 검색: 기간(필수) + 좋아요·댓글·리포스트 중 체크한 항목(1개 이상)을 AND 조건으로 적용.
+ * 쇼핑 신호가 없는 글·다이소 등 제외어 포함 글·시각 오류 글은 항상 제외한다. 한 페이지 10개.
+ */
+const SEARCH_PAGE_SIZE = 10;
+function search(ownerId, { days, likes, replies, reposts, sort = 'likes', page = 1 } = {}) {
+  const d = Number(days);
+  if (!Number.isInteger(d) || d < 1 || d > 30) throw new AppError('VALIDATION', { message: '기간은 1~30일 사이로 선택하세요.', fields: ['days'] });
+  const metrics = [['like_count', likes], ['reply_count', replies], ['repost_count', reposts]].filter(([, v]) => v !== undefined && v !== null && v !== '');
+  if (!metrics.length) throw new AppError('VALIDATION', { message: '좋아요·댓글·리포스트 중 하나 이상을 선택하세요.' });
+  const where = ['owner_id = ?', 'hidden = 0', 'is_shopping = 1', 'posted_at IS NOT NULL', 'posted_at >= ?', 'posted_at <= ?',
+    "COALESCE(reject_reasons, '') NOT LIKE '%EXCLUDED_TERM%'"];
+  const now = Date.now();
+  const args = [ownerId, new Date(now - d * 86400000).toISOString(), new Date(now + 5 * 60000).toISOString()];
+  for (const [col, v] of metrics) {
+    const min = Number(v);
+    if (!Number.isFinite(min) || min < 0) throw new AppError('VALIDATION', { message: '최소 수치는 0 이상의 숫자로 입력하세요.' });
+    where.push(`${col} IS NOT NULL AND ${col} >= ?`);
+    args.push(Math.floor(min));
+  }
+  const order = { likes: 'like_count DESC', replies: 'reply_count DESC', reposts: 'repost_count DESC', recent: 'posted_at DESC' }[sort] || 'like_count DESC';
+  const total = db.one(`SELECT COUNT(*) AS c FROM threads_posts WHERE ${where.join(' AND ')}`, ...args).c;
+  const pages = Math.max(1, Math.ceil(total / SEARCH_PAGE_SIZE));
+  const pg = Math.min(Math.max(1, Math.floor(Number(page) || 1)), pages);
+  const rows = db.all(`SELECT * FROM threads_posts WHERE ${where.join(' AND ')} ORDER BY ${order} NULLS LAST, id DESC LIMIT ? OFFSET ?`, ...args, SEARCH_PAGE_SIZE, (pg - 1) * SEARCH_PAGE_SIZE);
+  return { items: rows.map(decoratePost), total, page: pg, pages, page_size: SEARCH_PAGE_SIZE };
+}
+
+module.exports = { search, parseThreadsUrl, evaluatePost, shoppingSignals, run, inspectUrl, status, maybeAutoCollect, list, decoratePost, REASONS };

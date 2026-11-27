@@ -111,7 +111,7 @@ function drawPreview(box, countEl, pv) {
 async function stepDiscover(env) {
   const { body, abInfo } = env;
   abInfo.textContent = '상품명 또는 Threads 게시물 주소로 시작하세요.';
-  const [posts, drafts] = await Promise.all([api.get('/threads/posts?status=accepted&sort=likes&limit=8').catch(() => ({ items: [] })), api.get('/products')]);
+  const [posts, drafts] = await Promise.all([api.get('/threads/search?days=7&likes=0&sort=likes').then((r) => ({ items: r.items.slice(0, 8) })).catch(() => ({ items: [] })), api.get('/products')]);
   body.innerHTML = `
     <div class="card">
       <div class="card-head"><div><h2>직접 상품 찾기</h2><div class="hint">찾아둔 상품명이나 Threads 게시물 주소로 쿠팡 매칭을 시작하세요.</div></div></div>

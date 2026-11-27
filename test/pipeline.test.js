@@ -396,3 +396,52 @@ test('상품 정보 수집: 웹 검색(출처 포함)·캡처 분석 결과가 �
   assert.equal(led.length, 2);
   assert.equal(products.decorate(products.getOwned(productId, OWNER)).attributes.product_info.summary, '캡처 요약');
 });
+
+test('인기 쇼핑 스레드 검색: 기간 필수 + 체크한 지표 AND, 지표 최소 1개, 10개씩 페이지', () => {
+  const U = 777;
+  db.run("INSERT OR IGNORE INTO users (id, email, name, password_hash, role) VALUES (?, 'search@x.co', 's', 'x', 'member')", U);
+  const ins = (i, { days = 1, likes = 0, replies = 0, reposts = 0, shopping = 1, reasons = [] } = {}) => db.run(
+    `INSERT INTO threads_posts (owner_id, remote_id, text, media, posted_at, observed_at, like_count, reply_count, repost_count, is_shopping, shopping_signals, status, reject_reasons, provider)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'tikhub')`, U, `s${i}`, '쿠팡 추천템', '[]', new Date(Date.now() - days * 86400000).toISOString(), db.now(), likes, replies, reposts, shopping, '["쿠팡"]', 'rejected', JSON.stringify(reasons));
+  for (let i = 0; i < 12; i++) ins(i, { likes: 200 + i, replies: 20, reposts: 1 });   // 좋아요·댓글 충족
+  ins(100, { likes: 500, replies: 2 });                                               // 댓글 미달
+  ins(101, { likes: 900, replies: 50, days: 10 });                                    // 기간 밖(7일)
+  ins(102, { likes: 900, replies: 50, shopping: 0 });                                 // 쇼핑 아님
+  ins(103, { likes: 900, replies: 50, reasons: [{ code: 'EXCLUDED_TERM' }] });        // 다이소
+  let r = collector.search(U, { days: 7, likes: 100 });
+  assert.equal(r.total, 13);
+  assert.equal(r.items.length, 10, '한 페이지 10개');
+  assert.equal(r.pages, 2);
+  assert.equal(r.items[0].like_count, 500, '좋아요 순');
+  r = collector.search(U, { days: 7, likes: 100, replies: 10 });
+  assert.equal(r.total, 12, 'AND: 댓글 미달 제외');
+  assert.equal(collector.search(U, { days: 7, likes: 100, replies: 10, page: 2 }).items.length, 2);
+  assert.equal(collector.search(U, { days: 7, likes: 100, replies: 10, reposts: 5 }).total, 0);
+  assert.equal(collector.search(U, { days: 14, likes: 100, replies: 10 }).total, 13, '기간 확장 시 포함');
+  assert.throws(() => collector.search(U, { days: 7 }), (e) => e.code === 'VALIDATION', '지표 최소 1개 필수');
+  assert.throws(() => collector.search(U, { likes: 1 }), (e) => e.code === 'VALIDATION', '기간 필수');
+});
+
+test('Gemini 모델 종료(404) 시 사용 가능한 모델로 자동 교체 후 재시도', async () => {
+  const gemini = require('../server/providers/gemini');
+  const L = (ids) => ids.map((id) => ({ id, methods: ['generateContent'] }));
+  assert.equal(gemini.pickTextModel(L(['gemini-2.0-flash', 'gemini-3.0-flash', 'gemini-3.5-flash-preview', 'gemini-3.0-flash-image', 'gemini-3.0-pro'])), 'gemini-3.0-flash');
+  assert.equal(gemini.pickTextModel(L(['gemini-flash-latest', 'gemini-3-flash-lite'])), 'gemini-flash-latest');
+  assert.equal(gemini.pickTextModel(L(['gemini-3-pro', 'text-embedding-004'])), 'gemini-3-pro');
+  db.run("DELETE FROM settings WHERE key = 'gemini_auto_model'");
+  const old = settings.getSection('models').gemini_text_model;
+  const called = [];
+  const mk = mockFetch([
+    [/\/models\?pageSize/, () => json(200, { models: [{ name: 'models/gemini-3.0-flash', supportedGenerationMethods: ['generateContent'] }, { name: 'models/gemini-2.0-flash', supportedGenerationMethods: ['generateContent'] }] })],
+    [new RegExp(`models/${old}:generateContent`), (u) => { called.push(u); return json(404, { error: { code: 404, message: 'model not found', status: 'NOT_FOUND' } }); }],
+    [/models\/gemini-3\.0-flash:generateContent/, (u) => { called.push(u); return json(200, { candidates: [{ content: { parts: [{ text: '{"ok":true}' }] } }] }); }],
+  ]);
+  const r = await gemini.generateJSON({ ownerId: OWNER, parts: [{ text: 'hi' }] });
+  assert.equal(r.model, 'gemini-3.0-flash');
+  assert.deepEqual(r.json, { ok: true });
+  assert.equal(gemini.textModel(), 'gemini-3.0-flash', '교체 모델 기억');
+  await gemini.generateJSON({ ownerId: OWNER, parts: [{ text: 'again' }] });
+  mk.restore();
+  assert.equal(called.filter((u) => u.includes(old)).length, 1, '두 번째 호출부터 바로 새 모델');
+  db.run("DELETE FROM settings WHERE key = 'gemini_auto_model'");
+});

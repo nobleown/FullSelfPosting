@@ -34,6 +34,47 @@ const int = (v) => Number.parseInt(v, 10);
 
 r.use(auth.requireUser);
 
+// ---------------- Threads 계정 연결 (OAuth) ----------------
+const sec = require('../security');
+function oauthBase(req) {
+  // 콜백 주소: 요청이 들어온 주소 기준 (fullselfposting.kr / onrender.com 모두 지원)
+  return `${req.protocol}://${req.get('host')}`;
+}
+r.get('/connections/threads/oauth/start', (req, res) => {
+  const redirectUri = `${oauthBase(req)}/api/connections/threads/oauth/callback`;
+  const state = sec.randomToken(24);
+  db.run('INSERT INTO settings (key, value) VALUES (?, ?)', `oauth_state:${state}`, db.S({ uid: uid(req), redirect_uri: redirectUri, exp: Date.now() + 10 * 60000 }));
+  res.json({ url: providers.threads.authorizeUrl({ redirectUri, state, keywordSearch: req.query.keyword_search === '1' }), redirect_uri: redirectUri });
+});
+r.get('/connections/threads/oauth/callback', a(async (req, res) => {
+  const back = (q) => res.redirect(`/#/connections?${new URLSearchParams(q).toString()}`);
+  const row = req.query.state ? db.one('SELECT value FROM settings WHERE key = ?', `oauth_state:${req.query.state}`) : null;
+  if (row) db.run('DELETE FROM settings WHERE key = ?', `oauth_state:${req.query.state}`);
+  const st = row ? db.J(row.value, {}) : null;
+  if (!st || st.uid !== uid(req) || st.exp < Date.now()) return back({ threads: 'error', msg: '연결 요청이 만료되었거나 다른 계정의 요청입니다. 다시 시도하세요.' });
+  if (req.query.error) return back({ threads: 'error', msg: `Threads에서 연결을 거부했습니다: ${req.query.error_description || req.query.error}` });
+  try {
+    await providers.threads.completeOAuth(uid(req), { code: req.query.code, redirectUri: st.redirect_uri });
+    const c = creds.resolve(uid(req), 'threads');
+    try { await providers.threads.test(uid(req)); creds.setStatus(c._row.id, 'connected'); } catch (e) { creds.setStatus(c._row.id, 'error', e); }
+    return back({ threads: 'ok' });
+  } catch (e) {
+    logError(uid(req), 'connection:threads', e, { step: 'oauth' });
+    return back({ threads: 'error', msg: `${e.message}${e.detail ? ` (${e.detail})` : ''}` });
+  }
+}));
+r.get('/connections/threads/app', (req, res) => {
+  const a = creds.resolve(0, 'threads_app', { required: false });
+  res.json({ configured: !!a, app_id: a ? a.app_id : null, is_admin: req.user.role === 'admin', callback_urls: [`${oauthBase(req)}/api/connections/threads/oauth/callback`, 'https://fullselfposting.kr/api/connections/threads/oauth/callback', 'https://fullselfposting.onrender.com/api/connections/threads/oauth/callback'].filter((v, i, arr) => arr.indexOf(v) === i) });
+});
+r.put('/connections/threads/app', (req, res) => {
+  if (req.user.role !== 'admin') throw new AppError('FORBIDDEN');
+  const appId = String(req.body.app_id || '').trim();
+  if (appId && !/^\d{6,20}$/.test(appId)) throw new AppError('VALIDATION', { message: 'Threads 앱 ID는 숫자입니다. (앱 대시보드 > 앱 설정 > 기본 설정의 “Threads 앱 ID”)' });
+  creds.save(0, 'threads_app', { app_id: appId, app_secret: String(req.body.app_secret || '').trim() });
+  res.json({ ok: true });
+});
+
 // ---------------- 대시보드 ----------------
 r.get('/dashboard', (req, res) => {
   const o = uid(req);
@@ -59,6 +100,7 @@ r.get('/dashboard', (req, res) => {
 r.get('/connections', (req, res) => res.json({ items: creds.list(uid(req)) }));
 
 r.put('/connections/:provider', (req, res) => {
+  if (creds.PROVIDERS[req.params.provider]?.hidden) throw new AppError('NOT_FOUND');
   const scope = req.body.scope === 'shared' && req.user.role === 'admin' ? 0 : uid(req);
   creds.save(scope, req.params.provider, req.body.secret || {}, {});
   res.json({ items: creds.list(uid(req)) });

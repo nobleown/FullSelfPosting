@@ -10,8 +10,10 @@ const GUIDE = {
 };
 const STATUS_LABEL = { connected: '연결됨', error: '오류', untested: '테스트 필요', not_configured: '미연결' };
 
-export async function render({ el, setTitle, user }) {
+export async function render({ el, setTitle, user, query }) {
   setTitle('API 연결');
+  if (query?.threads === 'ok') toast('Threads 계정을 연결했어요. (60일 장기 토큰 저장 완료)');
+  if (query?.threads === 'error') setTimeout(() => toast(query.msg || 'Threads 연결에 실패했어요.', 'bad'), 50);
   async function load() {
     const { items } = await api.get('/connections');
     el.innerHTML = `
@@ -19,6 +21,7 @@ export async function render({ el, setTitle, user }) {
       <div class="grid grid-2">${items.map(card).join('')}</div>`;
     el.querySelectorAll('form[data-p]').forEach(bind);
     bindExchange();
+    await drawOauth();
   }
   function card(c) {
     return `<div class="card" id="c-${c.provider}">
@@ -40,6 +43,7 @@ export async function render({ el, setTitle, user }) {
           ${c.configured && c.scope === 'own' ? '<button type="button" class="btn ghost danger" data-act="del">삭제</button>' : ''}
         </div>
       </form>
+      ${c.provider === 'threads' ? `<div class="oauth-box" id="thOauth"></div>` : ''}
       ${c.provider === 'threads' ? `<details style="margin-top:12px"><summary>단기 토큰을 60일 장기 토큰으로 변환</summary>
         <form class="stack" data-exchange style="margin-top:10px">
           <div class="field"><label>단기 토큰 (사용자 토큰 생성기에서 발급, 1시간 유효)</label><input class="input" name="short_token" type="password" autocomplete="off" required></div>
@@ -48,6 +52,34 @@ export async function render({ el, setTitle, user }) {
           <div class="xout"></div><button class="btn" data-busy="변환 중…">변환 후 저장</button></form></details>` : ''}
     </div>`;
   }
+  async function drawOauth() {
+    const box = el.querySelector('#thOauth');
+    if (!box) return;
+    const app = await api.get('/connections/threads/app');
+    box.innerHTML = `<div class="alert info" style="margin:12px 0 0">
+      <b>Threads 계정으로 연결 (권장)</b>
+      <div>버튼을 누르고 Threads에서 “허용”만 하면 장기 토큰 발급·저장·연결 테스트까지 자동으로 처리돼요. 토큰을 복사할 필요가 없어요.</div>
+      <div class="row" style="margin-top:8px"><button class="btn primary" id="thConnect" ${app.configured ? '' : 'disabled'}>Threads 계정으로 연결</button>
+        <label class="row hint"><input type="checkbox" id="thKw"> 키워드 검색 권한 포함 (앱 심사 승인 시)</label></div>
+      ${app.configured ? '' : `<div class="hint" style="margin-top:6px;color:var(--warn)">${app.is_admin ? '아래 “Threads 앱 설정”에 Meta 앱 ID·시크릿을 먼저 등록하세요.' : '운영자가 Threads 앱 정보를 등록해야 사용할 수 있어요.'}</div>`}
+      ${app.is_admin ? `<details style="margin-top:10px" ${app.configured ? '' : 'open'}><summary>Threads 앱 설정 (운영자) ${app.configured ? `· 등록됨 (앱 ID ${esc(app.app_id)})` : ''}</summary>
+        <form class="stack" id="thApp" style="margin-top:8px">
+          <div class="grid grid-2"><div class="field"><label>Threads 앱 ID</label><input class="input" name="app_id" placeholder="${app.configured ? esc(app.app_id) : '숫자'}" autocomplete="off"></div>
+            <div class="field"><label>Threads 앱 시크릿</label><input class="input" name="app_secret" type="password" placeholder="${app.configured ? '변경 시에만 입력' : ''}" autocomplete="off"></div></div>
+          <div class="hint">Meta 개발자 앱 → 사용 사례 “Threads API 액세스” → 설정에서 아래 주소를 <b>리디렉션 콜백 URL</b>에 모두 추가하세요.</div>
+          ${app.callback_urls.map((u) => `<input class="input mono" value="${esc(u)}" readonly onclick="this.select()">`).join('')}
+          <div class="thAppOut"></div><button class="btn">앱 정보 저장</button></form></details>` : ''}
+    </div>`;
+    box.querySelector('#thConnect').onclick = async () => {
+      try { const r = await api.get(`/connections/threads/oauth/start${box.querySelector('#thKw').checked ? '?keyword_search=1' : ''}`); location.href = r.url; } catch (x) { toast(x.message, 'bad'); }
+    };
+    const f = box.querySelector('#thApp');
+    if (f) f.onsubmit = async (e) => {
+      e.preventDefault();
+      try { await api.put('/connections/threads/app', Object.fromEntries(new FormData(f))); toast('Threads 앱 정보를 저장했어요.'); drawOauth(); } catch (x) { f.querySelector('.thAppOut').innerHTML = errorBox(x); }
+    };
+  }
+
   function bindExchange() {
     el.querySelectorAll('form[data-exchange]').forEach((f) => {
       f.onsubmit = (e) => {

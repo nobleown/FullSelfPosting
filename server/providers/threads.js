@@ -40,7 +40,7 @@ async function test(ownerId) {
     keywordSearch = `unavailable:${e.code}`;
   }
   creds.updateMeta(c._row.id, { username: me.username, threads_user_id: me.id, keyword_search: keywordSearch });
-  return { ok: true, detail: `@${me.username} 연결됨 · 키워드 검색: ${keywordSearch === 'granted' ? '사용 가능' : '권한 없음'}`, username: me.username, keyword_search: keywordSearch };
+  return { ok: true, detail: `@${me.username} 연결됨 · 키워드 검색: ${keywordSearch === 'granted' ? '사용 가능' : '미승인(선택 기능 · 인기 게시물 수집은 TikHub로 진행)'}`, username: me.username, keyword_search: keywordSearch };
 }
 
 /** 장기 토큰 갱신 (만료 60일, 24시간 경과 후 갱신 가능) */

@@ -25,7 +25,7 @@ export async function render({ el, setTitle, user, query }) {
       <div class="card-head"><div><h2>${esc(c.label)}</h2><div class="hint">${esc(c.desc)}</div></div>${statusBadge(c.status, STATUS_LABEL[c.status])}</div>
       ${c.scope === 'shared' ? '<div class="alert info" style="margin-bottom:10px">운영자 공용 연결을 사용 중입니다. 본인 키를 저장하면 본인 키가 우선합니다.</div>' : ''}
       ${c.last_error_message ? `<div class="alert bad" style="margin-bottom:10px"><b>${esc(c.last_error_message)}</b><div class="code">${esc(c.last_error_code)} · ${dt(c.last_tested_at)}</div></div>` : ''}
-      ${c.status === 'connected' ? `<div class="alert ok" style="margin-bottom:10px">마지막 확인 ${dt(c.last_tested_at)}${c.meta.username ? ` · @${esc(c.meta.username)}` : ''}${c.meta.keyword_search ? ` · 키워드 검색 ${c.meta.keyword_search === 'granted' ? '가능' : '불가'}` : ''}${c.meta.token_expires_at ? ` · 토큰 만료 ${dt(c.meta.token_expires_at)}` : ''}</div>` : ''}
+      ${c.status === 'connected' ? `<div class="alert ok" style="margin-bottom:10px">마지막 확인 ${dt(c.last_tested_at)}${c.meta.username ? ` · @${esc(c.meta.username)}` : ''}${c.meta.keyword_search ? ` · 키워드 검색 ${c.meta.keyword_search === 'granted' ? '가능' : '미승인(선택 기능)'}` : ''}${c.meta.token_expires_at ? ` · 토큰 만료 ${dt(c.meta.token_expires_at)}` : ''}</div>` : ''}
       <form class="stack" data-p="${c.provider}">
         ${c.fields.map((f) => `<div class="field"><label>${FIELD_LABEL[f] || f}</label>
           <input class="input" name="${f}" type="${f === 'user_id' ? 'text' : 'password'}" autocomplete="off" placeholder="${c.masked[f] ? esc(c.masked[f]) + ' (변경 시에만 입력)' : '입력하세요'}"></div>`).join('')}

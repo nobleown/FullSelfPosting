@@ -313,3 +313,6 @@ details summary { cursor: pointer; font-weight: 600; color: var(--muted); font-s
   .model-row { grid-template-columns: minmax(0, 1fr); }
   .model-ctrl { justify-content: flex-start; }
 }
+
+.job-progress { margin: 4px 0 12px; }
+.job-progress .meter { height: 10px; }

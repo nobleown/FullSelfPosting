@@ -690,3 +690,21 @@ test('상품 분류: 부업·교육·앱 홍보 글은 추천·검색에서 제�
   assert.equal(collector.search(U, { days: 7, likes: 0 }).total, 1);
   creds.remove(U, 'gemini');
 });
+
+test('fal 잔액 소진(403 Exhausted balance)은 잔액 부족으로 안내 / 제작 진행률·남은 시간', async () => {
+  const { request } = require('../server/providers/http');
+  const mk = mockFetch([[/queue\.fal\.run/, () => json(403, { detail: 'User is locked. Reason: Exhausted balance. Top up your balance at fal.ai/dashboard/billing.' })]]);
+  await assert.rejects(() => request('fal', 'https://queue.fal.run/x', { method: 'POST', body: {} }), (e) => e.code === 'PROVIDER_PAYMENT_REQUIRED' && /잔액/.test(e.message) && /충전/.test(e.hint));
+  mk.restore();
+  // 진행률: 이미지 완료 + 영상 진행 중인 작업
+  const jid = Number(db.run("INSERT INTO generation_jobs (owner_id, product_id, generation_options, idempotency_key, budget_cap_krw, job_status, plan, outcomes) VALUES (?, ?, '{}', 'prog-1', 150, 'generating_ai_video', ?, ?)",
+    OWNER, productId, JSON.stringify({ finals: [{ id: 'main' }] }), JSON.stringify({ timeline: { queued: new Date(Date.now() - 120000).toISOString() } })).lastInsertRowid);
+  db.run("INSERT INTO generation_scenes (job_id, scene_order, scene_type, duration, model_id, scene_status, started_at, finished_at) VALUES (?, 1, 'ai_image', 0, 'fal-ai/gpt-image-1.5/edit', 'done', ?, ?)", jid, new Date(Date.now() - 100000).toISOString(), new Date(Date.now() - 60000).toISOString());
+  db.run("INSERT INTO generation_scenes (job_id, scene_order, scene_type, duration, model_id, scene_status, started_at) VALUES (?, 2, 'ai_video', 5, 'fal-ai/longcat-video/distilled/image-to-video/720p', 'running', ?)", jid, new Date(Date.now() - 30000).toISOString());
+  const pr = production.getJob(jid, OWNER).progress;
+  assert.ok(pr.percent > 10 && pr.percent < 90, JSON.stringify(pr));
+  assert.ok(pr.eta_seconds > 30, JSON.stringify(pr));
+  assert.equal(pr.stage, 'AI 영상 생성 중');
+  db.run("UPDATE generation_jobs SET job_status = 'completed' WHERE id = ?", jid);
+  assert.equal(production.getJob(jid, OWNER).progress.percent, 100);
+});

@@ -119,11 +119,70 @@ function getJob(id, ownerId) {
     scenes: scenes.map((s) => ({ ...s, extra: { ...s.extra, status_url: undefined, response_url: undefined, cancel_url: undefined } })),
     ledger,
     totals: budget.jobTotals(id),
+    progress: jobProgress(j, scenes),
   };
+}
+
+// ---------------- 진행률·남은 시간 ----------------
+const DEFAULT_SECONDS = { prep: 8, ai_image: 50, ai_video_480p: 100, ai_video_720p: 160, ai_video: 130, edit: 35, review: 25 };
+const secs = (a, b) => Math.max(0, (new Date(b).getTime() - new Date(a).getTime()) / 1000);
+/** 지난 제작 기록으로 모델별 평균 소요 시간 추정 (최근 20건) */
+function expectedSceneSeconds(s) {
+  const rows = db.all(`SELECT (julianday(finished_at) - julianday(started_at)) * 86400 AS sec FROM generation_scenes
+    WHERE model_id = ? AND scene_status = 'done' AND started_at IS NOT NULL AND finished_at IS NOT NULL ORDER BY id DESC LIMIT 20`, s.model_id || '');
+  const vals = rows.map((r) => r.sec).filter((x) => x > 0 && x < 3600);
+  if (vals.length >= 2) return vals.reduce((a, b) => a + b, 0) / vals.length;
+  if (s.scene_type === 'ai_video') return /720p/.test(s.model_id || '') ? DEFAULT_SECONDS.ai_video_720p : /480p/.test(s.model_id || '') ? DEFAULT_SECONDS.ai_video_480p : DEFAULT_SECONDS.ai_video;
+  return DEFAULT_SECONDS[s.scene_type] || 30;
+}
+function expectedPhaseSeconds(from, to, fallback) {
+  const rows = db.all("SELECT outcomes FROM generation_jobs WHERE job_status IN ('completed','partial_failed','needs_review') ORDER BY id DESC LIMIT 20");
+  const vals = rows.map((r) => db.J(r.outcomes, {}).timeline || {}).filter((t) => t[from] && t[to]).map((t) => secs(t[from], t[to])).filter((x) => x > 0 && x < 1800);
+  return vals.length >= 2 ? vals.reduce((a, b) => a + b, 0) / vals.length : fallback;
+}
+function jobProgress(j, scenes) {
+  const now = new Date().toISOString();
+  if (TERMINAL.includes(j.job_status)) return { percent: 100, eta_seconds: 0, stage: STATUS_LABEL[j.job_status] || j.job_status };
+  const tl = db.J(j.outcomes, {}).timeline || {};
+  const plan = db.J(j.plan, {});
+  const order = ['queued', 'checking_budget', 'budget_reserved', 'fetching_real_video', 'generating_ai_image', 'ai_video_pending', 'generating_ai_video', 'downloading', 'editing', 'reviewing'];
+  const at = order.indexOf(j.job_status);
+  const units = [];
+  // 준비
+  units.push({ w: DEFAULT_SECONDS.prep, done: at >= order.indexOf('budget_reserved'), started: tl.queued || j.created_at });
+  // AI 이미지·영상 장면
+  for (const s of scenes.filter((x) => ['ai_image', 'ai_video'].includes(x.scene_type))) {
+    const w = expectedSceneSeconds(s);
+    const done = ['done', 'failed', 'skipped'].includes(s.scene_status);
+    units.push({ w, done, started: !done && s.started_at ? s.started_at : null });
+  }
+  // 편집·검수 (최종 영상이 있을 때)
+  if ((plan.finals || []).length) {
+    units.push({ w: expectedPhaseSeconds('editing', 'reviewing', DEFAULT_SECONDS.edit * plan.finals.length), done: at > order.indexOf('editing'), started: j.job_status === 'editing' ? tl.editing : null });
+    units.push({ w: expectedPhaseSeconds('reviewing', 'completed', DEFAULT_SECONDS.review), done: false, started: j.job_status === 'reviewing' ? tl.reviewing : null });
+  }
+  const total = units.reduce((a, u) => a + u.w, 0) || 1;
+  let doneW = 0;
+  let remain = 0;
+  for (const u of units) {
+    if (u.done) { doneW += u.w; continue; }
+    if (u.started) {
+      const el = secs(u.started, now);
+      doneW += Math.min(el / u.w, 0.95) * u.w;
+      remain += Math.max(u.w - el, 8);
+    } else remain += u.w;
+  }
+  return { percent: Math.max(1, Math.min(99, Math.round((doneW / total) * 100))), eta_seconds: Math.round(remain), stage: STATUS_LABEL[j.job_status] || j.job_status };
 }
 
 // ---------------- 상태 갱신 헬퍼 ----------------
 function setStatus(jobId, status, patch = {}) {
+  // 단계별 시작 시각 기록 (진행률·남은 시간 계산)
+  try {
+    const o = db.J(db.one('SELECT outcomes FROM generation_jobs WHERE id = ?', jobId)?.outcomes, {});
+    o.timeline = o.timeline || {};
+    if (!o.timeline[status]) { o.timeline[status] = db.now(); db.run('UPDATE generation_jobs SET outcomes = ? WHERE id = ?', db.S(o), jobId); }
+  } catch { /* 기록 실패는 무시 */ }
   const sets = ['job_status = ?', 'updated_at = ?'];
   const vals = [status, db.now()];
   for (const [k, v] of Object.entries(patch)) { sets.push(`${k} = ?`); vals.push(v); }
@@ -134,6 +193,9 @@ function setStatus(jobId, status, patch = {}) {
 function sceneUpdate(id, patch) {
   const sets = [];
   const vals = [];
+  if (patch.scene_status === 'running') sets.push(`started_at = COALESCE(started_at, '${db.now()}')`);
+  if (['done', 'failed', 'skipped'].includes(patch.scene_status)) sets.push(`finished_at = '${db.now()}'`);
+  if (patch.scene_status === 'pending') sets.push('started_at = NULL, finished_at = NULL');
   for (const [k, v] of Object.entries(patch)) {
     if (k === 'extra') { sets.push('extra = ?'); vals.push(db.S(v)); } else { sets.push(`${k} = ?`); vals.push(v); }
   }

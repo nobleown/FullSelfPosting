@@ -56,8 +56,16 @@ async function request(provider, url, { method = 'GET', headers = {}, body, time
     let code = classifyStatus(res.status);
     const oauth = parsed && typeof parsed === 'object' && (parsed.error?.type === 'OAuthException' || parsed.error?.code === 190);
     if (oauth && [400, 401, 403].includes(res.status)) code = 'PROVIDER_AUTH_FAILED';
+    const msg = extractMessage(parsed);
+    // 잔액 소진을 403·400 등으로 돌려주는 공급자(fal.ai: "User is locked. Reason: Exhausted balance")
+    const noBalance = /exhausted balance|insufficient (balance|credit|funds)|top up your balance|credit balance is too low|out of credits/i.test(String(msg));
+    if (noBalance) code = 'PROVIDER_PAYMENT_REQUIRED';
     logUsage(ownerId, provider, label, res.status, false, code, Date.now() - started);
-    throw new AppError(code, { provider, detail: scrub(`HTTP ${res.status}: ${extractMessage(parsed)}`) });
+    const BILLING = { fal: 'fal.ai 대시보드 → Billing(fal.ai/dashboard/billing)', tikhub: 'TikHub 대시보드 → 잔액 충전', gemini: 'Google AI Studio → 결제 설정', coupang: '쿠팡파트너스' };
+    throw new AppError(code, {
+      provider, detail: scrub(`HTTP ${res.status}: ${msg}`),
+      ...(noBalance ? { message: `${provider === 'fal' ? 'fal.ai' : provider} 크레딧 잔액이 부족해요.`, hint: `${BILLING[provider] || '공급자 대시보드'}에서 충전한 뒤 “실패한 것만 다시 생성”을 누르세요. 실패한 요청은 과금되지 않았어요.` } : {}),
+    });
   }
   // 일부 공급자(TikHub 등)는 HTTP 200 + 본문 code 로 오류를 전달한다
   if (parsed && typeof parsed === 'object' && !Buffer.isBuffer(parsed) && typeof parsed.code === 'number' && parsed.code >= 400 && parsed.code < 600) {

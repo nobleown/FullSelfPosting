@@ -443,7 +443,9 @@ async function stepMedia(env) {
     const canRetry = job.terminal && sc.some((s) => s.scene_status === 'failed' && s.submit_state !== 'unknown');
     panel.innerHTML = `<div class="card" style="border-color:var(--brand)">
       <div class="card-head"><div><h2>AI 제작 #${job.id}</h2><div class="hint">${dt(job.created_at)} · 화면을 닫아도 서버에서 계속 진행돼요.</div></div>${statusBadge(job.job_status, job.status_label)}</div>
-      ${job.error_message ? errorBox({ message: job.error_message, code: job.error_code }) : ''}
+      ${!job.terminal && job.progress ? `<div class="job-progress"><div class="row between" style="align-items:baseline"><b class="num" style="font-size:22px">${job.progress.percent}%</b><span class="hint">${esc(job.progress.stage)} · ${etaText(job.progress.eta_seconds)}</span></div>
+        <div class="meter"><i style="width:${job.progress.percent}%;transition:width .6s ease"></i></div></div>` : ''}
+      ${job.error_message ? errorBox({ message: job.error_message, code: job.error_code, hint: job.error_code === 'PROVIDER_PAYMENT_REQUIRED' || /balance|잔액/i.test(job.error_message) ? '공급자 대시보드에서 크레딧을 충전한 뒤 “실패한 것만 다시 생성”을 누르세요. 실패한 요청은 과금되지 않았어요. (fal.ai: fal.ai/dashboard/billing)' : undefined }) : ''}
       <ul class="steps-list">${sc.map((s) => `<li><span class="ic ${s.scene_status === 'done' ? 'ok' : s.scene_status === 'failed' ? 'bad' : s.scene_status === 'running' ? 'run' : ''}">${s.scene_status === 'done' ? '✓' : s.scene_status === 'failed' ? '!' : '…'}</span>
         <div><b>${s.scene_type === 'ai_image' ? 'AI 실사 이미지' : 'AI 영상'}</b>${s.scene_status === 'running' ? ` <span class="hint">${esc(s.extra.provider_status || '생성 중')}</span>` : ''}${s.validation_status && s.validation_status !== 'unchecked' ? ` <span class="hint">· 검수 ${esc(s.validation_status)}</span>` : ''}${s.actual_cost ? ` <span class="hint">· ${won(s.actual_cost)}</span>` : ''}${s.error_message ? `<div class="hint" style="color:var(--bad)">${esc(s.error_message)}</div>` : ''}</div></li>`).join('')}
         ${finals.map((f) => `<li><span class="ic ${f.review === 'PASS' ? 'ok' : f.status === 'failed' || f.review === 'FAIL' ? 'bad' : 'run'}">${f.review === 'PASS' ? '✓' : f.status === 'failed' || f.review === 'FAIL' ? '!' : '…'}</span><div><b>${esc(f.label || '최종 영상')}</b> <span class="hint">${f.duration ? `${f.duration.toFixed(1)}초` : ''}${f.score != null ? ` · ${f.score}점` : ''}</span>${f.error ? `<div class="hint" style="color:var(--bad)">${esc(f.error)}</div>` : ''}</div></li>`).join('')}</ul>
@@ -516,6 +518,13 @@ async function stepMedia(env) {
   } else refreshPlan();
   if (job && !job.terminal) startPoll();
   return () => poll && clearInterval(poll);
+}
+
+function etaText(sec) {
+  if (sec == null) return '';
+  if (sec < 45) return '곧 완료돼요';
+  if (sec < 90) return '약 1분 남음';
+  return `약 ${Math.round(sec / 60)}분 남음`;
 }
 
 function assetMini(a) {

@@ -67,7 +67,7 @@ function chooseTemplate(o, analysis, forAi, warnings) {
 
 function videoModelCandidates(o) {
   const m = settings.getSection('models');
-  const fams = o.video_family !== 'auto' ? [o.video_family] : [m.primary_video_family, m.fallback_video_family];
+  const fams = (o.video_family !== 'auto' ? [o.video_family] : [m.primary_video_family, m.fallback_video_family]).filter(Boolean);
   const out = [];
   for (const fam of fams) {
     const res = o.quality === '480p' ? ['480p'] : o.quality === '720p' ? ['720p'] : ['720p', '480p'];

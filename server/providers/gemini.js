@@ -44,6 +44,21 @@ function pickTextModel(models) {
     || null;
 }
 
+/** 고품질 추천: 안정판 gemini-X.Y-flash(경량 아님) 최신 → 없으면 pro */
+function pickQualityModel(models) {
+  const gen = models.filter((m) => !m.methods.length || m.methods.includes('generateContent')).map((m) => m.id);
+  const ver = (id) => Number((id.match(/^gemini-(\d+(?:\.\d+)?)/) || [])[1] || 0);
+  const newest = (re) => gen.filter((id) => re.test(id)).sort((a, b) => ver(b) - ver(a))[0];
+  return newest(/^gemini-\d+(\.\d+)?-flash$/) || newest(/^gemini-\d+(\.\d+)?-pro$/) || null;
+}
+
+/** 운영자 선택 목록용: 글·분석에 쓸 수 있는 Gemini 텍스트 모델만 */
+function textModelChoices(models) {
+  const bad = /(image|tts|audio|live|embed|vision|aqa|thinking|exp|robotics|computer|nano|veo|imagen|gemma|learnlm|customtools)/i;
+  return models.filter((m) => /^gemini-/.test(m.id) && (!m.methods.length || m.methods.includes('generateContent')) && !bad.test(m.id)).map((m) => m.id)
+    .sort((a, b) => b.localeCompare(a, 'en', { numeric: true }));
+}
+
 /** 실제로 쓸 텍스트 모델: 설정 모델이 종료되어 자동 교체된 기록이 있으면 그 모델 */
 function textModel() {
   const configured = settings.getSection('models').gemini_text_model;
@@ -186,4 +201,4 @@ async function groundedSearchWith({ ownerId, m, prompt, timeoutMs }) {
   return { model: m, text, sources, queries: cand?.groundingMetadata?.webSearchQueries || [] };
 }
 
-module.exports = { test, generateJSON, editImage, imagePart, groundedSearch, listModels, pickTextModel, textModel };
+module.exports = { test, generateJSON, editImage, imagePart, groundedSearch, listModels, pickTextModel, pickQualityModel, textModelChoices, textModel };

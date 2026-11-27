@@ -89,17 +89,23 @@ async function ai(pane) {
   const pr = s.production;
   const models = s.models;
   const usd = (m) => (m / 1e6).toFixed(4);
+  const TIER = { value: '가성비', quality: '고품질' };
+  const tierBadge = (t) => (t ? `<span class="badge ${t === 'quality' ? 'brand' : 'ok'}" style="margin-left:6px">${TIER[t]}</span>` : '');
+  const tierSuffix = (t) => (t ? ` (${TIER[t]})` : '');
   pane.innerHTML = `
     <div class="alert warn" style="margin-bottom:14px"><b>가격 확인 전에는 유료 호출이 차단됩니다.</b>각 모델의 현재 공식 단가를 fal.ai / Google 문서에서 확인한 뒤 “가격 확인됨”으로 저장하세요. 기존 문서의 단가를 현재 단가로 가정하지 않습니다.</div>
-    <div class="card"><div class="card-head"><h2>모델 가격·활성화</h2></div><div class="table-wrap"><table class="table"><thead><tr><th>모델</th><th>단위</th><th>단가 (USD)</th><th>상태</th><th></th></tr></thead><tbody>
-      ${[...Object.entries(models.video).map(([k, v]) => ['video', k, v]), ...Object.entries(models.image).map(([k, v]) => ['image', k, v])].map(([kind, k, v]) => `<tr data-m="${esc(k)}" data-kind="${kind}">
-        <td><b>${esc(v.label)}</b><div class="mono faint">${esc(k)}</div>${v.fps ? `<div class="hint">${v.fps}fps · ${v.frame_choices ? `프레임 ${v.frame_choices.join('/')}` : `길이 ${v.duration_choices.join('/')}초`} · ${v.orientation === 'landscape' ? '가로형' : '세로 지원'}</div>` : ''}</td>
-        <td>${v.billing_unit === 'second' ? '초' : '장'}</td>
-        <td><input class="input" data-price type="number" step="0.0001" min="0" value="${usd(v.usd_per_unit_micros)}" style="width:100px;min-height:34px"></td>
-        <td>${v.pricing_verified ? '<span class="badge ok">가격 확인됨</span>' : '<span class="badge warn">미확인</span>'}<div class="hint">${esc(v.pricing_version || '')}</div>
-          <label class="row hint"><input type="checkbox" data-enabled ${v.enabled ? 'checked' : ''}>활성</label></td>
-        <td><button class="btn sm" data-verify>확인·저장</button></td></tr>`).join('')}
-    </tbody></table></div></div>
+    <div class="card"><div class="card-head"><div><h2>모델 가격·활성화</h2><div class="hint">가성비·고품질 표시는 비용 대비 결과 기준의 추천이에요.</div></div></div>
+      <div class="model-list">
+      ${[...Object.entries(models.video).map(([k, v]) => ['video', k, v]), ...Object.entries(models.image).map(([k, v]) => ['image', k, v])].map(([kind, k, v]) => `<div class="model-row" data-m="${esc(k)}" data-kind="${kind}">
+        <div class="model-name"><b>${esc(v.label)}</b>${tierBadge(v.tier)}<span class="badge" style="margin-left:6px">${kind === 'video' ? '영상' : '이미지'}</span>
+          <div class="mono faint" style="word-break:break-all">${esc(k)}</div>${v.fps ? `<div class="hint">${v.fps}fps · ${v.frame_choices ? `프레임 ${v.frame_choices.join('/')}` : `길이 ${(v.duration_choices || []).join('/')}초`} · ${v.orientation === 'landscape' ? '가로형' : '세로 지원'}</div>` : ''}</div>
+        <div class="model-ctrl">
+          <label class="model-price"><span class="hint">단가 USD / ${v.billing_unit === 'second' ? '초' : '장'}</span><input class="input" data-price type="number" step="0.0001" min="0" value="${usd(v.usd_per_unit_micros)}"></label>
+          <div class="model-state">${v.pricing_verified ? '<span class="badge ok">가격 확인됨</span>' : '<span class="badge warn">미확인</span>'}<div class="hint">${esc(v.pricing_version || '')}</div></div>
+          <label class="row hint" style="gap:6px"><input type="checkbox" data-enabled ${v.enabled ? 'checked' : ''}>활성</label>
+          <button class="btn sm" data-verify>확인·저장</button>
+        </div></div>`).join('')}
+      </div></div>
     <div class="grid grid-2">
       <div class="card"><div class="card-head"><h2>예산 정책</h2></div><form class="stack" id="bf">
         <div class="field"><label>제작 1건당 최대 제작비 (원, 최대 150)</label><input class="input" name="video_cap_krw" type="number" min="1" max="150" value="${b.video_cap_krw}"></div>
@@ -114,16 +120,15 @@ async function ai(pane) {
         <button class="btn primary">예산 정책 저장</button></form></div>
       <div class="card"><div class="card-head"><h2>제작 기본값·검수</h2></div><form class="stack" id="pf">
         <div class="grid grid-2"><div class="field"><label>기본 영상 길이</label><select class="input" name="default_duration">${['auto', 5, 7, 10].map((d) => `<option value="${d}" ${String(pr.default_duration) === String(d) ? 'selected' : ''}>${d === 'auto' ? 'AI 추천' : `${d}초`}</option>`).join('')}</select></div>
-          <div class="field"><label>기본 화질</label><select class="input" name="default_quality">${['auto', '480p', '720p'].map((q) => `<option ${pr.default_quality === q ? 'selected' : ''}>${q}</option>`).join('')}</select></div></div>
+          <div class="field"><label>기본 영상 화질 (LongCat)</label><select class="input" name="default_quality">${[['auto', '자동'], ['480p', '480p (가성비)'], ['720p', '720p (고품질)']].map(([q, l]) => `<option value="${q}" ${pr.default_quality === q ? 'selected' : ''}>${l}</option>`).join('')}</select></div></div>
         <div class="grid grid-2"><div class="field"><label>기본 AI 이미지 수</label><input class="input" name="default_image_count" type="number" min="1" max="4" value="${pr.default_image_count}"></div>
           <div class="field"><label>합격 점수 (기본 85)</label><input class="input" name="qa_pass_score" type="number" min="50" max="100" value="${pr.qa_pass_score}"></div></div>
-        <div class="field"><label>우선 / 대체 영상 모델</label><div class="row"><select class="input" name="primary_video_family" style="flex:1"><option value="longcat" ${models.primary_video_family === 'longcat' ? 'selected' : ''}>LongCat</option><option value="mischief" ${models.primary_video_family === 'mischief' ? 'selected' : ''}>Mischief 1</option></select>
-          <select class="input" name="fallback_video_family" style="flex:1"><option value="mischief" ${models.fallback_video_family === 'mischief' ? 'selected' : ''}>Mischief 1</option><option value="longcat" ${models.fallback_video_family === 'longcat' ? 'selected' : ''}>LongCat</option></select></div></div>
-        <div class="field"><label>기본 이미지 모델</label><select class="input" name="default_image_model">${Object.entries(models.image).map(([k, v]) => `<option value="${esc(k)}" ${models.default_image_model === k ? 'selected' : ''}>${esc(v.label)}</option>`).join('')}</select></div>
-        <div class="field"><label>Gemini 분석 모델 ID</label><input class="input" name="gemini_text_model" value="${esc(models.gemini_text_model)}"></div>
+        <input type="hidden" name="primary_video_family" value="longcat"><input type="hidden" name="fallback_video_family" value="">
+        <div class="field"><label>기본 이미지 모델</label><select class="input" name="default_image_model">${Object.entries(models.image).map(([k, v]) => `<option value="${esc(k)}" ${models.default_image_model === k ? 'selected' : ''}>${esc(v.label)}${tierSuffix(v.tier)} · $${usd(v.usd_per_unit_micros)}/장</option>`).join('')}</select></div>
+        <div class="field"><label>Gemini 분석 모델</label><select class="input" name="gemini_text_model" id="gemSel"><option value="${esc(models.gemini_text_model)}">불러오는 중…</option></select><div class="hint" id="gemHint">연결된 Gemini 키로 사용 가능한 모델을 조회해요.</div></div>
         <div class="grid grid-3">
           <div class="field"><label>글 작성 모델</label><select class="input" name="writer_provider">${[['auto', '자동 (Claude 연결 시 Claude)'], ['claude', 'Claude만'], ['gemini', 'Gemini만']].map(([k, l]) => `<option value="${k}" ${models.writer_provider === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
-          <div class="field"><label>Claude 모델 ID</label><input class="input" name="claude_writer_model" value="${esc(models.claude_writer_model)}"></div>
+          <div class="field"><label>Claude 글 작성 모델</label><select class="input" name="claude_writer_model" id="claudeSel"><option value="${esc(models.claude_writer_model)}">${esc(models.claude_writer_model)}</option></select></div>
           <div class="field"><label>Claude 사고 수준</label><select class="input" name="claude_effort">${[['low', '낮음 (권장·저렴)'], ['medium', '보통'], ['high', '높음 (비쌈)']].map(([k, l]) => `<option value="${k}" ${models.claude_effort === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
         </div>
         <label class="row hint"><input type="checkbox" name="feature_ai_image" ${pr.feature_ai_image ? 'checked' : ''}>AI 실사 이미지 기능 활성화</label>
@@ -135,9 +140,18 @@ async function ai(pane) {
       ${templates.map((t) => `<tr><td><b>${esc(t.name)}</b><div class="mono faint">${esc(t.id)}</div></td><td>${esc(t.risk_level)}</td><td>${t.prefers_real_video ? '예' : ''}</td><td>v${t.template_version}</td><td>${t.enabled ? '<span class="badge ok">활성</span>' : '<span class="badge">비활성</span>'}</td><td><button class="btn sm" data-tpl="${esc(t.id)}">편집</button></td></tr>`).join('')}
     </tbody></table></div><button class="btn sm" data-tpl="" style="margin-top:10px">새 템플릿</button></div>`;
 
+  api.get('/admin/models/choices').then(({ gemini: g, claude: c }) => {
+    const gs = pane.querySelector('#gemSel');
+    if (gs) {
+      gs.innerHTML = g.items.map((x) => `<option value="${esc(x.id)}" ${x.id === g.current ? 'selected' : ''}>${esc(x.id)}${tierSuffix(x.tier)}${x.unavailable ? ' · 사용 불가(종료됨)' : ''}</option>`).join('');
+      pane.querySelector('#gemHint').textContent = g.error ? `모델 목록을 불러오지 못했어요: ${g.error}` : '가성비 = 최신 경량(Flash-Lite), 고품질 = 최신 Flash. 종료된 모델은 자동으로 가성비 모델로 바뀌어요.';
+    }
+    const cs = pane.querySelector('#claudeSel');
+    if (cs) cs.innerHTML = c.items.map((x) => `<option value="${esc(x.id)}" ${x.id === c.current ? 'selected' : ''}>${esc(x.label)}${tierSuffix(x.tier)} · ${esc(x.price)}</option>`).join('');
+  }).catch(() => {});
   pane.querySelectorAll('[data-verify]').forEach((btn) => {
     btn.onclick = () => busy(btn, async () => {
-      const tr = btn.closest('tr');
+      const tr = btn.closest('[data-m]');
       const kind = tr.dataset.kind;
       const id = tr.dataset.m;
       await api.post('/admin/media/pricing', { kind, model_id: id, usd_per_unit_micros: Math.round(Number(tr.querySelector('[data-price]').value) * 1e6), verified: true });

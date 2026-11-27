@@ -27,43 +27,42 @@ const DEFAULTS = {
   models: {
     video: {
       'fal-ai/longcat-video/distilled/image-to-video/480p': {
-        label: 'LongCat Video Distilled 480p', provider: 'fal', family: 'longcat', resolution: '480p',
+        label: 'LongCat Video Distilled 480p', provider: 'fal', family: 'longcat', resolution: '480p', tier: 'value',
         enabled: true, role: 'primary', billing_unit: 'second', usd_per_unit_micros: 5000,
         fps: 30, frame_choices: [162], supports_negative_prompt: true, orientation: 'any',
         out_width: 480, out_height: 640, pricing_verified: false, pricing_version: '2026-11 문서 기준',
       },
       'fal-ai/longcat-video/distilled/image-to-video/720p': {
-        label: 'LongCat Video Distilled 720p', provider: 'fal', family: 'longcat', resolution: '720p',
+        label: 'LongCat Video Distilled 720p', provider: 'fal', family: 'longcat', resolution: '720p', tier: 'quality',
         enabled: true, role: 'primary', billing_unit: 'second', usd_per_unit_micros: 10000,
         fps: 30, frame_choices: [162], supports_negative_prompt: true, orientation: 'any',
         out_width: 720, out_height: 960, pricing_verified: false, pricing_version: '2026-11 문서 기준',
       },
-      'tbc/mischief-1/image-to-video:480p': {
-        label: 'Mischief 1 480p (가로형)', provider: 'fal', family: 'mischief', endpoint: 'tbc/mischief-1/image-to-video', resolution: '480p',
-        enabled: true, role: 'fallback', billing_unit: 'second', usd_per_unit_micros: 5000,
-        fps: 16, duration_choices: [3, 5], supports_negative_prompt: false, orientation: 'landscape',
-        out_width: 832, out_height: 480, pricing_verified: false, pricing_version: '2026-11 문서 기준',
-      },
-      'tbc/mischief-1/image-to-video:720p': {
-        label: 'Mischief 1 720p (가로형)', provider: 'fal', family: 'mischief', endpoint: 'tbc/mischief-1/image-to-video', resolution: '720p',
-        enabled: true, role: 'fallback', billing_unit: 'second', usd_per_unit_micros: 10000,
-        fps: 16, duration_choices: [3, 5], supports_negative_prompt: false, orientation: 'landscape',
-        out_width: 1280, out_height: 720, pricing_verified: false, pricing_version: '2026-11 문서 기준',
-      },
     },
+    // 이미지 편집 모델 (원문 상품 이미지 → 생활 공간 실사 이미지). tier: value=가성비, quality=고품질
     image: {
-      'meta/muse-image/edit': {
-        label: 'Meta Muse Image Edit (fal)', provider: 'fal', enabled: true,
-        billing_unit: 'image', usd_per_unit_micros: 10000, pricing_verified: false, pricing_version: '가정값',
+      'fal-ai/gpt-image-1.5/edit': {
+        label: 'GPT Image 1.5 Edit', provider: 'fal', enabled: true, tier: 'value',
+        billing_unit: 'image', usd_per_unit_micros: 10000, input_style: 'image_urls',
+        extra_input: { image_size: '1024x1536', quality: 'low', output_format: 'jpeg' },
+        pricing_verified: false, pricing_version: '추정값 (low 품질) — fal 모델 페이지에서 확인',
       },
-      'gemini-2.5-flash-image': {
-        label: 'Gemini 이미지 편집 (Nano Banana 계열)', provider: 'gemini', enabled: true,
-        billing_unit: 'image', usd_per_unit_micros: 39000, pricing_verified: false, pricing_version: '가정값',
+      'fal-ai/flux-pro/kontext': {
+        label: 'FLUX.1 Kontext [pro]', provider: 'fal', enabled: true, tier: 'quality',
+        billing_unit: 'image', usd_per_unit_micros: 40000, input_style: 'image_url',
+        extra_input: { aspect_ratio: '3:4', output_format: 'jpeg' },
+        pricing_verified: false, pricing_version: 'fal 문서 $0.04/장 (2026-11)',
+      },
+      'fal-ai/flux-pro/kontext/max': {
+        label: 'FLUX.1 Kontext [max]', provider: 'fal', enabled: true,
+        billing_unit: 'image', usd_per_unit_micros: 80000, input_style: 'image_url',
+        extra_input: { aspect_ratio: '3:4', output_format: 'jpeg' },
+        pricing_verified: false, pricing_version: '추정값 — fal 모델 페이지에서 확인',
       },
     },
-    default_image_model: 'meta/muse-image/edit',
+    default_image_model: 'fal-ai/gpt-image-1.5/edit',
     primary_video_family: 'longcat',
-    fallback_video_family: 'mischief',
+    fallback_video_family: '',
     gemini_text_model: 'gemini-2.5-flash',
     // 글 작성: auto = Claude 연결 시 Claude, 아니면 Gemini / claude / gemini
     writer_provider: 'auto',

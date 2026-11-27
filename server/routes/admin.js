@@ -151,6 +151,25 @@ r.post('/media/settings', (req, res) => {
   }
   res.json({ settings: settings.all(), saved: Object.keys(out) });
 });
+/** 운영자 모델 선택 목록 (가성비·고품질 표시). Gemini 는 연결된 키로 실제 사용 가능한 모델을 조회 */
+const CLAUDE_WRITERS = [
+  { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5', tier: 'value', price: '입력 $0.10 · 출력 $0.50 / 100만 토큰' },
+  { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5', tier: 'quality', price: '입력 $2 · 출력 $10 / 100만 토큰' },
+  { id: 'claude-opus-5-5', label: 'Claude Opus 5.5', tier: null, price: '입력 $4 · 출력 $20 / 100만 토큰' },
+];
+r.get('/models/choices', async (req, res) => {
+  const gemini = require('../providers/gemini');
+  const m = settings.getSection('models');
+  let g = { current: gemini.textModel(), items: [], error: null };
+  try {
+    const list = await gemini.listModels(req.user.id);
+    const value = gemini.pickTextModel(list);
+    const quality = gemini.pickQualityModel(list);
+    g.items = gemini.textModelChoices(list).map((id) => ({ id, tier: id === value ? 'value' : id === quality ? 'quality' : null }));
+  } catch (e) { g.error = e.message; }
+  if (!g.items.some((x) => x.id === g.current)) g.items.unshift({ id: g.current, tier: null, unavailable: !!g.items.length });
+  res.json({ gemini: g, claude: { current: m.claude_writer_model, items: CLAUDE_WRITERS } });
+});
 /** 모델 가격 확인 표시 (현재 공식 단가를 확인한 운영자만) */
 r.post('/media/pricing', (req, res) => {
   const { kind, model_id, usd_per_unit_micros, verified, pricing_version } = req.body;

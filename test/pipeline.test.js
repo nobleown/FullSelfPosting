@@ -77,7 +77,13 @@ function apiMock(extra = []) {
     ] } })],
     [/api-gateway\.coupang\.com.*deeplink/, () => json(200, { rCode: '0', data: [{ originalUrl: 'https://www.coupang.com/vp/products/123', shortenUrl: 'https://link.coupang.com/a/TEST1', landingUrl: 'https://www.coupang.com/vp/products/123?lptag=AF123' }] })],
     // fal.ai
-    [(u, o) => /queue\.fal\.run\/meta\/muse-image\/edit$/.test(u) && o.method === 'POST', () => { falSubmits++; return json(200, { request_id: 'img-req-1', status_url: 'https://queue.fal.run/meta/muse-image/requests/img-req-1/status', response_url: 'https://queue.fal.run/meta/muse-image/requests/img-req-1' }); }],
+    [(u, o) => /queue\.fal\.run\/fal-ai\/gpt-image-1\.5\/edit$/.test(u) && o.method === 'POST', (u, o) => {
+      falSubmits++;
+      const body = JSON.parse(o.body);
+      assert.ok(Array.isArray(body.image_urls) && body.image_urls.length >= 1, 'GPT Image: image_urls 목록');
+      assert.equal(body.image_size, '1024x1536');
+      return json(200, { request_id: 'img-req-1', status_url: 'https://queue.fal.run/fal-ai/gpt-image-1.5/requests/img-req-1/status', response_url: 'https://queue.fal.run/fal-ai/gpt-image-1.5/requests/img-req-1' });
+    }],
     [(u, o) => /queue\.fal\.run\/fal-ai\/longcat-video\/distilled\/image-to-video\/480p$/.test(u) && o.method === 'POST', (u, o) => {
       falSubmits++;
       const body = JSON.parse(o.body);

@@ -299,7 +299,12 @@ async function stepAiImages(job) {
       }
       let sub;
       try {
-        sub = await fal.submit(job.owner_id, s.model_id, { prompt, image_urls: refs.map(imageUrlFor), num_images: 1, aspect_ratio: '3:4', output_format: 'jpeg' });
+        // 모델마다 입력 형식이 다름: image_urls(여러 장) / image_url(1장) + 모델별 추가 입력
+        const urls = refs.map(imageUrlFor);
+        const input = cfg.input_style === 'image_url'
+          ? { prompt, image_url: urls[0], num_images: 1, ...(cfg.extra_input || {}) }
+          : { prompt, image_urls: urls, num_images: 1, ...(cfg.extra_input || { aspect_ratio: '3:4', output_format: 'jpeg' }) };
+        sub = await fal.submit(job.owner_id, s.model_id, input);
       } catch (e) { return submitError(job, s, e); }
       sceneUpdate(s.id, { submit_state: 'submitted', provider_request_id: sub.request_id, scene_status: 'running', extra: { ...s.extra, ...sub } });
       return undefined; // 다음 틱에서 상태 조회

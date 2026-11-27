@@ -145,7 +145,7 @@ test('예산: 상한 100원이면 720p 차단·480p 허용, 기본 150원이면 
   const e480b = budget.estimate({ aiVideos: [{ model_id: 'fal-ai/longcat-video/distilled/image-to-video/480p', option: budget.pickVideoOption(v480, 5) }], geminiCalls: 2, needsFfmpeg: true, alreadySpentKrw: 60 });
   assert.equal(e480b.within_cap, false);
   settings.saveSection('budget', { video_cap_krw: 150 });
-  const both = budget.estimate({ aiImages: [{ model_id: 'meta/muse-image/edit' }], aiVideos: [{ model_id: 'fal-ai/longcat-video/distilled/image-to-video/720p', option: o720 }], geminiCalls: 3, needsFfmpeg: true, alreadySpentKrw: 2 });
+  const both = budget.estimate({ aiImages: [{ model_id: 'fal-ai/gpt-image-1.5/edit' }], aiVideos: [{ model_id: 'fal-ai/longcat-video/distilled/image-to-video/720p', option: o720 }], geminiCalls: 3, needsFfmpeg: true, alreadySpentKrw: 2 });
   assert.equal(both.cap_krw, 150);
   assert.ok(both.within_cap, `image+720p total ${both.total_krw}`);
 });

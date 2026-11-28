@@ -32,7 +32,7 @@ for (const id of Object.keys(m.video)) patch.video[id] = { pricing_verified: tru
 for (const id of Object.keys(m.image)) patch.image[id] = { pricing_verified: true };
 settings.saveSection('models', patch);
 settings.saveSection('budget', { gemini_cost_verified: true, video_cap_krw: 100 }); // 기존 100원 시나리오 검증 (기본값 150원은 별도 테스트)
-settings.saveSection('production', { operator_review_required: false });
+settings.saveSection('production', { operator_review_required: false, feature_ai_video: true }); // 영상 코드 회귀 테스트용 (서비스 기본값은 영상 끔)
 
 const NOW = Math.floor(Date.now() / 1000);
 const aiVideoFile = makeVideo(dir, 'ai.mp4', { size: '480x640', seconds: 5.4, fps: 30 });
@@ -762,4 +762,24 @@ test('이미지 모델: fal.ai 잔액 소진 → 같은 이미지를 Gemini(최�
   assert.equal(imageModel.effectiveImageModel(), 'gemini-image-auto', '이후 작업은 처음부터 Gemini');
   imageModel.clearFalExhausted();
   assert.equal(imageModel.effectiveImageModel(), 'fal-ai/gpt-image-1.5/edit', '다시 사용 → fal 우선');
+});
+
+test('이미지 전용: 기본 설정에서는 AI 영상·보유 영상 옵션을 보내도 무시하고 이미지로만 계획', () => {
+  const planner = require('../server/services/planner');
+  const prodDefaults = settings.DEFAULTS.production;
+  assert.equal(prodDefaults.feature_ai_video, false);
+  assert.equal(prodDefaults.default_ai_video, false);
+  const o = planner.normalizeOptions({ ai_image: true, ai_video: true, use_real_video: true, image_count: 1 }, { ...settings.getSection('production'), feature_ai_video: false });
+  assert.equal(o.ai_video, false);
+  assert.equal(o.use_real_video, false);
+  assert.equal(o.ai_image, true);
+  settings.saveSection('production', { feature_ai_video: false });
+  settings.saveSection('budget', { video_cap_krw: 150 });
+  const plan = production.previewPlan(OWNER, productId, { ai_image: true, ai_video: true, image_count: 1 });
+  settings.saveSection('budget', { video_cap_krw: 100 });
+  settings.saveSection('production', { feature_ai_video: true });
+  assert.equal(plan.ai_video, null);
+  assert.equal(plan.finals.length, 0);
+  assert.equal(plan.ai_images.length, 1);
+  assert.ok(plan.estimate.total_krw < 60, `이미지 전용 비용 ${plan.estimate.total_krw}원`);
 });

@@ -87,7 +87,7 @@ const DEFAULTS = {
   production: {
     default_duration: 5,          // 5 | 7 | 10 | auto
     default_ai_image: true,
-    default_ai_video: true,
+    default_ai_video: false,      // 영상 제작은 사용하지 않음 (이미지 전용)
     default_quality: '720p',      // auto | 480p | 720p (기본: AI 이미지 1 + AI 영상 720p)
     default_image_count: 1,
     max_image_count: 4,
@@ -97,7 +97,7 @@ const DEFAULTS = {
     qa_pass_score: 85,
     operator_review_required: true,  // 신규 모델 도입 초기 운영자 직접 검수
     feature_ai_image: true,
-    feature_ai_video: true,
+    feature_ai_video: false,      // 영상 기능 끔: AI 영상·보유 영상 편집 모두 사용 안 함
   },
   collection: {
     keywords: ['쿠팡 추천템', '살림템', '자취템', '꿀템 추천', '내돈내산', '주방용품 추천', '생활용품 추천', '육아템', '캠핑용품', '정리템'],

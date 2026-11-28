@@ -1,10 +1,10 @@
-// 쇼핑 스레드 만들기 — 상품 발견 → 쿠팡 매칭 → 미디어 생성(AI 이미지·영상) → 글 작성 → 발행
+// 쇼핑 스레드 만들기 — 상품 발견 → 쿠팡 매칭 → 이미지 생성(AI 실사 이미지) → 글 작성 → 발행
 import { api, esc, dt, ago, n, won, errorBox, busy, toast, modal, confirmBox, debounce, empty, icon, statusBadge, toKstInput, fromKstInput } from '../core.js';
 
 const STEPS = [
   { id: 'discover', label: '상품 발견' },
   { id: 'match', label: '쿠팡 매칭' },
-  { id: 'media', label: '미디어 생성' },
+  { id: 'media', label: '이미지 생성' },
   { id: 'write', label: '글 작성' },
   { id: 'publish', label: '발행' },
 ];
@@ -31,7 +31,7 @@ export async function render(ctx) {
   const preview = { username: threadsMeta.username || '내 Threads 계정', text: p()?.draft?.post_text || '', comment: p()?.draft?.comment_text || '', media: [] };
 
   el.innerHTML = `
-    <div class="hero"><div><div class="hero-kicker">${icon('spark')} Threads × 쿠팡 파트너스</div><h1>쇼핑 스레드 만들기</h1><p>상품을 찾고, 동일 상품으로 링크를 만들고, AI 이미지·영상과 글까지 한 번에 발행하세요.</p></div></div>
+    <div class="hero"><div><div class="hero-kicker">${icon('spark')} Threads × 쿠팡 파트너스</div><h1>쇼핑 스레드 만들기</h1><p>상품을 찾고, 동일 상품으로 링크를 만들고, AI 실사 이미지와 글까지 한 번에 발행하세요.</p></div></div>
     <nav class="flow" aria-label="작업 단계">${STEPS.map((s, i) => {
     const can = i === 0 || (id && i <= Math.max(reachedIdx, curIdx));
     return `<a ${can ? `href="${i === 0 ? '#/create' : `#/create/${id}/${s.id}`}"` : ''} class="${i === curIdx ? 'current' : i < curIdx || (id && i <= reachedIdx) ? 'done' : ''} ${can ? '' : 'locked'}"><span class="num">${i + 1}</span><span class="lbl">${s.label}</span></a>`;
@@ -241,7 +241,7 @@ async function stepMedia(env) {
   const prod = caps.production;
   const saved = p().options || {};
   const o = {
-    use_real_video: !!saved.use_real_video, ai_image: saved.ai_image ?? prod.default_ai_image, ai_video: saved.ai_video ?? prod.default_ai_video,
+    use_real_video: false, ai_image: saved.ai_image ?? prod.default_ai_image, ai_video: false,
     image_count: saved.image_count || prod.default_image_count, duration: saved.duration ?? prod.default_duration ?? 5, quality: saved.quality || prod.default_quality,
     template: saved.template || 'auto', mix_mode: saved.mix_mode || 'mixed', auto_optimize: saved.auto_optimize ?? true,
   };
@@ -250,7 +250,7 @@ async function stepMedia(env) {
   const includedCount = () => env.assets.filter((a) => a.include_in_post && a.kind !== 'ai_video' && a.kind !== 'original_video').length;
   const jobRunning = () => !!(job && !job.terminal);
   gate.ok = () => !jobRunning() && includedCount() > 0;
-  gate.reason = () => (jobRunning() ? 'AI 제작이 끝날 때까지 기다려 주세요.' : includedCount() === 0 ? '2번에서 게시할 이미지·영상을 1개 이상 고르세요.' : '');
+  gate.reason = () => (jobRunning() ? 'AI 제작이 끝날 때까지 기다려 주세요.' : includedCount() === 0 ? '2번에서 게시할 이미지를 1개 이상 고르세요.' : '');
   gate.msg = '';
   const hasVideo = () => env.assets.some((a) => a.kind === 'original_video' && a.usable);
   if (!hasVideo()) o.use_real_video = false;
@@ -272,10 +272,10 @@ async function stepMedia(env) {
         <div class="card-head"><div><h2>쿠팡 원문 이미지</h2><div class="hint">선택한 쿠팡 상품의 이미지를 기준으로 분석·생성해요.</div></div>
           <button class="btn sm" id="reimp" data-busy="가져오는 중…">원문 이미지 다시 가져오기</button></div>
         ${originals.length ? `<div class="media-grid">${originals.map(assetMini).join('')}</div>` : '<div class="alert warn">원문 이미지가 없어요. “원문 이미지 다시 가져오기” 또는 아래에서 직접 추가하세요.</div>'}
-        <details style="margin-top:10px"><summary>이미지·영상 직접 추가 (업로드 / URL)</summary>
+        <details style="margin-top:10px"><summary>이미지 직접 추가 (업로드 / URL)</summary>
           <div class="grid grid-2" style="margin-top:10px">
-            <div class="stack"><input type="file" id="files" multiple accept="image/jpeg,image/png,image/webp,video/mp4,video/quicktime,video/webm" class="input"><button class="btn sm" id="upBtn" data-busy="업로드 중…">업로드 (직접 촬영·소유)</button></div>
-            <div class="stack"><input class="input" id="url" placeholder="이미지·영상 URL"><select class="input" id="urlRights">${Object.entries(RIGHTS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select><button class="btn sm" id="urlBtn" data-busy="가져오는 중…">URL 가져오기</button></div>
+            <div class="stack"><input type="file" id="files" multiple accept="image/jpeg,image/png,image/webp" class="input"><button class="btn sm" id="upBtn" data-busy="업로드 중…">업로드 (직접 촬영·소유)</button></div>
+            <div class="stack"><input class="input" id="url" placeholder="이미지 URL"><select class="input" id="urlRights">${Object.entries(RIGHTS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select><button class="btn sm" id="urlBtn" data-busy="가져오는 중…">URL 가져오기</button></div>
           </div><div id="addOut"></div></details>
         <div id="impOut"></div>
       </div>
@@ -285,29 +285,22 @@ async function stepMedia(env) {
           <button class="btn ${a ? 'sm' : 'primary'}" id="anBtn" data-busy="분석 중…">${a ? '다시 분석' : '원문 분석하기'}</button></div>
         ${a ? `<div class="grid grid-2"><div><h3>확인된 특징·장점</h3><div class="chips" style="margin-top:6px">${[...a.verified_features, ...a.visual_selling_points].map((f) => `<span class="badge ok">${esc(f)}</span>`).join('') || '<span class="faint">없음</span>'}</div>
             ${a.unverified_features.length ? `<h3 style="margin-top:10px">확인되지 않은 특징 <span class="faint">(글에서 단정하지 않아요)</span></h3><div class="chips" style="margin-top:6px">${a.unverified_features.map((f) => `<span class="badge warn">${esc(f)}</span>`).join('')}</div>` : ''}</div>
-          <dl class="kv"><dt>품목</dt><dd>${esc(a.product_name)}</dd><dt>AI 생성 위험도</dt><dd>${riskBadge(a.generation_risk_level)}</dd><dt>추천 촬영</dt><dd>${a.recommended_templates.map((t) => esc(templates.find((x) => x.id === t)?.name || t)).join(', ')}</dd>${a.real_video_required ? '<dt>참고</dt><dd><span class="badge warn">복잡한 작동은 실제 영상 필요</span></dd>' : ''}</dl></div>` : ''}
+          <dl class="kv"><dt>품목</dt><dd>${esc(a.product_name)}</dd><dt>AI 생성 위험도</dt><dd>${riskBadge(a.generation_risk_level)}</dd><dt>추천 촬영</dt><dd>${a.recommended_templates.map((t) => esc(templates.find((x) => x.id === t)?.name || t)).join(', ')}</dd>${a.real_video_required ? '<dt>참고</dt><dd><span class="badge warn">작동 장면은 만들지 않아요 (제품 자체만 연출)</span></dd>' : ''}</dl></div>` : ''}
         <div id="anOut"></div>
       </div>
         </details>
       </div>
       <div class="card task-card" id="taskMake">
-        <div class="card-head"><div><h2><span class="task-no">1</span>AI 이미지·영상 만들기 <span class="hint">복수 선택</span></h2><div class="hint">만들 콘텐츠를 고르고 "AI 콘텐츠 생성"을 누르세요. AI 없이 원문 이미지만 써도 돼요.</div></div><span id="makeBadge"></span></div>
-        <div class="grid grid-${hasVideo() ? 3 : 2}">
-          ${checkCard('ai_image', 'AI 실사 이미지', '생활 공간에서 찍은 듯한 상품 사진', o.ai_image, !prod.feature_ai_image)}
-          ${checkCard('ai_video', 'AI 실사 영상', '스마트폰으로 촬영한 듯한 5~10초 UGC 영상', o.ai_video, !prod.feature_ai_video)}
-          ${hasVideo() ? checkCard('use_real_video', '보유 상품 영상 활용', '업로드한 실제 영상을 함께 편집', o.use_real_video) : ''}
-        </div>
+        <div class="card-head"><div><h2><span class="task-no">1</span>AI 실사 이미지 만들기</h2><div class="hint">쿠팡 원문 사진을 생활 공간에서 찍은 듯한 실사 이미지로 만들어요. 끄면 원문 이미지만으로 진행해요(비용 없음).</div></div><span id="makeBadge"></span></div>
+        ${checkCard('ai_image', 'AI 실사 이미지 만들기', '생활 공간에서 찍은 듯한 상품 사진', o.ai_image, !prod.feature_ai_image)}
         <div class="grid grid-2" style="margin-top:12px">
           <div class="field" ${o.ai_image ? '' : 'hidden'}><label>AI 이미지 수량</label><div class="seg" id="cnt">${[1, 2, 3, 4].slice(0, prod.max_image_count).map((c) => `<button type="button" data-v="${c}" class="${Number(o.image_count) === c ? 'active' : ''}">${c}장</button>`).join('')}</div></div>
-          <div class="field" ${o.ai_video ? '' : 'hidden'}><label>AI 영상 화질</label><div class="seg" id="qual">${[['auto', '자동(권장)'], ['480p', '480p'], ['720p', '720p']].map(([v, l]) => `<button type="button" data-v="${v}" class="${o.quality === v ? 'active' : ''}">${l}</button>`).join('')}</div></div>
-          <div class="field" ${o.ai_video || o.use_real_video ? '' : 'hidden'}><label>영상 길이</label><div class="seg" id="dur">${[5, 7, 10].map((d) => `<button type="button" data-v="${d}" class="${String(o.duration) === String(d) ? 'active' : ''}">${d}초</button>`).join('')}</div></div>
-          <div class="field" ${o.ai_image || o.ai_video ? '' : 'hidden'}><label>촬영 스타일</label><select class="input" id="tpl"><option value="auto">AI 자동 추천</option>${templates.map((t) => `<option value="${t.id}" ${o.template === t.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></div>
+          <div class="field" ${o.ai_image ? '' : 'hidden'}><label>촬영 스타일</label><select class="input" id="tpl"><option value="auto">AI 자동 추천</option>${templates.map((t) => `<option value="${t.id}" ${o.template === t.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></div>
         </div>
-        <label class="row hint" style="margin-top:10px" ${o.ai_video ? '' : 'hidden'}><input type="checkbox" id="opt" ${o.auto_optimize ? 'checked' : ''}> 상한(150원)을 넘으면 화질을 자동으로 낮춰도 돼요 (720p→480p)</label>
         <div id="planBox" style="margin-top:14px"></div>
       </div>
       <div id="jobPanel"></div>
-      <div class="card task-card" id="taskPick"><div class="card-head"><div><h2><span class="task-no">2</span>게시할 이미지·영상 고르기</h2><div class="hint">선택한 순서대로 캐러셀에 올라가요. 2~4개를 권장해요.</div></div><span id="pickBadge"></span></div><div id="pick"></div></div>`;
+      <div class="card task-card" id="taskPick"><div class="card-head"><div><h2><span class="task-no">2</span>게시할 이미지 고르기</h2><div class="hint">선택한 순서대로 캐러셀에 올라가요. 2~4개를 권장해요.</div></div><span id="pickBadge"></span></div><div id="pick"></div></div>`;
 
     body.querySelector('#reimp').onclick = (e) => busy(e.currentTarget, async () => {
       const r = await api.post(`/products/${id}/coupang/images`);
@@ -332,8 +325,8 @@ async function stepMedia(env) {
     });
     body.querySelectorAll('[data-opt]').forEach((c) => { c.onchange = () => { o[c.dataset.opt] = c.checked; draw(); refreshPlan(); }; });
     const seg = (sel, key, cast = (v) => v) => body.querySelectorAll(`${sel} button`).forEach((b) => { b.onclick = () => { o[key] = cast(b.dataset.v); body.querySelectorAll(`${sel} button`).forEach((x) => x.classList.toggle('active', x === b)); refreshPlan(); }; });
-    seg('#cnt', 'image_count', Number); seg('#qual', 'quality'); seg('#dur', 'duration', Number);
-    body.querySelector('#tpl').onchange = (ev) => { o.template = ev.target.value; refreshPlan(); };
+    seg('#cnt', 'image_count', Number);
+    const tplSel = body.querySelector('#tpl'); if (tplSel) tplSel.onchange = (ev) => { o.template = ev.target.value; refreshPlan(); };
     const opt = body.querySelector('#opt'); if (opt) opt.onchange = () => { o.auto_optimize = opt.checked; refreshPlan(); };
     drawPlan(); drawJob(); drawPick(); drawInfo(); drawPrep(); drawTasks();
   };
@@ -363,8 +356,8 @@ async function stepMedia(env) {
   function drawTasks() {
     const mk = body.querySelector('#makeBadge');
     const pk = body.querySelector('#pickBadge');
-    const noAi = !o.ai_image && !o.ai_video && !o.use_real_video;
-    if (mk) mk.innerHTML = jobRunning() ? '<span class="badge">생성 중</span>' : job?.terminal && job.job_status !== 'cancelled' ? '<span class="badge ok">완료</span>' : noAi ? '<span class="badge ok">AI 없이 진행</span>' : '<span class="badge warn">해야 할 일</span>';
+    const noAi = !o.ai_image;
+    if (mk) mk.innerHTML = jobRunning() ? '<span class="badge">생성 중</span>' : job?.terminal && job.job_status !== 'cancelled' ? '<span class="badge ok">완료</span>' : noAi ? '<span class="badge ok">원문 이미지로 진행</span>' : '<span class="badge warn">해야 할 일</span>';
     if (pk) pk.innerHTML = includedCount() ? `<span class="badge ok">${includedCount()}개 선택됨</span>` : '<span class="badge warn">해야 할 일</span>';
   }
 
@@ -403,8 +396,8 @@ async function stepMedia(env) {
   function drawPlan() {
     const box = body.querySelector('#planBox');
     if (!box) return;
-    const noAi = !o.ai_image && !o.ai_video && !o.use_real_video;
-    if (noAi) { box.innerHTML = '<div class="alert info">AI 제작 없이 원문 이미지로 진행해요. 비용이 들지 않아요.</div>'; abInfo.textContent = 'AI 제작 없음'; return; }
+    const noAi = !o.ai_image;
+    if (noAi) { box.innerHTML = '<div class="alert info">AI 이미지 없이 원문 이미지로 진행해요. 비용이 들지 않아요.</div>'; abInfo.textContent = 'AI 제작 없음'; return; }
     if (planErr) { box.innerHTML = errorBox(planErr); return; }
     if (!plan) { box.innerHTML = '<div class="skeleton"></div>'; return; }
     const e = plan.estimate;
@@ -418,7 +411,7 @@ async function stepMedia(env) {
         <div style="flex:1;min-width:200px"><div class="hint">예상 제작비 (세금·예비비·검수 포함)${plan.ai_video ? ` · AI 영상 ${esc(plan.ai_video.resolution)}` : ''}${plan.ai_images.length ? ` · AI 이미지 ${plan.ai_images.length}장` : ''}</div>
           <div class="cost-big">${won(e.total_krw)}</div><div class="meter ${pct > 100 ? 'bad' : pct > 85 ? 'warn' : ''}"><i style="width:${pct}%"></i></div>
           <div class="row between hint"><span>0원</span><span>최대 ${won(e.cap_krw)}</span></div></div>
-        <button class="btn primary" id="runBtn" data-busy="제출 중…" ${plan.blockers.length || busyJob ? 'disabled' : ''}>${icon('spark')}AI 콘텐츠 생성</button>
+        <button class="btn primary" id="runBtn" data-busy="제출 중…" ${plan.blockers.length || busyJob ? 'disabled' : ''}>${icon('spark')}AI 이미지 생성</button>
       </div>
       <details style="margin-top:8px"><summary>비용 상세 (환율 ${n(e.exchange_rate)}원/USD)</summary><table class="table"><tbody>${e.items.map((i) => `<tr><td>${esc(i.label)}</td><td class="num" style="text-align:right">${won(i.krw)}</td></tr>`).join('')}<tr><td>세금·수수료</td><td class="num" style="text-align:right">${won(e.fees_krw)}</td></tr><tr><td>가격 변동 예비비</td><td class="num" style="text-align:right">${won(e.contingency_krw)}</td></tr>${e.already_spent_krw ? `<tr><td>원문 분석</td><td class="num" style="text-align:right">${won(e.already_spent_krw)}</td></tr>` : ''}</tbody></table></details>
       ${plan.warnings.map((w) => `<div class="alert warn" style="margin-top:8px">${esc(w.message)}</div>`).join('')}

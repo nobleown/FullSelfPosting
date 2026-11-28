@@ -21,9 +21,9 @@ async function stats(pane) {
     <div class="grid grid-4">
       ${card('제작 시도 (30일)', n(s.jobs.total), `오늘 ${n(s.jobs.today || 0)} · 성공 ${n(s.jobs.ok || 0)}`)}
       ${card('작업당 평균 비용', s.jobs.avg_cost_per_attempt != null ? won(s.jobs.avg_cost_per_attempt) : '—', '총 제작비 ÷ 전체 시도')}
-      ${card('게시 가능 영상당 실질 비용', s.cost_per_publishable_video != null ? won(s.cost_per_publishable_video) : '—', `게시 가능 비율 ${s.publishable_ratio ?? '—'}%`)}
+      ${card('게시 가능 콘텐츠당 실질 비용', s.cost_per_publishable_video != null ? won(s.cost_per_publishable_video) : '—', `게시 가능 비율 ${s.publishable_ratio ?? '—'}%`)}
       ${card('예산 초과 차단', n(s.jobs.blocked || 0), `정산 대기 ${won(s.pending_krw)}`)}
-      ${card('AI 이미지 / 영상', `${n(s.assets.ai_images || 0)} / ${n(s.assets.ai_videos || 0)}`, `혼합·AI 편집 ${n(s.assets.ai_finals || 0)} · 기존 영상 ${n(s.assets.real_finals || 0)}`)}
+      ${card('AI 실사 이미지', n(s.assets.ai_images || 0), '이미지 전용 운영')}
       ${card('총 제작비 (30일)', won(s.total_cost_krw), `재생성 ${won(s.retry_cost_krw)}`)}
       ${card('평균 제작 시간', s.avg_job_seconds != null ? `${n(s.avg_job_seconds)}초` : '—', `저장 용량 ${((s.assets.bytes || 0) / 1048576).toFixed(1)}MB`)}
       ${card('게시', `${n(s.publications.ok || 0)} / ${n(s.publications.total || 0)}`, `실패 ${n(s.publications.failed || 0)} · 회원 ${n(s.members)}명`)}
@@ -97,8 +97,8 @@ async function ai(pane) {
     <div id="falStatus"></div>
     <div class="card"><div class="card-head"><div><h2>모델 가격·활성화</h2><div class="hint">가성비·고품질 표시는 비용 대비 결과 기준의 추천이에요.</div></div></div>
       <div class="model-list">
-      ${[...Object.entries(models.video).map(([k, v]) => ['video', k, v]), ...Object.entries(models.image).map(([k, v]) => ['image', k, v])].map(([kind, k, v]) => `<div class="model-row" data-m="${esc(k)}" data-kind="${kind}">
-        <div class="model-name"><b>${esc(v.label)}</b>${tierBadge(v.tier)}<span class="badge" style="margin-left:6px">${kind === 'video' ? '영상' : '이미지'}</span>
+      ${Object.entries(models.image).map(([k, v]) => ['image', k, v]).map(([kind, k, v]) => `<div class="model-row" data-m="${esc(k)}" data-kind="${kind}">
+        <div class="model-name"><b>${esc(v.label)}</b>${tierBadge(v.tier)}
           <div class="mono faint" style="word-break:break-all">${esc(k)}</div>${v.fps ? `<div class="hint">${v.fps}fps · ${v.frame_choices ? `프레임 ${v.frame_choices.join('/')}` : `길이 ${(v.duration_choices || []).join('/')}초`} · ${v.orientation === 'landscape' ? '가로형' : '세로 지원'}</div>` : ''}</div>
         <div class="model-ctrl">
           <label class="model-price"><span class="hint">단가 USD / ${v.billing_unit === 'second' ? '초' : '장'}</span><input class="input" data-price type="number" step="0.0001" min="0" value="${usd(v.usd_per_unit_micros)}"></label>
@@ -120,11 +120,9 @@ async function ai(pane) {
         <label class="row hint"><input type="checkbox" name="gemini_cost_verified" ${b.gemini_cost_verified ? 'checked' : ''}>Gemini 호출 비용 추정치를 확인했습니다</label>
         <button class="btn primary">예산 정책 저장</button></form></div>
       <div class="card"><div class="card-head"><h2>제작 기본값·검수</h2></div><form class="stack" id="pf">
-        <div class="grid grid-2"><div class="field"><label>기본 영상 길이</label><select class="input" name="default_duration">${['auto', 5, 7, 10].map((d) => `<option value="${d}" ${String(pr.default_duration) === String(d) ? 'selected' : ''}>${d === 'auto' ? 'AI 추천' : `${d}초`}</option>`).join('')}</select></div>
-          <div class="field"><label>기본 영상 화질 (LongCat)</label><select class="input" name="default_quality">${[['auto', '자동'], ['480p', '480p (가성비)'], ['720p', '720p (고품질)']].map(([q, l]) => `<option value="${q}" ${pr.default_quality === q ? 'selected' : ''}>${l}</option>`).join('')}</select></div></div>
         <div class="grid grid-2"><div class="field"><label>기본 AI 이미지 수</label><input class="input" name="default_image_count" type="number" min="1" max="4" value="${pr.default_image_count}"></div>
           <div class="field"><label>합격 점수 (기본 85)</label><input class="input" name="qa_pass_score" type="number" min="50" max="100" value="${pr.qa_pass_score}"></div></div>
-        <input type="hidden" name="primary_video_family" value="longcat"><input type="hidden" name="fallback_video_family" value="">
+        
         <div class="field"><label>기본 이미지 모델</label><select class="input" name="default_image_model">${Object.entries(models.image).map(([k, v]) => `<option value="${esc(k)}" ${models.default_image_model === k ? 'selected' : ''}>${esc(v.label)}${tierSuffix(v.tier)} · $${usd(v.usd_per_unit_micros)}/장</option>`).join('')}</select></div>
         <div class="field"><label>Gemini 분석 모델</label><select class="input" name="gemini_text_model" id="gemSel"><option value="${esc(models.gemini_text_model)}">불러오는 중…</option></select><div class="hint" id="gemHint">연결된 Gemini 키로 사용 가능한 모델을 조회해요.</div></div>
         <div class="grid grid-3">
@@ -133,7 +131,6 @@ async function ai(pane) {
           <div class="field"><label>Claude 사고 수준</label><select class="input" name="claude_effort">${[['low', '낮음 (권장·저렴)'], ['medium', '보통'], ['high', '높음 (비쌈)']].map(([k, l]) => `<option value="${k}" ${models.claude_effort === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
         </div>
         <label class="row hint"><input type="checkbox" name="feature_ai_image" ${pr.feature_ai_image ? 'checked' : ''}>AI 실사 이미지 기능 활성화</label>
-        <label class="row hint"><input type="checkbox" name="feature_ai_video" ${pr.feature_ai_video ? 'checked' : ''}>AI 실사 영상 기능 활성화</label>
         <label class="row hint"><input type="checkbox" name="operator_review_required" ${pr.operator_review_required ? 'checked' : ''}>신규 모델 도입 초기: AI 결과물은 사람이 확인 후 사용</label>
         <button class="btn primary">저장</button></form></div>
     </div>
@@ -186,8 +183,8 @@ async function ai(pane) {
     e.preventDefault();
     const f = Object.fromEntries(new FormData(e.target));
     await api.post('/admin/media/settings', {
-      production: { default_duration: f.default_duration === 'auto' ? 'auto' : Number(f.default_duration), default_quality: f.default_quality, default_image_count: Number(f.default_image_count), qa_pass_score: Number(f.qa_pass_score), feature_ai_image: !!f.feature_ai_image, feature_ai_video: !!f.feature_ai_video, operator_review_required: !!f.operator_review_required },
-      models: { primary_video_family: f.primary_video_family, fallback_video_family: f.fallback_video_family, default_image_model: f.default_image_model, gemini_text_model: f.gemini_text_model, writer_provider: f.writer_provider, claude_writer_model: f.claude_writer_model, claude_effort: f.claude_effort },
+      production: { default_image_count: Number(f.default_image_count), qa_pass_score: Number(f.qa_pass_score), feature_ai_image: !!f.feature_ai_image, feature_ai_video: false, default_ai_video: false, operator_review_required: !!f.operator_review_required },
+      models: { default_image_model: f.default_image_model, gemini_text_model: f.gemini_text_model, writer_provider: f.writer_provider, claude_writer_model: f.claude_writer_model, claude_effort: f.claude_effort },
     });
     toast('저장했습니다.');
   };

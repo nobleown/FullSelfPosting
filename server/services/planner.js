@@ -25,7 +25,7 @@ function normalizeOptions(raw = {}, prod = settings.getSection('production')) {
   if (dur !== 'auto' && ![5, 7, 10].includes(dur)) throw new AppError('VALIDATION', { message: '영상 길이는 5/7/10초 또는 자동만 선택할 수 있습니다.' });
   const quality = ['auto', '480p', '720p'].includes(raw.quality) ? raw.quality : prod.default_quality;
   const o = {
-    use_real_video: !!raw.use_real_video,
+    use_real_video: !!raw.use_real_video && prod.feature_ai_video,
     ai_image: !!raw.ai_image && prod.feature_ai_image,
     ai_video: !!raw.ai_video && prod.feature_ai_video,
     image_count: Math.max(1, Math.min(prod.max_image_count, Number(raw.image_count) || prod.default_image_count)),

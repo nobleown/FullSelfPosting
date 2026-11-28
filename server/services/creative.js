@@ -47,6 +47,13 @@ function recentFirstLines(ownerId, exceptProductId, limit = 10) {
     .map((r) => String(r.t || '').split('\n').map((x) => x.trim()).find(Boolean)).filter(Boolean);
 }
 
+/** 최근 글의 마무리 줄 (광고·AI 표시 줄 제외) */
+function recentLastLines(ownerId, exceptProductId, limit = 8) {
+  return db.all(`SELECT json_extract(draft, '$.post_text') AS t FROM products
+      WHERE owner_id = ? AND id != ? AND json_extract(draft, '$.post_text') IS NOT NULL ORDER BY updated_at DESC LIMIT ?`, ownerId, exceptProductId || 0, limit)
+    .map((r) => String(r.t || '').split('\n').map((x) => x.trim()).filter((x) => x && !/파트너스 활동|^#광고$|AI로 연출/.test(x)).pop()).filter(Boolean);
+}
+
 function facts(p, a, info) {
   const cand = p.matched_candidate_id ? db.one('SELECT name, price FROM coupang_candidates WHERE id = ?', p.matched_candidate_id) : null;
   return {
@@ -124,4 +131,4 @@ function get(ownerId, productId) {
   return db.J(products.getOwned(productId, ownerId).attributes, {}).creative || null;
 }
 
-module.exports = { ANGLES, generate, ensure, get, recentAngles, recentFirstLines, currentSeason };
+module.exports = { ANGLES, generate, ensure, get, recentAngles, recentFirstLines, recentLastLines, currentSeason };

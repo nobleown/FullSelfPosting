@@ -103,4 +103,47 @@ async function run(runId) {
   log('완료 · 상품 #', pid, '· 작업 목록에서 확인 가능 (게시 안 함)', picked ? `· ${picked.name}` : '');
 }
 
-module.exports = { run };
+/** 예시 3개: 서로 다른 핫 상품으로 본문·댓글 생성 (AI 이미지 단계 없이, 게시 안 함) */
+async function run3(runId) {
+  const done = db.one("SELECT value FROM settings WHERE key = 'demo_run'");
+  if (done && db.J(done.value, {}).id === runId) { log('이미 실행한 데모 ID', runId); return; }
+  db.run(`INSERT INTO settings (key, value, updated_at) VALUES ('demo_run', ?, ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`, db.S({ id: runId, at: db.now() }), db.now());
+  const collector = require('./services/collector');
+  const products = require('./services/products');
+  const matching = require('./services/matching');
+  const productinfo = require('./services/productinfo');
+  const analysis = require('./services/analysis');
+  const creative = require('./services/creative');
+  const writer = require('./services/writer');
+  const owner = db.one("SELECT id FROM users WHERE role = 'admin' ORDER BY id LIMIT 1")?.id;
+  const used = new Set(db.all('SELECT source_post_id FROM products WHERE owner_id = ? AND source_post_id IS NOT NULL', owner).map((r) => r.source_post_id));
+  const listy = (t) => (String(t || '').match(/^\s*\d+[.)]/gm) || []).length >= 2;
+  const pool = collector.hotPicks(owner, 10).filter((x) => !used.has(x.id) && !listy(x.text));
+  let made = 0;
+  for (const post of pool) {
+    if (made >= 3) break;
+    try {
+      const p = products.createFromPost(owner, post.id);
+      await matching.extractAttributes(owner, p.id);
+      const { candidates } = await matching.searchCandidates(owner, p.id);
+      const best = candidates.filter((c) => c.verdict === 'same' || c.verdict === 'review').sort((a, b) => b.score - a.score)[0];
+      if (!best) { log('후보 없음:', short(post.text, 80)); products.archive(owner, p.id); continue; }
+      matching.confirmMatch(owner, p.id, best.id);
+      await matching.createAffiliateLink(owner, p.id);
+      await matching.importCoupangImages(owner, p.id);
+      try { await productinfo.collectWeb(owner, p.id); } catch (e) { log('정보 실패', e.code); }
+      try { await analysis.analyze(owner, p.id); } catch (e) { log('분석 실패', e.code); }
+      const c = await creative.ensure(owner, p.id);
+      const imgs = db.all("SELECT id FROM media_assets WHERE product_id = ? AND kind = 'original_image' AND deleted_at IS NULL ORDER BY id LIMIT 3", p.id).map((r) => r.id);
+      const d = await writer.generate(owner, p.id, {});
+      made++;
+      console.log('[demo3]', JSON.stringify({ n: made, product_id: p.id, coupang: best.name, price: best.price, verdict: best.verdict, concept: c.label, scene: c.scene_ko,
+        post: d.post_text, comment: d.comment_text, cost: d.cost_krw, model: d.generated_by, check: d.human_check?.ok, revised: d.human_check?.revised, valid: d.validation?.ok,
+        images: imgs.map(mediaUrl), source_likes: post.like_count, source: short(post.text, 120) }));
+    } catch (e) { log('실패:', e.code, short(e.message, 200)); }
+  }
+  log('예시 완료', made, '개');
+}
+
+module.exports = { run, run3 };

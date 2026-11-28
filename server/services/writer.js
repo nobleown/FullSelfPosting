@@ -76,7 +76,12 @@ function validateDraft({ post_text, comment_text, actually_used = false, link_ur
   if (!post_text || !String(post_text).trim()) issues.push({ code: 'POST_TEXT_INVALID', message: '본문이 비어 있습니다.' });
   if ([...String(post_text || '')].length > MAX_POST) issues.push({ code: 'POST_TEXT_INVALID', message: `본문이 ${MAX_POST}자를 초과합니다 (${[...post_text].length}자).` });
   if (comment_text && [...String(comment_text)].length > MAX_POST) issues.push({ code: 'POST_TEXT_INVALID', message: `댓글이 ${MAX_POST}자를 초과합니다.` });
-  if (!hasDisclosure(post_text, pub.disclosure_text)) issues.push({ code: 'DISCLOSURE_MISSING', message: '본문에 쿠팡파트너스 경제적 이해관계 고지가 없습니다.' });
+  const mode = pub.body_disclosure || 'full';
+  if (mode === 'none') {
+    if (!hasDisclosure(comment_text, pub.disclosure_text)) issues.push({ code: 'DISCLOSURE_MISSING', message: '첫 댓글에 쿠팡파트너스 광고 고지가 없습니다.' });
+  } else if (mode === 'short') {
+    if (!/#광고|\[광고\]|\(광고\)/.test(String(post_text || '')) && !hasDisclosure(post_text, pub.disclosure_text)) issues.push({ code: 'DISCLOSURE_MISSING', message: '본문에 광고 표시(#광고)가 없습니다.' });
+  } else if (!hasDisclosure(post_text, pub.disclosure_text)) issues.push({ code: 'DISCLOSURE_MISSING', message: '본문에 쿠팡파트너스 경제적 이해관계 고지가 없습니다.' });
   if (!actually_used) {
     const hits = findFakeReview(`${post_text}\n${comment_text || ''}`);
     if (hits.length) issues.push({ code: 'FAKE_REVIEW_RISK', message: `실사용 후기로 오인될 수 있는 표현: ${hits.join(', ')}` });
@@ -264,6 +269,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   let creative = null;
   try { creative = await creativeSvc.ensure(ownerId, productId); } catch { creative = null; }
   const recentFirst = creativeSvc.recentFirstLines(ownerId, productId, 10);
+  const recentLast = creativeSvc.recentLastLines(ownerId, productId, 8);
   const refTexts = refs.map((r) => r.text);
   const prompt = [
     parts[0].text,
@@ -279,6 +285,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
       '',
     ].filter(Boolean) : []),
     ...(recentFirst.length ? ['[이 계정 최근 글의 첫 줄 — 시작 방식·단어·리듬을 겹치지 않게 다르게 쓰세요]', ...recentFirst.map((x) => `- ${x}`), ''] : []),
+    ...(recentLast.length ? ['[이 계정 최근 글의 마무리 — 같은 마무리를 반복하지 마세요]', ...recentLast.map((x) => `- ${x}`), ''] : []),
     '[필수 규칙 — AI가 쓴 티가 나지 않게]',
     ...humanize.RULES.map((x) => `- ${x}`),
     ...(refs.length ? [
@@ -347,10 +354,12 @@ function assemble({ post, comment, link, hasAi, pub = settings.getSection('publi
   const tail = [];
   if (pub.link_placement === 'body' && link) tail.push(link);
   if (hasAi) tail.push(pub.ai_label_text);
-  tail.push(pub.disclosure_text);
-  const reserve = tail.join('\n').length + 2;
+  const mode = pub.body_disclosure || 'full';
+  if (mode === 'full') tail.push(pub.disclosure_text);
+  else if (mode === 'short') tail.push('#광고');
+  const reserve = tail.length ? tail.join('\n').length + 2 : 0;
   if ([...body].length + reserve > MAX_POST) body = [...body].slice(0, MAX_POST - reserve - 1).join('') + '…';
-  body = `${body}\n\n${tail.join('\n')}`;
+  if (tail.length) body = `${body}\n\n${tail.join('\n')}`;
   if (pub.link_placement === 'comment' && link && !(commentHasLink && cmt.includes(link))) cmt = `${cmt}\n👉 ${link}`.trim();
   return { post_text: body, comment_text: cmt };
 }

@@ -137,7 +137,8 @@ const DEFAULTS = {
   publishing: {
     link_placement: 'comment',  // comment | body
     disclosure_text: '이 포스팅은 쿠팡 파트너스 활동의 일환으로, 이에 따른 일정액의 수수료를 제공받습니다.',
-    ai_label_text: 'AI로 연출한 이미지·영상이 포함되어 있습니다.',
+    body_disclosure: 'none',    // none = 본문에 넣지 않음(첫 댓글에만) | short = 본문 끝에 "#광고" | full = 본문 끝에 전체 문구
+    ai_label_text: 'AI로 연출한 이미지가 포함되어 있어요.',
     auto_publish_requires_pass: true,
   },
   member_defaults: {

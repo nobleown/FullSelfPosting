@@ -367,7 +367,7 @@ test('T22~T24 게시글 생성 → 혼합 캐러셀 게시 → 자동 댓글 →
 
 test('T24 게시 응답 유실 → verify_needed (자동 재게시 금지)', async () => {
   const disc = settings.getSection('publishing').disclosure_text;
-  const pub = publisher.schedule(OWNER, productId, { media_asset_ids: [], post_text: `텍스트 게시 테스트\n${disc}`, comment_text: '👉 https://link.coupang.com/a/TEST1', scheduled_at: new Date(Date.now() - 1000).toISOString() });
+  const pub = publisher.schedule(OWNER, productId, { media_asset_ids: [], post_text: '텍스트 게시 테스트', comment_text: `[광고] ${disc}\n👉 https://link.coupang.com/a/TEST1`, scheduled_at: new Date(Date.now() - 1000).toISOString() });
   let publishCalls = 0;
   const th = mockFetch([
     [/777\/threads\?/, () => json(200, { id: 't1' })],

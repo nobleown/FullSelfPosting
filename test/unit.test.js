@@ -169,20 +169,27 @@ test('제작비 상한 150원은 운영자도 초과 설정 불가', () => {
   assert.equal(saved.video_cap_krw, 150);
 });
 
-test('게시글 검증: 광고 고지 필수 · 실사용 후기 표현 차단 · 500자', () => {
+test('게시글 검증: 광고 고지 필수(기본: 첫 댓글) · 실사용 후기 표현 차단 · 500자', () => {
   const disc = settings.getSection('publishing').disclosure_text;
-  let v = writer.validateDraft({ post_text: '좋은 상품 소개합니다', comment_text: '' });
-  assert.ok(v.issues.some((i) => i.code === 'DISCLOSURE_MISSING'));
-  v = writer.validateDraft({ post_text: `내돈내산 써보니 최고\n${disc}`, comment_text: '' });
+  assert.equal(settings.getSection('publishing').body_disclosure, 'none', '기본: 본문에 공정위 문구 없음');
+  let v = writer.validateDraft({ post_text: '좋은 상품 소개', comment_text: '링크만' });
+  assert.ok(v.issues.some((i) => i.code === 'DISCLOSURE_MISSING'), '댓글에도 고지가 없으면 차단');
+  v = writer.validateDraft({ post_text: '내돈내산 써보니 최고', comment_text: `[광고] ${disc}` });
   assert.ok(v.issues.some((i) => i.code === 'FAKE_REVIEW_RISK'));
-  v = writer.validateDraft({ post_text: `내돈내산 써보니 최고\n${disc}`, comment_text: '', actually_used: true });
-  assert.ok(v.ok);
-  v = writer.validateDraft({ post_text: `${'가'.repeat(501)}${disc}` });
+  v = writer.validateDraft({ post_text: '내돈내산 써보니 최고', comment_text: `[광고] ${disc}`, actually_used: true });
+  assert.ok(v.ok, JSON.stringify(v));
+  v = writer.validateDraft({ post_text: '가'.repeat(501), comment_text: `[광고] ${disc}` });
   assert.ok(v.issues.some((i) => i.code === 'POST_TEXT_INVALID'));
-  const a = writer.assemble({ post: '정리 끝판왕 선반', comment: '구매는 아래 링크', link: 'https://link.coupang.com/a/x', hasAi: true });
-  assert.ok(a.post_text.includes(disc));
+  const a = writer.assemble({ post: '정리 끝판왕 선반', comment: `[광고] ${disc}\n구매는 아래 링크`, link: 'https://link.coupang.com/a/x', hasAi: true });
+  assert.ok(!a.post_text.includes(disc), '본문에 공정위 문구 없음');
+  assert.ok(a.post_text.includes('AI로 연출한 이미지'), 'AI 표시는 유지');
   assert.ok(a.comment_text.includes('https://link.coupang.com/a/x'));
   assert.ok(writer.validateDraft({ ...a, link_url: 'https://link.coupang.com/a/x', hasAiMedia: true }).ok);
+  // 운영자가 본문 표시를 켜면 기존 방식
+  const full = { ...settings.getSection('publishing'), body_disclosure: 'full' };
+  assert.ok(writer.assemble({ post: '선반', comment: 'x', link: 'https://link.coupang.com/a/x', pub: full }).post_text.includes(disc));
+  const short = { ...settings.getSection('publishing'), body_disclosure: 'short' };
+  assert.ok(writer.assemble({ post: '선반', comment: 'x', link: 'https://link.coupang.com/a/x', pub: short }).post_text.endsWith('#광고'));
 });
 
 test('품질 점수: 배점·손 미등장 비례배분·즉시 탈락', () => {

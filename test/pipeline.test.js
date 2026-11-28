@@ -830,3 +830,26 @@ test('이미지 2장: 1장 후킹 장면 / 2장 실사용 느낌 지시, 작업�
   assert.deepEqual(plan.ai_images.map((x) => x.purpose), ['후킹 이미지', '실사용 느낌 사진']);
   assert.ok(plan.ai_images.every((x) => x.model_id === 'fal-ai/flux-pro/kontext'));
 });
+
+test('이미지 생성이 콘텐츠 필터에 걸리면 장면 연출 없이 1회 다시 생성', async () => {
+  const pid = Number(db.run("INSERT INTO products (owner_id, title, stage) VALUES (?, '필터 테스트', 'produce')", OWNER).lastInsertRowid);
+  const ref = await assets.saveBuffer({ ownerId: OWNER, productId: pid, buffer: makeImage(dir, 'cp-ref.jpg', 'gray'), kind: 'original_image', sourceType: 'upload', rights: 'owned' });
+  const jid = Number(db.run("INSERT INTO generation_jobs (owner_id, product_id, generation_options, idempotency_key, budget_cap_krw, job_status, plan) VALUES (?, ?, '{}', 'cp-1', 250, 'generating_ai_image', ?)",
+    OWNER, pid, JSON.stringify({ options: { ai_image: true }, reference_asset_id: ref.id, finals: [], ai_images: [] })).lastInsertRowid);
+  const sid = Number(db.run("INSERT INTO generation_scenes (job_id, scene_order, scene_type, duration, model_id, scene_status, extra) VALUES (?, 1, 'ai_image', 0, 'fal-ai/gpt-image-1.5/edit', 'pending', '{}')", jid).lastInsertRowid);
+  const prompts = [];
+  let results = 0;
+  const mk = apiMock([
+    [(u, o) => /queue\.fal\.run\/fal-ai\/gpt-image-1\.5\/edit$/.test(u) && o.method === 'POST', (u, o) => { prompts.push(JSON.parse(o.body).prompt); return json(200, { request_id: `cp-${prompts.length}`, status_url: `https://queue.fal.run/x/requests/cp-${prompts.length}/status`, response_url: `https://queue.fal.run/x/requests/cp-${prompts.length}` }); }],
+    [/requests\/cp-\d\/status/, () => json(200, { status: 'COMPLETED' })],
+    [/requests\/cp-\d$/, () => (++results === 1
+      ? json(422, { detail: [{ loc: ['body', 'prompt'], msg: 'The content could not be processed because it contained material flagged by a content checker.', type: 'content_policy_violation' }] })
+      : json(200, { images: [{ url: 'https://fal.media/out/ai.jpg' }] }))],
+  ]);
+  for (let i = 0; i < 4; i++) await production.advance(jid);
+  mk.restore();
+  const sc = db.one('SELECT * FROM generation_scenes WHERE id = ?', sid);
+  assert.equal(prompts.length, 2, '1회 재생성');
+  assert.ok(sc.generated_asset_id, JSON.stringify(sc));
+  assert.ok(prompts[1].includes('real-use review photo'), '재시도는 장면 연출 없는 기본 지시문');
+});

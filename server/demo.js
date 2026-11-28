@@ -185,4 +185,48 @@ async function runImages(runId, ids) {
   log('이미지 예시 완료', n, '개');
 }
 
-module.exports = { run, run3, runImages };
+/** 보완: retry = 실패 장면만 다시, fresh = 이미지 2장 새로, 이후 지정 상품 전체 결과 출력 */
+async function runFix(runId, spec) {
+  const done = db.one("SELECT value FROM settings WHERE key = 'demo_run'");
+  if (done && db.J(done.value, {}).id === runId) { log('이미 실행한 데모 ID', runId); return; }
+  db.run(`INSERT INTO settings (key, value, updated_at) VALUES ('demo_run', ?, ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`, db.S({ id: runId, at: db.now() }), db.now());
+  const production = require('./services/production');
+  const writer = require('./services/writer');
+  const creative = require('./services/creative');
+  const owner = db.one("SELECT id FROM users WHERE role = 'admin' ORDER BY id LIMIT 1")?.id;
+  const m = settings.getSection('models');
+  const model = ['fal-ai/flux-2-pro/edit', 'fal-ai/flux-pro/kontext', 'fal-ai/gpt-image-1.5/edit'].find((id) => m.image[id]?.enabled && m.image[id]?.pricing_verified);
+  const jobs = [];
+  for (const pid of spec.retry) {
+    const j = db.one('SELECT id FROM generation_jobs WHERE product_id = ? ORDER BY id DESC LIMIT 1', pid);
+    try { production.retry(j.id, owner); jobs.push(j.id); log('실패 장면 재생성', pid, '#', j.id); } catch (e) { log('재생성 불가', pid, e.code, short(e.message, 150)); }
+  }
+  for (const pid of spec.fresh) {
+    try {
+      db.run("UPDATE media_assets SET include_in_post = 0 WHERE product_id = ? AND kind = 'ai_image'", pid);
+      // 같은 옵션의 기존 작업이 재사용되지 않도록 기존 작업 키를 보관용으로 변경 (데모 전용)
+      db.run("UPDATE generation_jobs SET idempotency_key = idempotency_key || ':demo-old-' || id WHERE product_id = ?", pid);
+      const r = production.createJob(owner, pid, { ai_image: true, ai_video: false, image_count: 2, image_model: model, template: 'auto', _nonce: Date.now() });
+      if (r.job) { jobs.push(r.job.id); log('새 이미지 2장', pid, '#', r.job.id); } else log('제작 안 함', pid, r.message);
+    } catch (e) { log('제작 실패', pid, e.code, short(e.message, 150), e.detail ? short(e.detail, 150) : ''); }
+  }
+  const until = Date.now() + 8 * 60000;
+  while (Date.now() < until && jobs.some((id) => !production.getJob(id, owner).terminal)) await new Promise((ok) => setTimeout(ok, 5000));
+  let n = 0;
+  for (const pid of spec.all) {
+    const j = db.one('SELECT id FROM generation_jobs WHERE product_id = ? ORDER BY id DESC LIMIT 1', pid);
+    const job = j ? production.getJob(j.id, owner) : null;
+    const scenes = job ? job.scenes.filter((x) => x.scene_type === 'ai_image').map((x) => ({ status: x.scene_status, qa: x.validation_status, retry: !!x.extra?.safe_retry, err: x.error_message ? short(x.error_message, 160) : null })) : [];
+    let d = null;
+    if ([...spec.retry, ...spec.fresh].includes(pid)) { try { d = await writer.generate(owner, pid, {}); } catch (e) { log('글 실패', pid, e.code); } }
+    if (!d) d = db.J(db.one('SELECT draft FROM products WHERE id = ?', pid).draft, {});
+    const imgs = db.all("SELECT id, kind FROM media_assets WHERE product_id = ? AND include_in_post = 1 AND deleted_at IS NULL ORDER BY sort_order, id", pid);
+    const c = creative.get(owner, pid);
+    const cand = db.one('SELECT c.name FROM products p JOIN coupang_candidates c ON c.id = p.matched_candidate_id WHERE p.id = ?', pid);
+    console.log('[demo5]', JSON.stringify({ n: ++n, product_id: pid, coupang: cand?.name, job: job?.job_status, scenes, concept: c?.label, post: d.post_text, comment: d.comment_text, images: imgs.map((x) => ({ kind: x.kind, url: mediaUrl(x.id) })) }));
+  }
+  log('보완 완료', n);
+}
+
+module.exports = { run, run3, runImages, runFix };

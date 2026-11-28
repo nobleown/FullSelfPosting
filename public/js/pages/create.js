@@ -115,11 +115,17 @@ function drawPreview(box, countEl, pv) {
     <div class="th-post"><div class="th-av">${esc((pv.username || 'A')[0].toUpperCase())}</div>
       <div style="min-width:0;flex:1"><div class="th-user">@${esc(pv.username)} <span class="faint">지금</span></div>
         <div class="th-text ${text ? '' : 'faint'}">${esc(text || '글 작성 단계에서 본문이 여기에 표시됩니다.')}</div>
-        ${pv.media.length ? `<div class="th-media">${pv.media.map((a) => `<div class="th-m">${a.thumb_url ? `<img src="${a.thumb_url}" alt="">` : ''}${a.asset_type === 'video' ? '<span class="badge th-vid">▶ 영상</span>' : ''}</div>`).join('')}</div>` : ''}
+        ${pv.media.length ? `<div class="th-media">${pv.media.map((a) => `<div class="th-m" data-pv="${a.id}" data-type="${a.asset_type}" role="button" tabindex="0" title="크게 보기">${a.thumb_url ? `<img src="${a.thumb_url}" alt="">` : ''}${a.asset_type === 'video' ? '<span class="badge th-vid">▶ 영상</span>' : ''}</div>`).join('')}</div>` : ''}
         <div class="th-icons">♡ &nbsp; 💬 &nbsp; ↻ &nbsp; ➤</div>
       </div></div>
     ${pv.comment ? `<div class="th-post th-reply"><div class="th-av sm">${esc((pv.username || 'A')[0].toUpperCase())}</div><div style="min-width:0;flex:1"><div class="th-user">@${esc(pv.username)} <span class="faint">첫 댓글</span></div><div class="th-text">${esc(pv.comment)}</div></div></div>` : ''}
   </div>`;
+  // 미리보기 이미지를 누르면 크게 보기 (오른쪽 위 X 또는 바깥을 누르면 닫힘)
+  box.querySelectorAll('[data-pv]').forEach((f) => { f.onclick = () => openMedia(f.dataset.pv, f.dataset.type); });
+}
+
+function openMedia(id, type) {
+  modal(type === 'video' ? `<video src="/api/assets/${id}/file" controls autoplay playsinline loop></video>` : `<img src="/api/assets/${id}/file" alt="">`, { cls: 'media-view' });
 }
 
 // ================= 1. 상품 발견 =================
@@ -498,7 +504,7 @@ async function stepMedia(env) {
         <div class="acts">${order ? `<button data-move="-1" data-id="${a.id}" ${order === 1 ? 'disabled' : ''}>←</button><button data-move="1" data-id="${a.id}" ${order === included.length ? 'disabled' : ''}>→</button>` : ''}
           <button data-include="${a.id}" data-on="${a.include_in_post ? 1 : 0}" ${a.validation_status === 'fail' && !a.include_in_post ? 'disabled' : ''}>${a.include_in_post ? '✓ 선택됨' : '선택'}</button><button data-del="${a.id}">삭제</button></div></div>`;
     }).join('')}</div>` : empty('아직 이미지가 없어요.');
-    box.querySelectorAll('[data-view]').forEach((f) => { f.onclick = () => modal(f.dataset.type === 'video' ? `<video src="/api/assets/${f.dataset.view}/file" controls autoplay playsinline loop></video>` : `<img src="/api/assets/${f.dataset.view}/file" alt="">`, { cls: 'media-view' }); });
+    box.querySelectorAll('[data-view]').forEach((f) => { f.onclick = () => openMedia(f.dataset.view, f.dataset.type); });
     box.querySelectorAll('[data-include]').forEach((b) => { b.onclick = async () => { await api.patch(`/assets/${b.dataset.include}`, { include_in_post: b.dataset.on !== '1' }); await refreshAssets(); drawPick(); }; });
     box.querySelectorAll('[data-approve]').forEach((b) => { b.onclick = async () => { try { await api.patch(`/assets/${b.dataset.approve}`, { approve: true }); await refreshAssets(); drawPick(); } catch (x) { toast(x.message, 'bad'); } }; });
     box.querySelectorAll('[data-del]').forEach((b) => { b.onclick = async () => { if (await confirmBox('삭제할까요?', { ok: '삭제', danger: true })) { await api.del(`/assets/${b.dataset.del}`); await refreshAssets(); draw(); } }; });

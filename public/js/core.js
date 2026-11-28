@@ -82,12 +82,14 @@ export function toast(msg, kind = '') {
 export function modal(html, { wide = false, cls = '' } = {}) {
   const bg = document.createElement('div');
   bg.className = 'modal-bg';
-  bg.innerHTML = `<div class="modal ${wide ? 'wide' : ''} ${cls}" role="dialog" aria-modal="true">${html}</div>`;
+  // 이미지·영상 크게 보기는 화면 오른쪽 위에 닫기(X) 버튼을 함께 보여준다
+  const x = /media-view/.test(cls) ? '<button type="button" class="modal-x" data-close aria-label="닫기" title="닫기"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg></button>' : '';
+  bg.innerHTML = `${x}<div class="modal ${wide ? 'wide' : ''} ${cls}" role="dialog" aria-modal="true">${html}</div>`;
   const close = () => bg.remove();
   bg.addEventListener('click', (e) => { if (e.target === bg || e.target.closest('[data-close]')) close(); });
   document.addEventListener('keydown', function onKey(e) { if (e.key === 'Escape') { close(); document.removeEventListener('keydown', onKey); } });
   document.body.append(bg);
-  return { el: bg.firstElementChild, close };
+  return { el: bg.querySelector('.modal'), close };
 }
 
 export function confirmBox(message, { ok = '확인', danger = false } = {}) {

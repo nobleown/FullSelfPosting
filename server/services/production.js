@@ -408,9 +408,20 @@ async function stepAiImages(job) {
         if (!url) throw new AppError('GENERATION_FAILED', { provider: 'fal', detail: res.detail ? JSON.stringify(res.detail).slice(0, 300) : '결과 이미지 없음' });
       } catch (e) {
         // 콘텐츠 필터에 걸리면 장면 연출을 뺀 기본 지시문으로 1회 다시 생성 (같은 예약 사용)
-        if (/content_policy|content check|flagged|safety|nsfw/i.test(`${e.message} ${e.detail || ''}`) && !s.extra.safe_retry) {
+        const flagged = /content_policy|content check|flagged|safety|nsfw/i.test(`${e.message} ${e.detail || ''}`);
+        if (flagged && !s.extra.safe_retry) {
           sceneUpdate(s.id, { scene_status: 'pending', submit_state: 'none', provider_request_id: null, error_code: null, error_message: null, extra: { ...s.extra, safe_retry: true, status_url: null, response_url: null } });
           return undefined;
+        }
+        // 두 번째도 걸리면 이 모델의 필터가 상품 자체에 반응하는 것 → 가격 확인된 다른 이미지 모델로 1회 전환
+        if (flagged && !s.extra.alt_model_from) {
+          const mm = settings.getSection('models').image;
+          const alt = ['fal-ai/flux-pro/kontext', 'fal-ai/gpt-image-1.5/edit', 'fal-ai/flux-2-pro/edit', 'fal-ai/flux-pro/kontext/max']
+            .find((id) => id !== s.model_id && mm[id]?.enabled && mm[id]?.pricing_verified);
+          if (alt) {
+            sceneUpdate(s.id, { model_id: alt, scene_status: 'pending', submit_state: 'none', provider_request_id: null, error_code: null, error_message: null, extra: { ...s.extra, alt_model_from: s.model_id, status_url: null, response_url: null } });
+            return undefined;
+          }
         }
         if (e.code === 'GENERATION_FAILED' || e.code === 'PROVIDER_BAD_REQUEST') return generationFailed(job, s, e);
         throw e;

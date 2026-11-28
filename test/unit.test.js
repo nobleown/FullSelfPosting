@@ -164,9 +164,11 @@ test('예산 예약: 상한 초과 거부 + 정산 멱등', () => {
   assert.equal(budget.jobTotals(900).reserved, 0);
 });
 
-test('제작비 상한 150원은 운영자도 초과 설정 불가', () => {
+test('제작비 상한 300원은 운영자도 초과 설정 불가 (기본 250원: 이미지 2장)', () => {
+  assert.equal(settings.DEFAULTS.budget.video_cap_krw, 250);
   const saved = settings.saveSection('budget', { video_cap_krw: 500 });
-  assert.equal(saved.video_cap_krw, 150);
+  assert.equal(saved.video_cap_krw, 300);
+  settings.saveSection('budget', { video_cap_krw: 250 });
 });
 
 test('게시글 검증: 광고 고지 필수(기본: 첫 댓글) · 실사용 후기 표현 차단 · 500자', () => {

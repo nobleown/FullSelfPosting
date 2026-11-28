@@ -7,11 +7,11 @@ const db = require('./db');
  *   운영자가 현재 공식 단가를 확인하고 저장(verified=true)하기 전에는 유료 호출을 승인하지 않는다.
  * - 엔드포인트 경로는 공급자 API 변경에 대응할 수 있도록 설정으로 관리한다.
  */
-const MAX_CAP_KRW = 150;
+const MAX_CAP_KRW = 300;
 
 const DEFAULTS = {
   budget: {
-    video_cap_krw: 150,          // 제작 1건(AI 이미지 + AI 영상)당 직접 변동비 상한 (최대 150)
+    video_cap_krw: 250,          // 제작 1건(AI 이미지 2장: 후킹 + 실사용)당 직접 변동비 상한 (최대 300)
     usd_krw_rate: 1500,          // 보수적 기준 환율
     usd_krw_rate_actual: 0,      // 실제 결제 예상 환율 (더 높으면 이 값 사용)
     contingency_bps: 1000,       // 가격 변동 예비비 10%
@@ -95,7 +95,7 @@ const DEFAULTS = {
     default_ai_image: true,
     default_ai_video: false,      // 영상 제작은 사용하지 않음 (이미지 전용)
     default_quality: '720p',      // auto | 480p | 720p (기본: AI 이미지 1 + AI 영상 720p)
-    default_image_count: 1,
+    default_image_count: 2,       // 1장 = 후킹 이미지, 2장 = 상품 실사용 느낌 사진
     max_image_count: 4,
     output_width: 720,
     output_height: 960,
@@ -172,7 +172,7 @@ function saveSection(name, value, userId) {
     merged.claude_writer_model = String(merged.claude_writer_model || 'claude-sonnet-5-5').trim();
   }
   if (name === 'budget') {
-    // 제작비 상한은 운영자도 MAX_CAP_KRW(150원)를 초과 설정 불가
+    // 제작비 상한은 운영자도 MAX_CAP_KRW(300원)를 초과 설정 불가
     merged.video_cap_krw = Math.max(1, Math.min(MAX_CAP_KRW, Math.floor(Number(merged.video_cap_krw) || MAX_CAP_KRW)));
     merged.usd_krw_rate = Math.max(1000, Math.floor(Number(merged.usd_krw_rate) || 1500));
     merged.contingency_bps = Math.max(0, Math.floor(Number(merged.contingency_bps) || 0));

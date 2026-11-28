@@ -149,10 +149,14 @@ const NEGATIVE = 'Product deformation, morphing, incorrect product geometry, cha
 
 const PRESERVATION_MARKERS = ['Preserve', 'geometry', 'color', 'branding', 'Do not'];
 
-function buildImagePrompt(analysis, template, creative) {
+const USAGE_SHOT = 'IMAGE ROLE: real-use review photo. Show the product being used or placed exactly as in normal daily use, like a quick photo the owner took for an honest review: ordinary real home background, natural light, slightly casual framing, no styling, no props for decoration. If using it naturally involves a hand, show only one natural hand; otherwise no hands. No text, no faces.';
+
+/** role: 'hook' = 첫 장(후킹 콘셉트 장면) / 'usage' = 둘째 장(상품 실사용 느낌 사진) */
+function buildImagePrompt(analysis, template, creative, role = 'hook') {
   const a = analysis || {};
   const lines = [IMAGE_BASE, '', `PRODUCT: ${a.product_name || ''} — ${a.product_identity || ''}`,
-    ...(creative?.scene ? [`SCENE CONCEPT (hook): ${creative.scene}`, `CONCEPT GUIDE: ${creative.image_guide || ''}`, 'Keep the product exactly as in the reference; create the hook only with the scene, situation, props, light and composition. No text, no logos added, no faces.'] : []),
+    ...(role === 'usage' ? [USAGE_SHOT]
+      : creative?.scene ? ['IMAGE ROLE: scroll-stopping hook image (first image of the post).', `SCENE CONCEPT (hook): ${creative.scene}`, `CONCEPT GUIDE: ${creative.image_guide || ''}`, 'Keep the product exactly as in the reference; create the hook only with the scene, situation, props, light and composition. No text, no logos added, no faces.'] : []),
     `VERIFIED FEATURES: ${(a.verified_features || []).join('; ')}`,
     `COLOR/MATERIAL: ${a.product_color || ''} / ${a.product_material || ''}`,
     `SETTING: ${a.usage_environment || ''}. ${template ? template.prompt : ''}`,

@@ -266,7 +266,10 @@ r.get('/media/models', (req, res) => {
 r.get('/media/templates', (req, res) => res.json({ items: templates.list(true) }));
 r.get('/media/capabilities', a(async (req, res) => {
   const prod = settings.getSection('production');
-  res.json({ ffmpeg: await ffmpeg.available(), production: prod, budget: { cap_krw: settings.getSection('budget').video_cap_krw } });
+  const m = settings.getSection('models');
+  const im = require('../services/imageModel');
+  const imageModels = Object.entries(m.image).filter(([, v]) => v.enabled).map(([id, v]) => ({ id, label: v.label, tier: v.tier || null, usd: v.usd_per_unit_micros / 1e6, verified: !!v.pricing_verified, provider: v.provider }));
+  res.json({ ffmpeg: await ffmpeg.available(), production: prod, budget: { cap_krw: settings.getSection('budget').video_cap_krw }, image_models: imageModels, default_image_model: im.effectiveImageModel() });
 }));
 r.post('/media/analyze', auth.requireFeature('produce'), a(async (req, res) => res.json({ analysis: await analysisSvc.analyze(uid(req), int(req.body.product_id)) })));
 r.post('/media/plan', auth.requireFeature('produce'), (req, res) => {

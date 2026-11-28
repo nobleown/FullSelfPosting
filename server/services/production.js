@@ -352,7 +352,8 @@ async function stepAiImages(job) {
     const tpl = templates.get(s.template_id);
     if (s.scene_status === 'pending') {
       if (s.submit_state === 'submitting') return failUnknown(job, s);
-      const prompt = analysisSvc.buildImagePrompt(analysis, tpl, creative);
+      const imgIdx = scenesOf(job.id, 'ai_image').findIndex((x) => x.id === s.id);
+      const prompt = analysisSvc.buildImagePrompt(analysis, tpl, creative, imgIdx === 0 ? 'hook' : 'usage');
       sceneUpdate(s.id, { submit_state: 'submitting', generation_prompt: prompt });
       if (cfg.provider === 'gemini') {
         let out;
@@ -424,6 +425,10 @@ async function finishImage(job, s, buf, refs, ref) {
   const asset = await assets.saveBuffer({ ownerId: job.owner_id, productId: job.product_id, buffer: buf, kind: 'ai_image', sourceType: 'ai_generation',
     rights: 'ai_from_verified', rightsNote: `기준 소재 #${ref?.id}`, aiGenerated: true, model: s.model_id, jobId: job.id, costKrw: actual || 0, allowDuplicate: true });
   sceneUpdate(s.id, { generated_asset_id: asset.id, actual_cost: actual || 0, scene_status: 'done', submit_state: s.submit_state === 'submitting' ? 'sync' : s.submit_state });
+  // 게시 이미지: 1장 후킹, 2장 실사용 느낌 (원문 이미지는 게시에서 빼고 참고용으로 보관)
+  const idx = scenesOf(job.id, 'ai_image').findIndex((x) => x.id === s.id);
+  db.run("UPDATE media_assets SET include_in_post = 0 WHERE product_id = ? AND kind = 'original_image'", job.product_id);
+  db.run('UPDATE media_assets SET include_in_post = 1, sort_order = ? WHERE id = ?', idx + 1, asset.id);
   try {
     geminiCall(job);
     const r = await review.reviewImage(job.owner_id, asset, refs);

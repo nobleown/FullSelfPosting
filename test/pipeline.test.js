@@ -813,3 +813,20 @@ test('후킹 콘셉트: 상품별 콘셉트 선택(최근 콘셉트 회피) → 
   assert.ok(rep.issues.some((i) => i.code === 'AI_REPEAT'));
   assert.ok(humanize.detect('냉장고 틈새가 이렇게 쓸모 있을 줄\n몰랐지', { recentFirst: ['현관 신발 정리 이제 안 해도 됨'] }).ok);
 });
+
+test('이미지 2장: 1장 후킹 장면 / 2장 실사용 느낌 지시, 작업별 모델 선택, 기본 2장', () => {
+  const analysisSvc = require('../server/services/analysis');
+  const planner = require('../server/services/planner');
+  const c = { scene: 'On a beige blanket with autumn leaves', image_guide: 'g' };
+  const hook = analysisSvc.buildImagePrompt({ product_name: '하네스' }, null, c, 'hook');
+  const usage = analysisSvc.buildImagePrompt({ product_name: '하네스' }, null, c, 'usage');
+  assert.ok(hook.includes('hook image') && hook.includes('autumn leaves'));
+  assert.ok(usage.includes('real-use review photo') && !usage.includes('autumn leaves'));
+  assert.ok(usage.includes('Preserve') && hook.includes('Preserve'), '두 장 모두 상품 보존');
+  assert.equal(settings.DEFAULTS.production.default_image_count, 2);
+  const o = planner.normalizeOptions({ ai_image: true, image_count: 2, image_model: 'fal-ai/flux-pro/kontext' });
+  assert.equal(o.image_model, 'fal-ai/flux-pro/kontext');
+  const plan = production.previewPlan(OWNER, productId, { ai_image: true, image_count: 2, image_model: 'fal-ai/flux-pro/kontext' });
+  assert.deepEqual(plan.ai_images.map((x) => x.purpose), ['후킹 이미지', '실사용 느낌 사진']);
+  assert.ok(plan.ai_images.every((x) => x.model_id === 'fal-ai/flux-pro/kontext'));
+});

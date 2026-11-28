@@ -244,6 +244,7 @@ async function stepMedia(env) {
     use_real_video: false, ai_image: saved.ai_image ?? prod.default_ai_image, ai_video: false,
     image_count: saved.image_count || prod.default_image_count, duration: saved.duration ?? prod.default_duration ?? 5, quality: saved.quality || prod.default_quality,
     template: saved.template || 'auto', mix_mode: saved.mix_mode || 'mixed', auto_optimize: saved.auto_optimize ?? true,
+    image_model: saved.image_model || caps.default_image_model,
   };
   let plan = null; let planErr = null; let poll = null;
   const prep = { img: 'idle', info: 'idle', an: 'idle', infoErr: null, anErr: null };
@@ -291,11 +292,12 @@ async function stepMedia(env) {
         </details>
       </div>
       <div class="card task-card" id="taskMake">
-        <div class="card-head"><div><h2><span class="task-no">1</span>AI 실사 이미지 만들기</h2><div class="hint">쿠팡 원문 사진을 생활 공간에서 찍은 듯한 실사 이미지로 만들어요. 끄면 원문 이미지만으로 진행해요(비용 없음).</div></div><span id="makeBadge"></span></div>
+        <div class="card-head"><div><h2><span class="task-no">1</span>AI 실사 이미지 만들기</h2><div class="hint">기본 2장: ① 후킹 콘셉트 장면 ② 상품을 실제로 쓰는 느낌의 사진. 상품 모양은 원문 그대로 유지해요. 끄면 원문 이미지만으로 진행해요(비용 없음).</div></div><span id="makeBadge"></span></div>
         <div id="conceptBox" style="margin-bottom:12px"></div>
         ${checkCard('ai_image', 'AI 실사 이미지 만들기', '생활 공간에서 찍은 듯한 상품 사진', o.ai_image, !prod.feature_ai_image)}
         <div class="grid grid-2" style="margin-top:12px">
           <div class="field" ${o.ai_image ? '' : 'hidden'}><label>AI 이미지 수량</label><div class="seg" id="cnt">${[1, 2, 3, 4].slice(0, prod.max_image_count).map((c) => `<button type="button" data-v="${c}" class="${Number(o.image_count) === c ? 'active' : ''}">${c}장</button>`).join('')}</div></div>
+          <div class="field" ${o.ai_image ? '' : 'hidden'}><label>이미지 모델</label><select class="input" id="imgModel">${(caps.image_models || []).map((mm) => `<option value="${esc(mm.id)}" ${o.image_model === mm.id ? 'selected' : ''} ${mm.verified ? '' : 'disabled'}>${esc(mm.label)}${mm.tier ? ` (${({ value: '가성비', balanced: '밸런스', quality: '고품질' })[mm.tier]})` : ''} · 약 ${Math.round(mm.usd * 1500)}원/장${mm.verified ? '' : ' · 가격 미확인'}</option>`).join('')}</select></div>
           <div class="field" ${o.ai_image ? '' : 'hidden'}><label>촬영 스타일</label><select class="input" id="tpl"><option value="auto">AI 자동 추천</option>${templates.map((t) => `<option value="${t.id}" ${o.template === t.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></div>
         </div>
         <div id="planBox" style="margin-top:14px"></div>
@@ -328,6 +330,7 @@ async function stepMedia(env) {
     const seg = (sel, key, cast = (v) => v) => body.querySelectorAll(`${sel} button`).forEach((b) => { b.onclick = () => { o[key] = cast(b.dataset.v); body.querySelectorAll(`${sel} button`).forEach((x) => x.classList.toggle('active', x === b)); refreshPlan(); }; });
     seg('#cnt', 'image_count', Number);
     const tplSel = body.querySelector('#tpl'); if (tplSel) tplSel.onchange = (ev) => { o.template = ev.target.value; refreshPlan(); };
+    const imSel = body.querySelector('#imgModel'); if (imSel) imSel.onchange = (ev) => { o.image_model = ev.target.value; refreshPlan(); };
     const opt = body.querySelector('#opt'); if (opt) opt.onchange = () => { o.auto_optimize = opt.checked; refreshPlan(); };
     drawPlan(); drawJob(); drawPick(); drawInfo(); drawPrep(); drawTasks(); drawConcept();
   };

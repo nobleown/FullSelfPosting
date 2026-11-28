@@ -843,7 +843,7 @@ test('이미지 생성이 콘텐츠 필터에 걸리면 장면 연출 없이 1�
     [(u, o) => /queue\.fal\.run\/fal-ai\/gpt-image-1\.5\/edit$/.test(u) && o.method === 'POST', (u, o) => { prompts.push(JSON.parse(o.body).prompt); return json(200, { request_id: `cp-${prompts.length}`, status_url: `https://queue.fal.run/x/requests/cp-${prompts.length}/status`, response_url: `https://queue.fal.run/x/requests/cp-${prompts.length}` }); }],
     [/requests\/cp-\d\/status/, () => json(200, { status: 'COMPLETED' })],
     [/requests\/cp-\d$/, () => (++results === 1
-      ? json(422, { detail: [{ loc: ['body', 'prompt'], msg: 'The content could not be processed because it contained material flagged by a content checker.', type: 'content_policy_violation' }] })
+      ? json(422, { detail: [{ loc: ['body', 'prompt'], msg: 'The content could not be processed because it contained material flagged by a content check' }] })
       : json(200, { images: [{ url: 'https://fal.media/out/ai.jpg' }] }))],
   ]);
   for (let i = 0; i < 4; i++) await production.advance(jid);
@@ -851,5 +851,5 @@ test('이미지 생성이 콘텐츠 필터에 걸리면 장면 연출 없이 1�
   const sc = db.one('SELECT * FROM generation_scenes WHERE id = ?', sid);
   assert.equal(prompts.length, 2, '1회 재생성');
   assert.ok(sc.generated_asset_id, JSON.stringify(sc));
-  assert.ok(prompts[1].includes('real-use review photo'), '재시도는 장면 연출 없는 기본 지시문');
+  assert.ok(!prompts[1].includes('real-use review photo') && !prompts[1].includes('hook image') && prompts[1].includes('Preserve'), '재시도는 장면·역할 연출 없는 기본 지시문');
 });

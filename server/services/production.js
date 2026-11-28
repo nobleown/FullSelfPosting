@@ -353,7 +353,7 @@ async function stepAiImages(job) {
     if (s.scene_status === 'pending') {
       if (s.submit_state === 'submitting') return failUnknown(job, s);
       const imgIdx = scenesOf(job.id, 'ai_image').findIndex((x) => x.id === s.id);
-      const prompt = s.extra.safe_retry ? analysisSvc.buildImagePrompt(analysis, null, null, 'usage') : analysisSvc.buildImagePrompt(analysis, tpl, creative, imgIdx === 0 ? 'hook' : 'usage');
+      const prompt = s.extra.safe_retry ? analysisSvc.buildImagePrompt(analysis, null, null, 'plain') : analysisSvc.buildImagePrompt(analysis, tpl, creative, imgIdx === 0 ? 'hook' : 'usage');
       sceneUpdate(s.id, { submit_state: 'submitting', generation_prompt: prompt });
       if (cfg.provider === 'gemini') {
         let out;
@@ -408,7 +408,7 @@ async function stepAiImages(job) {
         if (!url) throw new AppError('GENERATION_FAILED', { provider: 'fal', detail: res.detail ? JSON.stringify(res.detail).slice(0, 300) : '결과 이미지 없음' });
       } catch (e) {
         // 콘텐츠 필터에 걸리면 장면 연출을 뺀 기본 지시문으로 1회 다시 생성 (같은 예약 사용)
-        if (/content_policy|flagged by a content checker|safety/i.test(`${e.message} ${e.detail || ''}`) && !s.extra.safe_retry) {
+        if (/content_policy|content check|flagged|safety|nsfw/i.test(`${e.message} ${e.detail || ''}`) && !s.extra.safe_retry) {
           sceneUpdate(s.id, { scene_status: 'pending', submit_state: 'none', provider_request_id: null, error_code: null, error_message: null, extra: { ...s.extra, safe_retry: true, status_url: null, response_url: null } });
           return undefined;
         }

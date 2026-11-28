@@ -58,7 +58,7 @@ function apiMock(extra = []) {
       const body = JSON.parse(o.body);
       const text = body.contents[0].parts[0].text || '';
       if (text.includes('대표 사진을 보고')) return geminiReply({ items: body.contents[0].parts.map((x) => x.text?.match(/\[상품 (\d+)\]/)?.[1]).filter(Boolean).map((id) => ({ id: Number(id), view: 'visible' })) });
-      if (text.includes('판매 상품을 식별')) return geminiReply({ product_name: '냉장고 틈새 수납선반', brand: '스마트홈', model: 'SR-200', spec: '20cm 4단', color: '화이트', shape: '틈새 수납선반', category: '수납', search_queries: ['스마트홈 SR-200 틈새 수납선반'], evidence: '본문' });
+      if (text.includes('실제 상품을 식별')) return geminiReply({ product_name: '냉장고 틈새 수납선반', brand: '스마트홈', model: 'SR-200', spec: '20cm 4단', color: '화이트', shape: '틈새 수납선반', category: '수납', search_queries: ['스마트홈 SR-200 틈새 수납선반'], evidence: '본문' });
       if (text.includes('UGC) 상품 콘텐츠 제작 계획')) return geminiReply(ANALYSIS);
       if (text.includes('최소 영역')) return geminiReply({ x1: 0.3, y1: 0.1, x2: 0.6, y2: 0.9 });
       if (text.includes('실제 판매 상품의 기준 이미지')) return geminiReply(PASS_REVIEW);
@@ -959,4 +959,51 @@ test('쿠팡 상품 사진이 상자 모습이면 선택·제작 불가 (다음 
   let blocked;
   try { blocked = planner.build({ ownerId: OWNER, productId: pid, rawOptions: { ai_image: false } }).blockers; } catch (e) { blocked = [{ code: e.code }]; }
   assert.ok(blocked.some((b) => b.code === 'COUPANG_NO_PRODUCT_VIEW'), JSON.stringify(blocked));
+});
+
+test('쿠팡 검색어: 본문 첫 줄(후킹 문장)이 아니라 본문·사진에서 식별한 상품명 사용 + 관련 없으면 다음 검색어', async () => {
+  const U = 781;
+  db.run("INSERT OR IGNORE INTO users (id, email, name, password_hash, role) VALUES (?, 'q@x.co', 'q', 'x', 'member')", U);
+  const text = '자다가 코 건조해서 코피 난 적 있지?\n가습기 켰는데 유독 침대옆만 건조하다거나.\n오늘 추천템 ✅루메나 H3X 무선가습기 유명템이지만 써보고 너무 좋아서';
+  const postId = Number(db.run(`INSERT INTO threads_posts (owner_id, remote_id, username, text, media, posted_at, observed_at, like_count, is_shopping, status, provider, item_type, product_view)
+     VALUES (?, 'q1', 'yc', ?, ?, ?, ?, 22, 1, 'accepted', 'tikhub', 'product', 'visible')`, U, text, JSON.stringify([{ type: 'image', url: 'https://cdn.example/humid.jpg' }]), db.now(), db.now()).lastInsertRowid);
+  const p = products.createFromPost(U, postId);
+  assert.equal(p.title, '자다가 코 건조해서 코피 난 적 있지?');
+  creds.save(U, 'gemini', { api_key: 'g-test-key-0123456789' });
+  creds.save(U, 'coupang', { access_key: 'ak-test', secret_key: 'sk-test' });
+  const png = makeImage(dir, 'humid.png', 'white');
+  const searched = [];
+  let sawImage = false;
+  const mk = mockFetch([
+    [/cdn\.example\/humid/, () => bin(png, 'image/png')],
+    [/products\/search/, (u) => {
+      const kw = new URL(u).searchParams.get('keyword');
+      searched.push(kw);
+      const data = kw.includes('H3X')
+        ? [{ productId: 11, productName: '[대전] 아쿠아리움 입장권', productPrice: 13900, productImage: 'https://img/aq.jpg', productUrl: 'https://link.coupang.com/re/a' }]
+        : [{ productId: 12, productName: '루메나 무선 가습기 H3X 그레이', productPrice: 39900, productImage: 'https://img/hm.jpg', productUrl: 'https://link.coupang.com/re/b' }];
+      return json(200, { rCode: '0', data: { productData: data } });
+    }],
+    [/generateContent/, (u, o) => {
+      const parts = JSON.parse(o.body).contents[0].parts;
+      const t = parts[0].text || '';
+      if (t.includes('실제 상품을 식별')) {
+        sawImage = parts.some((x) => x.inlineData);
+        assert.ok(t.includes('루메나 H3X'), '본문 전체 전달');
+        return geminiReply({ product_name: '루메나 H3X 무선 가습기', brand: '루메나', model: 'H3X', spec: '', color: '', shape: '', category: '무선 가습기', search_queries: ['루메나 H3X 무선가습기', '루메나 가습기'] });
+      }
+      const ids = parts.map((x) => x.text?.match(/\[상품 (\d+)\]/)?.[1]).filter(Boolean).map(Number);
+      return geminiReply({ items: ids.map((id) => ({ id, view: 'visible' })) });
+    }],
+  ]);
+  const r = await matching.searchCandidates(U, p.id, '자다가 코 건조해서 코피 난 적 있지?');
+  mk.restore();
+  assert.ok(sawImage, '스레드 사진도 식별에 사용');
+  assert.deepEqual(searched, ['루메나 H3X 무선가습기', '루메나 가습기'], '첫 결과가 엉뚱하면 다음 검색어로 한 번 더');
+  assert.equal(r.query, '루메나 가습기');
+  assert.deepEqual(r.candidates.map((c) => c.coupang_product_id), ['12'], '엉뚱한 후보는 남기지 않음');
+  assert.equal(r.candidates[0].verdict, 'same');
+  assert.equal(products.getOwned(p.id, U).title, '루메나 H3X 무선 가습기', '제목도 실제 상품명으로');
+  assert.deepEqual(matching.cleanQueries(['✅루메나 H3X!', '자다가 코 건조해서 코피 난 적 있지 정말 너무 힘들었어', '루메나 h3x']), ['루메나 H3X']);
+  creds.remove(U, 'gemini'); creds.remove(U, 'coupang');
 });

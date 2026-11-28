@@ -85,12 +85,29 @@ function scoreCandidate(attrs, cand) {
   return { score: pct, verdict, evidence };
 }
 
-/** Gemini 로 원본 게시물에서 상품 식별 속성 추출 (사실/추정 구분) */
+/**
+ * Gemini 로 원본 스레드에서 상품 식별 속성 추출 (본문 전체 + 스레드 사진 최대 3장 + 확보된 소재)
+ * - 상품명은 본문 첫 줄(후킹 문장)이 아니라 실제 판매 상품명 (예: "루메나 H3X 무선 가습기")
+ * - search_queries 는 쿠팡 검색창에 넣을 짧은 검색어 (브랜드+모델+품목 → 브랜드+품목 → 품목)
+ * - 상품 제목이 본문 첫 줄 그대로면 추출한 상품명으로 바꾼다
+ */
 async function extractAttributes(ownerId, productId) {
   const p = products.getOwned(productId, ownerId);
-  const post = p.source_post_id ? db.one('SELECT text FROM threads_posts WHERE id = ?', p.source_post_id) : null;
-  const imgs = db.all("SELECT * FROM media_assets WHERE product_id = ? AND asset_type='image' AND deleted_at IS NULL ORDER BY sort_order LIMIT 3", productId);
-  const parts = [{ text: `다음 Threads 쇼핑 게시물에서 판매 상품을 식별하세요. 텍스트나 이미지로 확인되지 않는 값은 빈 문자열로 두고 추정하지 마세요.\n상품명(사용자 입력): ${p.title}\n게시물 본문:\n${post?.text || '(없음)'}` }];
+  const post = p.source_post_id ? db.one('SELECT text, media FROM threads_posts WHERE id = ?', p.source_post_id) : null;
+  const parts = [{ text: [
+    '다음 Threads 쇼핑 게시물이 판매·추천하는 실제 상품을 식별하세요.',
+    '본문 첫 줄은 대개 후킹 문장(질문·상황)이라 상품명이 아닙니다. 본문 전체에서 브랜드·모델명·품목을 찾고, 사진 속 제품의 로고·글자·형태도 확인하세요.',
+    '텍스트나 사진으로 확인되지 않는 값은 빈 문자열로 두고 추정하지 마세요.',
+    'product_name: "브랜드 모델 품목" 형태의 실제 상품명 (예: "루메나 H3X 무선 가습기"). 문장이나 후킹 문구 금지.',
+    'category: 품목 이름 (예: 무선 가습기).',
+    'search_queries: 쿠팡 검색창에 넣을 검색어 2~3개, 각 2~5단어. 1) 브랜드+모델+품목 2) 브랜드+품목 3) 품목+핵심 특징. 문장·이모지·해시태그 금지.',
+    `상품명(사용자 입력): ${p.title}`, '게시물 본문:', post?.text || '(없음)',
+  ].join('\n') }];
+  // 스레드 사진 (인기 글 원문) — 식별용으로만 보고 저장하지 않는다
+  const visual = require('./visual');
+  const urls = post ? db.J(post.media, []).map((m) => (m?.type === 'video' ? m.thumb : m?.url)).filter(Boolean).slice(0, 3) : [];
+  for (const im of (await Promise.all(urls.map((u) => visual.fetchSmall(ownerId, u).catch(() => null)))).filter(Boolean)) parts.push(gemini.imagePart(im.buf, im.mime));
+  const imgs = db.all("SELECT * FROM media_assets WHERE product_id = ? AND asset_type='image' AND deleted_at IS NULL ORDER BY sort_order LIMIT 2", productId);
   for (const a of imgs) parts.push(gemini.imagePart(assets.readFile(a), a.mime));
   const schema = {
     type: 'OBJECT',
@@ -101,18 +118,67 @@ async function extractAttributes(ownerId, productId) {
     },
     required: ['product_name', 'brand', 'model', 'spec', 'color', 'shape', 'category', 'search_queries'],
   };
-  const r = await gemini.generateJSON({ ownerId, parts, schema, system: '당신은 이커머스 상품 식별 전문가입니다. 확인 가능한 정보만 사용합니다.' });
+  const r = await gemini.generateJSON({ ownerId, parts, schema, temperature: 0, system: '당신은 이커머스 상품 식별 전문가입니다. 확인 가능한 정보만 사용합니다.' });
   const attrs = r.json;
-  return products.patch(ownerId, productId, { attributes: { ...attrs, extracted_by: r.model, extracted_at: db.now() } });
+  attrs.search_queries = cleanQueries([...(attrs.search_queries || []), [attrs.brand, attrs.model, attrs.category].filter(Boolean).join(' '), [attrs.brand, attrs.category].filter(Boolean).join(' '), attrs.category]);
+  const cost = require('../settings').getSection('budget').gemini_call_krw || 0;
+  if (cost) require('./budget').recordSpent({ ownerId, productId, provider: 'gemini', modelId: r.model, krw: cost, note: `상품 식별 · 상품 #${productId}` });
+  const postFirst = post ? String(post.text || '').split('\n')[0].slice(0, 80) : null;
+  const name = String(attrs.product_name || '').trim();
+  const patchBody = { attributes: { ...attrs, extracted_by: r.model, extracted_at: db.now() } };
+  if (name && (!p.title || p.title === postFirst)) patchBody.title = name.slice(0, 80);
+  return products.patch(ownerId, productId, patchBody);
+}
+
+/** 검색어 정리: 이모지·기호 제거, 2~40자, 중복 제거, 최대 3개 */
+function cleanQueries(list) {
+  const seen = new Set();
+  const out = [];
+  for (const q0 of list) {
+    const q = String(q0 || '').replace(/[\p{Extended_Pictographic}#?!~"'“”‘’.,…|/\\()[\]{}<>]/gu, ' ').replace(/\s+/g, ' ').trim();
+    if (q.length < 2 || q.length > 40 || q.split(' ').length > 6) continue;
+    const key = q.replace(/\s/g, '').toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(q);
+  }
+  return out.slice(0, 3);
+}
+
+/** 후보가 찾는 상품과 관련 있는지: 브랜드·모델·품목 단어가 상품명에 있는지 */
+function relevant(attrs, c) {
+  const n = norm(c.name);
+  const words = [attrs.brand, attrs.model, ...String(attrs.category || '').split(/\s+/)].map((w) => norm(w || '')).filter((w) => w.length >= 2);
+  return words.length ? words.some((w) => n.includes(w)) : true;
 }
 
 async function searchCandidates(ownerId, productId, keyword) {
-  const p = products.getOwned(productId, ownerId);
-  const attrs = db.J(p.attributes, {});
-  const q = (keyword || attrs.search_queries?.[0] || [attrs.brand, attrs.model, attrs.product_name].filter(Boolean).join(' ') || p.title).trim();
-  if (!q) throw new AppError('VALIDATION', { message: '검색어가 필요합니다.' });
-  const items = await coupang.search(ownerId, q, 10);
-  if (!items.length) throw new AppError('COUPANG_NO_RESULT', { detail: q });
+  let p = products.getOwned(productId, ownerId);
+  let attrs = db.J(p.attributes, {});
+  // 아직 상품 식별 전이면 먼저 식별 (본문 첫 줄이 검색어로 쓰이는 문제 방지)
+  if (!attrs.extracted_at && p.source_post_id && creds.resolve(ownerId, 'gemini', { required: false })) {
+    const oldTitle = p.title;
+    try {
+      await extractAttributes(ownerId, productId);
+      p = products.getOwned(productId, ownerId);
+      attrs = db.J(p.attributes, {});
+      if (keyword && keyword.trim() === oldTitle) keyword = null; // 화면이 보낸 기본 검색어(본문 첫 줄)는 무시
+    } catch (e) { logError(ownerId, 'match', e, { step: 'extract', product_id: productId }); }
+  }
+  const auto = !keyword;
+  const queries = auto ? (attrs.search_queries?.length ? attrs.search_queries : [[attrs.brand, attrs.model, attrs.product_name].filter(Boolean).join(' ') || p.title]) : [keyword.trim()];
+  const q0 = String(queries[0] || '').trim();
+  if (!q0) throw new AppError('VALIDATION', { message: '검색어가 필요합니다.' });
+  // 쿠팡 검색 API 는 시간당 호출 제한이 있어 최대 2번: 첫 검색 결과에 관련 상품이 없으면 다음 검색어로 한 번 더
+  let used = q0;
+  let items = await coupang.search(ownerId, q0, 10);
+  if (auto && queries[1] && !items.some((it) => relevant(attrs, it))) {
+    const more = await coupang.search(ownerId, queries[1], 10).catch(() => []);
+    if (more.some((it) => relevant(attrs, it)) || !items.length) { items = more; used = queries[1]; }
+  }
+  if (!items.length) throw new AppError('COUPANG_NO_RESULT', { detail: used });
+  // 새 검색이면 이전 검색의 후보는 지운다 (선택한 후보는 유지)
+  db.run('DELETE FROM coupang_candidates WHERE product_id = ? AND id != COALESCE((SELECT matched_candidate_id FROM products WHERE id = ?), 0)', productId, productId);
   for (const it of items) {
     const s = scoreCandidate(attrs, it);
     db.run(`INSERT INTO coupang_candidates (product_id, coupang_product_id, name, price, image, url, is_rocket, score, verdict, evidence)
@@ -122,7 +188,7 @@ async function searchCandidates(ownerId, productId, keyword) {
     productId, it.coupang_product_id, it.name, it.price, it.image, it.url, it.is_rocket, s.score, s.verdict, db.S(s.evidence));
   }
   await checkCandidateViews(ownerId, productId).catch((e) => logError(ownerId, 'match', e, { step: 'image_view', product_id: productId }));
-  return { query: q, candidates: listCandidates(productId) };
+  return { query: used, candidates: listCandidates(productId) };
 }
 
 /** 쿠팡 대표 사진 주소 (더 큰 사진으로) */
@@ -288,4 +354,4 @@ function verifyAffiliate(d, productId) {
   return { ok: issues.length === 0, issues, passed };
 }
 
-module.exports = { checkCandidateViews, assertVisible, VIEW_BLOCK, candidatePartnerLink, importCoupangImages, scoreCandidate, specTokens, extractAttributes, searchCandidates, rescore, visualCompare, listCandidates, confirmMatch, createAffiliateLink, verifyAffiliate };
+module.exports = { cleanQueries, relevant, checkCandidateViews, assertVisible, VIEW_BLOCK, candidatePartnerLink, importCoupangImages, scoreCandidate, specTokens, extractAttributes, searchCandidates, rescore, visualCompare, listCandidates, confirmMatch, createAffiliateLink, verifyAffiliate };

@@ -171,7 +171,7 @@ async function stepMatch(env) {
         <div id="affOut"></div></div>` : ''}
       <div class="card">
         <div class="card-head"><div><h2>쿠팡에서 동일 상품 찾기</h2><div class="hint">일치도와 판정 근거를 참고해 고르세요. 규격·색상이 명확히 다른 상품과 사진이 상자 모습인 상품은 선택할 수 없어요.</div></div></div>
-        <form class="row" id="search"><input class="input" id="kw" value="${esc(a.search_queries?.[0] || [a.brand, a.model, a.product_name].filter(Boolean).join(' ') || p().title)}" style="flex:1;min-width:200px"><button class="btn primary" data-busy="검색 중…">쿠팡 검색</button></form>
+        <form class="row" id="search"><input class="input" id="kw" value="${esc(a.search_queries?.[0] || [a.brand, a.model, a.product_name].filter(Boolean).join(' ') || (p().source_post ? '' : p().title))}" placeholder="${p().source_post && !a.extracted_at ? '원본 스레드에서 상품명을 찾는 중…' : '쿠팡 검색어'}" style="flex:1;min-width:200px"><button class="btn primary" data-busy="검색 중…">쿠팡 검색</button></form>
         <details style="margin-top:10px"><summary>상품 식별 정보 (판정 기준)</summary>
           <form class="grid grid-3" id="attrs" style="margin-top:10px">${[['product_name', '품목명'], ['brand', '브랜드'], ['model', '모델명'], ['spec', '규격'], ['color', '색상'], ['shape', '핵심 단어']].map(([k, l]) => `<div class="field"><label>${l}</label><input class="input" name="${k}" value="${esc(a[k] || '')}"></div>`).join('')}</form>
           <div class="row" style="margin-top:8px"><button class="btn sm" id="saveAttrs">저장 후 재판정</button>${p().source_post ? '<button class="btn sm" id="extract" data-busy="분석 중…">원본 스레드에서 AI 추출</button>' : ''}</div></details>
@@ -214,7 +214,8 @@ async function stepMatch(env) {
     });
     const aff = body.querySelector('#affBtn');
     if (aff) aff.onclick = () => busy(aff, async () => { try { await api.post(`/products/${id}/affiliate`); await env.reload(); draw(); } catch (x) { body.querySelector('#affOut').innerHTML = errorBox(x); } });
-    if (!cands.length && !searchErr && !draw.auto) { draw.auto = true; const btn = body.querySelector('#search button'); busy(btn, () => doSearch(body.querySelector('#kw').value)); }
+    // 처음 들어오거나 아직 상품 식별 전이면 자동으로 식별 → 검색 (검색어는 서버가 본문·사진에서 뽑은 상품명 사용)
+    if ((!cands.length || (!a.extracted_at && p().source_post)) && !searchErr && !draw.auto && !p().matched_candidate_id) { draw.auto = true; const btn = body.querySelector('#search button'); busy(btn, () => doSearch(a.extracted_at ? body.querySelector('#kw').value : '')); }
   };
   draw();
 }

@@ -12,6 +12,8 @@ const MAX_CAP_KRW = 300;
 const DEFAULTS = {
   budget: {
     video_cap_krw: 250,          // 제작 1건(AI 이미지 2장: 후킹 + 실사용)당 직접 변동비 상한 (최대 300)
+    thread_cap_krw: 250,         // 스레드 1개(상품 1개) 총비용 상한: 분석·정보·콘셉트·이미지·재시도·글 모두 포함 (최대 250)
+    text_reserve_krw: 35,        // 글 작성 몫으로 남겨두는 금액
     usd_krw_rate: 1500,          // 보수적 기준 환율
     usd_krw_rate_actual: 0,      // 실제 결제 예상 환율 (더 높으면 이 값 사용)
     contingency_bps: 1000,       // 가격 변동 예비비 10%
@@ -49,9 +51,9 @@ const DEFAULTS = {
       },
       'fal-ai/flux-2-pro/edit': {
         label: 'FLUX.2 [pro] Edit', provider: 'fal', enabled: true, tier: 'balanced',
-        billing_unit: 'image', usd_per_unit_micros: 60000, input_style: 'image_urls',
+        billing_unit: 'image', usd_per_unit_micros: 45000, input_style: 'image_urls',
         extra_input: { image_size: 'portrait_4_3', output_format: 'jpeg' },
-        pricing_verified: false, pricing_version: 'fal 공식: 첫 1MP $0.03 + 추가 MP당 $0.015(입력 포함) → 약 $0.045~0.06/장',
+        pricing_verified: false, pricing_version: 'fal 공식: 첫 1MP $0.03 + 추가 MP당 $0.015 → 세로 768×1024 + 참고 이미지 기준 $0.045/장',
       },
       'fal-ai/flux-pro/kontext': {
         label: 'FLUX.1 Kontext [pro]', provider: 'fal', enabled: true,

@@ -57,8 +57,7 @@ function save(ownerId, productId, info) {
   products.patch(ownerId, productId, { attributes: { product_info: info } });
   const cost = info.cost_krw || 0;
   if (cost > 0) {
-    db.run(`INSERT INTO budget_ledger (owner_id, job_id, transaction_type, provider, model_id, billing_unit, quantity, actual_krw, reconciliation_status, note)
-            VALUES (?, NULL, 'settle', 'gemini', ?, 'call', 1, ?, 'estimated', ?)`, ownerId, info.model, cost, `상품 정보 수집 (${info.method === 'web_search' ? '웹 검색' : '상세페이지 캡처'}) · 상품 #${productId}`);
+    require('./budget').recordSpent({ ownerId, productId, provider: 'gemini', modelId: info.model, krw: cost, note: `상품 정보 수집 (${info.method === 'web_search' ? '웹 검색' : '상세페이지 캡처'}) · 상품 #${productId}` });
   }
   return info;
 }

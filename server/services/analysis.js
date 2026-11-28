@@ -149,7 +149,7 @@ const NEGATIVE = 'Product deformation, morphing, incorrect product geometry, cha
 
 const PRESERVATION_MARKERS = ['Preserve', 'geometry', 'color', 'branding', 'Do not'];
 
-const USAGE_SHOT = 'IMAGE ROLE: real-use review photo. Show the product being used or placed exactly as in normal daily use, like a quick photo the owner took for an honest review: ordinary real home background, natural light, slightly casual framing, no styling, no props for decoration. If using it naturally involves a hand, show only one natural hand; otherwise no hands. No text, no faces.';
+const USAGE_SHOT = 'IMAGE ROLE: real-use review photo. Keep the exact silhouette, parts, straps, openings and structure of the product from the reference, seen from a similar viewpoint; do not reshape or rearrange any part. Show the product being used or placed exactly as in normal daily use, like a quick photo the owner took for an honest review: ordinary real home background, natural light, slightly casual framing, no styling, no props for decoration. If using it naturally involves a hand, show only one natural hand; otherwise no hands. No text, no faces.';
 
 /** role: 'hook' = 첫 장(후킹 콘셉트 장면) / 'usage' = 둘째 장(상품 실사용 느낌 사진) */
 function buildImagePrompt(analysis, template, creative, role = 'hook') {

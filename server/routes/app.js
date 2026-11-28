@@ -135,7 +135,7 @@ r.post('/products', (req, res) => {
 });
 r.get('/products/:id', (req, res) => {
   const p = products.decorate(products.getOwned(int(req.params.id), uid(req)));
-  res.json({ product: p, analysis: analysisSvc.latest(p.id), candidates: matching.listCandidates(p.id) });
+  res.json({ product: p, analysis: analysisSvc.latest(p.id), candidates: matching.listCandidates(p.id), thread_cost: require('../services/budget').productSpent(p.id) });
 });
 r.patch('/products/:id', (req, res) => res.json({ product: products.patch(uid(req), int(req.params.id), req.body) }));
 r.delete('/products/:id', (req, res) => { products.archive(uid(req), int(req.params.id)); res.json({ ok: true }); });

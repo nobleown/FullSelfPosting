@@ -44,18 +44,26 @@ function idempotencyKey(ownerId, productId, plan, analysisId) {
   return crypto.createHash('sha256').update(basis).digest('hex');
 }
 
+/** 이 스레드(상품)에서 이미지 제작에 쓸 수 있는 금액 = 스레드 상한 − 이미 쓴 돈 − 글 작성 몫 */
+function jobCapFor(productId) {
+  const b = settings.getSection('budget');
+  const ps = budget.productSpent(productId);
+  return Math.max(0, Math.min(b.video_cap_krw, ps.cap - ps.committed - (b.text_reserve_krw ?? 35)));
+}
+
 function previewPlan(ownerId, productId, rawOptions) {
   products.getOwned(productId, ownerId);
   const analysisRow = analysisSvc.latest(productId);
   const alreadySpent = analysisRow && !analysisRow.attributed_job_id ? analysisRow.cost_krw : 0;
-  return planner.build({ ownerId, productId, rawOptions, analysisRow, alreadySpentKrw: alreadySpent });
+  return planner.build({ ownerId, productId, rawOptions, analysisRow, alreadySpentKrw: alreadySpent, capKrw: jobCapFor(productId) });
 }
 
 function createJob(ownerId, productId, rawOptions) {
   const p = products.getOwned(productId, ownerId);
   const analysisRow = analysisSvc.latest(productId);
   const alreadySpent = analysisRow && !analysisRow.attributed_job_id ? analysisRow.cost_krw : 0;
-  const plan = planner.build({ ownerId, productId, rawOptions, analysisRow, alreadySpentKrw: alreadySpent });
+  const jobCap = jobCapFor(productId);
+  const plan = planner.build({ ownerId, productId, rawOptions, analysisRow, alreadySpentKrw: alreadySpent, capKrw: jobCap });
   if (plan.blockers.length) {
     const b = plan.blockers[0];
     throw new AppError(b.code, { message: b.message, alternatives: b.alternatives, detail: plan.blockers.slice(1).map((x) => x.message).join(' / ') || undefined });
@@ -70,7 +78,7 @@ function createJob(ownerId, productId, rawOptions) {
   if (existing && existing.job_status !== 'cancelled') return { job: getJob(existing.id, ownerId), plan: db.J(existing.plan, {}), duplicate: true };
   if (existing) key = `${key}:${Date.now()}`;
 
-  const cap = settings.getSection('budget').video_cap_krw;
+  const cap = jobCap;
   const jobId = db.tx(() => {
     const r = db.run(`INSERT INTO generation_jobs (owner_id, product_id, generation_options, plan, job_status, selected_model, reference_asset_id, template_id, prompt_version,
                        idempotency_key, budget_cap_krw, estimated_cost) VALUES (?,?,?,?, 'queued', ?,?,?,?,?,?,?)`,
@@ -452,6 +460,20 @@ async function finishImage(job, s, buf, refs, ref) {
     if (r.status === 'FAIL') {
       // 상품 모양이 바뀐 이미지는 게시에서 빼고, AI 이미지가 하나도 남지 않으면 원문 이미지로 되돌림
       db.run('UPDATE media_assets SET include_in_post = 0 WHERE id = ?', asset.id);
+      // 스레드 상한 안에서 저가 모델로 1회 재생성 (원문 모양 보존 지시 강화)
+      if (!s.extra.qa_retry) {
+        const mm = settings.getSection('models').image;
+        const cheap = ['fal-ai/gpt-image-1.5/edit', 'fal-ai/flux-pro/kontext'].find((id) => id !== s.model_id && mm[id]?.enabled && mm[id]?.pricing_verified);
+        if (cheap) {
+          try {
+            const item = budget.estimate({ aiImages: [{ model_id: cheap }] }).items.find((i) => i.model_id === cheap);
+            const rid = budget.reserve({ ownerId: job.owner_id, jobId: job.id, sceneId: s.id, item, capKrw: job.budget_cap_krw });
+            sceneUpdate(s.id, { model_id: cheap, scene_status: 'pending', submit_state: 'none', provider_request_id: null, validation_status: 'unchecked',
+              extra: { ...s.extra, qa_retry: true, failed_asset_id: asset.id, reserve_id: rid, status_url: null, response_url: null } });
+            return;
+          } catch (re) { logError(job.owner_id, 'production', re, { job_id: job.id, scene_id: s.id, note: '검수 불합격 재생성 예산 부족' }); }
+        }
+      }
       const left = db.one("SELECT COUNT(*) AS c FROM media_assets WHERE product_id = ? AND kind = 'ai_image' AND include_in_post = 1 AND deleted_at IS NULL", job.product_id).c;
       if (!left) db.run("UPDATE media_assets SET include_in_post = 1 WHERE product_id = ? AND kind = 'original_image' AND deleted_at IS NULL", job.product_id);
     }

@@ -486,6 +486,7 @@ test('인기 쇼핑 스레드: 필터 저장 후 상품명 검색에 계속 적�
 });
 
 test('글 작성: Claude 연결 시 Sonnet 5.5로 작성(구조화 출력·effort low·거절 대체), 실제 사용량 비용 기록', async () => {
+  db.run('UPDATE budget_ledger SET product_id = NULL WHERE product_id = ?', productId); // 공유 테스트 상품의 누적 비용 초기화
   const claudeReply = (obj, extra = {}) => json(200, { id: 'msg_1', type: 'message', role: 'assistant', model: 'claude-sonnet-5-5', stop_reason: 'end_turn',
     content: [{ type: 'text', text: JSON.stringify(obj) }], usage: { input_tokens: 3000, output_tokens: 1000 }, ...extra });
   creds.save(OWNER, 'anthropic', { api_key: 'sk-ant-test-key-0123456789' });
@@ -515,10 +516,12 @@ test('글 작성: Claude 연결 시 Sonnet 5.5로 작성(구조화 출력·effor
   assert.ok(draft.validation.ok, JSON.stringify(draft.validation));
   assert.ok(db.one("SELECT * FROM budget_ledger WHERE provider = 'anthropic' AND note LIKE '글 작성%'"));
   // 거절 → 안내 오류
+  db.run('UPDATE budget_ledger SET product_id = NULL WHERE product_id = ?', productId);
   mk = mockFetch([[/api\.anthropic\.com\/v1\/messages/, () => claudeReply({}, { stop_reason: 'refusal', content: [], stop_details: { type: 'refusal', category: null, explanation: 'declined' } })]]);
   await assert.rejects(() => writer.generate(OWNER, productId, {}), (e) => e.code === 'GENERATION_FAILED');
   mk.restore();
   // 크레딧 부족 → 잔액 부족 안내
+  db.run('UPDATE budget_ledger SET product_id = NULL WHERE product_id = ?', productId);
   mk = mockFetch([[/api\.anthropic\.com\/v1\/messages/, () => json(400, { type: 'error', error: { type: 'invalid_request_error', message: 'Your credit balance is too low to access the Anthropic API.' } })]]);
   await assert.rejects(() => writer.generate(OWNER, productId, {}), (e) => e.code === 'PROVIDER_PAYMENT_REQUIRED');
   mk.restore();
@@ -540,6 +543,7 @@ test('AI 느낌 검사: 상투어·이모지·느낌표·대시·말투·베끼�
 });
 
 test('글 작성: 인기 글 벤치마킹(선택) + AI 느낌 감지 시 1회 재작성 후 통과', async () => {
+  db.run('UPDATE budget_ledger SET product_id = NULL WHERE product_id = ?', productId); // 공유 테스트 상품의 누적 비용 초기화
   const U = OWNER;
   const since = new Date(Date.now() - 2 * 86400000).toISOString();
   for (let i = 0; i < 6; i++) {
@@ -852,4 +856,22 @@ test('이미지 생성이 콘텐츠 필터에 걸리면 장면 연출 없이 1�
   assert.equal(prompts.length, 2, '1회 재생성');
   assert.ok(sc.generated_asset_id, JSON.stringify(sc));
   assert.ok(!prompts[1].includes('real-use review photo') && !prompts[1].includes('hook image') && prompts[1].includes('Preserve'), '재시도는 장면·역할 연출 없는 기본 지시문');
+});
+
+test('스레드 1개 총비용 250원 상한: 이미지 계획·예약·글 작성 모두 남은 금액 안에서만', async () => {
+  const budget = require('../server/services/budget');
+  const pid = Number(db.run("INSERT INTO products (owner_id, title, stage) VALUES (?, '상한 테스트', 'produce')", OWNER).lastInsertRowid);
+  assert.equal(budget.threadCap(), 250);
+  settings.saveSection('budget', { thread_cap_krw: 999 });
+  assert.equal(budget.threadCap(), 250, '최대 250원');
+  // 이미 230원 쓴 상품: 남은 20원 → 이미지 제작 불가, 글은 저가 모델로
+  budget.recordSpent({ ownerId: OWNER, productId: pid, provider: 'fal', modelId: 'x', krw: 230, note: '테스트' });
+  const ps = budget.productSpent(pid);
+  assert.equal(ps.remaining, 20);
+  const jid = Number(db.run("INSERT INTO generation_jobs (owner_id, product_id, generation_options, idempotency_key, budget_cap_krw) VALUES (?, ?, '{}', 'cap-1', 250)", OWNER, pid).lastInsertRowid);
+  const item = budget.estimate({ aiImages: [{ model_id: 'fal-ai/flux-2-pro/edit' }] }).items[0];
+  assert.throws(() => budget.reserve({ ownerId: OWNER, jobId: jid, item, capKrw: 250 }), (e) => e.code === 'BUDGET_EXCEEDED', '스레드 상한 초과 예약 거부');
+  // 기본 구성(FLUX.2 2장)은 남은 금액이 충분하면 상한 안
+  const est = budget.estimate({ aiImages: [{ model_id: 'fal-ai/flux-2-pro/edit' }, { model_id: 'fal-ai/flux-2-pro/edit' }], geminiCalls: 2 });
+  assert.ok(est.total_krw + 35 + 10 <= 250, `기본 구성 ${est.total_krw}원 + 글 35원 + 분석 10원`);
 });

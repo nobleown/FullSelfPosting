@@ -4,6 +4,7 @@ const gemini = require('../providers/gemini');
 const claude = require('../providers/claude');
 const humanize = require('./humanize');
 const creativeSvc = require('./creative');
+const budget = require('./budget');
 const settings = require('../settings');
 const products = require('./products');
 const analysisSvc = require('./analysis');
@@ -310,7 +311,10 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
     '- 본문과 같은 표현을 반복하지 말고, AI 느낌 방지 규칙을 똑같이 지키세요.',
   ].join('\n');
   const system = '당신은 Threads에서 반응이 좋은 쇼핑 글을 쓰는 카피라이터입니다. 잘된 실제 글을 분석해 그 구조와 리듬을 새 글에 적용하고, 실제 사람이 쓴 것 같은 자연스러운 한국어 구어체로 씁니다. 공정거래위원회 추천·보증 심사지침을 준수하고, 확인된 사실만 서술합니다.';
-  const writerProvider = pickWriter(ownerId);
+  const left = budget.productSpent(productId).remaining;
+  if (left < 3) throw new AppError('BUDGET_EXCEEDED', { message: `스레드 1개 비용 상한(${budget.threadCap()}원)에 도달해 글을 쓸 수 없어요.` });
+  // 남은 금액이 Claude 1회 비용(약 30원)보다 적으면 저가 모델(Gemini)로 작성
+  const writerProvider = left < 30 ? 'gemini' : pickWriter(ownerId);
   const costs = [];
   let r = await callWriter(ownerId, writerProvider, { system, prompt });
   costs.push(r);
@@ -319,7 +323,8 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   const humanOpts = { tone: per.tone, refs: refTexts, recentFirst };
   let check = humanize.detect(r.json.post_text, humanOpts);
   let revised = false;
-  if (!check.ok) {
+  const leftAfter = budget.productSpent(productId).remaining - (costs[0].cost.krw || 0);
+  if (!check.ok && leftAfter >= (costs[0].cost.krw || 30)) {
     const fix = await callWriter(ownerId, writerProvider, {
       system,
       prompt: `${prompt}\n\n[1차 작성본]\n${r.json.post_text}\n\n[고칠 점 — AI가 쓴 티가 나는 부분]\n${check.issues.map((i) => `- ${i.message}`).join('\n')}\n\n위 문제를 모두 고쳐 같은 상품으로 다시 쓰세요. 좋은 부분(훅·구조)은 살리세요.`,
@@ -332,8 +337,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   const totalKrw = costs.reduce((acc, c) => acc + (c.cost.krw || 0), 0);
   costs.forEach((c, i) => {
     if (c.cost.krw > 0) {
-      db.run(`INSERT INTO budget_ledger (owner_id, job_id, transaction_type, provider, model_id, billing_unit, quantity, actual_krw, reconciliation_status, note)
-              VALUES (?, NULL, 'settle', ?, ?, 'call', 1, ?, ?, ?)`, ownerId, c.cost.provider, c.model, c.cost.krw, c.cost.status, `글 작성${i ? ' (AI 느낌 보정)' : ''} · 상품 #${productId}`);
+      budget.recordSpent({ ownerId, productId, provider: c.cost.provider, modelId: c.model, krw: c.cost.krw, status: c.cost.status, note: `글 작성${i ? ' (AI 느낌 보정)' : ''} · 상품 #${productId}` });
     }
   });
   r.json.post_text = cleaned;

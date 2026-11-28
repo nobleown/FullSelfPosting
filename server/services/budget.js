@@ -40,7 +40,7 @@ function pickVideoOption(model, needSeconds) {
  * 예상 비용 계산.
  * @param {object} p { aiImages:[{model_id}], aiVideos:[{model_id, option}], geminiCalls, needsFfmpeg, alreadySpentKrw }
  */
-function estimate({ aiImages = [], aiVideos = [], geminiCalls = 0, needsFfmpeg = false, alreadySpentKrw = 0 }) {
+function estimate({ aiImages = [], aiVideos = [], geminiCalls = 0, needsFfmpeg = false, alreadySpentKrw = 0, capKrw = null }) {
   const b = settings.getSection('budget');
   const m = settings.getSection('models');
   const rate = effectiveRate(b);
@@ -83,8 +83,8 @@ function estimate({ aiImages = [], aiVideos = [], geminiCalls = 0, needsFfmpeg =
     already_spent_krw: alreadySpentKrw,
     new_total_krw: newTotal,
     total_krw: total,
-    cap_krw: b.video_cap_krw,
-    within_cap: total <= b.video_cap_krw,
+    cap_krw: capKrw ?? b.video_cap_krw,
+    within_cap: total <= (capKrw ?? b.video_cap_krw),
     pricing_unverified: [...new Set(unverified)],
     ai_cost_krw: Math.ceil(items.filter((i) => i.provider === 'fal' || (i.provider === 'gemini' && i.usd_micros > 0)).reduce((s, i) => s + i.krw_milli, 0) / 1000),
   };
@@ -111,6 +111,21 @@ function jobTotals(jobId) {
  * 원자적 예산 예약. 기존 사용+예약+신규 최대 비용이 상한을 넘으면 거부.
  * @returns ledger row id
  */
+/** 스레드 1개 상한 (최대 250원) */
+function threadCap() {
+  const v = Number(settings.getSection('budget').thread_cap_krw) || 250;
+  return Math.max(1, Math.min(250, v));
+}
+
+/** 상품(스레드) 1개에 쓴 총비용: 정산액 + 열려 있거나 정산 대기 중인 예약 */
+function productSpent(productId) {
+  const r = db.one(`SELECT
+      COALESCE(SUM(CASE WHEN transaction_type='settle' THEN actual_krw ELSE 0 END),0) AS spent,
+      COALESCE(SUM(CASE WHEN transaction_type='reserve' AND reconciliation_status IN ('open','pending') THEN reserved_krw ELSE 0 END),0) AS held
+    FROM budget_ledger WHERE product_id = ?`, productId);
+  return { spent: r.spent, held: r.held, committed: r.spent + r.held, cap: threadCap(), remaining: threadCap() - r.spent - r.held };
+}
+
 function reserve({ ownerId, jobId, sceneId = null, item, capKrw }) {
   return db.tx(() => {
     const t = jobTotals(jobId);
@@ -119,9 +134,14 @@ function reserve({ ownerId, jobId, sceneId = null, item, capKrw }) {
       throw new AppError('BUDGET_EXCEEDED', { detail: `사용 ${t.spent}원 + 예약 ${t.reserved + t.pending}원 + 신규 ${amount}원 > 상한 ${capKrw}원` });
     }
     const b = settings.getSection('budget');
-    const r = db.run(`INSERT INTO budget_ledger (owner_id, job_id, scene_id, transaction_type, provider, model_id, pricing_version, billing_unit, quantity, usd_micros, exchange_rate, reserved_krw, reconciliation_status, note)
-                      VALUES (?,?,?,'reserve',?,?,?,?,?,?,?,?,'open',?)`,
-    ownerId, jobId, sceneId, item.provider, item.model_id, item.pricing_version || null, item.billing_unit, item.quantity, item.usd_micros, effectiveRate(b), amount, item.label);
+    const productId = jobId ? db.one('SELECT product_id FROM generation_jobs WHERE id = ?', jobId)?.product_id ?? null : null;
+    if (productId) {
+      const ps = productSpent(productId);
+      if (ps.committed + amount > ps.cap) throw new AppError('BUDGET_EXCEEDED', { message: `스레드 1개 비용 상한(${ps.cap}원)을 넘어요.`, detail: `이미 ${ps.committed}원 + 신규 ${amount}원 > ${ps.cap}원` });
+    }
+    const r = db.run(`INSERT INTO budget_ledger (owner_id, job_id, scene_id, transaction_type, provider, model_id, pricing_version, billing_unit, quantity, usd_micros, exchange_rate, reserved_krw, reconciliation_status, note, product_id)
+                      VALUES (?,?,?,'reserve',?,?,?,?,?,?,?,?,'open',?,?)`,
+    ownerId, jobId, sceneId, item.provider, item.model_id, item.pricing_version || null, item.billing_unit, item.quantity, item.usd_micros, effectiveRate(b), amount, item.label, productId);
     return Number(r.lastInsertRowid);
   });
 }
@@ -133,9 +153,9 @@ function settle(reserveId, { actualKrw, status = 'unit_based', note } = {}) {
     if (!r || r.transaction_type !== 'reserve' || r.reconciliation_status === 'closed') return null; // 중복 정산 방지(멱등)
     const actual = actualKrw ?? r.reserved_krw;
     db.run('UPDATE budget_ledger SET reconciliation_status = ? WHERE id = ?', 'closed', reserveId);
-    db.run(`INSERT INTO budget_ledger (owner_id, job_id, scene_id, transaction_type, provider, model_id, billing_unit, quantity, usd_micros, exchange_rate, actual_krw, reconciliation_status, note)
-            VALUES (?,?,?,'settle',?,?,?,?,?,?,?,?,?)`,
-    r.owner_id, r.job_id, r.scene_id, r.provider, r.model_id, r.billing_unit, r.quantity, r.usd_micros, r.exchange_rate, actual, status, note || r.note);
+    db.run(`INSERT INTO budget_ledger (owner_id, job_id, scene_id, transaction_type, provider, model_id, billing_unit, quantity, usd_micros, exchange_rate, actual_krw, reconciliation_status, note, product_id)
+            VALUES (?,?,?,'settle',?,?,?,?,?,?,?,?,?,?)`,
+    r.owner_id, r.job_id, r.scene_id, r.provider, r.model_id, r.billing_unit, r.quantity, r.usd_micros, r.exchange_rate, actual, status, note || r.note, r.product_id);
     return actual;
   });
 }
@@ -146,8 +166,8 @@ function release(reserveId, note) {
     const r = db.one('SELECT * FROM budget_ledger WHERE id = ?', reserveId);
     if (!r || r.reconciliation_status === 'closed') return;
     db.run("UPDATE budget_ledger SET reconciliation_status = 'closed' WHERE id = ?", reserveId);
-    db.run(`INSERT INTO budget_ledger (owner_id, job_id, scene_id, transaction_type, provider, model_id, reserved_krw, reconciliation_status, note)
-            VALUES (?,?,?,'release',?,?,?, 'released', ?)`, r.owner_id, r.job_id, r.scene_id, r.provider, r.model_id, r.reserved_krw, note || '미과금 확인 후 해제');
+    db.run(`INSERT INTO budget_ledger (owner_id, job_id, scene_id, transaction_type, provider, model_id, reserved_krw, reconciliation_status, note, product_id)
+            VALUES (?,?,?,'release',?,?,?, 'released', ?, ?)`, r.owner_id, r.job_id, r.scene_id, r.provider, r.model_id, r.reserved_krw, note || '미과금 확인 후 해제', r.product_id);
   });
 }
 
@@ -157,9 +177,10 @@ function markPending(reserveId, note) {
 }
 
 /** 이미 발생한 비용(예: 사전 분석) 직접 기록 */
-function recordSpent({ ownerId, jobId, provider, modelId, krw, note }) {
-  db.run(`INSERT INTO budget_ledger (owner_id, job_id, transaction_type, provider, model_id, billing_unit, quantity, actual_krw, reconciliation_status, note)
-          VALUES (?,?,'settle',?,?,'call',1,?, 'estimated', ?)`, ownerId, jobId, provider, modelId, krw, note);
+function recordSpent({ ownerId, jobId = null, productId = null, provider, modelId, krw, note, status = 'estimated' }) {
+  const pid = productId ?? (jobId ? db.one('SELECT product_id FROM generation_jobs WHERE id = ?', jobId)?.product_id ?? null : null);
+  db.run(`INSERT INTO budget_ledger (owner_id, job_id, transaction_type, provider, model_id, billing_unit, quantity, actual_krw, reconciliation_status, note, product_id)
+          VALUES (?,?,'settle',?,?,'call',1,?, ?, ?, ?)`, ownerId, jobId, provider, modelId, krw, status, note, pid);
 }
 
-module.exports = { estimate, videoOptions, pickVideoOption, reserve, settle, release, markPending, recordSpent, jobTotals, itemMaxKrw, effectiveRate };
+module.exports = { threadCap, productSpent, estimate, videoOptions, pickVideoOption, reserve, settle, release, markPending, recordSpent, jobTotals, itemMaxKrw, effectiveRate };

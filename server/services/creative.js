@@ -110,6 +110,8 @@ async function generate(ownerId, productId, { exclude } = {}) {
       });
       const j = r.json || {};
       if (BY_ID[j.angle_id] && j.angle_id !== exclude) brief = { ...j, by: r.model };
+      const cost = require('../settings').getSection('budget').gemini_call_krw || 0;
+      if (cost) require('./budget').recordSpent({ ownerId, productId, provider: 'gemini', modelId: r.model, krw: cost, note: `후킹 콘셉트 · 상품 #${productId}` });
     } catch (e) { logError(ownerId, 'creative', e, { product_id: productId }); }
   }
   if (!brief) brief = ruleBased(f, avoid, exclude);

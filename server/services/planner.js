@@ -85,7 +85,7 @@ function videoModelCandidates(o) {
 /**
  * @returns plan 객체 (blockers 가 있으면 실행 불가)
  */
-function build({ ownerId, productId, rawOptions, analysisRow, alreadySpentKrw = 0, _noAlt = false }) {
+function build({ ownerId, productId, rawOptions, analysisRow, alreadySpentKrw = 0, capKrw = null, _noAlt = false }) {
   const prod = settings.getSection('production');
   const m = settings.getSection('models');
   const o = normalizeOptions(rawOptions, prod);
@@ -239,6 +239,7 @@ function build({ ownerId, productId, rawOptions, analysisRow, alreadySpentKrw = 
       geminiCalls: (o.ai_image || o.ai_video) ? geminiFor(finals.filter((f) => f.scenes.some((s) => s.type === 'ai_video')).length, aiOpt, landscape) : 0,
       needsFfmpeg: finals.length > 0,
       alreadySpentKrw,
+      capKrw,
     });
     return { vm, aiOpt, finals, strategy: st, estimate: est };
   };
@@ -260,11 +261,11 @@ function build({ ownerId, productId, rawOptions, analysisRow, alreadySpentKrw = 
     }
     if (!chosen && cands.length) {
       chosen = assemble(cands[cands.length - 1]);
-      blockers.push({ code: 'BUDGET_EXCEEDED', message: `예상 제작비 ${chosen.estimate.total_krw}원이 상한 ${chosen.estimate.cap_krw}원을 초과합니다.`, alternatives: _noAlt ? [] : alternatives(o, rawOptions, { ownerId, productId, analysisRow, alreadySpentKrw }) });
+      blockers.push({ code: 'BUDGET_EXCEEDED', message: `예상 제작비 ${chosen.estimate.total_krw}원이 상한 ${chosen.estimate.cap_krw}원을 초과합니다.`, alternatives: _noAlt ? [] : alternatives(o, rawOptions, { ownerId, productId, analysisRow, alreadySpentKrw, capKrw }) });
     }
   } else {
     chosen = assemble(null);
-    if (!chosen.estimate.within_cap) blockers.push({ code: 'BUDGET_EXCEEDED', message: `예상 제작비 ${chosen.estimate.total_krw}원이 상한을 초과합니다.`, alternatives: _noAlt ? [] : alternatives(o, rawOptions, { ownerId, productId, analysisRow, alreadySpentKrw }) });
+    if (!chosen.estimate.within_cap) blockers.push({ code: 'BUDGET_EXCEEDED', message: `예상 제작비 ${chosen.estimate.total_krw}원이 상한을 초과합니다.`, alternatives: _noAlt ? [] : alternatives(o, rawOptions, { ownerId, productId, analysisRow, alreadySpentKrw, capKrw }) });
   }
   if (chosen?.estimate.pricing_unverified.length && (o.ai_image || o.ai_video)) {
     blockers.push({ code: 'PRICING_UNVERIFIED', message: `가격 미확인: ${chosen.estimate.pricing_unverified.join(', ')}`, alternatives: ['운영자 관리 > AI 제작 설정에서 현재 공식 단가를 확인 후 “가격 확인됨”으로 저장하세요.'] });

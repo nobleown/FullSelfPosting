@@ -38,7 +38,7 @@ export async function render(ctx) {
   }).join('')}</nav>
     <div class="create-grid">
       <section class="create-main">
-        ${id ? productHead(p()) : ''}
+        ${id ? productHead(p(), data.thread_cost) : ''}
         <div id="stepBody"></div>
       </section>
       <aside class="create-side">
@@ -86,13 +86,14 @@ export async function render(ctx) {
   return () => { if (gateTimer) clearInterval(gateTimer); if (typeof stepCleanup === 'function') stepCleanup(); };
 }
 
-function productHead(p) {
+function productHead(p, cost) {
   return `<div class="product-head card" style="padding:12px 14px">
     ${p.matched?.image ? `<img src="${esc(p.matched.image)}" alt="" referrerpolicy="no-referrer" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'ph'}))">` : '<div class="ph"></div>'}
     <div style="min-width:0"><div class="t">${esc(p.matched?.name || p.title)}</div>
       <div class="row" style="gap:6px;font-size:12px">
         ${p.match_status !== 'none' ? '<span class="badge ok">쿠팡 매칭 완료</span>' : '<span class="badge">매칭 전</span>'}
         ${p.affiliate?.shorten_url ? '<span class="badge ok">파트너스 링크</span>' : ''}
+        ${cost ? `<span class="badge ${cost.committed > cost.cap * 0.9 ? 'warn' : ''}" title="분석·이미지·재시도·글 작성 모두 포함">이 스레드 비용 ${cost.committed}원 / ${cost.cap}원</span>` : ''}
         ${p.matched?.price ? `<span class="faint num">${won(p.matched.price)}</span>` : ''}
         ${p.source_post?.url ? `<a href="${esc(p.source_post.url)}" target="_blank" rel="noopener" class="faint">원본 스레드 ↗</a>` : ''}
       </div></div></div>`;

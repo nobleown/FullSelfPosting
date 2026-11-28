@@ -23,19 +23,19 @@ const METRICS = [['likes', '좋아요'], ['replies', '댓글'], ['reposts', '리
 const SORT_KEY = 'ta.threads.sort.v2';
 const getSort = () => { try { return localStorage.getItem(SORT_KEY) || 'recent'; } catch { return 'recent'; } };
 const setSort = (v) => { try { localStorage.setItem(SORT_KEY, v); } catch { /* 무시 */ } };
-const filterSummary = (f) => [`최근 ${f.days}일`, ...METRICS.filter(([k]) => f[k].on).map(([k, l]) => `${l} ${n(f[k].min)}+`)].join(' · ');
+const filterSummary = (f) => [`게시 7~${f.days}일 전`, ...METRICS.filter(([k]) => f[k].on).map(([k, l]) => `${l} ${n(f[k].min)}+`)].join(' · ');
 
 /**
  * 만들기 화면: 지금 가장 핫한 쇼핑 스레드 상품 TOP 5 (서버 핫 점수 알고리즘)
  */
 export async function mountHot(el) {
   el.innerHTML = `
-    <div class="card-head" style="gap:8px;flex-wrap:wrap"><div><h2>🔥 지금 가장 핫한 상품 TOP 5</h2><div class="hint" id="hotStatus">최근 반응이 빠르게 몰리는 쇼핑 스레드 중 사진에 상품 실물이 보이는 글만 골랐어요.</div></div>
+    <div class="card-head" style="gap:8px;flex-wrap:wrap"><div><h2>🔥 지금 가장 핫한 상품 TOP 5</h2><div class="hint" id="hotStatus">게시 7~90일 된 쇼핑 스레드 중 반응이 빠르게 몰렸고 사진에 상품 실물이 보이는 글만 골랐어요.</div></div>
       <a class="btn sm" href="#/threads">인기 탭에서 더 보기</a></div>
     <div id="hotList"><div class="skeleton"></div></div>`;
   const [hot, st] = await Promise.all([api.get('/threads/hot?limit=5'), api.get('/threads/status').catch(() => null)]);
   const ls = st?.last_success;
-  if (ls) el.querySelector('#hotStatus').textContent = `최근 반응이 빠르게 몰리는 쇼핑 스레드 중 사진에 상품 실물이 보이는 글만 골랐어요 · 마지막 수집 ${dt(ls.finished_at)}${ls.trigger === 'schedule' ? ' (자동)' : ''}`;
+  if (ls) el.querySelector('#hotStatus').textContent = `게시 7~90일 된 쇼핑 스레드 중 반응이 빠르게 몰렸고 사진에 상품 실물이 보이는 글만 골랐어요 · 마지막 수집 ${dt(ls.finished_at)}${ls.trigger === 'schedule' ? ' (자동)' : ''}`;
   const list = el.querySelector('#hotList');
   list.innerHTML = hot.items.length ? `<div class="stack" style="gap:10px">${hot.items.map((p, i) => {
     const thumb = p.media?.[0]?.thumb || (p.media?.[0]?.type === 'image' ? p.media[0].url : null);
@@ -93,10 +93,10 @@ export async function mountPopular(el) {
   function openFilter() {
     const m = modal(`
       <h2 style="margin:0 0 4px">검색 필터</h2>
-      <p class="hint" style="margin:0 0 14px">기간은 항상 적용되고, 체크한 항목은 모두 만족(AND)해야 해요. 좋아요·댓글·리포스트 중 최소 1개는 체크해야 해요. 저장하면 이후 추천·검색에 계속 사용돼요.</p>
+      <p class="hint" style="margin:0 0 14px">같은 상품이 너무 가까운 시기에 겹치지 않도록 게시된 지 7일이 지난 글만 보여줘요. 기간은 항상 적용되고, 체크한 항목은 모두 만족(AND)해야 해요. 좋아요·댓글·리포스트 중 최소 1개는 체크해야 해요. 저장하면 이후 추천·검색에 계속 사용돼요.</p>
       <form class="stack" style="gap:12px">
         <div class="row" style="gap:10px;align-items:center"><label style="width:96px;flex-shrink:0"><b>기간</b></label>
-          <select class="input" name="days" style="width:auto">${[1, 3, 7, 14, 30].map((d) => `<option value="${d}" ${filter.days === d ? 'selected' : ''}>최근 ${d}일</option>`).join('')}</select></div>
+          <select class="input" name="days" style="width:auto">${[14, 30, 60, 90].map((d) => `<option value="${d}" ${filter.days === d ? 'selected' : ''}>7일 전 ~ ${d}일 전</option>`).join('')}</select></div>
         ${METRICS.map(([k, label]) => `<div class="row" style="gap:10px;align-items:center">
           <label class="row" style="gap:6px;width:96px;flex-shrink:0;cursor:pointer"><input type="checkbox" name="on_${k}" ${filter[k].on ? 'checked' : ''}><b>${label}</b></label>
           <input class="input" type="number" min="0" step="1" inputmode="numeric" name="min_${k}" value="${filter[k].min}" style="width:120px" ${filter[k].on ? '' : 'disabled'}>
@@ -154,8 +154,8 @@ export async function mountPopular(el) {
       el.querySelector('#resultHead').innerHTML = `검색 결과 <span class="faint" style="font-weight:400">${n(r.total)}건 · ${r.page}/${r.pages}페이지${q ? ` · “${esc(q)}”` : ''}</span>`;
       const dg = r.diagnostics;
       const why = dg ? `<div class="hint" style="text-align:left;max-width:520px;margin:10px auto 0;line-height:1.7">
-          수집된 게시물 ${n(dg.total)}건 중 쇼핑 글 ${n(dg.shopping)}건 · 그중 최근 ${filter.days}일 이내 ${n(dg.in_period)}건<br>
-          ${dg.in_period === 0 && dg.total ? '→ 기간 안에 수집된 쇼핑 글이 없어요. 필터에서 기간을 늘리거나 "지금 수집"을 눌러 보세요.' : '→ 필터의 최소 수치를 낮추면 더 많은 글이 나와요.'}</div>` : '';
+          수집된 게시물 ${n(dg.total)}건 중 쇼핑 글 ${n(dg.shopping)}건 · 그중 게시 7~${filter.days}일 전 ${n(dg.in_period)}건${dg.too_recent ? ` (최근 7일 글 ${n(dg.too_recent)}건은 겹침 방지로 제외)` : ''}<br>
+          ${dg.in_period === 0 && dg.total ? '→ 기간 안의 쇼핑 글이 없어요. 필터에서 기간을 늘려 보세요. 새로 수집한 글은 7일이 지나면 추천에 나와요.' : '→ 필터의 최소 수치를 낮추면 더 많은 글이 나와요.'}</div>` : '';
       const vz = r.visual || {};
       const viewNote = vz.checking || vz.hidden ? `<div class="hint" style="margin-bottom:8px">사진에 상품 실물이 보이는 글만 보여줘요${vz.hidden ? ` · 상자·포장만 보이거나 상품을 알 수 없는 글 ${n(vz.hidden)}건 제외` : ''}${vz.checking ? ` · ${n(vz.checking)}건은 사진 확인 중(잠시 후 새로고침)` : ''}</div>` : '';
       listEl.innerHTML = viewNote + (r.items.length ? `<div class="grid grid-2">${r.items.map(postCard).join('')}</div>` : empty('조건에 맞는 게시물이 없어요.', q ? '상품명을 바꾸거나 필터 기준을 낮춰 보세요.' : '') + why);
@@ -167,7 +167,7 @@ export async function mountPopular(el) {
     const box = el.querySelector('#trends');
     try {
       const t = (await api.get('/threads/trends')).items;
-      box.innerHTML = t.length ? `<div class="hint" style="margin-bottom:6px">📈 최근 ${filter.days}일 트렌드 키워드 <span class="faint">(누르면 검색)</span></div>
+      box.innerHTML = t.length ? `<div class="hint" style="margin-bottom:6px">📈 최근 14일 트렌드 키워드 <span class="faint">(누르면 검색)</span></div>
         <div class="chips">${t.map((x) => `<button type="button" class="pchip ${q === x.word ? 'on' : ''}" data-trend="${esc(x.word)}" title="${x.posts}개 글">${esc(x.word)}</button>`).join('')}</div>` : '';
       box.querySelectorAll('[data-trend]').forEach((b) => { b.onclick = () => { q = q === b.dataset.trend ? '' : b.dataset.trend; el.querySelector('#pq').value = q; page = 1; loadTrends(); loadList(); }; });
     } catch { box.innerHTML = ''; }

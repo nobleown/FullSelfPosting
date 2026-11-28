@@ -43,7 +43,7 @@ function scheduledCollect() {
   // 아직 상품 분류가 안 된 수집 글을 백그라운드로 분류 (Gemini 연결 시)
   // 이어서 상품 글 사진에 실물이 보이는지 확인 (상자만 보이는 글은 추천 제외)
   const owners2 = db.all(`SELECT DISTINCT owner_id FROM threads_posts WHERE is_shopping = 1 AND (item_type IS NULL OR item_type = 'service_hint'
-      OR (item_type = 'product' AND product_view IS NULL AND posted_at >= ?))`, new Date(Date.now() - 30 * 86400000).toISOString());
+      OR (item_type = 'product' AND product_view IS NULL AND posted_at >= ?))`, new Date(Date.now() - 90 * 86400000).toISOString());
   for (const { owner_id: o } of owners2) collector.classifyPending(o).then(() => collector.checkVisuals(o)).catch(() => {});
 }
 

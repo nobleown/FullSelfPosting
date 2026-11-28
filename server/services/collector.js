@@ -130,14 +130,15 @@ async function searchWithRetry(ownerId, kw, cursor) {
 
 /** 수집 게시물 현황 (검색 결과가 없을 때 원인 안내·서버 로그용, 집계만) */
 function diagnostics(ownerId, f = getFilter(ownerId)) {
-  const since = new Date(Date.now() - f.days * 86400000).toISOString();
+  const { since, until } = ageWindow(f.days);
   const r = db.one(`SELECT COUNT(*) AS total,
       SUM(is_shopping = 1) AS shopping,
-      SUM(is_shopping = 1 AND posted_at >= ?) AS in_period,
+      SUM(is_shopping = 1 AND posted_at >= ? AND posted_at <= ?) AS in_period,
+      SUM(is_shopping = 1 AND posted_at > ?) AS too_recent,
       SUM(like_count IS NULL) AS no_likes,
       MAX(like_count) AS max_likes, MAX(reply_count) AS max_replies, MAX(repost_count) AS max_reposts,
       SUM(posted_at < ?) AS older, MIN(posted_at) AS oldest, MAX(posted_at) AS newest
-    FROM threads_posts WHERE owner_id = ? AND hidden = 0`, since, since, ownerId);
+    FROM threads_posts WHERE owner_id = ? AND hidden = 0`, since, until, until, since, ownerId);
   return Object.fromEntries(Object.entries(r).map(([k, v]) => [k, v ?? 0]));
 }
 
@@ -304,11 +305,19 @@ function list(ownerId, { status: st = 'accepted', limit = 100, sort = 'likes' } 
  * 쇼핑 신호가 없는 글·다이소 등 제외어 포함 글·시각 오류 글은 항상 제외한다. 한 페이지 10개.
  */
 const SEARCH_PAGE_SIZE = 10;
-const FILTER_DAYS = [1, 3, 7, 14, 30];
-const DEFAULT_FILTER = { days: 7, likes: { on: true, min: 10 }, replies: { on: false, min: 5 }, reposts: { on: false, min: 5 } };
-function normalizeFilter(f = {}) {
-  const out = { days: FILTER_DAYS.includes(Number(f.days)) ? Number(f.days) : null };
-  if (!out.days) throw new AppError('VALIDATION', { message: `기간은 ${FILTER_DAYS.join('·')}일 중에서 선택하세요.`, fields: ['days'] });
+/**
+ * 추천 기간: 게시된 지 7일 ~ 90일 된 글만 추천·검색한다.
+ * 최근 7일 안에 다른 계정이 올린 상품을 바로 따라 올리면 같은 상품이 너무 가까운 시기에 겹치므로 제외.
+ * 필터의 "기간(days)"은 가장 오래된 쪽 한계(14·30·60·90일 전)를 고른다.
+ */
+const MIN_AGE_DAYS = 7;
+const MAX_AGE_DAYS = 90;
+const FILTER_DAYS = [14, 30, 60, 90];
+const DEFAULT_FILTER = { days: 90, likes: { on: true, min: 10 }, replies: { on: false, min: 5 }, reposts: { on: false, min: 5 } };
+const ageWindow = (days, now = Date.now()) => ({ since: new Date(now - days * 86400000).toISOString(), until: new Date(now - MIN_AGE_DAYS * 86400000).toISOString() });
+function normalizeFilter(f = {}, { lenient = false } = {}) {
+  const out = { days: FILTER_DAYS.includes(Number(f.days)) ? Number(f.days) : lenient ? MAX_AGE_DAYS : null };
+  if (!out.days) throw new AppError('VALIDATION', { message: `기간은 ${FILTER_DAYS.join('·')}일 전 중에서 선택하세요.`, fields: ['days'] });
   for (const k of ['likes', 'replies', 'reposts']) {
     const v = f[k] || {};
     const min = Number(v.min ?? DEFAULT_FILTER[k].min);
@@ -320,7 +329,7 @@ function normalizeFilter(f = {}) {
 }
 function getFilter(ownerId) {
   const row = db.one('SELECT value FROM settings WHERE key = ?', `threads_filter:${ownerId}`);
-  try { return row ? normalizeFilter(db.J(row.value, {})) : structuredClone(DEFAULT_FILTER); } catch { return structuredClone(DEFAULT_FILTER); }
+  try { return row ? normalizeFilter(db.J(row.value, {}), { lenient: true }) : structuredClone(DEFAULT_FILTER); } catch { return structuredClone(DEFAULT_FILTER); }
 }
 function saveFilter(ownerId, f) {
   const n = normalizeFilter(f);
@@ -338,13 +347,13 @@ function searchSaved(ownerId, { q, sort, page, pageSize } = {}) {
 function search(ownerId, { days, likes, replies, reposts, q, sort = 'likes', page = 1, pageSize } = {}) {
   const size = Math.min(20, Math.max(1, Math.floor(Number(pageSize) || SEARCH_PAGE_SIZE)));
   const d = Number(days);
-  if (!Number.isInteger(d) || d < 1 || d > 30) throw new AppError('VALIDATION', { message: '기간은 1~30일 사이로 선택하세요.', fields: ['days'] });
+  if (!Number.isInteger(d) || d < MIN_AGE_DAYS + 1 || d > MAX_AGE_DAYS) throw new AppError('VALIDATION', { message: `기간은 ${MIN_AGE_DAYS + 1}~${MAX_AGE_DAYS}일 전 사이로 선택하세요.`, fields: ['days'] });
   const metrics = [['like_count', likes], ['reply_count', replies], ['repost_count', reposts]].filter(([, v]) => v !== undefined && v !== null && v !== '');
   if (!metrics.length) throw new AppError('VALIDATION', { message: '좋아요·댓글·리포스트 중 하나 이상을 선택하세요.' });
   const where = ['owner_id = ?', 'hidden = 0', 'is_shopping = 1', PRODUCT_ONLY_SQL, 'posted_at IS NOT NULL', 'posted_at >= ?', 'posted_at <= ?',
     "COALESCE(reject_reasons, '') NOT LIKE '%EXCLUDED_TERM%'"];
-  const now = Date.now();
-  const args = [ownerId, new Date(now - d * 86400000).toISOString(), new Date(now + 5 * 60000).toISOString()];
+  const w = ageWindow(d);
+  const args = [ownerId, w.since, w.until];
   for (const [col, v] of metrics) {
     const min = Number(v);
     if (!Number.isFinite(min) || min < 0) throw new AppError('VALIDATION', { message: '최소 수치는 0 이상의 숫자로 입력하세요.' });
@@ -379,10 +388,12 @@ function search(ownerId, { days, likes, replies, reposts, q, sort = 'likes', pag
  *   반응 가중합 = 좋아요 + 댓글×3 + 리포스트×4 + 인용×3  (댓글·리포스트는 "어디서 샀냐"·공유 등 구매 의도가 강함)
  * 같은 계정은 1개만, 이미 작업을 시작한 글과 다이소·비쇼핑 글은 제외, 최근 14일(부족하면 30일) 안에서 고른다.
  */
-function hotScore(p, nowMs = Date.now()) {
+function hotScore(p, nowMs = Date.now(), minAgeH = 0) {
   const ageH = Math.max(0, (nowMs - new Date(p.posted_at).getTime()) / 3600000);
   const eng = (p.like_count || 0) + (p.reply_count || 0) * 3 + (p.repost_count || 0) * 4 + (p.quote_count || 0) * 3;
-  return { score: eng / (ageH + 2) ** 1.3, ageH, eng };
+  // 추천 구간(7일 전부터) 안에서의 경과 시간으로 감쇠: 7일 된 글이 구간 안에서 가장 "최근"
+  const effH = Math.max(0, ageH - minAgeH);
+  return { score: eng / (effH + 2) ** 1.3, ageH, eng };
 }
 function hotReasons(p, h) {
   const r = [];
@@ -411,10 +422,11 @@ function rankHot(ownerId, limit) {
       AND (product_view IS NULL OR ${VISIBLE_SQL})
       AND posted_at >= ? AND posted_at <= ? AND like_count IS NOT NULL AND COALESCE(reject_reasons, '') NOT LIKE '%EXCLUDED_TERM%'
       AND id NOT IN (SELECT source_post_id FROM products WHERE owner_id = ? AND source_post_id IS NOT NULL)`,
-  ownerId, new Date(now - days * 86400000).toISOString(), new Date(now + 5 * 60000).toISOString(), ownerId);
-  let rows = pick(14);
-  if (rows.length < limit) rows = pick(30);
-  let scored = rows.map((p) => ({ p, h: hotScore(p, now) })).sort((a, b) => b.h.score - a.h.score);
+  ownerId, ageWindow(days, now).since, ageWindow(days, now).until, ownerId);
+  // 게시 7일~45일 된 글에서 먼저 고르고, 부족하면 90일까지
+  let rows = pick(45);
+  if (rows.length < limit) rows = pick(MAX_AGE_DAYS);
+  let scored = rows.map((p) => ({ p, h: hotScore(p, now, MIN_AGE_DAYS * 24) })).sort((a, b) => b.h.score - a.h.score);
   // 반응이 거의 없는 글(반응 점수 20 미만)은 뒤로: 기준을 넘는 글이 충분하면 그것만 사용
   const solid = scored.filter((x) => x.h.eng >= 20);
   if (solid.length >= limit) scored = solid;
@@ -513,7 +525,7 @@ function visualUrls(media) {
 /**
  * 상품 실물 확인: 인기 글 사진(최대 3장, 영상은 썸네일)에 판매 상품의 실제 모습이 보이는지 판정해 저장 (기준은 services/visual.js).
  * visible 만 추천, packaging(상자·포장만)·unclear·no_image·unavailable 은 제외.
- * ids 를 주면 그 글만(핫 TOP5 후보), 없으면 최근 30일 미확인 상품 글을 반응 순으로.
+ * ids 를 주면 그 글만(핫 TOP5 후보), 없으면 최근 90일 미확인 상품 글을 반응 순으로.
  */
 const visualInFlight = new Set();
 const visualRunning = new Set();
@@ -524,7 +536,7 @@ async function checkVisuals(ownerId, { ids = null, max = 300 } = {}) {
   let done = 0;
   let rows = [];
   try {
-    const since = new Date(Date.now() - 30 * 86400000).toISOString();
+    const since = new Date(Date.now() - MAX_AGE_DAYS * 86400000).toISOString();
     const queue = ids
       ? db.all(`SELECT id, text, media FROM threads_posts WHERE owner_id = ? AND product_view IS NULL AND id IN (${ids.map(() => '?').join(',') || 'NULL'})`, ownerId, ...ids)
       : db.all(`SELECT id, text, media FROM threads_posts WHERE owner_id = ? AND hidden = 0 AND is_shopping = 1 AND item_type = 'product' AND product_view IS NULL
@@ -578,4 +590,4 @@ function mediaStats(ownerId) {
   return { total: rows.length, by_media: out, by_hour_kst: byHour };
 }
 
-module.exports = { VIEW_LABEL, checkVisuals, visualUrls, mediaStats, classifyPending, looksNonProduct, hotPicks, hotScore, trends, maybeScheduledCollect, diagnostics, search, searchSaved, getFilter, saveFilter, DEFAULT_FILTER, parseThreadsUrl, evaluatePost, shoppingSignals, run, inspectUrl, status, maybeAutoCollect, list, decoratePost, REASONS };
+module.exports = { MIN_AGE_DAYS, MAX_AGE_DAYS, FILTER_DAYS, VIEW_LABEL, checkVisuals, visualUrls, mediaStats, classifyPending, looksNonProduct, hotPicks, hotScore, trends, maybeScheduledCollect, diagnostics, search, searchSaved, getFilter, saveFilter, DEFAULT_FILTER, parseThreadsUrl, evaluatePost, shoppingSignals, run, inspectUrl, status, maybeAutoCollect, list, decoratePost, REASONS };

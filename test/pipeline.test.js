@@ -409,25 +409,27 @@ test('상품 정보 수집: 웹 검색(출처 포함)·캡처 분석 결과가 �
 test('인기 쇼핑 스레드 검색: 기간 필수 + 체크한 지표 AND, 지표 최소 1개, 10개씩 페이지', () => {
   const U = 777;
   db.run("INSERT OR IGNORE INTO users (id, email, name, password_hash, role) VALUES (?, 'search@x.co', 's', 'x', 'member')", U);
-  const ins = (i, { days = 1, likes = 0, replies = 0, reposts = 0, shopping = 1, reasons = [] } = {}) => db.run(
+  const ins = (i, { days = 10, likes = 0, replies = 0, reposts = 0, shopping = 1, reasons = [] } = {}) => db.run(
     `INSERT INTO threads_posts (owner_id, remote_id, text, media, posted_at, observed_at, like_count, reply_count, repost_count, is_shopping, shopping_signals, status, reject_reasons, provider, product_view)
      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'tikhub','visible')`, U, `s${i}`, '쿠팡 추천템', '[]', new Date(Date.now() - days * 86400000).toISOString(), db.now(), likes, replies, reposts, shopping, '["쿠팡"]', 'rejected', JSON.stringify(reasons));
   for (let i = 0; i < 12; i++) ins(i, { likes: 200 + i, replies: 20, reposts: 1 });   // 좋아요·댓글 충족
   ins(100, { likes: 500, replies: 2 });                                               // 댓글 미달
-  ins(101, { likes: 900, replies: 50, days: 10 });                                    // 기간 밖(7일)
+  ins(101, { likes: 900, replies: 50, days: 40 });                                    // 기간 밖(30일 전보다 오래됨)
+  ins(104, { likes: 900, replies: 50, days: 2 });                                     // 최근 7일 → 겹침 방지로 제외
   ins(102, { likes: 900, replies: 50, shopping: 0 });                                 // 쇼핑 아님
   ins(103, { likes: 900, replies: 50, reasons: [{ code: 'EXCLUDED_TERM' }] });        // 다이소
-  let r = collector.search(U, { days: 7, likes: 100 });
+  let r = collector.search(U, { days: 30, likes: 100 });
   assert.equal(r.total, 13);
   assert.equal(r.items.length, 10, '한 페이지 10개');
   assert.equal(r.pages, 2);
   assert.equal(r.items[0].like_count, 500, '좋아요 순');
-  r = collector.search(U, { days: 7, likes: 100, replies: 10 });
+  r = collector.search(U, { days: 30, likes: 100, replies: 10 });
   assert.equal(r.total, 12, 'AND: 댓글 미달 제외');
-  assert.equal(collector.search(U, { days: 7, likes: 100, replies: 10, page: 2 }).items.length, 2);
-  assert.equal(collector.search(U, { days: 7, likes: 100, replies: 10, reposts: 5 }).total, 0);
-  assert.equal(collector.search(U, { days: 14, likes: 100, replies: 10 }).total, 13, '기간 확장 시 포함');
-  assert.throws(() => collector.search(U, { days: 7 }), (e) => e.code === 'VALIDATION', '지표 최소 1개 필수');
+  assert.equal(collector.search(U, { days: 30, likes: 100, replies: 10, page: 2 }).items.length, 2);
+  assert.equal(collector.search(U, { days: 30, likes: 100, replies: 10, reposts: 5 }).total, 0);
+  assert.equal(collector.search(U, { days: 60, likes: 100, replies: 10 }).total, 13, '기간 확장 시 포함');
+  assert.throws(() => collector.search(U, { days: 30 }), (e) => e.code === 'VALIDATION', '지표 최소 1개 필수');
+  assert.throws(() => collector.search(U, { days: 120, likes: 1 }), (e) => e.code === 'VALIDATION', '최대 90일 전');
   assert.throws(() => collector.search(U, { likes: 1 }), (e) => e.code === 'VALIDATION', '기간 필수');
 });
 
@@ -475,13 +477,13 @@ test('Gemini: 사고 설정 미지원(400) 모델은 설정 없이 재시도', a
 test('인기 쇼핑 스레드: 필터 저장 후 상품명 검색에 계속 적용', () => {
   const U = 777;
   assert.deepEqual(collector.getFilter(U), collector.DEFAULT_FILTER);
-  assert.throws(() => collector.saveFilter(U, { days: 7, likes: { on: false }, replies: { on: false }, reposts: { on: false } }), (e) => e.code === 'VALIDATION');
-  assert.throws(() => collector.saveFilter(U, { days: 5, likes: { on: true, min: 1 } }), (e) => e.code === 'VALIDATION');
-  collector.saveFilter(U, { days: 7, likes: { on: true, min: 100 }, replies: { on: true, min: 10 }, reposts: { on: false, min: 3 } });
+  assert.throws(() => collector.saveFilter(U, { days: 30, likes: { on: false }, replies: { on: false }, reposts: { on: false } }), (e) => e.code === 'VALIDATION');
+  assert.throws(() => collector.saveFilter(U, { days: 7, likes: { on: true, min: 1 } }), (e) => e.code === 'VALIDATION');
+  collector.saveFilter(U, { days: 30, likes: { on: true, min: 100 }, replies: { on: true, min: 10 }, reposts: { on: false, min: 3 } });
   db.run("UPDATE threads_posts SET text = '무선 청소기 추천템 쿠팡' WHERE owner_id = ? AND remote_id IN ('s0','s1')", U);
   db.run("UPDATE threads_posts SET text = '100%_청소기' WHERE owner_id = ? AND remote_id = 's2'", U);
   let r = collector.searchSaved(U, {});
-  assert.equal(r.total, 12, '저장 필터(좋아요100·댓글10·7일) 적용');
+  assert.equal(r.total, 12, '저장 필터(좋아요100·댓글10·7~30일 전) 적용');
   r = collector.searchSaved(U, { q: '청소기' });
   assert.equal(r.total, 3);
   assert.equal(collector.searchSaved(U, { q: '무선 청소기' }).total, 2, '단어 AND');
@@ -649,7 +651,7 @@ test('핫 TOP5: 최근·짧은 시간 반응 우선, 계정당 1개, 작업 시�
   db.run("INSERT OR IGNORE INTO users (id, email, name, password_hash, role) VALUES (?, 'hot@x.co', 'h', 'x', 'member')", U);
   const ins = (i, { h, likes = 0, replies = 0, reposts = 0, user = `u${i}`, text = `무선 청소기 쿠팡 추천템 ${i}`, reasons = [] }) => Number(db.run(
     `INSERT INTO threads_posts (owner_id, remote_id, username, text, media, posted_at, observed_at, like_count, reply_count, repost_count, is_shopping, shopping_signals, status, reject_reasons, provider, product_view)
-     VALUES (?,?,?,?, '[]', ?, ?, ?, ?, ?, 1, '["쿠팡"]', 'accepted', ?, 'tikhub', 'visible')`, U, `h${i}`, user, text, new Date(Date.now() - h * 3600000).toISOString(), db.now(), likes, replies, reposts, JSON.stringify(reasons)).lastInsertRowid);
+     VALUES (?,?,?,?, '[]', ?, ?, ?, ?, ?, 1, '["쿠팡"]', 'accepted', ?, 'tikhub', 'visible')`, U, `h${i}`, user, text, new Date(Date.now() - 7 * 86400000 - h * 3600000).toISOString(), db.now(), likes, replies, reposts, JSON.stringify(reasons)).lastInsertRowid);
   const fresh = ins(1, { h: 3, likes: 120, replies: 30 });        // 3시간 만에 반응 → 1위 예상
   ins(2, { h: 240, likes: 2000, replies: 50 });                   // 10일 전 대량 반응
   ins(3, { h: 5, likes: 100, user: 'u1' });                       // 같은 계정 → 제외
@@ -678,7 +680,7 @@ test('상품 분류: 부업·교육·앱 홍보 글은 추천·검색에서 제�
   assert.equal(collectorMod.looksNonProduct('100명중 99명이 안합니다. 금요일 저녁 이거 하세요. 1. 쿠팡 파트너스 하세요 월 300만원 수익'), true);
   assert.equal(collectorMod.looksNonProduct('이 포스팅은 쿠팡 파트너스 활동의 일환으로 수수료를 받습니다\n현관 신발장 정리 끝'), false, '광고 고지는 판단 근거 아님');
   const ins = (i, text, type = null) => Number(db.run(`INSERT INTO threads_posts (owner_id, remote_id, username, text, media, posted_at, observed_at, like_count, reply_count, repost_count, is_shopping, shopping_signals, status, reject_reasons, provider, item_type, product_view)
-     VALUES (?,?,?,?, '[]', ?, ?, 50, 10, 1, 1, '["쿠팡"]', 'accepted', '[]', 'tikhub', ?, 'visible')`, U, `c${i}`, `c${i}`, text, new Date(Date.now() - 3600000 * (i + 1)).toISOString(), db.now(), type).lastInsertRowid);
+     VALUES (?,?,?,?, '[]', ?, ?, 50, 10, 1, 1, '["쿠팡"]', 'accepted', '[]', 'tikhub', ?, 'visible')`, U, `c${i}`, `c${i}`, text, new Date(Date.now() - 7 * 86400000 - 3600000 * (i + 1)).toISOString(), db.now(), type).lastInsertRowid);
   const prod = ins(1, '주방 수납 선반 이거 하나로 정리 끝 쿠팡 추천템');
   const app = ins(2, '토스 컬리 앱 이렇게 쓰면 할인 받아요 추천');
   const hint = ins(3, '부업으로 쿠팡 파트너스 하세요 수익 인증', 'service_hint');
@@ -695,7 +697,7 @@ test('상품 분류: 부업·교육·앱 홍보 글은 추천·검색에서 제�
   assert.equal(type(prod), 'product'); assert.equal(type(app), 'service'); assert.equal(type(hint), 'education');
   const hot = (await collector.hotPicks(U, 5)).map((x) => x.id);
   assert.deepEqual(hot, [prod], '상품만 추천');
-  assert.equal(collector.search(U, { days: 7, likes: 0 }).total, 1);
+  assert.equal(collector.search(U, { days: 14, likes: 0 }).total, 1);
   creds.remove(U, 'gemini');
 });
 
@@ -886,7 +888,7 @@ test('상품 실물 확인: 상자·포장만 보이거나 사진 없는 글은 
   const png = makeImage(dir, 'view.png', 'blue');
   const ins = (i, { media, h = 2, likes = 300 }) => Number(db.run(`INSERT INTO threads_posts (owner_id, remote_id, username, text, media, posted_at, observed_at, like_count, reply_count, repost_count,
        is_shopping, shopping_signals, status, reject_reasons, provider, item_type) VALUES (?,?,?,?,?,?,?,?,5,1,1,'["쿠팡"]','accepted','[]','tikhub','product')`,
-    U, `v${i}`, `v${i}`, `냄비 손잡이 쿠팡 ${i}`, JSON.stringify(media), new Date(Date.now() - h * 3600000).toISOString(), db.now(), likes).lastInsertRowid);
+    U, `v${i}`, `v${i}`, `냄비 손잡이 쿠팡 ${i}`, JSON.stringify(media), new Date(Date.now() - 7 * 86400000 - h * 3600000).toISOString(), db.now(), likes).lastInsertRowid);
   const shown = ins(1, { media: [{ type: 'image', url: 'https://cdn.example/shown.jpg' }] });
   const boxed = ins(2, { media: [{ type: 'image', url: 'https://cdn.example/box.jpg' }], likes: 900 });
   const vid = ins(3, { media: [{ type: 'video', url: 'https://cdn.example/v.mp4', thumb: 'https://cdn.example/vthumb.jpg' }] });
@@ -917,7 +919,7 @@ test('상품 실물 확인: 상자·포장만 보이거나 사진 없는 글은 
   assert.equal(calls, 1, '여러 글을 한 번에 확인');
   assert.equal(images, 3);
   assert.deepEqual(hot.sort(), [shown, vid].sort(), '실물 보이는 글만 추천');
-  const s = collector.search(U, { days: 7, likes: 0 });
+  const s = collector.search(U, { days: 14, likes: 0 });
   assert.deepEqual(s.items.map((x) => x.id).sort(), [shown, vid].sort());
   assert.equal(s.visual.hidden, 3, '상자·사진 없음·불러오기 실패 제외 수');
   // 다시 불러도 확인한 글은 재호출하지 않음

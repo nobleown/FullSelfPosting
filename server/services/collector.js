@@ -79,23 +79,28 @@ function looksNonProduct(text) {
 }
 /** 추천·검색에 쓰는 조건: 상품으로 분류됐거나 아직 분류 전(키워드상 상품 아님 표시가 없는 것) */
 const PRODUCT_ONLY_SQL = "(item_type IS NULL OR item_type = 'product')";
+/** 추천·검색에는 사진에서 상품 실물이 확인된 글만 (상자·포장만 보이는 글, 사진 없는 글 제외) */
+const VISIBLE_SQL = "product_view = 'visible'";
+const VIEW_LABEL = { packaging: '상자·포장만 보임', unclear: '사진으로 상품을 알 수 없음', no_image: '사진 없음', unavailable: '사진을 불러올 수 없음' };
 
 function upsertPost(ownerId, p, ev, provider, runId, metricsSource) {
   const observed = db.now();
   db.run(
     `INSERT INTO threads_posts (owner_id, remote_id, shortcode, url, username, text, media, posted_at, observed_at, like_count, reply_count, repost_count, quote_count,
-       metrics_source, provider, run_id, is_shopping, shopping_signals, status, reject_reasons, item_type)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+       metrics_source, provider, run_id, is_shopping, shopping_signals, status, reject_reasons, item_type, product_view)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
      ON CONFLICT(owner_id, remote_id) DO UPDATE SET
        url = COALESCE(excluded.url, url), text = excluded.text, media = excluded.media, posted_at = COALESCE(excluded.posted_at, posted_at),
        observed_at = excluded.observed_at,
        like_count = COALESCE(excluded.like_count, like_count), reply_count = COALESCE(excluded.reply_count, reply_count),
        repost_count = COALESCE(excluded.repost_count, repost_count), quote_count = COALESCE(excluded.quote_count, quote_count),
        metrics_source = COALESCE(excluded.metrics_source, metrics_source), provider = excluded.provider, run_id = excluded.run_id,
-       is_shopping = excluded.is_shopping, shopping_signals = excluded.shopping_signals, status = excluded.status, reject_reasons = excluded.reject_reasons`,
+       is_shopping = excluded.is_shopping, shopping_signals = excluded.shopping_signals, status = excluded.status, reject_reasons = excluded.reject_reasons,
+       product_view = CASE WHEN threads_posts.product_view IS NULL OR threads_posts.product_view IN ('unavailable', 'no_image') THEN excluded.product_view ELSE threads_posts.product_view END`,
     ownerId, p.remote_id, p.shortcode, p.url, p.username, p.text, db.S(p.media || []), p.posted_at, observed,
     p.like_count, p.reply_count, p.repost_count, p.quote_count, metricsSource, provider, runId, ev.is_shopping ? 1 : 0, db.S(ev.signals), ev.status, db.S(ev.reasons),
     ev.is_shopping && looksNonProduct(p.text) ? 'service_hint' : null,
+    visualUrls(p.media).length ? null : 'no_image',
   );
   return db.one('SELECT * FROM threads_posts WHERE owner_id = ? AND remote_id = ?', ownerId, p.remote_id);
 }
@@ -201,7 +206,7 @@ async function run(ownerId, trigger = 'manual', { keywords } = {}) {
     db.run(`UPDATE collection_runs SET status = ?, fetched_count = ?, accepted_count = ?, rejected_count = ?, rejection_summary = ?, error_code = ?, error_message = ?, finished_at = ? WHERE id = ?`,
       status, seen.size, accepted, rejected, db.S({ reasons: summary, errors }), firstErr?.code || null,
       firstErr ? `${firstErr.message}${firstErr.detail ? ` (${firstErr.detail})` : ''}` : null, db.now(), runId);
-    if (process.env.NODE_ENV !== 'test') classifyPending(ownerId).catch(() => {});
+    if (process.env.NODE_ENV !== 'test') classifyPending(ownerId).then(() => checkVisuals(ownerId)).catch(() => {});
     return getRun(runId);
   } catch (e) {
     db.run('UPDATE collection_runs SET status = ?, error_code = ?, error_message = ?, finished_at = ? WHERE id = ?', 'failed', e.code || 'UNKNOWN', e.message, db.now(), runId);
@@ -355,11 +360,17 @@ function search(ownerId, { days, likes, replies, reposts, q, sort = 'likes', pag
     }
   }
   const order = { likes: 'like_count DESC', replies: 'reply_count DESC', reposts: 'repost_count DESC', recent: 'posted_at DESC' }[sort] || 'like_count DESC';
+  // 같은 조건에서 사진 확인 상태별 개수 (확인 중인 글은 백그라운드로 바로 확인)
+  const views = db.all(`SELECT product_view AS v, COUNT(*) AS c FROM threads_posts WHERE ${where.join(' AND ')} GROUP BY product_view`, ...args);
+  const checking = views.find((x) => x.v === null)?.c || 0;
+  const hiddenNoView = views.filter((x) => x.v && x.v !== 'visible').reduce((a, x) => a + x.c, 0);
+  if (checking && process.env.NODE_ENV !== 'test') checkVisuals(ownerId).catch(() => {});
+  where.push(VISIBLE_SQL);
   const total = db.one(`SELECT COUNT(*) AS c FROM threads_posts WHERE ${where.join(' AND ')}`, ...args).c;
   const pages = Math.max(1, Math.ceil(total / size));
   const pg = Math.min(Math.max(1, Math.floor(Number(page) || 1)), pages);
   const rows = db.all(`SELECT * FROM threads_posts WHERE ${where.join(' AND ')} ORDER BY ${order} NULLS LAST, id DESC LIMIT ? OFFSET ?`, ...args, size, (pg - 1) * size);
-  return { items: rows.map(decoratePost), total, page: pg, pages, page_size: size };
+  return { items: rows.map(decoratePost), total, page: pg, pages, page_size: size, visual: { checking, hidden: hiddenNoView } };
 }
 
 /**
@@ -383,9 +394,21 @@ function hotReasons(p, h) {
   if ((p.repost_count || 0) >= 5) r.push('공유 많음');
   return r;
 }
-function hotPicks(ownerId, limit = 5) {
+async function hotPicks(ownerId, limit = 5) {
+  for (let round = 0; round < 3; round++) {
+    const { out, pending } = rankHot(ownerId, limit);
+    if (!pending.length || !creds.resolve(ownerId, 'gemini', { required: false })) return out;
+    const r = await checkVisuals(ownerId, { ids: pending });
+    if (!r.checked) return out;
+  }
+  return rankHot(ownerId, limit).out;
+}
+
+/** 핫 순위 계산: 실물 확인된 글만 결과에 넣고, 순위 안에 드는 미확인 글은 pending 으로 돌려준다 */
+function rankHot(ownerId, limit) {
   const now = Date.now();
   const pick = (days) => db.all(`SELECT * FROM threads_posts WHERE owner_id = ? AND hidden = 0 AND is_shopping = 1 AND ${PRODUCT_ONLY_SQL} AND posted_at IS NOT NULL
+      AND (product_view IS NULL OR ${VISIBLE_SQL})
       AND posted_at >= ? AND posted_at <= ? AND like_count IS NOT NULL AND COALESCE(reject_reasons, '') NOT LIKE '%EXCLUDED_TERM%'
       AND id NOT IN (SELECT source_post_id FROM products WHERE owner_id = ? AND source_post_id IS NOT NULL)`,
   ownerId, new Date(now - days * 86400000).toISOString(), new Date(now + 5 * 60000).toISOString(), ownerId);
@@ -397,15 +420,17 @@ function hotPicks(ownerId, limit = 5) {
   if (solid.length >= limit) scored = solid;
   else scored = [...solid, ...scored.filter((x) => x.h.eng < 20)];
   const out = [];
+  const pending = [];
   const users = new Set();
   for (const { p, h } of scored) {
     const u = (p.username || '').toLowerCase();
     if (u && users.has(u)) continue;
+    if (p.product_view == null) { if (pending.length < 12) pending.push(p.id); continue; }
     users.add(u);
     out.push({ ...decoratePost(p), hot_score: Math.round(h.score * 10) / 10, hot_reasons: hotReasons(p, h) });
     if (out.length >= limit) break;
   }
-  return out;
+  return { out, pending };
 }
 
 /** 인기 탭 트렌드 키워드: 기간 안 쇼핑 글에서 반응 가중치로 많이 등장한 단어 */
@@ -479,6 +504,117 @@ async function classifyPending(ownerId, { max = 200 } = {}) {
   }
 }
 
+/** 게시물 미디어에서 확인용 이미지 주소 (영상은 썸네일), 최대 3장 */
+function visualUrls(media) {
+  const arr = Array.isArray(media) ? media : db.J(media, []);
+  return arr.map((m) => (m?.type === 'video' ? m.thumb : m?.url)).filter((u) => typeof u === 'string' && /^https?:\/\//.test(u)).slice(0, 3);
+}
+
+/** 이미지를 받아 긴 변 512px JPEG 로 줄인다 (실패 시 원본이 작으면 그대로) */
+async function fetchSmall(ownerId, url) {
+  const { request } = require('../providers/http');
+  const r = await request('download', url, { raw: true, ownerId, timeoutMs: 20000, endpointLabel: 'threads media' });
+  const buf = r.body;
+  if (!buf?.length || buf.length > 12 * 1024 * 1024) return null;
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const tag = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const inp = path.join(os.tmpdir(), `tv-${tag}.in`);
+  const out = path.join(os.tmpdir(), `tv-${tag}.jpg`);
+  try {
+    fs.writeFileSync(inp, buf);
+    await require('./ffmpeg').ff(['-i', inp, '-vf', "scale='min(512,iw)':'min(512,ih)':force_original_aspect_ratio=decrease", '-frames:v', '1', '-q:v', '5', out], { timeoutMs: 30000 });
+    return { buf: fs.readFileSync(out), mime: 'image/jpeg' };
+  } catch {
+    const t = require('./assets').sniff?.(buf);
+    return buf.length <= 1.5 * 1024 * 1024 && t?.type === 'image' ? { buf, mime: t.mime || 'image/jpeg' } : null;
+  } finally {
+    for (const f of [inp, out]) { try { fs.unlinkSync(f); } catch { /* 없음 */ } }
+  }
+}
+
+/**
+ * 상품 실물 확인: 인기 글 사진(최대 3장)을 Gemini 로 보고 판매 상품의 실제 모습이 보이는지 판별한다.
+ *  visible   : 상품 실물(형태·색·구조)이 적어도 한 장에서 분명히 보임 → 추천
+ *  packaging : 바깥 상자·포장만 보여 상품 모습을 알 수 없음 → 제외
+ *  unclear   : 사진만으로 무슨 상품인지 알 수 없음(글자 카드·풍경·밈·너무 작음) → 제외
+ * 6개 글씩 묶어 1회 호출. ids 를 주면 그 글만(핫 TOP5 후보), 없으면 최근 30일 미확인 상품 글을 반응 순으로.
+ */
+const visualInFlight = new Set();
+const visualRunning = new Set();
+async function checkVisuals(ownerId, { ids = null, max = 300 } = {}) {
+  if (!creds.resolve(ownerId, 'gemini', { required: false })) return { checked: 0, skipped: 'no_gemini' };
+  if (!ids && visualRunning.has(ownerId)) return { checked: 0, skipped: 'running' };
+  if (!ids) visualRunning.add(ownerId);
+  const gemini = require('../providers/gemini');
+  let done = 0;
+  try {
+    const since = new Date(Date.now() - 30 * 86400000).toISOString();
+    const queue = ids
+      ? db.all(`SELECT id, text, media FROM threads_posts WHERE owner_id = ? AND product_view IS NULL AND id IN (${ids.map(() => '?').join(',') || 'NULL'})`, ownerId, ...ids)
+      : db.all(`SELECT id, text, media FROM threads_posts WHERE owner_id = ? AND hidden = 0 AND is_shopping = 1 AND item_type = 'product' AND product_view IS NULL
+          AND posted_at >= ? ORDER BY (COALESCE(like_count, 0) + COALESCE(reply_count, 0) * 3 + COALESCE(repost_count, 0) * 4) DESC LIMIT ?`, ownerId, since, max);
+    const rows = queue.filter((r) => !visualInFlight.has(r.id));
+    rows.forEach((r) => visualInFlight.add(r.id));
+    try {
+      for (let i = 0; i < rows.length; i += 6) {
+        const batch = rows.slice(i, i + 6);
+        const parts = [{ text: [
+          '각 게시물의 사진을 보고, 이 글이 판매·추천하는 상품의 "실제 모습"이 사진에 보이는지 판별하세요.',
+          '- visible: 상품 실물의 형태·색·구조가 적어도 한 장에서 분명히 보임 (포장에서 꺼낸 상태, 사용 중인 모습, 상품 상세 이미지 캡처 포함).',
+          '  화장품 병·튜브, 과자 봉지, 세제 용기처럼 용기·봉지 자체가 상품의 겉모습인 경우도 visible.',
+          '- packaging: 상품을 감싼 바깥 상자·택배 포장·박스 그림만 보이고 상품 실물의 모양은 알 수 없음.',
+          '- unclear: 사진만으로 어떤 상품인지 알 수 없음 (글자만 있는 카드, 풍경·인물·밈, 상품이 너무 작거나 흐림).',
+          '본문은 어떤 상품인지 파악하는 데만 참고하고, 판정은 반드시 사진으로 하세요.',
+        ].join('\n') }];
+        const sent = [];
+        for (const row of batch) {
+          const urls = visualUrls(row.media);
+          if (!urls.length) { db.run("UPDATE threads_posts SET product_view = 'no_image' WHERE id = ?", row.id); continue; }
+          const imgs = (await Promise.all(urls.map((u) => fetchSmall(ownerId, u).catch(() => null)))).filter(Boolean);
+          if (!imgs.length) { db.run("UPDATE threads_posts SET product_view = 'unavailable' WHERE id = ?", row.id); continue; }
+          parts.push({ text: `\n[게시물 ${row.id}] 본문: ${String(row.text || '').replace(/https?:\/\/\S+/g, '').replace(/\s+/g, ' ').slice(0, 160)}\n사진 ${imgs.length}장:` });
+          for (const im of imgs) parts.push(gemini.imagePart(im.buf, im.mime));
+          sent.push(row.id);
+        }
+        if (!sent.length) continue;
+        const r = await gemini.generateJSON({
+          ownerId, temperature: 0,
+          system: '당신은 쇼핑 게시물 이미지 검수자입니다. 사진에 판매 상품의 실물 모습이 보이는지만 판정합니다.',
+          parts,
+          schema: { type: 'OBJECT', required: ['items'], properties: { items: { type: 'ARRAY', items: { type: 'OBJECT', required: ['id', 'view'], properties: {
+            id: { type: 'INTEGER' }, view: { type: 'STRING', enum: ['visible', 'packaging', 'unclear'] } } } } } },
+        });
+        const seen = new Set();
+        for (const it of r.json?.items || []) {
+          const id = Number(it.id);
+          if (!sent.includes(id) || !['visible', 'packaging', 'unclear'].includes(it.view)) continue;
+          db.run('UPDATE threads_posts SET product_view = ? WHERE id = ? AND owner_id = ?', it.view, id, ownerId);
+          seen.add(id);
+        }
+        // 응답에서 빠진 글은 확인 불가로 두어 추천하지 않는다 (다음 수집 때 다시 확인하지 않도록 unclear)
+        for (const id of sent) if (!seen.has(id)) db.run("UPDATE threads_posts SET product_view = 'unclear' WHERE id = ?", id);
+        const cost = settings.getSection('budget').gemini_call_krw || 0;
+        if (cost > 0) {
+          db.run(`INSERT INTO budget_ledger (owner_id, job_id, transaction_type, provider, model_id, billing_unit, quantity, actual_krw, reconciliation_status, note)
+                  VALUES (?, NULL, 'settle', 'gemini', ?, 'call', 1, ?, 'estimated', ?)`, ownerId, r.model, cost, `인기 글 상품 실물 확인 ${sent.length}건`);
+        }
+        done += batch.length;
+      }
+    } finally {
+      rows.forEach((r) => visualInFlight.delete(r.id));
+    }
+    if (done) console.log(`[visual] owner=${ownerId} ${done}건 상품 실물 확인`);
+    return { checked: done };
+  } catch (e) {
+    logError(ownerId, 'collect', e, { step: 'visual' });
+    return { checked: done, error: e.code || e.message };
+  } finally {
+    if (!ids) visualRunning.delete(ownerId);
+  }
+}
+
 /** 미디어 형식별 반응 비교 (수집한 상품 쇼핑 글 기준, 집계만) */
 function mediaStats(ownerId) {
   const rows = db.all(`SELECT media, text, like_count, reply_count, repost_count, posted_at FROM threads_posts
@@ -508,4 +644,4 @@ function mediaStats(ownerId) {
   return { total: rows.length, by_media: out, by_hour_kst: byHour };
 }
 
-module.exports = { mediaStats, classifyPending, looksNonProduct, hotPicks, hotScore, trends, maybeScheduledCollect, diagnostics, search, searchSaved, getFilter, saveFilter, DEFAULT_FILTER, parseThreadsUrl, evaluatePost, shoppingSignals, run, inspectUrl, status, maybeAutoCollect, list, decoratePost, REASONS };
+module.exports = { VIEW_LABEL, checkVisuals, visualUrls, mediaStats, classifyPending, looksNonProduct, hotPicks, hotScore, trends, maybeScheduledCollect, diagnostics, search, searchSaved, getFilter, saveFilter, DEFAULT_FILTER, parseThreadsUrl, evaluatePost, shoppingSignals, run, inspectUrl, status, maybeAutoCollect, list, decoratePost, REASONS };

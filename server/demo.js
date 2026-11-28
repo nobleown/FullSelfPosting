@@ -39,7 +39,7 @@ async function run(runId) {
   log('이미지 모델:', imageModel.effectiveImageModel(), '가격확인:', Object.entries(m.image).map(([k, v]) => `${k}=${v.pricing_verified ? '확인' : '미확인'}`).join(', '));
 
   // 1) 핫 상품 (매칭 후보가 나올 때까지 최대 5개 시도)
-  const hot = collector.hotPicks(owner, 5);
+  const hot = await collector.hotPicks(owner, 5);
   if (!hot.length) { log('핫 상품 없음 — 수집 필요'); return; }
   let pid = null;
   let picked = null;
@@ -119,7 +119,7 @@ async function run3(runId) {
   const owner = db.one("SELECT id FROM users WHERE role = 'admin' ORDER BY id LIMIT 1")?.id;
   const used = new Set(db.all('SELECT source_post_id FROM products WHERE owner_id = ? AND source_post_id IS NOT NULL', owner).map((r) => r.source_post_id));
   const listy = (t) => (String(t || '').match(/^\s*\d+[.)]/gm) || []).length >= 2;
-  const pool = collector.hotPicks(owner, 10).filter((x) => !used.has(x.id) && !listy(x.text));
+  const pool = (await collector.hotPicks(owner, 10)).filter((x) => !used.has(x.id) && !listy(x.text));
   let made = 0;
   for (const post of pool) {
     if (made >= 3) break;

@@ -30,12 +30,12 @@ const filterSummary = (f) => [`최근 ${f.days}일`, ...METRICS.filter(([k]) => 
  */
 export async function mountHot(el) {
   el.innerHTML = `
-    <div class="card-head" style="gap:8px;flex-wrap:wrap"><div><h2>🔥 지금 가장 핫한 상품 TOP 5</h2><div class="hint" id="hotStatus">최근 반응이 빠르게 몰리는 쇼핑 스레드를 골랐어요.</div></div>
+    <div class="card-head" style="gap:8px;flex-wrap:wrap"><div><h2>🔥 지금 가장 핫한 상품 TOP 5</h2><div class="hint" id="hotStatus">최근 반응이 빠르게 몰리는 쇼핑 스레드 중 사진에 상품 실물이 보이는 글만 골랐어요.</div></div>
       <a class="btn sm" href="#/threads">인기 탭에서 더 보기</a></div>
     <div id="hotList"><div class="skeleton"></div></div>`;
   const [hot, st] = await Promise.all([api.get('/threads/hot?limit=5'), api.get('/threads/status').catch(() => null)]);
   const ls = st?.last_success;
-  if (ls) el.querySelector('#hotStatus').textContent = `최근 반응이 빠르게 몰리는 쇼핑 스레드를 골랐어요 · 마지막 수집 ${dt(ls.finished_at)}${ls.trigger === 'schedule' ? ' (자동)' : ''}`;
+  if (ls) el.querySelector('#hotStatus').textContent = `최근 반응이 빠르게 몰리는 쇼핑 스레드 중 사진에 상품 실물이 보이는 글만 골랐어요 · 마지막 수집 ${dt(ls.finished_at)}${ls.trigger === 'schedule' ? ' (자동)' : ''}`;
   const list = el.querySelector('#hotList');
   list.innerHTML = hot.items.length ? `<div class="stack" style="gap:10px">${hot.items.map((p, i) => {
     const thumb = p.media?.[0]?.thumb || (p.media?.[0]?.type === 'image' ? p.media[0].url : null);
@@ -156,7 +156,9 @@ export async function mountPopular(el) {
       const why = dg ? `<div class="hint" style="text-align:left;max-width:520px;margin:10px auto 0;line-height:1.7">
           수집된 게시물 ${n(dg.total)}건 중 쇼핑 글 ${n(dg.shopping)}건 · 그중 최근 ${filter.days}일 이내 ${n(dg.in_period)}건<br>
           ${dg.in_period === 0 && dg.total ? '→ 기간 안에 수집된 쇼핑 글이 없어요. 필터에서 기간을 늘리거나 "지금 수집"을 눌러 보세요.' : '→ 필터의 최소 수치를 낮추면 더 많은 글이 나와요.'}</div>` : '';
-      listEl.innerHTML = r.items.length ? `<div class="grid grid-2">${r.items.map(postCard).join('')}</div>` : empty('조건에 맞는 게시물이 없어요.', q ? '상품명을 바꾸거나 필터 기준을 낮춰 보세요.' : '') + why;
+      const vz = r.visual || {};
+      const viewNote = vz.checking || vz.hidden ? `<div class="hint" style="margin-bottom:8px">사진에 상품 실물이 보이는 글만 보여줘요${vz.hidden ? ` · 상자·포장만 보이거나 상품을 알 수 없는 글 ${n(vz.hidden)}건 제외` : ''}${vz.checking ? ` · ${n(vz.checking)}건은 사진 확인 중(잠시 후 새로고침)` : ''}</div>` : '';
+      listEl.innerHTML = viewNote + (r.items.length ? `<div class="grid grid-2">${r.items.map(postCard).join('')}</div>` : empty('조건에 맞는 게시물이 없어요.', q ? '상품명을 바꾸거나 필터 기준을 낮춰 보세요.' : '') + why);
       pagerEl.innerHTML = r.pages > 1 ? `<button type="button" class="btn sm" data-pg="${page - 1}" ${page <= 1 ? 'disabled' : ''}>이전</button><span class="hint">${page} / ${r.pages}</span><button type="button" class="btn sm" data-pg="${page + 1}" ${page >= r.pages ? 'disabled' : ''}>다음</button>` : '';
     } catch (x) { listEl.innerHTML = errorBox(x); pagerEl.innerHTML = ''; }
   }

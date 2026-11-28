@@ -111,7 +111,7 @@ r.get('/threads/posts', (req, res) => res.json({ items: collector.list(uid(req),
 r.get('/threads/search', (req, res) => res.json(req.query.days
   ? collector.search(uid(req), { days: int(req.query.days), likes: req.query.likes, replies: req.query.replies, reposts: req.query.reposts, q: req.query.q, sort: req.query.sort, page: req.query.page })
   : collector.searchSaved(uid(req), { q: req.query.q, sort: req.query.sort, page: req.query.page, pageSize: req.query.page_size })));
-r.get('/threads/hot', (req, res) => res.json({ items: collector.hotPicks(uid(req), Math.min(10, int(req.query.limit) || 5)) }));
+r.get('/threads/hot', a(async (req, res) => res.json({ items: await collector.hotPicks(uid(req), Math.min(10, int(req.query.limit) || 5)) })));
 r.get('/threads/trends', (req, res) => res.json({ items: collector.trends(uid(req), { days: collector.getFilter(uid(req)).days }) }));
 r.get('/threads/filter', (req, res) => res.json({ filter: collector.getFilter(uid(req)) }));
 r.put('/threads/filter', (req, res) => res.json({ filter: collector.saveFilter(uid(req), req.body?.filter || req.body) }));

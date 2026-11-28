@@ -126,7 +126,7 @@ function latest(productId) {
 const IMAGE_BASE = `Create a photorealistic UGC-style product photograph using the exact product shown in the reference images.
 Preserve the original product identity, geometry, color, materials, proportions, branding, buttons, ports, accessories, and all visible structural components.
 Place the product in a natural residential environment appropriate for its verified use.
-It must look like an ordinary person took it with a smartphone at home: eye-level or slightly high handheld angle, natural window daylight or warm indoor light, real lived-in surroundings with a few everyday objects (not a studio, not a showroom), authentic textures, believable shadows and reflections, slight natural imperfection in framing, no glossy CGI look, no over-smooth surfaces, no perfect symmetry.
+It must look like an ordinary person took it with a smartphone at home (follow the VARIATION section below for angle, framing, light and look): real lived-in surroundings with a few everyday objects (not a studio, not a showroom), authentic textures, believable shadows and reflections, slight natural imperfection in framing, no glossy CGI look, no over-smooth surfaces, no perfect symmetry.
 Show no hands or people unless holding the product is essential. For appliances and larger items, place the product naturally in its real use context (for example on a kitchen counter with relevant everyday items for its verified use).
 If a hand is essential, show only one natural hand with accurate anatomy, realistic scale, and physically accurate contact with the product.
 Do not redesign the product, invent functions, add unverified accessories, change the product color, or generate false packaging.
@@ -149,17 +149,18 @@ const NEGATIVE = 'Product deformation, morphing, incorrect product geometry, cha
 
 const PRESERVATION_MARKERS = ['Preserve', 'geometry', 'color', 'branding', 'Do not'];
 
-const USAGE_SHOT = 'IMAGE ROLE: real-use review photo. Keep the exact silhouette, parts, straps, openings and structure of the product from the reference, seen from a similar viewpoint; do not reshape or rearrange any part. Show the product being used or placed exactly as in normal daily use, like a quick photo the owner took for an honest review: ordinary real home background, natural light, slightly casual framing, no styling, no props for decoration. If using it naturally involves a hand, show only one natural hand; otherwise no hands. No text, no faces.';
+const USAGE_SHOT = 'IMAGE ROLE: real-use review photo. Keep the exact silhouette, parts, straps, openings and structure of the product from the reference, seen from a similar viewpoint; do not reshape or rearrange any part. Show the product being used or placed exactly as in normal daily use, like a quick photo the owner took for an honest review: ordinary real home background, casual framing, no styling, no props for decoration. If using it naturally involves a hand, show only one natural hand; otherwise no hands. No text, no faces.';
 
 /** role: 'hook' = 첫 장(후킹 콘셉트 장면) / 'usage' = 둘째 장(상품 실사용 느낌 사진) */
-function buildImagePrompt(analysis, template, creative, role = 'hook') {
+function buildImagePrompt(analysis, template, creative, role = 'hook', variety = null) {
   const a = analysis || {};
   const lines = [IMAGE_BASE, '', `PRODUCT: ${a.product_name || ''} — ${a.product_identity || ''}`,
     ...(role === 'plain' ? [] : role === 'usage' ? [USAGE_SHOT]
       : creative?.scene ? ['IMAGE ROLE: scroll-stopping hook image (first image of the post).', `SCENE CONCEPT (hook): ${creative.scene}`, `CONCEPT GUIDE: ${creative.image_guide || ''}`, 'Keep the product exactly as in the reference; create the hook only with the scene, situation, props, light and composition. No text, no logos added, no faces.'] : []),
+    ...(role === 'plain' ? [] : require('./variety').promptLines(variety)),
     `VERIFIED FEATURES: ${(a.verified_features || []).join('; ')}`,
     `COLOR/MATERIAL: ${a.product_color || ''} / ${a.product_material || ''}`,
-    `SETTING: ${a.usage_environment || ''}. ${template ? template.prompt : ''}`,
+    `SETTING: ${a.usage_environment || ''}. ${template && role !== 'usage' ? template.prompt : ''}`,
     `FORBIDDEN: ${(a.prohibited_ai_actions || []).join('; ')}`];
   const prompt = lines.join('\n');
   assertPreserved(prompt);

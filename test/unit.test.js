@@ -268,3 +268,26 @@ test('상품 정보 수집: 검색 응답 텍스트에서 JSON 추출·정규화
   assert.equal(nrm.confidence, 1);
   assert.equal(pi.extractJson('JSON 없음'), null);
 });
+
+test('AI 이미지 다양화: 같은 글의 두 장은 구도·빛·느낌이 다르고, 최근에 쓴 연출은 뒤로 미룸', () => {
+  const variety = require('../server/services/variety');
+  const analysis = require('../server/services/analysis');
+  db.run("INSERT OR IGNORE INTO users (id, email, name, password_hash, role) VALUES (901, 'var@x.co', 'v', 'x', 'member')");
+  const pid = Number(db.run("INSERT INTO products (owner_id, title) VALUES (901, '다양화')").lastInsertRowid);
+  const hook = variety.pick(901, 'hook');
+  const usage = variety.pick(901, 'usage', [hook]);
+  assert.notEqual(hook.light, usage.light, '같은 글 안에서 빛이 겹치지 않음');
+  assert.notEqual(hook.look, usage.look, '같은 글 안에서 사진 느낌이 겹치지 않음');
+  assert.ok(hook.angle && hook.surface && usage.framing && usage.interior && usage.moment);
+  // 최근 이미지 기록: 다음 글은 방금 쓴 값을 피한다
+  const job = Number(db.run("INSERT INTO generation_jobs (owner_id, product_id, generation_options, plan, job_status, idempotency_key, budget_cap_krw) VALUES (901, ?, '{}', '{}', 'done', 'var-test-1', 250)", pid).lastInsertRowid);
+  for (const [i, v] of [hook, usage].entries()) db.run("INSERT INTO generation_scenes (job_id, scene_order, scene_type, model_id, duration, extra) VALUES (?, ?, 'ai_image', 'm', 0, ?)", job, i + 1, JSON.stringify({ variety: v }));
+  const next = variety.pick(901, 'hook');
+  for (const dim of ['angle', 'light', 'look', 'surface']) assert.notEqual(next[dim], hook[dim], `다음 후킹 이미지는 ${dim} 다르게`);
+  assert.notEqual(next.light, usage.light);
+  // 프롬프트에 연출 문구 포함, 상품 보존 조건 유지
+  const pr = analysis.buildImagePrompt({ product_name: '선반' }, null, null, 'usage', usage);
+  assert.ok(pr.includes('VARIATION') && pr.includes('Moment:') && pr.includes('Background style:'));
+  assert.ok(!analysis.buildImagePrompt({ product_name: '선반' }, null, null, 'plain', usage).includes('VARIATION ('), '안전 재시도는 기본 지시만');
+  assert.ok(variety.summary(usage).split(' · ').length === 5);
+});

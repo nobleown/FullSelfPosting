@@ -1,5 +1,6 @@
 'use strict';
 const creativeSvc = require('./creative');
+const variety = require('./variety');
 const imageModel = require('./imageModel');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -360,9 +361,13 @@ async function stepAiImages(job) {
     const tpl = templates.get(s.template_id);
     if (s.scene_status === 'pending') {
       if (s.submit_state === 'submitting') return failUnknown(job, s);
-      const imgIdx = scenesOf(job.id, 'ai_image').findIndex((x) => x.id === s.id);
-      const prompt = s.extra.safe_retry ? analysisSvc.buildImagePrompt(analysis, null, null, 'plain') : analysisSvc.buildImagePrompt(analysis, tpl, creative, imgIdx === 0 ? 'hook' : 'usage');
-      sceneUpdate(s.id, { submit_state: 'submitting', generation_prompt: prompt });
+      const all = scenesOf(job.id, 'ai_image');
+      const imgIdx = all.findIndex((x) => x.id === s.id);
+      const role = imgIdx === 0 ? 'hook' : 'usage';
+      // 이미지마다 다른 구도·배경·빛·느낌 (같은 글 안에서 겹치지 않고, 최근 이미지와도 다르게). 재시도 때는 같은 연출 유지
+      if (!s.extra.variety) s.extra = { ...s.extra, variety: variety.pick(job.owner_id, role, all.filter((x) => x.id !== s.id).map((x) => x.extra.variety)) };
+      const prompt = s.extra.safe_retry ? analysisSvc.buildImagePrompt(analysis, null, null, 'plain') : analysisSvc.buildImagePrompt(analysis, tpl, creative, role, s.extra.variety);
+      sceneUpdate(s.id, { submit_state: 'submitting', generation_prompt: prompt, extra: s.extra });
       if (cfg.provider === 'gemini') {
         let out;
         try {

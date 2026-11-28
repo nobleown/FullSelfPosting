@@ -30,7 +30,7 @@ const m = settings.getSection('models');
 const patch = { video: {}, image: {} };
 for (const id of Object.keys(m.video)) patch.video[id] = { pricing_verified: true };
 for (const id of Object.keys(m.image)) patch.image[id] = { pricing_verified: true };
-settings.saveSection('models', patch);
+settings.saveSection('models', { ...patch, default_image_model: 'fal-ai/gpt-image-1.5/edit' }); // 기존 시나리오는 저가 모델 기준
 settings.saveSection('budget', { gemini_cost_verified: true, video_cap_krw: 100 }); // 기존 100원 시나리오 검증 (기본값 150원은 별도 테스트)
 settings.saveSection('production', { operator_review_required: false, feature_ai_video: true }); // 영상 코드 회귀 테스트용 (서비스 기본값은 영상 끔)
 
@@ -782,4 +782,34 @@ test('이미지 전용: 기본 설정에서는 AI 영상·보유 영상 옵션�
   assert.equal(plan.finals.length, 0);
   assert.equal(plan.ai_images.length, 1);
   assert.ok(plan.estimate.total_krw < 60, `이미지 전용 비용 ${plan.estimate.total_krw}원`);
+});
+
+test('후킹 콘셉트: 상품별 콘셉트 선택(최근 콘셉트 회피) → 이미지 장면·본문에 함께 반영, 최근 글과 같은 시작은 재작성', async () => {
+  const creative = require('../server/services/creative');
+  const humanize = require('../server/services/humanize');
+  const analysisSvc = require('../server/services/analysis');
+  // Gemini 응답으로 콘셉트 선택
+  const mk = mockFetch([[/generateContent/, (u, o) => {
+    const txt = JSON.parse(o.body).contents[0].parts[0].text;
+    assert.ok(txt.includes('지금 시즌') && txt.includes('최근에 쓴 콘셉트'));
+    return geminiReply({ angle_id: 'scale_detail', reason: '실제 크기가 궁금한 상품이라', scene: 'Close handheld shot next to a coffee mug on a wooden kitchen counter, window daylight.', scene_ko: '머그컵 옆에서 크기 비교', hook_idea: '이게 이렇게 작다고?', structure: '크기 → 수납력 → 질문' });
+  }]]);
+  const c = await creative.generate(OWNER, productId);
+  mk.restore();
+  assert.equal(c.angle_id, 'scale_detail');
+  assert.equal(c.label, '크기·디테일');
+  assert.equal(creative.get(OWNER, productId).angle_id, 'scale_detail', '상품에 저장');
+  // 이미지 지시문에 장면 반영 + 상품 보존 유지
+  const ip = analysisSvc.buildImagePrompt({ product_name: '수납선반' }, null, c);
+  assert.ok(ip.includes('SCENE CONCEPT (hook): Close handheld shot') && ip.includes('Preserve') && ip.includes('smartphone at home'));
+  // 다른 콘셉트로: 현재 콘셉트 제외 (Gemini 없으면 규칙 기반)
+  creds.remove(OWNER, 'gemini');
+  const c2 = await creative.generate(OWNER, productId, { exclude: 'scale_detail' });
+  assert.notEqual(c2.angle_id, 'scale_detail');
+  assert.equal(c2.by, 'rule');
+  creds.save(OWNER, 'gemini', { api_key: 'AIza-test-key-0123456789' });
+  // 최근 글과 같은 시작 감지
+  const rep = humanize.detect('현관 신발 정리 끝났어\n이거 하나로', { recentFirst: ['현관 신발 정리 이제 안 해도 됨'] });
+  assert.ok(rep.issues.some((i) => i.code === 'AI_REPEAT'));
+  assert.ok(humanize.detect('냉장고 틈새가 이렇게 쓸모 있을 줄\n몰랐지', { recentFirst: ['현관 신발 정리 이제 안 해도 됨'] }).ok);
 });

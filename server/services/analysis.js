@@ -126,7 +126,7 @@ function latest(productId) {
 const IMAGE_BASE = `Create a photorealistic UGC-style product photograph using the exact product shown in the reference images.
 Preserve the original product identity, geometry, color, materials, proportions, branding, buttons, ports, accessories, and all visible structural components.
 Place the product in a natural residential environment appropriate for its verified use.
-Use realistic smartphone photography, soft natural indoor lighting, authentic textures, believable shadows, and simple close-up composition.
+It must look like an ordinary person took it with a smartphone at home: eye-level or slightly high handheld angle, natural window daylight or warm indoor light, real lived-in surroundings with a few everyday objects (not a studio, not a showroom), authentic textures, believable shadows and reflections, slight natural imperfection in framing, no glossy CGI look, no over-smooth surfaces, no perfect symmetry.
 Show no hands or people unless holding the product is essential. For appliances and larger items, place the product naturally in its real use context (for example on a kitchen counter with relevant everyday items for its verified use).
 If a hand is essential, show only one natural hand with accurate anatomy, realistic scale, and physically accurate contact with the product.
 Do not redesign the product, invent functions, add unverified accessories, change the product color, or generate false packaging.
@@ -149,9 +149,10 @@ const NEGATIVE = 'Product deformation, morphing, incorrect product geometry, cha
 
 const PRESERVATION_MARKERS = ['Preserve', 'geometry', 'color', 'branding', 'Do not'];
 
-function buildImagePrompt(analysis, template) {
+function buildImagePrompt(analysis, template, creative) {
   const a = analysis || {};
   const lines = [IMAGE_BASE, '', `PRODUCT: ${a.product_name || ''} — ${a.product_identity || ''}`,
+    ...(creative?.scene ? [`SCENE CONCEPT (hook): ${creative.scene}`, `CONCEPT GUIDE: ${creative.image_guide || ''}`, 'Keep the product exactly as in the reference; create the hook only with the scene, situation, props, light and composition. No text, no logos added, no faces.'] : []),
     `VERIFIED FEATURES: ${(a.verified_features || []).join('; ')}`,
     `COLOR/MATERIAL: ${a.product_color || ''} / ${a.product_material || ''}`,
     `SETTING: ${a.usage_environment || ''}. ${template ? template.prompt : ''}`,

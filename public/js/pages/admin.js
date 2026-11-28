@@ -89,8 +89,8 @@ async function ai(pane) {
   const pr = s.production;
   const models = s.models;
   const usd = (m) => (m / 1e6).toFixed(4);
-  const TIER = { value: '가성비', quality: '고품질' };
-  const tierBadge = (t) => (t ? `<span class="badge ${t === 'quality' ? 'brand' : 'ok'}" style="margin-left:6px">${TIER[t]}</span>` : '');
+  const TIER = { value: '가성비', balanced: '밸런스', quality: '고품질' };
+  const tierBadge = (t) => (t ? `<span class="badge ${t === 'quality' ? 'brand' : t === 'balanced' ? 'warn' : 'ok'}" style="margin-left:6px">${TIER[t]}${t === 'balanced' ? ' · 추천' : ''}</span>` : '');
   const tierSuffix = (t) => (t ? ` (${TIER[t]})` : '');
   pane.innerHTML = `
     <div class="alert warn" style="margin-bottom:14px"><b>가격 확인 전에는 유료 호출이 차단됩니다.</b>각 모델의 현재 공식 단가를 fal.ai / Google 문서에서 확인한 뒤 “가격 확인됨”으로 저장하세요. 기존 문서의 단가를 현재 단가로 가정하지 않습니다.</div>

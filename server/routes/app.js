@@ -297,6 +297,12 @@ r.get('/media/assets', (req, res) => {
 });
 
 // ---------------- 게시글 ----------------
+r.get('/products/:id/creative', (req, res) => res.json({ creative: require('../services/creative').get(uid(req), int(req.params.id)), angles: require('../services/creative').ANGLES.map((a) => ({ id: a.id, label: a.label })) }));
+r.post('/products/:id/creative', a(async (req, res) => {
+  const c = require('../services/creative');
+  const cur = c.get(uid(req), int(req.params.id));
+  res.json({ creative: await c.generate(uid(req), int(req.params.id), { exclude: req.body?.change ? cur?.angle_id : undefined }) });
+}));
 r.get('/products/:id/references', (req, res) => { products.getOwned(int(req.params.id), uid(req)); res.json({ items: writer.references(uid(req), int(req.params.id), 5) }); });
 r.post('/products/:id/write', auth.requireFeature('publish'), a(async (req, res) => res.json({ draft: await writer.generate(uid(req), int(req.params.id), req.body || {}) })));
 r.post('/products/:id/draft/validate', (req, res) => {

@@ -47,8 +47,14 @@ const DEFAULTS = {
         extra_input: { image_size: '1024x1536', quality: 'low', output_format: 'jpeg' },
         pricing_verified: false, pricing_version: '추정값 (low 품질) — fal 모델 페이지에서 확인',
       },
+      'fal-ai/flux-2-pro/edit': {
+        label: 'FLUX.2 [pro] Edit', provider: 'fal', enabled: true, tier: 'balanced',
+        billing_unit: 'image', usd_per_unit_micros: 60000, input_style: 'image_urls',
+        extra_input: { image_size: 'portrait_4_3', output_format: 'jpeg' },
+        pricing_verified: false, pricing_version: 'fal 공식: 첫 1MP $0.03 + 추가 MP당 $0.015(입력 포함) → 약 $0.045~0.06/장',
+      },
       'fal-ai/flux-pro/kontext': {
-        label: 'FLUX.1 Kontext [pro]', provider: 'fal', enabled: true, tier: 'quality',
+        label: 'FLUX.1 Kontext [pro]', provider: 'fal', enabled: true,
         billing_unit: 'image', usd_per_unit_micros: 40000, input_style: 'image_url',
         extra_input: { aspect_ratio: '3:4', output_format: 'jpeg' },
         pricing_verified: false, pricing_version: 'fal 문서 $0.04/장 (2026-11)',
@@ -59,13 +65,13 @@ const DEFAULTS = {
         pricing_verified: false, pricing_version: 'Google 공식 $0.039/장 (Flash Image 기준) — 확인 필요',
       },
       'fal-ai/flux-pro/kontext/max': {
-        label: 'FLUX.1 Kontext [max]', provider: 'fal', enabled: true,
+        label: 'FLUX.1 Kontext [max]', provider: 'fal', enabled: true, tier: 'quality',
         billing_unit: 'image', usd_per_unit_micros: 80000, input_style: 'image_url',
         extra_input: { aspect_ratio: '3:4', output_format: 'jpeg' },
         pricing_verified: false, pricing_version: '추정값 — fal 모델 페이지에서 확인',
       },
     },
-    default_image_model: 'fal-ai/gpt-image-1.5/edit',
+    default_image_model: 'fal-ai/flux-2-pro/edit',   // 밸런스: 고품질 중 가격 효율이 가장 좋은 모델
     // fal.ai 잔액 소진 시 자동 전환할 이미지 모델 (Gemini, 연결된 키로 쓸 수 있는 최신 이미지 모델을 자동 선택)
     image_fallback_model: 'gemini-image-auto',
     primary_video_family: 'longcat',

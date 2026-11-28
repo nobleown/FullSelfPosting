@@ -49,7 +49,7 @@ function copiedFrom(text, refs = [], n = 12) {
 /**
  * @returns {{ ok:boolean, issues:{code:string,message:string}[] }}
  */
-function detect(text, { tone = '', refs = [], remove = [] } = {}) {
+function detect(text, { tone = '', refs = [], remove = [], recentFirst = [] } = {}) {
   const t = strip(text, { remove });
   const issues = [];
   for (const [re, label] of BANNED) {
@@ -72,6 +72,11 @@ function detect(text, { tone = '', refs = [], remove = [] } = {}) {
     const ends = lines.map((l) => l.slice(-2));
     const same = ends.filter((e) => e === ends[0]).length;
     if (same >= Math.max(4, Math.ceil(lines.length * 0.7))) issues.push({ code: 'AI_MONOTONE', message: '모든 줄이 같은 어미로 끝나 기계적으로 보여요.' });
+  }
+  // 계정의 최근 글과 같은 방식으로 시작하면 피로감 → 다르게
+  const first = (t.split('\n').map((l) => l.trim()).find(Boolean) || '').replace(/\s+/g, '');
+  if (first && recentFirst.some((r) => { const x = String(r).replace(/\s+/g, ''); return x.slice(0, 6) === first.slice(0, 6) || copiedFrom(first, [x], 8).length; })) {
+    issues.push({ code: 'AI_REPEAT', message: '최근 글과 비슷하게 시작해요. 첫 줄을 다른 방식으로 바꾸세요.' });
   }
   const copied = copiedFrom(t, refs);
   if (copied.length) issues.push({ code: 'AI_COPY', message: `참고 글과 같은 문장이 있어요: "${copied[0]}…" 새 표현으로 바꾸세요.` });

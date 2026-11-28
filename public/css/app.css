@@ -316,3 +316,5 @@ details summary { cursor: pointer; font-weight: 600; color: var(--muted); font-s
 
 .job-progress { margin: 4px 0 12px; }
 .job-progress .meter { height: 10px; }
+
+.concept-card { border: 1px dashed #e2602b; border-radius: 12px; padding: 10px 12px; background: color-mix(in srgb, #e2602b 5%, var(--surface)); }

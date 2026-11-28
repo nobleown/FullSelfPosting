@@ -1,4 +1,5 @@
 'use strict';
+const creativeSvc = require('./creative');
 const imageModel = require('./imageModel');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -343,13 +344,15 @@ async function stepAiImages(job) {
   const ref = db.one('SELECT * FROM media_assets WHERE id = ?', plan.reference_asset_id);
   const refs = analysisSvc.referenceImages(job.product_id, job.owner_id).slice(0, 3);
   const mcfg = settings.getSection('models');
+  let creative = null;
+  try { creative = await creativeSvc.ensure(job.owner_id, job.product_id); } catch { creative = null; }
   for (const s of scenesOf(job.id, 'ai_image')) {
     if (['done', 'failed', 'skipped'].includes(s.scene_status)) continue;
     const cfg = mcfg.image[s.model_id];
     const tpl = templates.get(s.template_id);
     if (s.scene_status === 'pending') {
       if (s.submit_state === 'submitting') return failUnknown(job, s);
-      const prompt = analysisSvc.buildImagePrompt(analysis, tpl);
+      const prompt = analysisSvc.buildImagePrompt(analysis, tpl, creative);
       sceneUpdate(s.id, { submit_state: 'submitting', generation_prompt: prompt });
       if (cfg.provider === 'gemini') {
         let out;
@@ -370,8 +373,9 @@ async function stepAiImages(job) {
         sub = await fal.submit(job.owner_id, s.model_id, input);
         if (imageModel.falExhausted()) imageModel.clearFalExhausted(); // 충전되어 다시 성공
       } catch (e) {
-        if (e.code === 'PROVIDER_PAYMENT_REQUIRED') {
-          imageModel.markFalExhausted(e.detail);
+        if (e.code === 'PROVIDER_PAYMENT_REQUIRED' || e.code === 'PROVIDER_BAD_REQUEST') {
+          if (e.code === 'PROVIDER_PAYMENT_REQUIRED') imageModel.markFalExhausted(e.detail);
+          else logError(job.owner_id, 'production', e, { job_id: job.id, scene_id: s.id, note: 'fal 이미지 요청 형식 거절 → Gemini 전환' });
           const fb = imageModel.fallbackModel();
           if (fb) {
             // 같은 이미지를 Gemini 로 즉시 재생성 (fal 예약 해제 → Gemini 비용으로 다시 예약)

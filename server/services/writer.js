@@ -3,6 +3,7 @@ const db = require('../db');
 const gemini = require('../providers/gemini');
 const claude = require('../providers/claude');
 const humanize = require('./humanize');
+const creativeSvc = require('./creative');
 const settings = require('../settings');
 const products = require('./products');
 const analysisSvc = require('./analysis');
@@ -260,10 +261,24 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
     ].filter(Boolean).join('\n'),
   }];
   const refs = pickReferences(ownerId, productId, reference_ids);
+  let creative = null;
+  try { creative = await creativeSvc.ensure(ownerId, productId); } catch { creative = null; }
+  const recentFirst = creativeSvc.recentFirstLines(ownerId, productId, 10);
   const refTexts = refs.map((r) => r.text);
   const prompt = [
     parts[0].text,
     '',
+    ...(creative ? [
+      '[이번 글의 후킹 콘셉트 — 이미지와 같은 이야기]',
+      `콘셉트: ${creative.label} — ${creative.text_guide}`,
+      `이미지 장면: ${creative.scene_ko || creative.scene}`,
+      creative.hook_idea ? `첫 줄 아이디어(그대로 쓰지 말고 더 자연스럽게): ${creative.hook_idea}` : '',
+      creative.structure ? `전개: ${creative.structure}` : '',
+      `시즌: ${creative.season}${creative.trend_words?.length ? ` · 요즘 키워드: ${creative.trend_words.join(', ')}` : ''} (자연스러울 때만 활용)`,
+      '본문은 이 콘셉트와 이미지 장면에 어울리게 쓰세요. 상품의 확인된 특징·장점이 콘셉트 안에서 드러나야 해요.',
+      '',
+    ].filter(Boolean) : []),
+    ...(recentFirst.length ? ['[이 계정 최근 글의 첫 줄 — 시작 방식·단어·리듬을 겹치지 않게 다르게 쓰세요]', ...recentFirst.map((x) => `- ${x}`), ''] : []),
     '[필수 규칙 — AI가 쓴 티가 나지 않게]',
     ...humanize.RULES.map((x) => `- ${x}`),
     ...(refs.length ? [
@@ -293,7 +308,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   costs.push(r);
   if (!r.json?.post_text || typeof r.json.post_text !== 'string') throw new AppError('PROVIDER_BAD_RESPONSE', { provider: r.cost.provider, detail: '본문 없음' });
   // AI 느낌 검사 → 문제가 있으면 고칠 점을 알려 주고 1회 재작성
-  const humanOpts = { tone: per.tone, refs: refTexts };
+  const humanOpts = { tone: per.tone, refs: refTexts, recentFirst };
   let check = humanize.detect(r.json.post_text, humanOpts);
   let revised = false;
   if (!check.ok) {
@@ -318,7 +333,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   const commentParts = normalizeCommentParts({ hook: r.json.comment_hook, uses: r.json.comment_uses });
   const d = assemble({ post: r.json.post_text, comment: buildComment(p, tpl, commentParts), link: aff.shorten_url, hasAi, pub, commentHasLink: true });
   const v = validateDraft({ ...d, actually_used, link_url: aff.shorten_url, hasAiMedia: hasAi });
-  const draft = { ...d, actually_used, style: style || per.style, comment_template: tpl, topic: r.json.topic, generated_by: r.model, generated_at: db.now(), cost_krw: totalKrw, benchmark: r.json.benchmark || null, comment_parts: commentParts,
+  const draft = { ...d, actually_used, style: style || per.style, comment_template: tpl, topic: r.json.topic, generated_by: r.model, generated_at: db.now(), cost_krw: totalKrw, benchmark: r.json.benchmark || null, creative: creative ? { angle_id: creative.angle_id, label: creative.label, reason: creative.reason } : null, comment_parts: commentParts,
     references: refs.map((x) => ({ id: x.id, username: x.username, like_count: x.like_count })), reference_posts: refs.length,
     human_check: { ok: check.ok, revised, issues: check.issues }, validation: v };
   products.patch(ownerId, productId, { draft, stage: 'write' });

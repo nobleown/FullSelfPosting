@@ -292,6 +292,7 @@ async function stepMedia(env) {
       </div>
       <div class="card task-card" id="taskMake">
         <div class="card-head"><div><h2><span class="task-no">1</span>AI 실사 이미지 만들기</h2><div class="hint">쿠팡 원문 사진을 생활 공간에서 찍은 듯한 실사 이미지로 만들어요. 끄면 원문 이미지만으로 진행해요(비용 없음).</div></div><span id="makeBadge"></span></div>
+        <div id="conceptBox" style="margin-bottom:12px"></div>
         ${checkCard('ai_image', 'AI 실사 이미지 만들기', '생활 공간에서 찍은 듯한 상품 사진', o.ai_image, !prod.feature_ai_image)}
         <div class="grid grid-2" style="margin-top:12px">
           <div class="field" ${o.ai_image ? '' : 'hidden'}><label>AI 이미지 수량</label><div class="seg" id="cnt">${[1, 2, 3, 4].slice(0, prod.max_image_count).map((c) => `<button type="button" data-v="${c}" class="${Number(o.image_count) === c ? 'active' : ''}">${c}장</button>`).join('')}</div></div>
@@ -328,8 +329,26 @@ async function stepMedia(env) {
     seg('#cnt', 'image_count', Number);
     const tplSel = body.querySelector('#tpl'); if (tplSel) tplSel.onchange = (ev) => { o.template = ev.target.value; refreshPlan(); };
     const opt = body.querySelector('#opt'); if (opt) opt.onchange = () => { o.auto_optimize = opt.checked; refreshPlan(); };
-    drawPlan(); drawJob(); drawPick(); drawInfo(); drawPrep(); drawTasks();
+    drawPlan(); drawJob(); drawPick(); drawInfo(); drawPrep(); drawTasks(); drawConcept();
   };
+
+  // 후킹 콘셉트: 이미지 장면과 본문이 같은 이야기가 되도록 상품마다 콘셉트를 정함 (계정 최근 콘셉트는 피함)
+  let concept = p().attributes?.creative || null;
+  let conceptBusy = false;
+  function drawConcept(err) {
+    const box = body.querySelector('#conceptBox');
+    if (!box) return;
+    box.innerHTML = `<div class="concept-card">
+      <div class="row between" style="gap:8px;flex-wrap:wrap"><b>🎯 후킹 콘셉트${concept ? ` · ${esc(concept.label)}` : ''}</b>
+        <button type="button" class="btn sm" id="conceptBtn" ${conceptBusy ? 'disabled' : ''}>${conceptBusy ? '고르는 중…' : concept ? '다른 콘셉트로' : '콘셉트 정하기'}</button></div>
+      ${concept ? `<div class="hint" style="margin-top:6px;line-height:1.6">${concept.reason ? `${esc(concept.reason)}<br>` : ''}🖼 장면: ${esc(concept.scene_ko || '')}${concept.hook_idea ? `<br>✍️ 첫 줄 아이디어: “${esc(concept.hook_idea)}”` : ''}</div>`
+    : '<div class="hint" style="margin-top:6px">상품 특징·시즌·트렌드에 맞는 후킹 콘셉트를 골라 이미지와 본문에 함께 써요. 최근에 쓴 콘셉트는 피해서 매번 달라져요.</div>'}
+      ${err ? errorBox(err) : ''}</div>`;
+    box.querySelector('#conceptBtn').onclick = async () => {
+      conceptBusy = true; drawConcept();
+      try { concept = (await api.post(`/products/${id}/creative`, { change: !!concept })).creative; conceptBusy = false; drawConcept(); toast(`콘셉트: ${concept.label}`); } catch (x) { conceptBusy = false; drawConcept(x); }
+    };
+  }
 
   async function refreshAssets() { await loadPreviewMedia(env); env.drawPreview(); drawPrep(); drawTasks(); }
 
@@ -510,6 +529,10 @@ async function stepMedia(env) {
     busy(b, async () => { try { analysis = (await api.post('/media/analyze', { product_id: id })).analysis; prep.an = 'done'; draw(); } catch (x) { prep.an = 'error'; prep.anErr = x; body.querySelector('#anOut').innerHTML = errorBox(x); drawPrep(); } refreshPlan(); });
   } else refreshPlan();
   if (job && !job.terminal) startPoll();
+  if (!concept && gem?.status === 'connected') {
+    conceptBusy = true; drawConcept();
+    api.post(`/products/${id}/creative`, {}).then((r) => { concept = r.creative; }).catch(() => {}).finally(() => { conceptBusy = false; drawConcept(); });
+  }
   return () => poll && clearInterval(poll);
 }
 
@@ -559,6 +582,7 @@ async function stepWrite(env) {
           <div style="white-space:pre-line;font-size:13px;margin-top:4px;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden">${esc(r.text)}</div></div></label>`).join('')}</div>`
     : '<div class="hint">아직 수집된 인기 쇼핑 글이 없어요. 인기 쇼핑 스레드에서 "지금 수집"을 하면 여기 예시로 나와요. (예시 없이도 AI 느낌 방지 규칙은 항상 적용돼요)</div>'}
     </div>
+    ${p().attributes?.creative ? `<div class="concept-card" style="margin-bottom:14px"><b>🎯 이번 콘셉트 · ${esc(p().attributes.creative.label)}</b><div class="hint" style="margin-top:4px">이미지 장면(${esc(p().attributes.creative.scene_ko || '')})과 어울리게 본문을 써요. 최근 글과 다른 방식으로 시작해요.</div></div>` : ''}
     <div class="card"><div class="card-head"><h2>AI 생성기 선택</h2></div>
       <div class="gen-grid">${Object.entries(styles).map(([k, s]) => `<button type="button" class="gen ${st.style === k ? 'on' : ''}" data-style="${k}"><b>${esc(s.label)}</b><small>${esc(s.desc)}</small>${st.style === k ? '<span class="badge brand">선택됨</span>' : ''}</button>`).join('')}</div>
       <label class="row hint" style="margin-top:10px"><input type="checkbox" id="used" ${st.used ? 'checked' : ''}> 이 상품을 실제로 사용해 봤어요 (체크하지 않으면 후기처럼 보이는 표현을 막아요)</label>

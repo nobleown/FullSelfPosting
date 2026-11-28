@@ -91,7 +91,7 @@ function validateDraft({ post_text, comment_text, actually_used = false, link_ur
     const where = pub.link_placement === 'body' ? post_text : comment_text;
     if (!String(where || '').includes(link_url)) issues.push({ code: 'POST_TEXT_INVALID', message: `파트너스 링크가 ${pub.link_placement === 'body' ? '본문' : '댓글'}에 없습니다.` });
   }
-  if (hasAiMedia && !String(post_text || '').includes(pub.ai_label_text) && !/AI/.test(post_text || '')) {
+  if (pub.ai_label === 'body' && hasAiMedia && !String(post_text || '').includes(pub.ai_label_text) && !/AI/.test(post_text || '')) {
     issues.push({ code: 'POST_TEXT_INVALID', message: 'AI 연출 미디어가 포함되어 있으나 AI 표시 문구가 없습니다.' });
   }
   // AI 느낌 검사 (경고): 광고 고지·AI 표시·링크 문구는 제외하고 본문만 검사
@@ -358,7 +358,7 @@ function assemble({ post, comment, link, hasAi, pub = settings.getSection('publi
   let cmt = String(comment || '').trim();
   const tail = [];
   if (pub.link_placement === 'body' && link) tail.push(link);
-  if (hasAi) tail.push(pub.ai_label_text);
+  if (hasAi && pub.ai_label === 'body') tail.push(pub.ai_label_text);
   const mode = pub.body_disclosure || 'full';
   if (mode === 'full') tail.push(pub.disclosure_text);
   else if (mode === 'short') tail.push('#광고');

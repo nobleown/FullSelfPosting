@@ -184,7 +184,10 @@ test('게시글 검증: 광고 고지 필수(기본: 첫 댓글) · 실사용 �
   assert.ok(v.issues.some((i) => i.code === 'POST_TEXT_INVALID'));
   const a = writer.assemble({ post: '정리 끝판왕 선반', comment: `[광고] ${disc}\n구매는 아래 링크`, link: 'https://link.coupang.com/a/x', hasAi: true });
   assert.ok(!a.post_text.includes(disc), '본문에 공정위 문구 없음');
-  assert.ok(a.post_text.includes('AI로 연출한 이미지'), 'AI 표시는 유지');
+  assert.ok(!a.post_text.includes('AI로 연출한 이미지'), '기본: 본문에 AI 표시 문구 없음');
+  assert.equal(a.post_text, '정리 끝판왕 선반');
+  const lab = { ...settings.getSection('publishing'), ai_label: 'body' };
+  assert.ok(writer.assemble({ post: '선반', comment: 'x', link: 'https://link.coupang.com/a/x', hasAi: true, pub: lab }).post_text.includes('AI로 연출한 이미지'), '운영자가 켜면 표시');
   assert.ok(a.comment_text.includes('https://link.coupang.com/a/x'));
   assert.ok(writer.validateDraft({ ...a, link_url: 'https://link.coupang.com/a/x', hasAiMedia: true }).ok);
   // 운영자가 본문 표시를 켜면 기존 방식

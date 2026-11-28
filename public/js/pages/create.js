@@ -670,7 +670,7 @@ async function stepPublish(env) {
   body.innerHTML = `
     ${!ready ? `<div class="alert bad" style="margin-bottom:12px"><b>글 검사를 통과하지 않았어요.</b><a href="#/create/${id}/write">글 작성으로 돌아가기</a></div>` : ''}
     <div class="card"><div class="card-head"><h2>발행 전 확인</h2></div>
-      <dl class="kv"><dt>게시 계정</dt><dd>@${esc(preview.username)}</dd><dt>상품</dt><dd>${esc(p().matched?.name || p().title)}</dd><dt>미디어</dt><dd>${media.length}개 ${media.filter((a) => a.ai_generated).length ? `(AI ${media.filter((a) => a.ai_generated).length}개 · AI 표시 문구 포함)` : ''}</dd>
+      <dl class="kv"><dt>게시 계정</dt><dd>@${esc(preview.username)}</dd><dt>상품</dt><dd>${esc(p().matched?.name || p().title)}</dd><dt>미디어</dt><dd>${media.length}개 ${media.filter((a) => a.ai_generated).length ? `(AI ${media.filter((a) => a.ai_generated).length}개)` : ''}</dd>
         <dt>첫 댓글</dt><dd>${d.comment_text ? '파트너스 링크·공정위 문구 포함' : '없음'}</dd></dl></div>
     <div class="card"><div class="card-head"><h2>발행 예정 시각 (KST)</h2></div>
       <div class="grid grid-2"><div class="field"><label>날짜</label><input class="input" type="date" id="date" value="${toKstInput().slice(0, 10)}"></div>

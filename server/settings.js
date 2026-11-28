@@ -140,6 +140,7 @@ const DEFAULTS = {
     link_placement: 'comment',  // comment | body
     disclosure_text: '이 포스팅은 쿠팡 파트너스 활동의 일환으로, 이에 따른 일정액의 수수료를 제공받습니다.',
     body_disclosure: 'none',    // none = 본문에 넣지 않음(첫 댓글에만) | short = 본문 끝에 "#광고" | full = 본문 끝에 전체 문구
+    ai_label: 'none',           // none = 본문에 AI 표시 문구를 넣지 않음 | body = 본문 끝에 ai_label_text
     ai_label_text: 'AI로 연출한 이미지가 포함되어 있어요.',
     auto_publish_requires_pass: true,
   },

@@ -13,6 +13,7 @@ const STEP_TO_STAGE = { match: 'match', media: 'produce', write: 'write', publis
 const RIGHTS = { unverified: '권리 미확인', owned: '직접 촬영·소유', licensed: '사용 허락 받음', supplier: '제조사·판매처 제공' };
 const KIND = { original_image: '원문 이미지', original_video: '상품 영상', ai_image: 'AI 실사 이미지', ai_video: 'AI 영상(원본)', final_video: '최종 영상' };
 const VERDICT = { same: ['ok', '동일 상품'], review: ['warn', '추가 확인 필요'], different: ['bad', '불일치'], unchecked: ['', '미판정'] };
+const VIEW_BADGE = { visible: ['ok', '실물 사진'], packaging: ['bad', '상자 사진 · 선택 불가'], unclear: ['bad', '상품 모습 불명 · 선택 불가'], no_image: ['bad', '사진 없음 · 선택 불가'], unavailable: ['', '사진 확인 필요'] };
 
 export async function render(ctx) {
   const { el, params, setTitle } = ctx;
@@ -153,7 +154,9 @@ async function stepDiscover(env) {
 // ================= 2. 쿠팡 매칭 =================
 async function stepMatch(env) {
   const { id, p, body, gate, abInfo } = env;
-  gate.ok = () => !!env.p().affiliate?.shorten_url;
+  const boxed = (c) => ['packaging', 'unclear', 'no_image'].includes(c?.image_view);
+  gate.ok = () => !!env.p().affiliate?.shorten_url && !boxed(env.p().matched);
+  gate.reason = () => (boxed(env.p().matched) ? '선택한 쿠팡 상품 사진이 상자 모습이라 진행할 수 없어요. 실물 사진이 있는 다른 후보를 고르세요.' : '');
   gate.msg = '쿠팡 상품을 선택하면 파트너스 링크가 만들어지고 다음으로 넘어갈 수 있어요.';
   const draw = (searchErr) => {
     const a = p().attributes || {};
@@ -161,17 +164,19 @@ async function stepMatch(env) {
     const sel = p().matched;
     abInfo.innerHTML = p().affiliate?.shorten_url ? '✓ 링크 생성 완료' : '';
     body.innerHTML = `
+      ${sel && boxed(sel) ? `<div class="alert bad"><b>선택한 쿠팡 상품 사진이 상자 모습이에요.</b>상품의 실제 모습을 알 수 없어 다음 단계로 진행할 수 없어요. 아래에서 실물 사진이 있는 다른 후보를 고르세요.</div>` : ''}
       ${sel ? `<div class="card" style="border-color:var(--ok)"><div class="card-head"><h2>선택한 쿠팡 상품</h2><span class="badge ok">동일 상품 확인</span></div>
         <dl class="kv"><dt>상품</dt><dd>${esc(sel.name)}</dd><dt>가격</dt><dd>${won(sel.price)}${sel.is_rocket ? ' · 로켓배송' : ''}</dd>
         <dt>파트너스 링크</dt><dd>${p().affiliate?.shorten_url ? `<a class="mono" href="${esc(p().affiliate.shorten_url)}" target="_blank" rel="noopener">${esc(p().affiliate.shorten_url)}</a> <span class="badge ok">상품 ID 검증</span>` : '<button class="btn sm primary" id="affBtn" data-busy="생성 중…">링크 생성</button>'}</dd></dl>
         <div id="affOut"></div></div>` : ''}
       <div class="card">
-        <div class="card-head"><div><h2>쿠팡에서 동일 상품 찾기</h2><div class="hint">일치도와 판정 근거를 참고해 고르세요. 규격·색상이 명확히 다른 상품은 선택할 수 없어요.</div></div></div>
+        <div class="card-head"><div><h2>쿠팡에서 동일 상품 찾기</h2><div class="hint">일치도와 판정 근거를 참고해 고르세요. 규격·색상이 명확히 다른 상품과 사진이 상자 모습인 상품은 선택할 수 없어요.</div></div></div>
         <form class="row" id="search"><input class="input" id="kw" value="${esc(a.search_queries?.[0] || [a.brand, a.model, a.product_name].filter(Boolean).join(' ') || p().title)}" style="flex:1;min-width:200px"><button class="btn primary" data-busy="검색 중…">쿠팡 검색</button></form>
         <details style="margin-top:10px"><summary>상품 식별 정보 (판정 기준)</summary>
           <form class="grid grid-3" id="attrs" style="margin-top:10px">${[['product_name', '품목명'], ['brand', '브랜드'], ['model', '모델명'], ['spec', '규격'], ['color', '색상'], ['shape', '핵심 단어']].map(([k, l]) => `<div class="field"><label>${l}</label><input class="input" name="${k}" value="${esc(a[k] || '')}"></div>`).join('')}</form>
           <div class="row" style="margin-top:8px"><button class="btn sm" id="saveAttrs">저장 후 재판정</button>${p().source_post ? '<button class="btn sm" id="extract" data-busy="분석 중…">원본 스레드에서 AI 추출</button>' : ''}</div></details>
         <div id="searchOut" style="margin-top:10px">${searchErr ? errorBox(searchErr) : ''}</div>
+        ${cands.length && cands.every(boxed) ? '<div class="alert warn" style="margin-top:12px"><b>모든 후보의 쿠팡 사진이 상자 모습이에요.</b>상품의 실제 모습을 알 수 없어 진행할 수 없어요. 다른 검색어로 찾아보거나 다른 상품으로 시작하세요.</div>' : ''}
         <div class="stack" style="margin-top:12px">${cands.length ? cands.map((c) => candCard(c, p().matched_candidate_id)).join('') : ''}</div>
       </div>`;
     const doSearch = async (kw) => {
@@ -217,17 +222,19 @@ async function stepMatch(env) {
 function candCard(c, selectedId) {
   const [cls, label] = VERDICT[c.verdict] || VERDICT.unchecked;
   const sel = selectedId === c.id;
+  const vb = VIEW_BADGE[c.image_view];
+  const blockedView = ['packaging', 'unclear', 'no_image'].includes(c.image_view);
   return `<div class="card" style="padding:14px;margin:0;${sel ? 'border-color:var(--brand)' : ''}">
     <div class="post" style="grid-template-columns:72px minmax(0,1fr)">
       ${c.image ? `<img class="thumb" style="height:72px" src="${esc(c.image)}" alt="" referrerpolicy="no-referrer" onerror="this.style.visibility='hidden'">` : '<div class="thumb" style="height:72px"></div>'}
       <div class="stack" style="gap:6px;min-width:0">
         <div style="font-weight:600;font-size:14px">${esc(c.name)}</div>
-        <div class="row" style="gap:6px"><span class="badge ${cls}">${label}</span><span class="badge">일치도 ${c.score}%</span>${c.price ? `<span class="faint num">${won(c.price)}</span>` : ''}${c.is_rocket ? '<span class="badge brand">로켓</span>' : ''}${sel ? '<span class="badge ok">선택됨</span>' : ''}</div>
+        <div class="row" style="gap:6px"><span class="badge ${cls}">${label}</span><span class="badge">일치도 ${c.score}%</span>${c.price ? `<span class="faint num">${won(c.price)}</span>` : ''}${c.is_rocket ? '<span class="badge brand">로켓</span>' : ''}${vb ? `<span class="badge ${vb[0]}">${vb[1]}</span>` : ''}${sel ? '<span class="badge ok">선택됨</span>' : ''}</div>
         <details><summary>판정 근거</summary><div class="table-wrap"><table class="table evidence"><tbody>
           ${c.evidence.map((e) => `<tr><td>${esc(e.field)}</td><td>${esc(e.expected)}</td><td>${esc(e.found)}</td><td>${e.result === 'match' ? '<span class="badge ok">일치</span>' : e.result === 'mismatch' ? '<span class="badge bad">불일치</span>' : '<span class="badge">확인 불가</span>'}</td></tr>`).join('')}
         </tbody></table></div></details>
         <div class="row">
-          ${c.verdict !== 'different' && !sel ? `<button class="btn sm primary" data-pick="${c.id}" data-busy="연결 중…">이 상품 선택</button>` : ''}
+          ${c.verdict !== 'different' && !blockedView && !sel ? `<button class="btn sm primary" data-pick="${c.id}" data-busy="사진 확인·연결 중…">이 상품 선택</button>` : ''}
           <button type="button" class="btn sm ghost" data-plink="${c.id}" title="쿠팡파트너스 링크로 열기">쿠팡 ↗</button>
         </div><div id="co-${c.id}"></div>
       </div></div></div>`;

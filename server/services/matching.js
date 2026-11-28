@@ -5,6 +5,8 @@ const gemini = require('../providers/gemini');
 const assets = require('./assets');
 const products = require('./products');
 const { AppError } = require('../errors');
+const creds = require('../credentials');
+const { logError } = require('./logs');
 
 /**
  * 쿠팡 동일 상품 매칭 (유사 상품을 동일 상품으로 오인하지 않도록 규칙 기반 차단)
@@ -119,7 +121,38 @@ async function searchCandidates(ownerId, productId, keyword) {
               is_rocket=excluded.is_rocket, score=excluded.score, verdict=excluded.verdict, evidence=excluded.evidence`,
     productId, it.coupang_product_id, it.name, it.price, it.image, it.url, it.is_rocket, s.score, s.verdict, db.S(s.evidence));
   }
+  await checkCandidateViews(ownerId, productId).catch((e) => logError(ownerId, 'match', e, { step: 'image_view', product_id: productId }));
   return { query: q, candidates: listCandidates(productId) };
+}
+
+/** 쿠팡 대표 사진 주소 (더 큰 사진으로) */
+const bigImage = (url) => String(url || '').replace(/\/\d+x\d+ex\//, '/492x492ex/');
+
+const VIEW_BLOCK = {
+  packaging: '쿠팡 상품 사진이 상자·포장 모습이라 상품의 실제 모습을 알 수 없어요.',
+  unclear: '쿠팡 상품 사진만으로는 상품의 실제 모습을 알 수 없어요.',
+  no_image: '쿠팡 상품 사진이 없어 상품의 실제 모습을 확인할 수 없어요.',
+  unavailable: '쿠팡 상품 사진을 불러오지 못했어요.',
+};
+
+/**
+ * 쿠팡 후보 대표 사진에 상품 실물이 보이는지 확인 (아직 확인 안 한 후보만, 한 번에 묶어 1회 호출)
+ * 상자 모습(packaging)이면 그 후보는 선택할 수 없다. 사진을 못 불러온 후보는 다음에 다시 확인.
+ */
+async function checkCandidateViews(ownerId, productId, onlyIds = null) {
+  if (!creds.resolve(ownerId, 'gemini', { required: false })) return 0;
+  const rows = db.all("SELECT id, name, image FROM coupang_candidates WHERE product_id = ? AND (image_view IS NULL OR image_view = 'unavailable')", productId)
+    .filter((c) => !onlyIds || onlyIds.includes(c.id));
+  if (!rows.length) return 0;
+  const out = await require('./visual').judge(ownerId, rows.map((c) => ({ id: c.id, text: c.name, urls: c.image ? [bigImage(c.image)] : [] })), { kind: 'coupang' });
+  for (const [id, v] of out) db.run('UPDATE coupang_candidates SET image_view = ? WHERE id = ? AND product_id = ?', v, id, productId);
+  return out.size;
+}
+
+/** 선택·제작 전에 쓰는 검사: 상품 실물이 보이지 않으면 막는다 */
+function assertVisible(c) {
+  if (c.image_view === 'visible') return;
+  throw new AppError('COUPANG_NO_PRODUCT_VIEW', { message: VIEW_BLOCK[c.image_view] || VIEW_BLOCK.unclear });
 }
 
 function rescore(ownerId, productId) {
@@ -168,11 +201,22 @@ function listCandidates(productId) {
 }
 
 /** 동일 상품 선택: 규격·색상 등이 명확히 다른 후보(different)만 막고, 나머지는 사용자가 고르면 바로 연결 */
-function confirmMatch(ownerId, productId, candidateId) {
+async function confirmMatch(ownerId, productId, candidateId) {
   products.getOwned(productId, ownerId);
-  const c = db.one('SELECT * FROM coupang_candidates WHERE id = ? AND product_id = ?', candidateId, productId);
+  let c = db.one('SELECT * FROM coupang_candidates WHERE id = ? AND product_id = ?', candidateId, productId);
   if (!c) throw new AppError('NOT_FOUND');
   if (c.verdict === 'different') throw new AppError('MATCH_NOT_SAME');
+  // 상품 실물이 보이는 쿠팡 사진만 선택 가능 (확인 전이면 지금 확인, 확인 못 하면 진행하지 않음)
+  if (c.image_view !== 'visible') {
+    if (c.image_view == null || c.image_view === 'unavailable') {
+      if (!creds.resolve(ownerId, 'gemini', { required: false })) throw new AppError('COUPANG_NO_PRODUCT_VIEW', { message: 'Gemini가 연결되어 있지 않아 쿠팡 상품 사진을 확인할 수 없어요.', hint: 'API 연결에서 Gemini를 연결한 뒤 다시 선택하세요.' });
+      try { await checkCandidateViews(ownerId, productId, [c.id]); } catch (e) {
+        throw new AppError('COUPANG_NO_PRODUCT_VIEW', { message: '쿠팡 상품 사진을 확인하지 못했어요.', hint: '잠시 후 다시 선택해 주세요.', detail: e.message });
+      }
+      c = db.one('SELECT * FROM coupang_candidates WHERE id = ?', c.id);
+    }
+    assertVisible(c);
+  }
   db.run("UPDATE products SET matched_candidate_id = ?, match_status = ?, affiliate = '{}', updated_at = ? WHERE id = ?",
     c.id, c.verdict === 'same' ? 'matched' : 'matched_manual', db.now(), productId);
   return products.decorate(db.one('SELECT * FROM products WHERE id = ?', productId));
@@ -244,4 +288,4 @@ function verifyAffiliate(d, productId) {
   return { ok: issues.length === 0, issues, passed };
 }
 
-module.exports = { candidatePartnerLink, importCoupangImages, scoreCandidate, specTokens, extractAttributes, searchCandidates, rescore, visualCompare, listCandidates, confirmMatch, createAffiliateLink, verifyAffiliate };
+module.exports = { checkCandidateViews, assertVisible, VIEW_BLOCK, candidatePartnerLink, importCoupangImages, scoreCandidate, specTokens, extractAttributes, searchCandidates, rescore, visualCompare, listCandidates, confirmMatch, createAffiliateLink, verifyAffiliate };

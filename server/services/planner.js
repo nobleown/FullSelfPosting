@@ -97,6 +97,12 @@ function build({ ownerId, productId, rawOptions, analysisRow, alreadySpentKrw = 
 
   const originals = usableAssets(productId, ownerId, 'original_image');
   const realVideos = usableAssets(productId, ownerId, 'original_video');
+  // 쿠팡 상품 사진이 상자·포장 모습이면 제작하지 않는다 (상품의 실제 모습을 알 수 없음)
+  const mcId = db.one('SELECT matched_candidate_id FROM products WHERE id = ?', productId)?.matched_candidate_id;
+  const mcView = mcId ? db.one('SELECT image_view FROM coupang_candidates WHERE id = ?', mcId)?.image_view : null;
+  if (['packaging', 'unclear', 'no_image'].includes(mcView)) {
+    blockers.push({ code: 'COUPANG_NO_PRODUCT_VIEW', message: require('./matching').VIEW_BLOCK[mcView], alternatives: ['2단계(쿠팡 매칭)로 돌아가 상품 실물 사진이 있는 다른 후보를 고르세요.'] });
+  }
   if (!originals.length) blockers.push({ code: 'ASSETS_INSUFFICIENT', message: '권리가 확인된 원본 상품 이미지가 없습니다.', alternatives: ['콘텐츠 수집에서 이미지를 확보하고 권리 상태를 확인하세요.'] });
 
   const T = o.duration === 'auto' ? Math.min(10, Math.max(5, a.recommended_duration || 7)) : o.duration;

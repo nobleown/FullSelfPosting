@@ -147,7 +147,7 @@ r.post('/products/:id/coupang/rescore', (req, res) => res.json({ candidates: mat
 r.post('/products/:id/coupang/:cid/visual', a(async (req, res) => res.json({ candidates: await matching.visualCompare(uid(req), int(req.params.id), int(req.params.cid)) })));
 r.post('/products/:id/coupang/:cid/confirm', a(async (req, res) => {
   const pid = int(req.params.id);
-  let product = matching.confirmMatch(uid(req), pid, int(req.params.cid));
+  let product = await matching.confirmMatch(uid(req), pid, int(req.params.cid));
   // 동일 상품 확정 후 파트너스 링크 생성과 원문 이미지 확보를 이어서 실행 (실패해도 매칭은 유지)
   const steps = {};
   try { product = await matching.createAffiliateLink(uid(req), pid); steps.affiliate = { ok: true }; } catch (e) { steps.affiliate = { ok: false, error: e.toJSON ? e.toJSON() : { message: e.message } }; }

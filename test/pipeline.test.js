@@ -57,6 +57,7 @@ function apiMock(extra = []) {
     [/generativelanguage\.googleapis\.com/, (u, o) => {
       const body = JSON.parse(o.body);
       const text = body.contents[0].parts[0].text || '';
+      if (text.includes('대표 사진을 보고')) return geminiReply({ items: body.contents[0].parts.map((x) => x.text?.match(/\[상품 (\d+)\]/)?.[1]).filter(Boolean).map((id) => ({ id: Number(id), view: 'visible' })) });
       if (text.includes('판매 상품을 식별')) return geminiReply({ product_name: '냉장고 틈새 수납선반', brand: '스마트홈', model: 'SR-200', spec: '20cm 4단', color: '화이트', shape: '틈새 수납선반', category: '수납', search_queries: ['스마트홈 SR-200 틈새 수납선반'], evidence: '본문' });
       if (text.includes('UGC) 상품 콘텐츠 제작 계획')) return geminiReply(ANALYSIS);
       if (text.includes('최소 영역')) return geminiReply({ x1: 0.3, y1: 0.1, x2: 0.6, y2: 0.9 });
@@ -143,8 +144,10 @@ test('T10/T11 상품 매칭: 다른 규격 차단, 동일 상품만 연결 + 파
   const diff = candidates.find((c) => c.coupang_product_id === '456');
   assert.equal(same.verdict, 'same');
   assert.equal(diff.verdict, 'different');
-  assert.throws(() => matching.confirmMatch(OWNER, productId, diff.id), (e) => e.code === 'MATCH_NOT_SAME');
-  matching.confirmMatch(OWNER, productId, same.id);
+  assert.equal(same.image_view, 'visible', '검색 시 쿠팡 사진 실물 확인');
+  assert.equal(diff.image_view, 'unavailable', '사진을 못 불러온 후보는 다음에 다시 확인');
+  await assert.rejects(() => matching.confirmMatch(OWNER, productId, diff.id), (e) => e.code === 'MATCH_NOT_SAME');
+  await matching.confirmMatch(OWNER, productId, same.id);
   const linked = await matching.createAffiliateLink(OWNER, productId);
   const imp = await matching.importCoupangImages(OWNER, productId);
   assert.equal(imp.imported, 1, JSON.stringify(imp));
@@ -609,7 +612,7 @@ test('쿠팡 매칭: "추가 확인 필요" 후보도 체크 없이 선택, "쿠
   const pid = Number(db.run("INSERT INTO products (owner_id, title) VALUES (?, '리뷰 후보 테스트')", OWNER).lastInsertRowid);
   const cid = Number(db.run("INSERT INTO coupang_candidates (product_id, coupang_product_id, name, verdict, score) VALUES (?, '777', '후보', 'review', 0)", pid).lastInsertRowid);
   const did = Number(db.run("INSERT INTO coupang_candidates (product_id, coupang_product_id, name, verdict, score) VALUES (?, '888', '다른 규격', 'different', 0)", pid).lastInsertRowid);
-  assert.throws(() => matching.confirmMatch(OWNER, pid, did), (e) => e.code === 'MATCH_NOT_SAME');
+  await assert.rejects(() => matching.confirmMatch(OWNER, pid, did), (e) => e.code === 'MATCH_NOT_SAME');
   let calls = 0;
   const mk = mockFetch([[/deeplink/, () => { calls++; return json(200, { rCode: '0', data: [{ originalUrl: 'https://www.coupang.com/vp/products/777', shortenUrl: 'https://link.coupang.com/a/P777', landingUrl: 'https://link.coupang.com/re/AFFSDP?lptag=AF1&pageKey=777' }] }); }]]);
   creds.save(OWNER, 'coupang', { access_key: 'ak-test', secret_key: 'sk-test' });
@@ -619,7 +622,8 @@ test('쿠팡 매칭: "추가 확인 필요" 후보도 체크 없이 선택, "쿠
   assert.equal(u1, 'https://link.coupang.com/a/P777');
   assert.equal(u2, u1);
   assert.equal(calls, 1, '두 번째는 저장된 링크 재사용');
-  assert.equal(matching.confirmMatch(OWNER, pid, cid).match_status, 'matched_manual');
+  db.run("UPDATE coupang_candidates SET image_view = 'visible' WHERE id = ?", cid);
+  assert.equal((await matching.confirmMatch(OWNER, pid, cid)).match_status, 'matched_manual');
 });
 
 test('정기 자동 수집: 주기가 지나면 백그라운드 수집, 최근 수집이 있으면 건너뜀', async () => {
@@ -923,4 +927,36 @@ test('상품 실물 확인: 상자·포장만 보이거나 사진 없는 글은 
   assert.equal(calls, 1);
   assert.ok(db.one("SELECT COUNT(*) AS c FROM budget_ledger WHERE owner_id = ? AND note LIKE '인기 글 상품 실물 확인%'", U).c === 1);
   creds.remove(U, 'gemini');
+});
+
+test('쿠팡 상품 사진이 상자 모습이면 선택·제작 불가 (다음 단계로 진행 안 됨)', async () => {
+  const pid = Number(db.run("INSERT INTO products (owner_id, title) VALUES (?, '상자 사진 테스트')", OWNER).lastInsertRowid);
+  const ins = (code, image) => Number(db.run("INSERT INTO coupang_candidates (product_id, coupang_product_id, name, image, verdict, score) VALUES (?, ?, ?, ?, 'review', 50)", pid, code, `후보 ${code}`, image).lastInsertRowid);
+  const box = ins('901', 'https://img/box.jpg');
+  const ok = ins('902', 'https://img/real.jpg');
+  const noimg = ins('903', null);
+  const png = makeImage(dir, 'boxcheck.png', 'gray');
+  let calls = 0;
+  const mk = mockFetch([
+    [/^https:\/\/img\//, () => bin(png, 'image/png')],
+    [/generateContent/, (u, o) => {
+      calls++;
+      const ids = JSON.parse(o.body).contents[0].parts.map((x) => x.text?.match(/\[상품 (\d+)\]/)?.[1]).filter(Boolean).map(Number);
+      return geminiReply({ items: ids.map((id) => ({ id, view: id === box ? 'packaging' : 'visible' })) });
+    }],
+  ]);
+  await assert.rejects(() => matching.confirmMatch(OWNER, pid, box), (e) => e.code === 'COUPANG_NO_PRODUCT_VIEW' && /상자/.test(e.message));
+  await assert.rejects(() => matching.confirmMatch(OWNER, pid, noimg), (e) => e.code === 'COUPANG_NO_PRODUCT_VIEW' && /사진이 없어/.test(e.message));
+  const p = await matching.confirmMatch(OWNER, pid, ok);
+  mk.restore();
+  assert.equal(p.matched_candidate_id, ok);
+  assert.equal(calls, 2, '확인 전 후보는 선택할 때 확인 (사진 없는 후보는 호출 없음)');
+  const view = (id) => db.one('SELECT image_view FROM coupang_candidates WHERE id = ?', id).image_view;
+  assert.equal(view(box), 'packaging'); assert.equal(view(ok), 'visible'); assert.equal(view(noimg), 'no_image');
+  // 예전에 상자 사진 상품이 이미 연결돼 있으면 제작 계획에서 막힘
+  db.run('UPDATE products SET matched_candidate_id = ? WHERE id = ?', box, pid);
+  const planner = require('../server/services/planner');
+  let blocked;
+  try { blocked = planner.build({ ownerId: OWNER, productId: pid, rawOptions: { ai_image: false } }).blockers; } catch (e) { blocked = [{ code: e.code }]; }
+  assert.ok(blocked.some((b) => b.code === 'COUPANG_NO_PRODUCT_VIEW'), JSON.stringify(blocked));
 });

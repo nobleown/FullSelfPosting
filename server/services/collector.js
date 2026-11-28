@@ -510,36 +510,10 @@ function visualUrls(media) {
   return arr.map((m) => (m?.type === 'video' ? m.thumb : m?.url)).filter((u) => typeof u === 'string' && /^https?:\/\//.test(u)).slice(0, 3);
 }
 
-/** 이미지를 받아 긴 변 512px JPEG 로 줄인다 (실패 시 원본이 작으면 그대로) */
-async function fetchSmall(ownerId, url) {
-  const { request } = require('../providers/http');
-  const r = await request('download', url, { raw: true, ownerId, timeoutMs: 20000, endpointLabel: 'threads media' });
-  const buf = r.body;
-  if (!buf?.length || buf.length > 12 * 1024 * 1024) return null;
-  const fs = require('node:fs');
-  const os = require('node:os');
-  const path = require('node:path');
-  const tag = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  const inp = path.join(os.tmpdir(), `tv-${tag}.in`);
-  const out = path.join(os.tmpdir(), `tv-${tag}.jpg`);
-  try {
-    fs.writeFileSync(inp, buf);
-    await require('./ffmpeg').ff(['-i', inp, '-vf', "scale='min(512,iw)':'min(512,ih)':force_original_aspect_ratio=decrease", '-frames:v', '1', '-q:v', '5', out], { timeoutMs: 30000 });
-    return { buf: fs.readFileSync(out), mime: 'image/jpeg' };
-  } catch {
-    const t = require('./assets').sniff?.(buf);
-    return buf.length <= 1.5 * 1024 * 1024 && t?.type === 'image' ? { buf, mime: t.mime || 'image/jpeg' } : null;
-  } finally {
-    for (const f of [inp, out]) { try { fs.unlinkSync(f); } catch { /* 없음 */ } }
-  }
-}
-
 /**
- * 상품 실물 확인: 인기 글 사진(최대 3장)을 Gemini 로 보고 판매 상품의 실제 모습이 보이는지 판별한다.
- *  visible   : 상품 실물(형태·색·구조)이 적어도 한 장에서 분명히 보임 → 추천
- *  packaging : 바깥 상자·포장만 보여 상품 모습을 알 수 없음 → 제외
- *  unclear   : 사진만으로 무슨 상품인지 알 수 없음(글자 카드·풍경·밈·너무 작음) → 제외
- * 6개 글씩 묶어 1회 호출. ids 를 주면 그 글만(핫 TOP5 후보), 없으면 최근 30일 미확인 상품 글을 반응 순으로.
+ * 상품 실물 확인: 인기 글 사진(최대 3장, 영상은 썸네일)에 판매 상품의 실제 모습이 보이는지 판정해 저장 (기준은 services/visual.js).
+ * visible 만 추천, packaging(상자·포장만)·unclear·no_image·unavailable 은 제외.
+ * ids 를 주면 그 글만(핫 TOP5 후보), 없으면 최근 30일 미확인 상품 글을 반응 순으로.
  */
 const visualInFlight = new Set();
 const visualRunning = new Set();
@@ -547,70 +521,30 @@ async function checkVisuals(ownerId, { ids = null, max = 300 } = {}) {
   if (!creds.resolve(ownerId, 'gemini', { required: false })) return { checked: 0, skipped: 'no_gemini' };
   if (!ids && visualRunning.has(ownerId)) return { checked: 0, skipped: 'running' };
   if (!ids) visualRunning.add(ownerId);
-  const gemini = require('../providers/gemini');
   let done = 0;
+  let rows = [];
   try {
     const since = new Date(Date.now() - 30 * 86400000).toISOString();
     const queue = ids
       ? db.all(`SELECT id, text, media FROM threads_posts WHERE owner_id = ? AND product_view IS NULL AND id IN (${ids.map(() => '?').join(',') || 'NULL'})`, ownerId, ...ids)
       : db.all(`SELECT id, text, media FROM threads_posts WHERE owner_id = ? AND hidden = 0 AND is_shopping = 1 AND item_type = 'product' AND product_view IS NULL
           AND posted_at >= ? ORDER BY (COALESCE(like_count, 0) + COALESCE(reply_count, 0) * 3 + COALESCE(repost_count, 0) * 4) DESC LIMIT ?`, ownerId, since, max);
-    const rows = queue.filter((r) => !visualInFlight.has(r.id));
+    rows = queue.filter((r) => !visualInFlight.has(r.id));
     rows.forEach((r) => visualInFlight.add(r.id));
-    try {
-      for (let i = 0; i < rows.length; i += 6) {
-        const batch = rows.slice(i, i + 6);
-        const parts = [{ text: [
-          '각 게시물의 사진을 보고, 이 글이 판매·추천하는 상품의 "실제 모습"이 사진에 보이는지 판별하세요.',
-          '- visible: 상품 실물의 형태·색·구조가 적어도 한 장에서 분명히 보임 (포장에서 꺼낸 상태, 사용 중인 모습, 상품 상세 이미지 캡처 포함).',
-          '  화장품 병·튜브, 과자 봉지, 세제 용기처럼 용기·봉지 자체가 상품의 겉모습인 경우도 visible.',
-          '- packaging: 상품을 감싼 바깥 상자·택배 포장·박스 그림만 보이고 상품 실물의 모양은 알 수 없음.',
-          '- unclear: 사진만으로 어떤 상품인지 알 수 없음 (글자만 있는 카드, 풍경·인물·밈, 상품이 너무 작거나 흐림).',
-          '본문은 어떤 상품인지 파악하는 데만 참고하고, 판정은 반드시 사진으로 하세요.',
-        ].join('\n') }];
-        const sent = [];
-        for (const row of batch) {
-          const urls = visualUrls(row.media);
-          if (!urls.length) { db.run("UPDATE threads_posts SET product_view = 'no_image' WHERE id = ?", row.id); continue; }
-          const imgs = (await Promise.all(urls.map((u) => fetchSmall(ownerId, u).catch(() => null)))).filter(Boolean);
-          if (!imgs.length) { db.run("UPDATE threads_posts SET product_view = 'unavailable' WHERE id = ?", row.id); continue; }
-          parts.push({ text: `\n[게시물 ${row.id}] 본문: ${String(row.text || '').replace(/https?:\/\/\S+/g, '').replace(/\s+/g, ' ').slice(0, 160)}\n사진 ${imgs.length}장:` });
-          for (const im of imgs) parts.push(gemini.imagePart(im.buf, im.mime));
-          sent.push(row.id);
-        }
-        if (!sent.length) continue;
-        const r = await gemini.generateJSON({
-          ownerId, temperature: 0,
-          system: '당신은 쇼핑 게시물 이미지 검수자입니다. 사진에 판매 상품의 실물 모습이 보이는지만 판정합니다.',
-          parts,
-          schema: { type: 'OBJECT', required: ['items'], properties: { items: { type: 'ARRAY', items: { type: 'OBJECT', required: ['id', 'view'], properties: {
-            id: { type: 'INTEGER' }, view: { type: 'STRING', enum: ['visible', 'packaging', 'unclear'] } } } } } },
-        });
-        const seen = new Set();
-        for (const it of r.json?.items || []) {
-          const id = Number(it.id);
-          if (!sent.includes(id) || !['visible', 'packaging', 'unclear'].includes(it.view)) continue;
-          db.run('UPDATE threads_posts SET product_view = ? WHERE id = ? AND owner_id = ?', it.view, id, ownerId);
-          seen.add(id);
-        }
-        // 응답에서 빠진 글은 확인 불가로 두어 추천하지 않는다 (다음 수집 때 다시 확인하지 않도록 unclear)
-        for (const id of sent) if (!seen.has(id)) db.run("UPDATE threads_posts SET product_view = 'unclear' WHERE id = ?", id);
-        const cost = settings.getSection('budget').gemini_call_krw || 0;
-        if (cost > 0) {
-          db.run(`INSERT INTO budget_ledger (owner_id, job_id, transaction_type, provider, model_id, billing_unit, quantity, actual_krw, reconciliation_status, note)
-                  VALUES (?, NULL, 'settle', 'gemini', ?, 'call', 1, ?, 'estimated', ?)`, ownerId, r.model, cost, `인기 글 상품 실물 확인 ${sent.length}건`);
-        }
-        done += batch.length;
-      }
-    } finally {
-      rows.forEach((r) => visualInFlight.delete(r.id));
-    }
+    const save = (id, v) => { db.run('UPDATE threads_posts SET product_view = ? WHERE id = ? AND owner_id = ?', v, id, ownerId); done++; };
+    // 사진 없음·불러오기 실패는 바로 저장, 나머지는 묶음마다 저장 (중간에 실패해도 앞선 결과는 유지)
+    const saved = new Set();
+    await require('./visual').judge(ownerId, rows.map((r) => ({ id: r.id, text: r.text, urls: visualUrls(r.media) })), {
+      kind: 'thread',
+      onBatch: (_ids, out) => { for (const [id, v] of out) if (!saved.has(id)) { saved.add(id); save(id, v); } },
+    }).then((out) => { for (const [id, v] of out) if (!saved.has(id)) { saved.add(id); save(id, v); } });
     if (done) console.log(`[visual] owner=${ownerId} ${done}건 상품 실물 확인`);
     return { checked: done };
   } catch (e) {
     logError(ownerId, 'collect', e, { step: 'visual' });
     return { checked: done, error: e.code || e.message };
   } finally {
+    rows.forEach((r) => visualInFlight.delete(r.id));
     if (!ids) visualRunning.delete(ownerId);
   }
 }

@@ -1,0 +1,106 @@
+'use strict';
+/**
+ * 운영 점검용 1회성 데모 실행 (환경변수 DEMO_RUN=<임의 ID> 일 때, ID 당 한 번만)
+ * 핫 상품 → 쿠팡 매칭·파트너스 링크 → 원문 이미지 → 상품 정보·분석 → 후킹 콘셉트 → AI 이미지 → 본문·댓글
+ * - Threads 에 게시하지 않는다. 결과는 작업 목록에 초안으로 남긴다.
+ * - 운영자 설정(가격 확인 등)은 바꾸지 않는다. 막히면 그 단계에서 멈추고 이유를 기록한다.
+ * - 결과는 서버 로그([demo])로 남긴다. 이미지는 3시간 유효한 공개 서명 주소로 출력한다.
+ */
+const db = require('./db');
+const config = require('./config');
+const sec = require('./security');
+const settings = require('./settings');
+
+const log = (...a) => console.log('[demo]', ...a);
+const short = (s, n = 900) => String(s || '').replace(/\n/g, '⏎').slice(0, n);
+const mediaUrl = (id) => `${config.publicBaseUrl}/m/${sec.signMediaToken(id, 3 * 3600)}`;
+
+async function run(runId) {
+  const done = db.one("SELECT value FROM settings WHERE key = 'demo_run'");
+  if (done && db.J(done.value, {}).id === runId) { log('이미 실행한 데모 ID', runId); return; }
+  db.run(`INSERT INTO settings (key, value, updated_at) VALUES ('demo_run', ?, ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`, db.S({ id: runId, at: db.now() }), db.now());
+
+  const collector = require('./services/collector');
+  const products = require('./services/products');
+  const matching = require('./services/matching');
+  const productinfo = require('./services/productinfo');
+  const analysis = require('./services/analysis');
+  const creative = require('./services/creative');
+  const production = require('./services/production');
+  const writer = require('./services/writer');
+  const creds = require('./credentials');
+  const imageModel = require('./services/imageModel');
+
+  const owner = db.one("SELECT id FROM users WHERE role = 'admin' ORDER BY id LIMIT 1")?.id;
+  if (!owner) { log('운영자 계정 없음'); return; }
+  const m = settings.getSection('models');
+  log('연결:', ['gemini', 'anthropic', 'coupang', 'fal', 'tikhub', 'threads'].map((p) => `${p}=${creds.resolve(owner, p, { required: false }) ? 'O' : 'X'}`).join(' '));
+  log('이미지 모델:', imageModel.effectiveImageModel(), '가격확인:', Object.entries(m.image).map(([k, v]) => `${k}=${v.pricing_verified ? '확인' : '미확인'}`).join(', '));
+
+  // 1) 핫 상품 (매칭 후보가 나올 때까지 최대 5개 시도)
+  const hot = collector.hotPicks(owner, 5);
+  if (!hot.length) { log('핫 상품 없음 — 수집 필요'); return; }
+  let pid = null;
+  let picked = null;
+  for (const post of hot) {
+    try {
+      const p = products.createFromPost(owner, post.id);
+      log('상품 후보:', short(post.text, 120), `(좋아요 ${post.like_count})`);
+      await matching.extractAttributes(owner, p.id);
+      const { candidates } = await matching.searchCandidates(owner, p.id);
+      const best = candidates.filter((c) => c.verdict === 'same' || c.verdict === 'review').sort((a, b) => b.score - a.score)[0];
+      if (!best) { log(' → 쿠팡 동일/유사 후보 없음, 다음 상품'); products.archive?.(owner, p.id); continue; }
+      matching.confirmMatch(owner, p.id, best.id);
+      await matching.createAffiliateLink(owner, p.id);
+      const imp = await matching.importCoupangImages(owner, p.id);
+      pid = p.id; picked = best;
+      log(` → 쿠팡 매칭: ${best.name} (${best.verdict}, 일치도 ${best.score}%, ${best.price}원) · 원문 이미지 ${imp.imported}장`);
+      break;
+    } catch (e) { log(' → 매칭 실패:', e.code, short(e.message, 200)); }
+  }
+  if (!pid) { log('매칭 가능한 상품을 찾지 못함'); return; }
+  const p0 = products.getOwned(pid, owner);
+  log('파트너스 링크:', db.J(p0.affiliate, {}).shorten_url);
+
+  // 2) 상품 정보·분석·콘셉트
+  try { const info = await productinfo.collectWeb(owner, pid); log('상품 정보:', short(info.summary, 200), '| 장점:', short((info.benefits || []).join(', '), 200)); } catch (e) { log('상품 정보 실패:', e.code, short(e.message, 200)); }
+  try { const a = await analysis.analyze(owner, pid); log('촬영 분석:', a?.analysis?.generation_risk_level, '| 특징:', short((a?.analysis?.verified_features || []).join(', '), 200)); } catch (e) { log('분석 실패:', e.code, short(e.message, 200)); }
+  try { const c = await creative.ensure(owner, pid); log('후킹 콘셉트:', c.label, '|', short(c.reason, 150), '| 장면:', short(c.scene_ko, 150), '| 첫줄:', short(c.hook_idea, 80)); } catch (e) { log('콘셉트 실패:', e.code, short(e.message, 200)); }
+
+  // 3) AI 이미지 (워커가 처리, 최대 6분 대기)
+  let aiAssetId = null;
+  try {
+    const r = production.createJob(owner, pid, { ai_image: true, ai_video: false, image_count: 1, template: 'auto' });
+    if (!r.job) { log('제작 안 함:', r.message); } else {
+      log('제작 시작 #', r.job.id);
+      const until = Date.now() + 6 * 60000;
+      let j = r.job;
+      while (!j.terminal && Date.now() < until) { await new Promise((ok) => setTimeout(ok, 5000)); j = production.getJob(r.job.id, owner); }
+      log('제작 결과:', j.job_status, j.error_message ? short(j.error_message, 300) : '');
+      for (const s of j.scenes.filter((x) => x.scene_type === 'ai_image')) {
+        log(' 이미지 장면:', s.scene_status, s.model_id, s.extra?.fallback_from ? `(fal → Gemini 전환: ${s.extra.fallback_from})` : '', s.extra?.resolved_model || '', s.error_message ? short(s.error_message, 300) : '', `비용 ${s.actual_cost}원`);
+        if (s.generated_asset_id) aiAssetId = s.generated_asset_id;
+      }
+    }
+  } catch (e) { log('제작 실패:', e.code, short(e.message, 300), e.detail ? short(e.detail, 300) : ''); }
+
+  // 4) 게시할 이미지 선택: AI 이미지 + 쿠팡 원문 최대 2장
+  const originals = db.all("SELECT id FROM media_assets WHERE product_id = ? AND kind = 'original_image' AND deleted_at IS NULL ORDER BY id LIMIT 2", pid).map((r) => r.id);
+  const pick = [aiAssetId, ...originals].filter(Boolean);
+  db.run('UPDATE media_assets SET include_in_post = 0 WHERE product_id = ?', pid);
+  pick.forEach((id, i) => db.run('UPDATE media_assets SET include_in_post = 1, sort_order = ? WHERE id = ?', i + 1, id));
+  log('게시 이미지:', pick.map((id) => `${id === aiAssetId ? 'AI' : '원문'} ${mediaUrl(id)}`).join(' | '));
+
+  // 5) 본문·댓글
+  try {
+    const d = await writer.generate(owner, pid, {});
+    log('작성 모델:', d.generated_by, `비용 ${d.cost_krw}원`, '| 콘셉트:', d.creative?.label, '| AI느낌검사:', d.human_check?.ok ? '통과' : short(JSON.stringify(d.human_check?.issues), 200), d.human_check?.revised ? '(재작성함)' : '');
+    log('본문:', short(d.post_text, 1200));
+    log('댓글:', short(d.comment_text, 1200));
+    log('검증:', d.validation?.ok ? '통과' : short(JSON.stringify(d.validation?.issues), 300));
+  } catch (e) { log('글 작성 실패:', e.code, short(e.message, 300), e.detail ? short(e.detail, 200) : ''); }
+  log('완료 · 상품 #', pid, '· 작업 목록에서 확인 가능 (게시 안 함)', picked ? `· ${picked.name}` : '');
+}
+
+module.exports = { run };

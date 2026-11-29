@@ -240,7 +240,9 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   const p = products.getOwned(productId, ownerId);
   const aff = db.J(p.affiliate, {});
   if (!aff.shorten_url) throw new AppError('VALIDATION', { message: '파트너스 링크가 아직 생성되지 않았습니다.', hint: '쿠팡 매칭 단계에서 동일 상품을 선택하면 자동으로 생성됩니다.' });
-  const per = { ...getPersona(ownerId), ...(persona || {}) };
+  // 작성 계정(상품에 고른 Threads 계정 → 기본 계정)의 페르소나를 회원 기본 위에 덮는다
+  const acctId = db.J(p.options, {}).account_id || require('./accounts').resolve(ownerId, null, { required: false })?.id || null; // personaOf 는 남의/지워진 계정이면 null
+  const per = { ...getPersona(ownerId), ...(require('./accounts').personaOf(ownerId, acctId) || {}), ...(persona || {}) };
   const st = STYLES[style || per.style] || STYLES.hook;
   if (st.requiresUsed && !actually_used) throw new AppError('FAKE_REVIEW_RISK', { message: '실사용 후기형은 실제로 사용한 경우에만 쓸 수 있습니다.', hint: '“실제로 사용해 봤습니다”를 체크하거나 다른 스타일을 선택하세요.' });
   const pub = settings.getSection('publishing');

@@ -1137,3 +1137,39 @@ test('자동 일상글: 요일·시간(KST) 스케줄 → 글 생성(반응 구�
   mk.restore();
   creds.remove(U, 'gemini');
 });
+
+test('다중 계정 수정·전환: 이름·메모·계정별 말투·토큰 교체(같은 계정만), 상품의 작성 계정이 말투와 발행 계정을 정함', async () => {
+  const accounts = require('../server/services/accounts');
+  const U = 792;
+  db.run("INSERT OR IGNORE INTO users (id, email, name, password_hash, role) VALUES (?, 'sw@x.co', 's', 'x', 'member')", U);
+  const tok = (c) => `TH${c.repeat(60)}`;
+  const users = { [tok('e')]: { id: '501', username: 'acc.one' }, [tok('f')]: { id: '502', username: 'acc.two' }, [tok('g')]: { id: '501', username: 'acc.one' } };
+  const mk = mockFetch([[/graph\.threads\.net/, (u) => { const t = new URL(u).searchParams.get('access_token'); return users[t] ? json(200, users[t]) : json(400, { error: { code: 190, message: 'bad' } }); }]]);
+  // 개수 제한 없음
+  const a1 = await accounts.add(U, { access_token: tok('e') });
+  const a2 = await accounts.add(U, { access_token: tok('f') });
+  for (let i = 0; i < 12; i++) db.run("INSERT INTO threads_accounts (owner_id, username, threads_user_id, enc_secret) VALUES (?, ?, ?, ?)", U, `bulk${i}`, `9${i}`, db.one('SELECT enc_secret FROM threads_accounts WHERE id = ?', a1.id).enc_secret);
+  assert.equal(accounts.list(U).length, 14);
+  // 수정: 이름·메모·말투
+  const ed = await accounts.update(U, a2.id, { label: '육아 계정', memo: '육아템 위주', persona: { age: '30대', gender: '여자', job: '주부', tone: '다정한 존댓말', bogus: 'x' } });
+  assert.equal(ed.display, '육아 계정');
+  assert.deepEqual(ed.persona, { age: '30대', gender: '여자', job: '주부', tone: '다정한 존댓말' });
+  // 토큰 교체: 같은 계정의 새 토큰은 OK, 다른 계정 토큰은 거절
+  await accounts.update(U, a1.id, { access_token: tok('g') });
+  assert.equal(accounts.resolve(U, a1.id).access_token, tok('g'));
+  await assert.rejects(() => accounts.update(U, a1.id, { access_token: tok('f') }), (e) => e.code === 'VALIDATION' && /다른 계정/.test(e.message));
+  // 상품에 고른 작성 계정 → 말투 적용 + 발행 기본 계정
+  const pid = Number(db.run("INSERT INTO products (owner_id, title, affiliate, options) VALUES (?, '전환 상품', ?, ?)", U, JSON.stringify({ shorten_url: 'https://link.coupang.com/a/S1' }), JSON.stringify({ account_id: a2.id })).lastInsertRowid);
+  assert.deepEqual(accounts.personaOf(U, a2.id).tone, '다정한 존댓말');
+  assert.equal(accounts.personaOf(OWNER, a2.id), null, '남의 계정 말투는 못 씀');
+  const disc = settings.getSection('publishing').disclosure_text;
+  const pub = publisher.schedule(U, pid, { post_text: '전환 테스트 글', comment_text: `[광고] ${disc}\nhttps://link.coupang.com/a/S1`, scheduled_at: new Date(Date.now() + 86400000).toISOString() });
+  assert.equal(pub.account_id, a2.id, '작성 계정이 발행 기본 계정');
+  publisher.cancel(U, pub.id);
+  // 작성 계정이 지워졌으면 기본 계정으로
+  accounts.remove(U, a2.id);
+  const pub2 = publisher.schedule(U, pid, { post_text: '전환 테스트 글 2', comment_text: `[광고] ${disc}\nhttps://link.coupang.com/a/S1`, scheduled_at: new Date(Date.now() + 86400000).toISOString() });
+  assert.equal(pub2.account_id, a1.id);
+  publisher.cancel(U, pub2.id);
+  mk.restore();
+});

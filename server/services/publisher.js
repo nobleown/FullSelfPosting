@@ -36,14 +36,16 @@ function decorate(p) {
 }
 
 /** 게시 계정: 지정한 계정(본인 소유) → 기본 계정 → (예전 단일 연결만 있으면) null */
-function pickAccount(ownerId, accountId) {
+function pickAccount(ownerId, accountId, fallbackId = null) {
   if (accountId) return accounts.getOwned(ownerId, Number(accountId)).id;
+  if (fallbackId) { try { return accounts.getOwned(ownerId, Number(fallbackId)).id; } catch { /* 지워진 계정 → 기본 계정 */ } }
   return accounts.resolve(ownerId, null, { required: false })?.id || null;
 }
 
 function schedule(ownerId, productId, { scheduled_at, media_asset_ids, post_text, comment_text, actually_used = false, account_id = null }) {
   const p = products.getOwned(productId, ownerId);
-  const accountId = pickAccount(ownerId, account_id);
+  // 게시 계정: 직접 고른 계정 → 이 글을 쓸 때 고른 작성 계정 → 기본 계정
+  const accountId = pickAccount(ownerId, account_id, db.J(p.options, {}).account_id || null);
   const when = scheduled_at ? new Date(scheduled_at) : new Date();
   if (Number.isNaN(when.getTime())) throw new AppError('VALIDATION', { message: '예약 시간이 올바르지 않습니다.' });
   const ids = (media_asset_ids || []).map(Number);

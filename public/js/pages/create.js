@@ -32,7 +32,8 @@ export async function render(ctx) {
   // 게시 계정: 마지막으로 고른 계정 → 기본 계정
   let savedAcc = null;
   try { savedAcc = Number(localStorage.getItem('ta.publish.account')) || null; } catch { savedAcc = null; }
-  const acc0 = accounts.find((x) => x.id === savedAcc) || accounts.find((x) => x.is_default) || accounts[0] || null;
+  const prodAcc = Number(p()?.options?.account_id) || null;
+  const acc0 = accounts.find((x) => x.id === prodAcc) || accounts.find((x) => x.id === savedAcc) || accounts.find((x) => x.is_default) || accounts[0] || null;
   const preview = { username: acc0?.username || '내 Threads 계정', account_id: acc0?.id || null, text: p()?.draft?.post_text || '', comment: p()?.draft?.comment_text || '', media: [] };
 
   el.innerHTML = `
@@ -44,6 +45,7 @@ export async function render(ctx) {
     <div class="create-grid">
       <section class="create-main">
         ${id ? productHead(p(), data.thread_cost) : ''}
+        ${id && accounts.length ? `<div class="acc-switch" id="accSwitch"><span class="hint">작성 계정</span><div class="acc-pick">${accounts.map((a) => `<label><input type="radio" name="accsw" value="${a.id}" ${a.id === preview.account_id ? 'checked' : ''}>${esc(a.label || `@${a.username}`)}${a.status !== 'connected' ? ' <span class="badge warn">확인 필요</span>' : ''}</label>`).join('')}</div><a class="hint" href="#/connections">계정 관리</a></div>` : ''}
         <div id="stepBody"></div>
       </section>
       <aside class="create-side">
@@ -63,7 +65,20 @@ export async function render(ctx) {
     gate: { ok: () => true, msg: '', reason: null }, preview,
     reload: async () => { data = await api.get(`/products/${id}`); return data; },
     drawPreview: () => drawPreview(el.querySelector('#preview'), el.querySelector('#pvCount'), preview),
+    /** 작성 계정 전환: 이 글의 계정으로 저장 → 말투·미리보기·발행 계정이 함께 바뀐다 */
+    setAccount: async (accId, { rerender = true } = {}) => {
+      const a = accounts.find((x) => x.id === Number(accId));
+      if (!a) return;
+      preview.account_id = a.id; preview.username = a.username || preview.username;
+      try { localStorage.setItem('ta.publish.account', String(a.id)); } catch { /* 저장 안 됨 */ }
+      el.querySelectorAll('[name=accsw]').forEach((r) => { r.checked = Number(r.value) === a.id; });
+      try { data = { ...data, product: (await api.patch(`/products/${id}`, { options: { account_id: a.id } })).product }; } catch (x) { toast(x.message, 'bad'); }
+      drawPreview(el.querySelector('#preview'), el.querySelector('#pvCount'), preview);
+      toast(`작성 계정: ${a.label || `@${a.username}`}`);
+      if (rerender && (step === 'write' || step === 'publish')) window.dispatchEvent(new HashChangeEvent('hashchange'));
+    },
   };
+  el.querySelectorAll('[name=accsw]').forEach((r) => { r.onchange = () => env.setAccount(r.value); });
   const next = el.querySelector('#nextBtn');
   const why = () => (env.gate.reason ? env.gate.reason() : '') || env.gate.msg || '이 단계를 먼저 완료하세요.';
   // 다음 버튼: 이 단계의 작업이 끝나야 활성화 (0.4초마다 상태 확인)
@@ -578,7 +593,8 @@ const riskBadge = (r) => ({ low: '<span class="badge ok">낮음</span>', medium:
 // ================= 4. 글 작성 =================
 async function stepWrite(env) {
   const { id, p, body, gate, abInfo, preview } = env;
-  const [{ persona, styles, comment_templates: tpls }, refsRes] = await Promise.all([api.get('/persona'), api.get(`/products/${id}/references`).catch(() => ({ items: [] }))]);
+  const [{ persona, styles, comment_templates: tpls, account_persona: hasAccPersona }, refsRes] = await Promise.all([api.get(`/persona${preview.account_id ? `?account_id=${preview.account_id}` : ''}`), api.get(`/products/${id}/references`).catch(() => ({ items: [] }))]);
+  const accLabel = (() => { const a = env.accounts.find((x) => x.id === preview.account_id); return a ? (a.label || `@${a.username}`) : null; })();
   const refs = refsRes.items || [];
   const d = p().draft || {};
   const prevRefIds = (d.references || []).map((r) => r.id);
@@ -590,7 +606,7 @@ async function stepWrite(env) {
   const chips = (name, opts, cur) => opts.map((v) => `<button type="button" class="pchip ${cur === v ? 'on' : ''}" data-p="${name}" data-v="${esc(v)}">${cur === v ? '✓ ' : ''}${esc(v)}</button>`).join('');
   body.innerHTML = `
     ${!p().affiliate?.shorten_url ? '<div class="alert bad" style="margin-bottom:12px"><b>파트너스 링크가 없어요.</b>쿠팡 매칭 단계에서 동일 상품을 선택하세요.</div>' : ''}
-    <div class="card"><div class="card-head"><div><h2>계정 글쓰기 페르소나</h2><div class="hint">저장하면 다음 글부터 자동 적용돼요.</div></div><button class="btn sm" id="savePersona">이 계정에 저장</button></div>
+    <div class="card"><div class="card-head"><div><h2>계정 글쓰기 페르소나${accLabel ? ` · ${esc(accLabel)}` : ''}</h2><div class="hint">${accLabel ? (hasAccPersona ? '이 계정에 저장된 말투예요. 위에서 작성 계정을 바꾸면 그 계정의 말투로 바뀌어요.' : '이 계정은 아직 따로 정한 말투가 없어 회원 기본 말투를 보여줘요. 저장하면 이 계정 전용 말투가 돼요.') : '저장하면 다음 글부터 자동 적용돼요.'}</div></div><button class="btn sm" id="savePersona">이 계정에 저장</button></div>
       <div class="stack" id="persona">
         <div><div class="hint">연령</div><div class="chips">${chips('age', ['20대', '30대', '40대 초반', '40대 후반', '50대+', '무관'], persona.age)}</div></div>
         <div><div class="hint">성별</div><div class="chips">${chips('gender', ['남자', '여자', '무관'], persona.gender)}</div></div>
@@ -632,7 +648,7 @@ async function stepWrite(env) {
   }, 450);
   post.oninput = () => { sync(); validate(); }; cmt.oninput = () => { sync(); validate(); }; used.onchange = validate;
   body.querySelectorAll('#persona .pchip').forEach((b) => { b.onclick = () => { body.querySelectorAll(`#persona .pchip[data-p="${b.dataset.p}"]`).forEach((x) => { x.classList.toggle('on', x === b); x.textContent = `${x === b ? '✓ ' : ''}${x.dataset.v}`; }); }; });
-  body.querySelector('#savePersona').onclick = async () => { await api.put('/persona', { ...personaVal(), style: st.style, comment_template: st.tpl }); toast('페르소나를 저장했어요. 다음 글부터 적용돼요.'); };
+  body.querySelector('#savePersona').onclick = async () => { await api.put('/persona', { ...personaVal(), style: st.style, comment_template: st.tpl, account_id: preview.account_id || undefined }); toast(accLabel ? `${accLabel} 계정의 말투로 저장했어요.` : '페르소나를 저장했어요. 다음 글부터 적용돼요.'); };
   body.querySelectorAll('[data-style]').forEach((b) => { b.onclick = () => { st.style = b.dataset.style; body.querySelectorAll('[data-style]').forEach((x) => { x.classList.toggle('on', x === b); x.querySelector('.badge')?.remove(); }); b.insertAdjacentHTML('beforeend', '<span class="badge brand">선택됨</span>'); }; });
   body.querySelectorAll('[data-tpl]').forEach((b) => {
     b.onclick = async () => {
@@ -710,12 +726,9 @@ async function stepPublish(env) {
   };
   body.querySelector('#now').onclick = () => go(new Date().toISOString(), 'now');
   body.querySelectorAll('[name=acc]').forEach((r) => {
-    r.onchange = () => {
-      const a = accounts.find((x) => x.id === Number(r.value));
-      preview.account_id = a.id; preview.username = a.username || preview.username;
-      try { localStorage.setItem('ta.publish.account', String(a.id)); } catch { /* 저장 안 됨 */ }
+    r.onchange = async () => {
+      await env.setAccount(r.value, { rerender: false });
       body.querySelector('#accName').textContent = accName();
-      env.drawPreview();
     };
   });
 }

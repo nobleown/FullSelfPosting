@@ -336,3 +336,7 @@ details summary { cursor: pointer; font-weight: 600; color: var(--muted); font-s
 .day-pick label { width: 40px; height: 40px; border-radius: 50%; border: 1px solid var(--border); display: grid; place-items: center; cursor: pointer; font-weight: 600; }
 .day-pick input { display: none; }
 .day-pick label:has(input:checked) { background: var(--brand); border-color: var(--brand); color: #fff; }
+.acc-switch { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 14px; margin-bottom: 12px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); }
+.acc-switch .acc-pick { flex: 1 1 100%; order: 3; min-width: 0; flex-wrap: nowrap; overflow-x: auto; padding-bottom: 2px; }
+.acc-switch > a { margin-left: auto; }
+.acc-switch .acc-pick label { white-space: nowrap; flex: none; }

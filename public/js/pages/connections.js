@@ -1,4 +1,7 @@
-import { api, esc, dt, errorBox, busy, toast, statusBadge, confirmBox } from '../core.js';
+import { api, esc, dt, errorBox, busy, toast, statusBadge, confirmBox, modal } from '../core.js';
+
+const PERSONA_OPTS = { age: ['20대', '30대', '40대 초반', '40대 후반', '50대+', '무관'], gender: ['남자', '여자', '무관'], job: ['직장인', '자영업', '사업', '주부', '학생', '무관'], tone: ['친근한 반말', '다정한 존댓말', '담백한 정보체', '유머러스'] };
+const PERSONA_LABEL = { age: '연령', gender: '성별', job: '직업', tone: '말투' };
 
 const FIELD_LABEL = { api_key: 'API Key', access_token: 'Access Token (장기 토큰)', user_id: 'Threads 사용자 ID', access_key: 'Access Key', secret_key: 'Secret Key' };
 const GUIDE = {
@@ -17,7 +20,7 @@ export async function render({ el, setTitle, user, query }) {
     const [{ items }, acc] = await Promise.all([api.get('/connections'), api.get('/threads-accounts')]);
     el.innerHTML = `
       <div class="page-head"><div><h1>API 연결</h1><p>비밀값은 서버에 암호화 저장되며 화면에는 마스킹된 값만 표시됩니다.</p></div></div>
-      ${accountsCard(acc.items)}
+      ${accountsCard((accList = acc.items))}
       <div class="grid grid-2">${items.map(card).join('')}</div>`;
     el.querySelectorAll('form[data-p]').forEach(bind);
     bindExchange();
@@ -27,16 +30,17 @@ export async function render({ el, setTitle, user, query }) {
   // ---------- Threads 다중 계정 ----------
   function accountsCard(list) {
     return `<div class="card" id="c-accounts">
-      <div class="card-head"><div><h2>Threads 계정 <span class="badge">${list.length}개</span></h2><div class="hint">여러 계정을 연결해 두고, 쇼핑글·일상글을 올릴 때 계정을 골라요. ⭐ 기본 계정은 따로 고르지 않으면 쓰이는 계정이에요.</div></div></div>
+      <div class="card-head"><div><h2>Threads 계정 <span class="badge">${list.length}개 · 개수 제한 없음</span></h2><div class="hint">계정을 원하는 만큼 등록·수정·삭제할 수 있어요. 글을 쓸 때 만들기 화면 위쪽에서 계정을 바꿔 가며 쓰고, 계정마다 말투(페르소나)를 따로 정할 수 있어요. ⭐ 기본 계정은 따로 고르지 않으면 쓰이는 계정이에요.</div></div></div>
       ${list.length ? `<div class="stack" style="gap:10px">${list.map((x) => `<div class="acc-row" data-acc="${x.id}">
           <div class="acc-av">${x.picture ? `<img src="${esc(x.picture)}" alt="" referrerpolicy="no-referrer" onerror="this.remove()">` : esc((x.username || '?')[0].toUpperCase())}</div>
           <div style="min-width:0;flex:1">
             <div class="row" style="gap:6px"><b>${esc(x.display)}</b>${x.label && x.username ? `<span class="faint">@${esc(x.username)}</span>` : ''}${x.is_default ? '<span class="badge brand">⭐ 기본</span>' : ''}${statusBadge(x.status, STATUS_LABEL[x.status] || x.status)}</div>
             <div class="hint">${x.last_tested_at ? `확인 ${dt(x.last_tested_at)}` : '연결 테스트 필요'}${x.token_expires_at ? ` · 토큰 만료 ${dt(x.token_expires_at)} (자동 갱신)` : ''} · 토큰 ${esc(x.masked_token || '')}</div>
+            ${x.persona ? `<div class="hint">말투: ${esc(Object.values(x.persona).join(' · '))}</div>` : ''}${x.memo ? `<div class="hint">메모: ${esc(x.memo)}</div>` : ''}
             ${x.last_error_message ? `<div class="hint" style="color:var(--bad)">${esc(x.last_error_message)}</div>` : ''}
             <div class="row" style="gap:6px;margin-top:6px">
               ${x.is_default ? '' : '<button type="button" class="btn sm" data-a="default">기본으로</button>'}
-              <button type="button" class="btn sm" data-a="label">이름</button>
+              <button type="button" class="btn sm" data-a="edit">수정</button>
               <button type="button" class="btn sm" data-a="test" data-busy="확인 중…">연결 테스트</button>
               <button type="button" class="btn sm" data-a="refresh" data-busy="갱신 중…">토큰 갱신</button>
               <span class="spacer"></span><button type="button" class="btn sm ghost danger" data-a="del">삭제</button>
@@ -58,6 +62,31 @@ export async function render({ el, setTitle, user, query }) {
           <div class="xout"></div><button class="btn" data-busy="변환 중…">변환 후 추가</button></form></details>
     </div>`;
   }
+  function editAccount(x) {
+    const per = x.persona || {};
+    const sel = (k) => `<div class="field"><label>${PERSONA_LABEL[k]}</label><select class="input" name="p_${k}"><option value="">회원 기본 사용</option>${PERSONA_OPTS[k].map((o) => `<option ${per[k] === o ? 'selected' : ''}>${o}</option>`).join('')}</select></div>`;
+    const m = modal(`<h2 style="margin:0 0 4px">계정 수정 · ${esc(x.username ? `@${x.username}` : x.display)}</h2>
+      <p class="hint" style="margin:0 0 14px">이 계정으로 쇼핑글을 쓸 때 아래 말투가 적용돼요. 비워 두면 회원 기본 페르소나를 써요.</p>
+      <form class="stack" style="gap:12px">
+        <div class="grid grid-2"><div class="field"><label>계정 이름</label><input class="input" name="label" maxlength="40" value="${esc(x.label || '')}" placeholder="${esc(x.username ? `@${x.username}` : '')}"></div>
+          <div class="field"><label>메모 (선택)</label><input class="input" name="memo" maxlength="200" value="${esc(x.memo || '')}" placeholder="예: 주방·살림 위주"></div></div>
+        <div><b>글쓰기 페르소나</b><div class="grid grid-2" style="margin-top:6px">${['age', 'gender', 'job', 'tone'].map(sel).join('')}</div></div>
+        <div class="field"><label>토큰 교체 (선택 · 같은 계정의 새 토큰)</label><input class="input" name="access_token" type="password" autocomplete="off" placeholder="${esc(x.masked_token || '')} (바꿀 때만 입력)"></div>
+        <div class="fout"></div>
+        <div class="row" style="justify-content:flex-end"><button type="button" class="btn" data-close>취소</button><button class="btn primary" data-busy="저장 중…">저장</button></div>
+      </form>`, { wide: true });
+    const form = m.el.querySelector('form');
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      const fd = new FormData(form);
+      const body = { label: fd.get('label'), memo: fd.get('memo'), persona: Object.fromEntries(['age', 'gender', 'job', 'tone'].map((k) => [k, fd.get(`p_${k}`)]).filter(([, v]) => v)) };
+      if (fd.get('access_token')) body.access_token = fd.get('access_token');
+      busy(e.submitter, async () => {
+        try { await api.put(`/threads-accounts/${x.id}`, body); m.close(); toast('계정을 수정했어요.'); load(); } catch (x2) { form.querySelector('.fout').innerHTML = errorBox(x2); }
+      });
+    };
+  }
+  let accList = [];
   function bindAccounts() {
     const add = el.querySelector('#accAdd');
     add.onsubmit = (e) => {
@@ -86,7 +115,7 @@ export async function render({ el, setTitle, user, query }) {
           const a = b.dataset.a;
           try {
             if (a === 'default') { await api.put(`/threads-accounts/${id}`, { is_default: true }); toast('기본 계정으로 정했어요.'); return load(); }
-            if (a === 'label') { const v = prompt('계정 이름 (비우면 @아이디로 표시)', row.querySelector('b').textContent.replace(/^@/, '')); if (v === null) return; await api.put(`/threads-accounts/${id}`, { label: v }); return load(); }
+            if (a === 'edit') return editAccount(accList.find((x) => x.id === Number(id)));
             if (a === 'test') return busy(b, async () => { try { await api.post(`/threads-accounts/${id}/test`); toast('연결 확인 완료'); load(); } catch (x) { out.innerHTML = errorBox(x); } });
             if (a === 'refresh') return busy(b, async () => { try { await api.post(`/threads-accounts/${id}/refresh`); toast('토큰을 갱신했어요.'); load(); } catch (x) { out.innerHTML = errorBox(x); } });
             if (a === 'del') { if (!(await confirmBox('이 Threads 계정 연결을 삭제할까요? 이 계정의 자동 일상글도 멈춰요.', { ok: '삭제', danger: true }))) return; await api.del(`/threads-accounts/${id}`); load(); }

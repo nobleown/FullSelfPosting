@@ -117,7 +117,7 @@ r.post('/threads-accounts/:id/refresh', a(async (req, res) => {
   const out = await accounts.refresh(int(req.params.id));
   res.json({ ok: true, ...out, items: accounts.list(uid(req)) });
 }));
-r.put('/threads-accounts/:id', (req, res) => res.json({ account: accounts.update(uid(req), int(req.params.id), req.body || {}), items: accounts.list(uid(req)) }));
+r.put('/threads-accounts/:id', a(async (req, res) => res.json({ account: await accounts.update(uid(req), int(req.params.id), req.body || {}), items: accounts.list(uid(req)) })));
 r.delete('/threads-accounts/:id', (req, res) => res.json({ items: accounts.remove(uid(req), int(req.params.id)) }));
 
 // ---------------- 인기 쇼핑 스레드 ----------------
@@ -153,7 +153,10 @@ r.get('/products/:id', (req, res) => {
   const p = products.decorate(products.getOwned(int(req.params.id), uid(req)));
   res.json({ product: p, analysis: analysisSvc.latest(p.id), candidates: matching.listCandidates(p.id), thread_cost: require('../services/budget').productSpent(p.id) });
 });
-r.patch('/products/:id', (req, res) => res.json({ product: products.patch(uid(req), int(req.params.id), req.body) }));
+r.patch('/products/:id', (req, res) => {
+  if (req.body?.options?.account_id) accounts.getOwned(uid(req), int(req.body.options.account_id)); // 본인 계정만
+  res.json({ product: products.patch(uid(req), int(req.params.id), req.body) });
+});
 r.delete('/products/:id', (req, res) => { products.archive(uid(req), int(req.params.id)); res.json({ ok: true }); });
 
 // 매칭
@@ -347,8 +350,19 @@ r.post('/products/:id/info/capture', auth.requireFeature('produce'), a(async (re
 r.put('/products/:id/info', (req, res) => res.json({ info: productinfo.update(uid(req), int(req.params.id), req.body || {}) }));
 
 // ---------------- 글쓰기 페르소나 ----------------
-r.get('/persona', (req, res) => res.json({ persona: writer.getPersona(uid(req)), styles: writer.STYLES, comment_templates: writer.COMMENT_TEMPLATES.map((t, i) => ({ id: i + 1, label: t.label, preview: t.body })) }));
-r.put('/persona', (req, res) => res.json({ persona: writer.savePersona(uid(req), req.body || {}) }));
+// account_id 를 주면 그 Threads 계정의 페르소나(없으면 회원 기본)를 돌려준다
+r.get('/persona', (req, res) => res.json({ persona: { ...writer.getPersona(uid(req)), ...(accounts.personaOf(uid(req), int(req.query.account_id)) || {}) }, account_persona: !!accounts.personaOf(uid(req), int(req.query.account_id)), styles: writer.STYLES, comment_templates: writer.COMMENT_TEMPLATES.map((t, i) => ({ id: i + 1, label: t.label, preview: t.body })) }));
+r.put('/persona', a(async (req, res) => {
+  const b = req.body || {};
+  // 계정을 지정하면 그 계정의 말투로 저장 (글 스타일·댓글 양식은 회원 기본에 저장)
+  if (b.account_id) {
+    await accounts.update(uid(req), int(b.account_id), { persona: { age: b.age, gender: b.gender, job: b.job, tone: b.tone, style: b.style } });
+    const base = writer.getPersona(uid(req));
+    writer.savePersona(uid(req), { ...base, style: b.style || base.style, comment_template: b.comment_template || base.comment_template });
+    return res.json({ persona: { ...writer.getPersona(uid(req)), ...(accounts.personaOf(uid(req), int(b.account_id)) || {}) }, account_persona: true });
+  }
+  res.json({ persona: writer.savePersona(uid(req), b) });
+}));
 r.post('/products/:id/comment', (req, res) => {
   const p = products.getOwned(int(req.params.id), uid(req));
   res.json({ comment_text: writer.buildComment(p, Number(req.body.template) || 1) });

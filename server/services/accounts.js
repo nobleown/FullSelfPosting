@@ -25,6 +25,7 @@ function decorate(r) {
     display: r.label || (r.username ? `@${r.username}` : `계정 #${r.id}`),
     status: r.status, is_default: !!r.is_default, last_tested_at: r.last_tested_at, last_error_code: r.last_error_code, last_error_message: r.last_error_message,
     token_expires_at: meta.token_expires_at || null, keyword_search: meta.keyword_search || null, picture: meta.picture || null, masked_token: masked, created_at: r.created_at,
+    persona: r.persona ? db.J(r.persona, null) : null, memo: r.memo || null,
   };
 }
 
@@ -134,9 +135,26 @@ async function refresh(id) {
   return { ok: true, expires_at: expiresAt };
 }
 
-function update(ownerId, id, { label, is_default } = {}) {
-  rowOwned(ownerId, id);
+/** 계정 수정: 이름·메모·글쓰기 페르소나·기본 계정, 토큰 교체(같은 계정 토큰만) */
+async function update(ownerId, id, { label, memo, persona, is_default, access_token } = {}) {
+  const r = rowOwned(ownerId, id);
   if (label !== undefined) patchRow(id, { label: String(label || '').trim().slice(0, 40) || null });
+  if (memo !== undefined) patchRow(id, { memo: String(memo || '').trim().slice(0, 200) || null });
+  if (persona !== undefined) {
+    const P = persona && typeof persona === 'object' ? persona : null;
+    const clean = P ? Object.fromEntries(Object.entries({ age: P.age, gender: P.gender, job: P.job, tone: P.tone, style: P.style }).filter(([, v]) => typeof v === 'string' && v.trim()).map(([k, v]) => [k, v.trim().slice(0, 30)])) : null;
+    patchRow(id, { persona: clean && Object.keys(clean).length ? db.S(clean) : null });
+  }
+  if (access_token) {
+    const token = String(access_token).trim();
+    creds.validateThreadsSecret({ access_token: token });
+    const info = await me(ownerId, token);
+    if (r.threads_user_id && r.threads_user_id !== 'me' && String(info.id) !== String(r.threads_user_id)) {
+      throw new AppError('VALIDATION', { message: `이 토큰은 다른 계정(@${info.username})의 토큰이에요.`, hint: '다른 계정이면 "계정 추가"로 새로 등록하세요.', fields: ['access_token'] });
+    }
+    patchRow(id, { enc_secret: sec.encrypt(JSON.stringify({ access_token: token })), username: info.username || r.username, threads_user_id: String(info.id), status: 'connected', last_tested_at: db.now(), last_error_code: null, last_error_message: null });
+    mergeMeta(id, { username: info.username, picture: info.threads_profile_picture_url || null, token_expires_at: null, refreshed_at: db.now() });
+  }
   if (is_default) {
     db.run('UPDATE threads_accounts SET is_default = 0 WHERE owner_id = ?', ownerId);
     patchRow(id, { is_default: 1 });
@@ -167,4 +185,11 @@ async function refreshDue(logError) {
   }
 }
 
-module.exports = { list, getOwned, resolve, add, exchangeAndAdd, test, refresh, update, remove, refreshDue, decorate };
+/** 글쓰기용: 계정 페르소나 (없으면 null) */
+function personaOf(ownerId, id) {
+  if (!id) return null;
+  const r = db.one('SELECT owner_id, persona FROM threads_accounts WHERE id = ?', id);
+  return r && r.owner_id === ownerId && r.persona ? db.J(r.persona, null) : null;
+}
+
+module.exports = { personaOf, list, getOwned, resolve, add, exchangeAndAdd, test, refresh, update, remove, refreshDue, decorate };

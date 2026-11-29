@@ -62,7 +62,8 @@ async function keywordSearch(ownerId, q, { since, until, limit = 50 } = {}) {
   return body?.data || [];
 }
 
-function userId(ownerId) {
+function userId(ownerId, acct) {
+  if (acct) return acct.threads_user_id || 'me';
   const c = creds.resolve(ownerId, 'threads');
   return c._meta.threads_user_id || c.user_id || 'me';
 }
@@ -79,24 +80,25 @@ async function exchangeToken(ownerId, shortToken, appSecret) {
   return { ok: true, expires_in: r.body.expires_in };
 }
 
-async function createContainer(ownerId, params) {
-  const body = await call(ownerId, `/${userId(ownerId)}/threads`, { method: 'POST', params });
+/* acct: services/accounts.resolve() 결과 (다중 계정). 없으면 예전 단일 연결 토큰 */
+async function createContainer(ownerId, params, acct) {
+  const body = await call(ownerId, `/${userId(ownerId, acct)}/threads`, { method: 'POST', params, token: acct?.access_token });
   if (!body?.id) throw new AppError('PROVIDER_BAD_RESPONSE', { provider: 'threads', detail: '컨테이너 ID 없음' });
   return body.id;
 }
 
-async function containerStatus(ownerId, id) {
-  return call(ownerId, `/${id}`, { params: { fields: 'id,status,error_message' } });
+async function containerStatus(ownerId, id, acct) {
+  return call(ownerId, `/${id}`, { params: { fields: 'id,status,error_message' }, token: acct?.access_token });
 }
 
-async function publish(ownerId, creationId) {
-  const body = await call(ownerId, `/${userId(ownerId)}/threads_publish`, { method: 'POST', params: { creation_id: creationId } });
+async function publish(ownerId, creationId, acct) {
+  const body = await call(ownerId, `/${userId(ownerId, acct)}/threads_publish`, { method: 'POST', params: { creation_id: creationId }, token: acct?.access_token });
   if (!body?.id) throw new AppError('PROVIDER_BAD_RESPONSE', { provider: 'threads', detail: '게시 ID 없음' });
   return body.id;
 }
 
-async function getPost(ownerId, id) {
-  return call(ownerId, `/${id}`, { params: { fields: 'id,permalink,timestamp' } });
+async function getPost(ownerId, id, acct) {
+  return call(ownerId, `/${id}`, { params: { fields: 'id,permalink,timestamp' }, token: acct?.access_token });
 }
 
 module.exports = { test, refreshToken, exchangeToken, keywordSearch, createContainer, containerStatus, publish, getPost };

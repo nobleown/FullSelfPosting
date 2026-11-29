@@ -107,6 +107,9 @@ function upsertPost(ownerId, p, ev, provider, runId, metricsSource) {
 
 function pickProvider(ownerId) {
   if (creds.resolve(ownerId, 'tikhub', { required: false })) return 'tikhub';
+  // Threads 공식 키워드 검색: 기본 Threads 계정에 권한이 있을 때 (예전 단일 연결도 확인)
+  const acc = db.one("SELECT meta FROM threads_accounts WHERE owner_id = ? ORDER BY is_default DESC, id LIMIT 1", ownerId);
+  if (acc && db.J(acc.meta, {}).keyword_search === 'granted') return 'threads';
   const t = creds.resolve(ownerId, 'threads', { required: false });
   if (t && t._meta.keyword_search === 'granted') return 'threads';
   throw new AppError('COLLECT_NO_PROVIDER');

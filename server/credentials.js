@@ -10,7 +10,7 @@ const { AppError } = require('./errors');
  */
 const PROVIDERS = {
   gemini: { label: 'Gemini API', fields: ['api_key'], desc: '상품 분석·촬영 설계·프롬프트·본문 작성·품질 검수' },
-  threads: { label: 'Meta Threads API', fields: ['access_token'], optional: ['user_id'], desc: '게시물 게시·댓글·키워드 검색(권한 승인 시)' },
+  threads: { label: 'Meta Threads API', fields: ['access_token'], optional: ['user_id'], desc: '게시물 게시·댓글·키워드 검색(권한 승인 시)', hidden: true }, // Threads 계정 관리(threads_accounts)로 대체
   tikhub: { label: 'TikHub API', fields: ['api_key'], desc: 'Threads 인기 게시물 지표 수집·샤오홍슈/도우인 소재 검색' },
   coupang: { label: '쿠팡파트너스 API', fields: ['access_key', 'secret_key'], desc: '상품 검색·파트너스 링크 생성' },
   fal: { label: 'fal.ai', fields: ['api_key'], desc: 'AI 실사 이미지·영상 생성' },

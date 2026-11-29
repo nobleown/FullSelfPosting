@@ -14,12 +14,86 @@ const STATUS_LABEL = { connected: '연결됨', error: '오류', untested: '테�
 export async function render({ el, setTitle, user, query }) {
   setTitle('API 연결');
   async function load() {
-    const { items } = await api.get('/connections');
+    const [{ items }, acc] = await Promise.all([api.get('/connections'), api.get('/threads-accounts')]);
     el.innerHTML = `
       <div class="page-head"><div><h1>API 연결</h1><p>비밀값은 서버에 암호화 저장되며 화면에는 마스킹된 값만 표시됩니다.</p></div></div>
+      ${accountsCard(acc.items)}
       <div class="grid grid-2">${items.map(card).join('')}</div>`;
     el.querySelectorAll('form[data-p]').forEach(bind);
     bindExchange();
+    bindAccounts();
+  }
+
+  // ---------- Threads 다중 계정 ----------
+  function accountsCard(list) {
+    return `<div class="card" id="c-accounts">
+      <div class="card-head"><div><h2>Threads 계정 <span class="badge">${list.length}개</span></h2><div class="hint">여러 계정을 연결해 두고, 쇼핑글·일상글을 올릴 때 계정을 골라요. ⭐ 기본 계정은 따로 고르지 않으면 쓰이는 계정이에요.</div></div></div>
+      ${list.length ? `<div class="stack" style="gap:10px">${list.map((x) => `<div class="acc-row" data-acc="${x.id}">
+          <div class="acc-av">${x.picture ? `<img src="${esc(x.picture)}" alt="" referrerpolicy="no-referrer" onerror="this.remove()">` : esc((x.username || '?')[0].toUpperCase())}</div>
+          <div style="min-width:0;flex:1">
+            <div class="row" style="gap:6px"><b>${esc(x.display)}</b>${x.label && x.username ? `<span class="faint">@${esc(x.username)}</span>` : ''}${x.is_default ? '<span class="badge brand">⭐ 기본</span>' : ''}${statusBadge(x.status, STATUS_LABEL[x.status] || x.status)}</div>
+            <div class="hint">${x.last_tested_at ? `확인 ${dt(x.last_tested_at)}` : '연결 테스트 필요'}${x.token_expires_at ? ` · 토큰 만료 ${dt(x.token_expires_at)} (자동 갱신)` : ''} · 토큰 ${esc(x.masked_token || '')}</div>
+            ${x.last_error_message ? `<div class="hint" style="color:var(--bad)">${esc(x.last_error_message)}</div>` : ''}
+            <div class="row" style="gap:6px;margin-top:6px">
+              ${x.is_default ? '' : '<button type="button" class="btn sm" data-a="default">기본으로</button>'}
+              <button type="button" class="btn sm" data-a="label">이름</button>
+              <button type="button" class="btn sm" data-a="test" data-busy="확인 중…">연결 테스트</button>
+              <button type="button" class="btn sm" data-a="refresh" data-busy="갱신 중…">토큰 갱신</button>
+              <span class="spacer"></span><button type="button" class="btn sm ghost danger" data-a="del">삭제</button>
+            </div><div class="aout"></div>
+          </div></div>`).join('')}</div>` : '<div class="alert info">아직 연결된 Threads 계정이 없어요. 아래에서 첫 계정을 추가하세요.</div>'}
+      <form class="stack" id="accAdd" style="margin-top:14px;border-top:1px solid var(--border);padding-top:14px">
+        <b>계정 추가</b>
+        <div class="grid grid-2"><div class="field"><label>계정 이름 (선택, 예: 살림 계정)</label><input class="input" name="label" maxlength="40" autocomplete="off"></div>
+          <div class="field"><label>Access Token (장기 토큰)</label><input class="input" name="access_token" type="password" autocomplete="off" required></div></div>
+        <p class="hint" style="margin:0">Meta 개발자 앱 → 사용 사례 “Threads API 액세스” → 설정 → “사용자 토큰 생성기”에서 추가할 Threads 계정 옆 “액세스 토큰 생성”을 눌러 나온 장기 토큰(60일, 보통 TH로 시작)을 붙여넣으세요. 계정마다 따로 발급해야 해요(앱의 Threads 테스터로 그 계정을 먼저 추가). 같은 계정을 다시 넣으면 토큰만 바뀌고, 만료 전에 자동 갱신돼요.</p>
+        <div class="out"></div><div class="row"><button class="btn primary" data-busy="확인 중…">계정 추가</button></div>
+      </form>
+      <details style="margin-top:12px"><summary>단기 토큰을 60일 장기 토큰으로 변환해서 추가</summary>
+        <form class="stack" id="accExchange" style="margin-top:10px">
+          <div class="field"><label>계정 이름 (선택)</label><input class="input" name="label" maxlength="40" autocomplete="off"></div>
+          <div class="field"><label>단기 토큰 (사용자 토큰 생성기에서 발급, 1시간 유효)</label><input class="input" name="short_token" type="password" autocomplete="off" required></div>
+          <div class="field"><label>Threads 앱 시크릿 (앱 설정 → 기본 설정의 “Threads 앱 시크릿”)</label><input class="input" name="app_secret" type="password" autocomplete="off" required></div>
+          <p class="hint" style="margin:0">앱 시크릿은 변환에만 쓰고 저장하지 않아요.</p>
+          <div class="xout"></div><button class="btn" data-busy="변환 중…">변환 후 추가</button></form></details>
+    </div>`;
+  }
+  function bindAccounts() {
+    const add = el.querySelector('#accAdd');
+    add.onsubmit = (e) => {
+      e.preventDefault();
+      busy(e.submitter, async () => {
+        try {
+          const r = await api.post('/threads-accounts', Object.fromEntries(new FormData(add)));
+          toast(`${r.account.display} 계정을 연결했어요.`);
+          if (r.auto_collect_started) toast('최초 연결: 인기 게시물 자동 수집을 시작했어요.');
+          load();
+        } catch (x) { add.querySelector('.out').innerHTML = errorBox(x); }
+      });
+    };
+    const ex = el.querySelector('#accExchange');
+    ex.onsubmit = (e) => {
+      e.preventDefault();
+      busy(e.submitter, async () => {
+        try { const r = await api.post('/threads-accounts/exchange', Object.fromEntries(new FormData(ex))); toast(`${r.account.display} 계정을 연결했어요.`); load(); } catch (x) { ex.querySelector('.xout').innerHTML = errorBox(x); }
+      });
+    };
+    el.querySelectorAll('[data-acc]').forEach((row) => {
+      const id = row.dataset.acc;
+      const out = row.querySelector('.aout');
+      row.querySelectorAll('[data-a]').forEach((b) => {
+        b.onclick = async () => {
+          const a = b.dataset.a;
+          try {
+            if (a === 'default') { await api.put(`/threads-accounts/${id}`, { is_default: true }); toast('기본 계정으로 정했어요.'); return load(); }
+            if (a === 'label') { const v = prompt('계정 이름 (비우면 @아이디로 표시)', row.querySelector('b').textContent.replace(/^@/, '')); if (v === null) return; await api.put(`/threads-accounts/${id}`, { label: v }); return load(); }
+            if (a === 'test') return busy(b, async () => { try { await api.post(`/threads-accounts/${id}/test`); toast('연결 확인 완료'); load(); } catch (x) { out.innerHTML = errorBox(x); } });
+            if (a === 'refresh') return busy(b, async () => { try { await api.post(`/threads-accounts/${id}/refresh`); toast('토큰을 갱신했어요.'); load(); } catch (x) { out.innerHTML = errorBox(x); } });
+            if (a === 'del') { if (!(await confirmBox('이 Threads 계정 연결을 삭제할까요? 이 계정의 자동 일상글도 멈춰요.', { ok: '삭제', danger: true }))) return; await api.del(`/threads-accounts/${id}`); load(); }
+          } catch (x) { out.innerHTML = errorBox(x); }
+        };
+      });
+    });
   }
   function card(c) {
     return `<div class="card" id="c-${c.provider}">

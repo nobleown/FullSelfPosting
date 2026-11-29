@@ -20,7 +20,8 @@ export async function render(ctx) {
   setTitle('쇼핑 스레드 만들기');
   const id = params.id ? Number(params.id) : null;
   let data = id ? await api.get(`/products/${id}`) : null;
-  const [conn] = await Promise.all([api.get('/connections')]);
+  const [conn, accRes] = await Promise.all([api.get('/connections'), api.get('/threads-accounts').catch(() => ({ items: [] }))]);
+  const accounts = accRes.items || [];
   const p = () => data?.product;
   let step = params.step && STEPS.some((s) => s.id === params.step) ? params.step : (id ? STAGE_TO_STEP[p().stage] || 'match' : 'discover');
   if (id && step === 'discover') step = 'match';
@@ -28,8 +29,11 @@ export async function render(ctx) {
   const reachedIdx = id ? STEPS.findIndex((s) => s.id === (STAGE_TO_STEP[p().stage] || 'match')) : 0;
   document.body.classList.add('has-actionbar');
 
-  const threadsMeta = conn.items.find((x) => x.provider === 'threads')?.meta || {};
-  const preview = { username: threadsMeta.username || '내 Threads 계정', text: p()?.draft?.post_text || '', comment: p()?.draft?.comment_text || '', media: [] };
+  // 게시 계정: 마지막으로 고른 계정 → 기본 계정
+  let savedAcc = null;
+  try { savedAcc = Number(localStorage.getItem('ta.publish.account')) || null; } catch { savedAcc = null; }
+  const acc0 = accounts.find((x) => x.id === savedAcc) || accounts.find((x) => x.is_default) || accounts[0] || null;
+  const preview = { username: acc0?.username || '내 Threads 계정', account_id: acc0?.id || null, text: p()?.draft?.post_text || '', comment: p()?.draft?.comment_text || '', media: [] };
 
   el.innerHTML = `
     <div class="hero"><div><div class="hero-kicker">${icon('spark')} Threads × 쿠팡 파트너스</div><h1>쇼핑 스레드 만들기</h1><p>상품을 찾고, 동일 상품으로 링크를 만들고, AI 실사 이미지와 글까지 한 번에 발행하세요.</p></div></div>
@@ -45,7 +49,7 @@ export async function render(ctx) {
       <aside class="create-side">
         <div class="card side-card"><div class="card-head"><h3>모바일 미리보기</h3><span class="badge" id="pvCount"></span></div><div id="preview"></div></div>
         <div class="card side-card"><div class="card-head"><h3>${icon('link')} 연결 상태</h3><a class="hint" href="#/connections">관리</a></div>
-          <div class="stack" style="gap:6px">${conn.items.map((c) => `<div class="row between" style="font-size:13.5px"><span>${esc(c.label.replace(' API', ''))}</span>${c.status === 'connected' ? '<b style="color:var(--ok)">연결 완료</b>' : c.status === 'error' ? '<b style="color:var(--bad)">오류</b>' : c.configured ? '<span class="faint">테스트 필요</span>' : '<span class="faint">미연결</span>'}</div>`).join('')}</div></div>
+          <div class="stack" style="gap:6px">${[{ label: 'Threads 계정', status: accounts.some((x) => x.status === 'connected') ? 'connected' : accounts.length ? 'error' : 'not_configured', configured: accounts.length > 0 }, ...conn.items].map((c) => `<div class="row between" style="font-size:13.5px"><span>${esc(c.label.replace(' API', ''))}</span>${c.status === 'connected' ? '<b style="color:var(--ok)">연결 완료</b>' : c.status === 'error' ? '<b style="color:var(--bad)">오류</b>' : c.configured ? '<span class="faint">테스트 필요</span>' : '<span class="faint">미연결</span>'}</div>`).join('')}</div></div>
       </aside>
     </div>
     <div class="actionbar">
@@ -55,7 +59,7 @@ export async function render(ctx) {
     </div>`;
 
   const env = {
-    id, p, data: () => data, conn, body: el.querySelector('#stepBody'), abInfo: el.querySelector('#abInfo'),
+    id, p, data: () => data, conn, accounts, body: el.querySelector('#stepBody'), abInfo: el.querySelector('#abInfo'),
     gate: { ok: () => true, msg: '', reason: null }, preview,
     reload: async () => { data = await api.get(`/products/${id}`); return data; },
     drawPreview: () => drawPreview(el.querySelector('#preview'), el.querySelector('#pvCount'), preview),
@@ -667,8 +671,9 @@ async function stepWrite(env) {
 
 // ================= 5. 발행 =================
 async function stepPublish(env) {
-  const { id, p, body, abInfo, preview } = env;
+  const { id, p, body, abInfo, preview, accounts } = env;
   const pubs = (await api.get('/publications')).items.filter((x) => x.product_id === id);
+  const accName = () => { const a = accounts.find((x) => x.id === preview.account_id); return a ? (a.label ? `${a.label} (@${a.username})` : `@${a.username}`) : `@${preview.username}`; };
   const d = p().draft || {};
   const media = preview.media;
   abInfo.textContent = `미디어 ${media.length}개 · ${media.length > 1 ? '캐러셀' : media.length ? '단일' : '텍스트'} 게시`;
@@ -676,7 +681,9 @@ async function stepPublish(env) {
   body.innerHTML = `
     ${!ready ? `<div class="alert bad" style="margin-bottom:12px"><b>글 검사를 통과하지 않았어요.</b><a href="#/create/${id}/write">글 작성으로 돌아가기</a></div>` : ''}
     <div class="card"><div class="card-head"><h2>발행 전 확인</h2></div>
-      <dl class="kv"><dt>게시 계정</dt><dd>@${esc(preview.username)}</dd><dt>상품</dt><dd>${esc(p().matched?.name || p().title)}</dd><dt>미디어</dt><dd>${media.length}개 ${media.filter((a) => a.ai_generated).length ? `(AI ${media.filter((a) => a.ai_generated).length}개)` : ''}</dd>
+      ${accounts.length ? `<div class="field" style="margin-bottom:12px"><label>올릴 Threads 계정</label><div class="acc-pick">${accounts.map((a) => `<label><input type="radio" name="acc" value="${a.id}" ${a.id === preview.account_id ? 'checked' : ''}>${esc(a.label || `@${a.username}`)}${a.label ? ` <span class="faint">@${esc(a.username || '')}</span>` : ''}${a.status !== 'connected' ? ' <span class="badge warn">확인 필요</span>' : ''}</label>`).join('')}</div></div>`
+        : '<div class="alert warn" style="margin-bottom:12px">연결된 Threads 계정이 없어요. <a href="#/connections">API 연결 → Threads 계정</a>에서 추가하세요.</div>'}
+      <dl class="kv"><dt>게시 계정</dt><dd id="accName">${esc(accName())}</dd><dt>상품</dt><dd>${esc(p().matched?.name || p().title)}</dd><dt>미디어</dt><dd>${media.length}개 ${media.filter((a) => a.ai_generated).length ? `(AI ${media.filter((a) => a.ai_generated).length}개)` : ''}</dd>
         <dt>첫 댓글</dt><dd>${d.comment_text ? '파트너스 링크·공정위 문구 포함' : '없음'}</dd></dl></div>
     <div class="card"><div class="card-head"><h2>발행 예정 시각 (KST)</h2></div>
       <div class="grid grid-2"><div class="field"><label>날짜</label><input class="input" type="date" id="date" value="${toKstInput().slice(0, 10)}"></div>
@@ -686,12 +693,12 @@ async function stepPublish(env) {
     ${pubs.length ? `<div class="card"><div class="card-head"><h2>이 상품의 발행 기록</h2><a class="btn sm" href="#/schedule">예약 관리</a></div><div class="stack">${pubs.map((x) => `<div class="row between"><span class="num">${dt(x.scheduled_at)}</span>${statusBadge(x.publication_status, x.status_label)}${x.permalink ? `<a href="${esc(x.permalink)}" target="_blank" rel="noopener">게시물 ↗</a>` : ''}</div>${x.last_error_message ? `<div class="hint" style="color:var(--bad)">${esc(x.last_error_message)}</div>` : ''}`).join('')}</div></div>` : ''}`;
   const go = (whenIso, label) => {
     const m = modal(`<div class="hint">예약 전 확인</div><h2 style="margin:4px 0 12px">${label === 'now' ? '지금 바로 올릴까요?' : '이 시간으로 예약할까요?'}</h2>
-      <div class="grid grid-2"><div class="card" style="padding:12px"><div class="hint">계정</div><b>@${esc(preview.username)}</b></div><div class="card" style="padding:12px;margin:0"><div class="hint">발행 예정 시각</div><b>${label === 'now' ? '즉시' : `${dt(whenIso)} KST`}</b></div></div>
+      <div class="grid grid-2"><div class="card" style="padding:12px"><div class="hint">계정</div><b>${esc(accName())}</b></div><div class="card" style="padding:12px;margin:0"><div class="hint">발행 예정 시각</div><b>${label === 'now' ? '즉시' : `${dt(whenIso)} KST`}</b></div></div>
       <div class="card" style="padding:12px;margin-top:10px"><div class="hint">요청할 게시글 내용</div><div style="white-space:pre-wrap;font-size:13.5px;max-height:160px;overflow:auto">${esc(d.post_text)}</div></div>
       <div id="mo"></div><div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn" data-close>계속 수정</button><button class="btn primary" id="ok">${label === 'now' ? '지금 올리기' : '예약하기'}</button></div>`);
     m.el.querySelector('#ok').onclick = (e) => busy(e.currentTarget, async () => {
       try {
-        await api.post('/media/publish', { product_id: id, media_asset_ids: media.map((a) => a.id), post_text: d.post_text, comment_text: d.comment_text, actually_used: !!d.actually_used, scheduled_at: whenIso });
+        await api.post('/media/publish', { product_id: id, account_id: preview.account_id, media_asset_ids: media.map((a) => a.id), post_text: d.post_text, comment_text: d.comment_text, actually_used: !!d.actually_used, scheduled_at: whenIso });
         m.close(); toast(label === 'now' ? '발행을 시작했어요.' : '예약했어요.'); location.hash = '#/schedule';
       } catch (x) { m.el.querySelector('#mo').innerHTML = errorBox(x); }
     });
@@ -702,4 +709,13 @@ async function stepPublish(env) {
     go(when, 'later');
   };
   body.querySelector('#now').onclick = () => go(new Date().toISOString(), 'now');
+  body.querySelectorAll('[name=acc]').forEach((r) => {
+    r.onchange = () => {
+      const a = accounts.find((x) => x.id === Number(r.value));
+      preview.account_id = a.id; preview.username = a.username || preview.username;
+      try { localStorage.setItem('ta.publish.account', String(a.id)); } catch { /* 저장 안 됨 */ }
+      body.querySelector('#accName').textContent = accName();
+      env.drawPreview();
+    };
+  });
 }

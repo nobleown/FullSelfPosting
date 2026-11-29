@@ -16,7 +16,10 @@ let lastTokenCheck = 0;
 async function refreshTokens() {
   if (Date.now() - lastTokenCheck < 6 * 3600000) return;
   lastTokenCheck = Date.now();
-  const rows = db.all("SELECT id, owner_id, meta, updated_at FROM credentials WHERE provider = 'threads' AND status = 'connected'");
+  // 다중 Threads 계정 토큰 자동 갱신
+  await require('./services/accounts').refreshDue(logError);
+  // 예전 단일 연결: 계정 관리로 옮겨진 회원은 건너뜀 (같은 토큰을 두 번 갱신하지 않도록)
+  const rows = db.all("SELECT id, owner_id, meta, updated_at FROM credentials c WHERE provider = 'threads' AND status = 'connected' AND NOT EXISTS (SELECT 1 FROM threads_accounts t WHERE t.owner_id = c.owner_id)");
   for (const r of rows) {
     const meta = db.J(r.meta, {});
     const exp = meta.token_expires_at ? new Date(meta.token_expires_at).getTime() : null;
@@ -50,6 +53,7 @@ function scheduledCollect() {
 async function tickAll() {
   try { await production.tick(); } catch (e) { logError(null, 'worker', e, { part: 'production' }); }
   try { await publisher.tick(); } catch (e) { logError(null, 'worker', e, { part: 'publisher' }); }
+  try { await require('./services/daily').tick(); } catch (e) { logError(null, 'worker', e, { part: 'daily' }); }
   try { await refreshTokens(); } catch (e) { logError(null, 'worker', e, { part: 'token' }); }
   try { scheduledCollect(); } catch (e) { logError(null, 'worker', e, { part: 'collect' }); }
 }

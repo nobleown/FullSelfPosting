@@ -6,6 +6,7 @@ const auth = require('../auth');
 const creds = require('../credentials');
 const settings = require('../settings');
 const collector = require('../services/collector');
+const accounts = require('../services/accounts');
 const products = require('../services/products');
 const matching = require('../services/matching');
 const assets = require('../services/assets');
@@ -52,7 +53,10 @@ r.get('/dashboard', (req, res) => {
   res.json({
     collection: { ...collector.status(o), accepted: posts.accepted, rejected },
     products: stages, jobs, publications: pubs, upcoming, active_jobs: activeJobs, cost_30d_krw: cost,
-    connections: creds.list(o).map((c) => ({ provider: c.provider, label: c.label, status: c.status, configured: c.configured })),
+    connections: [
+      ...(() => { const acc = accounts.list(o); return [{ provider: 'threads', label: 'Threads 계정', status: acc.some((x) => x.status === 'connected') ? 'connected' : acc.length ? 'error' : 'not_configured', configured: acc.length > 0 }]; })(),
+      ...creds.list(o).map((c) => ({ provider: c.provider, label: c.label, status: c.status, configured: c.configured })),
+    ],
   });
 });
 
@@ -94,15 +98,27 @@ r.post('/connections/:provider/test', a(async (req, res) => {
   }
 }));
 
-r.post('/connections/threads/exchange', a(async (req, res) => {
-  const out = await providers.threads.exchangeToken(uid(req), req.body.short_token, req.body.app_secret);
-  res.json({ ok: true, ...out, items: creds.list(uid(req)) });
+// ---------------- Threads 다중 계정 ----------------
+r.get('/threads-accounts', (req, res) => res.json({ items: accounts.list(uid(req)) }));
+r.post('/threads-accounts', a(async (req, res) => {
+  const acc = await accounts.add(uid(req), { access_token: req.body.access_token, label: req.body.label });
+  const autoCollect = collector.maybeAutoCollect(uid(req));
+  res.json({ account: acc, items: accounts.list(uid(req)), auto_collect_started: autoCollect });
 }));
-
-r.post('/connections/threads/refresh', a(async (req, res) => {
-  const out = await providers.threads.refreshToken(uid(req));
-  res.json({ ok: true, ...out, items: creds.list(uid(req)) });
+r.post('/threads-accounts/exchange', a(async (req, res) => {
+  const acc = await accounts.exchangeAndAdd(uid(req), req.body);
+  res.json({ account: acc, items: accounts.list(uid(req)) });
 }));
+r.post('/threads-accounts/:id/test', a(async (req, res) => {
+  try { const acc = await accounts.test(uid(req), int(req.params.id)); res.json({ account: acc, items: accounts.list(uid(req)) }); } catch (e) { logError(uid(req), 'connection:threads', e, { account_id: int(req.params.id) }); throw e; }
+}));
+r.post('/threads-accounts/:id/refresh', a(async (req, res) => {
+  accounts.getOwned(uid(req), int(req.params.id));
+  const out = await accounts.refresh(int(req.params.id));
+  res.json({ ok: true, ...out, items: accounts.list(uid(req)) });
+}));
+r.put('/threads-accounts/:id', (req, res) => res.json({ account: accounts.update(uid(req), int(req.params.id), req.body || {}), items: accounts.list(uid(req)) }));
+r.delete('/threads-accounts/:id', (req, res) => res.json({ items: accounts.remove(uid(req), int(req.params.id)) }));
 
 // ---------------- 인기 쇼핑 스레드 ----------------
 r.get('/threads/status', (req, res) => res.json(collector.status(uid(req))));
@@ -339,6 +355,20 @@ r.post('/products/:id/comment', (req, res) => {
 });
 
 // ---------------- 예약·게시 ----------------
+// ---------------- 자동 일상글 ----------------
+const daily = require('../services/daily');
+r.get('/daily', (req, res) => res.json({
+  schedules: daily.listSchedules(uid(req)), posts: daily.listPosts(uid(req)), next_runs: daily.nextRuns(uid(req)), accounts: accounts.list(uid(req)),
+  tones: daily.TONES, formats: daily.FORMATS.map((f) => ({ id: f.id, label: f.label })), default_topics: daily.DEFAULT_TOPICS,
+}));
+r.post('/daily/schedules', auth.requireFeature('publish'), (req, res) => res.json({ schedule: daily.createSchedule(uid(req), req.body || {}) }));
+r.put('/daily/schedules/:id', auth.requireFeature('publish'), (req, res) => res.json({ schedule: daily.updateSchedule(uid(req), int(req.params.id), req.body || {}) }));
+r.delete('/daily/schedules/:id', (req, res) => res.json({ schedules: daily.deleteSchedule(uid(req), int(req.params.id)) }));
+r.post('/daily/schedules/:id/preview', auth.requireFeature('publish'), a(async (req, res) => res.json({ post: await daily.previewNow(uid(req), int(req.params.id)) })));
+r.post('/daily/posts/:id/approve', auth.requireFeature('publish'), (req, res) => res.json({ post: daily.approve(uid(req), int(req.params.id), req.body || {}) }));
+r.post('/daily/posts/:id/cancel', (req, res) => res.json({ post: daily.cancelPost(uid(req), int(req.params.id)) }));
+r.post('/daily/posts/:id/resolve', (req, res) => res.json({ post: daily.resolveVerify(uid(req), int(req.params.id), req.body || {}) }));
+
 r.get('/publications', (req, res) => res.json({ items: publisher.list(uid(req)) }));
 r.post('/media/publish', auth.requireFeature('publish'), (req, res) => res.json({ publication: publisher.schedule(uid(req), int(req.body.product_id), req.body) }));
 r.post('/publications/:id/retry', (req, res) => res.json({ publication: publisher.retry(uid(req), int(req.params.id)) }));

@@ -1009,3 +1009,131 @@ test('쿠팡 검색어: 본문 첫 줄(후킹 문장)이 아니라 본문·사�
   assert.deepEqual(matching.cleanQueries(['✅루메나 H3X!', '자다가 코 건조해서 코피 난 적 있지 정말 너무 힘들었어', '루메나 h3x']), ['루메나 H3X']);
   creds.remove(U, 'gemini'); creds.remove(U, 'coupang');
 });
+
+test('Threads 다중 계정: 로그인 1개에 계정 여러 개 연결, 고른 계정의 토큰으로 게시', async () => {
+  const accounts = require('../server/services/accounts');
+  const U = 790;
+  db.run("INSERT OR IGNORE INTO users (id, email, name, password_hash, role) VALUES (?, 'multi@x.co', 'm', 'x', 'member')", U);
+  const T1 = `TH${'a'.repeat(60)}`; const T2 = `TH${'b'.repeat(60)}`;
+  const users = { [T1]: { id: '111', username: 'shop.one' }, [T2]: { id: '222', username: 'daily.two' } };
+  const calls = [];
+  const mk = mockFetch([[/graph\.threads\.net/, (u, o) => {
+    const url = new URL(u);
+    const tok = url.searchParams.get('access_token');
+    calls.push({ path: url.pathname, tok, method: o.method || 'GET', text: url.searchParams.get('text') });
+    if (url.pathname.endsWith('/me')) return users[tok] ? json(200, users[tok]) : json(400, { error: { code: 190, message: 'Invalid OAuth access token' } });
+    if (url.pathname.endsWith('/threads')) return json(200, { id: `c-${tok.slice(2, 3)}` });
+    if (url.pathname.endsWith('/threads_publish')) return json(200, { id: `p-${tok.slice(2, 3)}` });
+    if (/\/p-/.test(url.pathname)) return json(200, { id: 'p', permalink: 'https://www.threads.com/@x/post/abc' });
+    return json(200, { id: 'x', status: 'FINISHED' });
+  }]]);
+  const a1 = await accounts.add(U, { access_token: T1 });
+  const a2 = await accounts.add(U, { access_token: T2, label: '일상 계정' });
+  assert.equal(a1.is_default, true, '첫 계정이 기본');
+  assert.equal(a2.is_default, false);
+  assert.equal(a2.display, '일상 계정');
+  const again = await accounts.add(U, { access_token: T1, label: '쇼핑' });
+  assert.equal(again.id, a1.id, '같은 계정은 토큰·이름만 갱신');
+  assert.equal(accounts.list(U).length, 2);
+  await assert.rejects(() => accounts.add(U, { access_token: `TH${'z'.repeat(60)}` }), (e) => e.code === 'PROVIDER_AUTH_FAILED');
+  assert.throws(() => accounts.getOwned(OWNER, a2.id), (e) => e.code === 'NOT_FOUND', '다른 회원의 계정은 못 씀');
+  // 쇼핑글: 두 번째 계정으로 텍스트 게시
+  const pid = Number(db.run("INSERT INTO products (owner_id, title, affiliate) VALUES (?, '다중 계정 상품', ?)", U, JSON.stringify({ shorten_url: 'https://link.coupang.com/a/M1' })).lastInsertRowid);
+  const disc = settings.getSection('publishing').disclosure_text;
+  const pub = publisher.schedule(U, pid, { post_text: '정리 고민 끝난 이야기', comment_text: `[광고] ${disc}\nhttps://link.coupang.com/a/M1`, account_id: a2.id });
+  assert.equal(pub.account_id, a2.id);
+  await publisher.process(pub.id);
+  const done = publisher.getOwned(U, pub.id);
+  assert.equal(done.publication_status, 'published', JSON.stringify(done));
+  const posting = calls.filter((c) => c.method === 'POST');
+  assert.ok(posting.length >= 3 && posting.every((c) => c.tok === T2), '본문·댓글 모두 고른 계정 토큰으로');
+  assert.ok(posting.some((c) => c.path.includes('/222/threads')), '고른 계정의 사용자 ID로 게시');
+  assert.equal(publisher.list(U)[0].account_username, 'daily.two');
+  // 계정을 고르지 않으면 기본 계정
+  const pub2 = publisher.schedule(U, pid, { post_text: '다른 글', comment_text: `[광고] ${disc}\nhttps://link.coupang.com/a/M1` });
+  assert.equal(pub2.account_id, a1.id);
+  publisher.cancel(U, pub2.id);
+  // 기본 계정 바꾸기 / 예약이 있는 계정은 삭제 막기
+  accounts.update(U, a2.id, { is_default: true });
+  assert.equal(accounts.list(U)[0].id, a2.id);
+  const pub3 = publisher.schedule(U, pid, { post_text: '예약 글', comment_text: `[광고] ${disc}\nhttps://link.coupang.com/a/M1`, account_id: a1.id, scheduled_at: new Date(Date.now() + 86400000).toISOString() });
+  assert.throws(() => accounts.remove(U, a1.id), (e) => e.code === 'CONFLICT');
+  publisher.cancel(U, pub3.id);
+  assert.equal(accounts.remove(U, a1.id).length, 1);
+  mk.restore();
+});
+
+test('자동 일상글: 요일·시간(KST) 스케줄 → 글 생성(반응 구걸 문구 차단) → 고른 계정으로 발행 / 승인 모드', async () => {
+  const accounts = require('../server/services/accounts');
+  const daily = require('../server/services/daily');
+  const U = 791;
+  db.run("INSERT OR IGNORE INTO users (id, email, name, password_hash, role) VALUES (?, 'daily@x.co', 'd', 'x', 'member')", U);
+  const TK = `TH${'d'.repeat(60)}`;
+  let published = [];
+  let gen = 0;
+  const mk = mockFetch([
+    [/graph\.threads\.net/, (u, o) => {
+      const url = new URL(u);
+      if (url.pathname.endsWith('/me')) return json(200, { id: '333', username: 'my.daily' });
+      if (url.pathname.endsWith('/threads')) { published.push({ text: url.searchParams.get('text'), tok: url.searchParams.get('access_token') }); return json(200, { id: 'dc1' }); }
+      if (url.pathname.endsWith('/threads_publish')) return json(200, { id: 'dp1' });
+      return json(200, { id: 'dp1', permalink: 'https://www.threads.com/@my.daily/post/d1' });
+    }],
+    [/generateContent/, (u, o) => {
+      gen++;
+      const t = JSON.parse(o.body).contents[0].parts[0].text;
+      assert.ok(t.includes('일상글') && t.includes('형식:') && t.includes('주제:'));
+      // 첫 초안은 반응 구걸 문구 → 다시 쓰기 요청이 와야 함
+      if (!t.includes('초안의 문제를 고쳐')) return geminiReply({ post_text: '퇴근하고 라면 끓였는데\n물 조절 또 실패함\n좋아요 눌러줘', topic: '야식' });
+      return geminiReply({ post_text: '퇴근하고 라면 끓였는데\n물 조절 또 실패함\n다들 물 몇 컵 넣어?', topic: '야식' });
+    }],
+  ]);
+  creds.save(U, 'gemini', { api_key: 'g-test-key-0123456789' });
+  const acc = await accounts.add(U, { access_token: TK });
+  // KST 시간 계산: 지금 기준 1시간 뒤(KST) 슬롯
+  const now = Date.now();
+  const kst = new Date(now + 9 * 3600000 + 3600000);
+  const hhmm = `${String(kst.getUTCHours()).padStart(2, '0')}:${String(kst.getUTCMinutes()).padStart(2, '0')}`;
+  assert.throws(() => daily.createSchedule(U, { account_id: acc.id, days: [], times: [hhmm] }), (e) => e.code === 'VALIDATION');
+  assert.throws(() => daily.createSchedule(U, { account_id: acc.id, days: [1], times: ['25:00'] }), (e) => e.code === 'VALIDATION');
+  const s = daily.createSchedule(U, { account_id: acc.id, days: [kst.getUTCDay()], times: [hhmm], jitter_min: 0, topics: '야식, 퇴근', tone: 'casual', mode: 'auto' });
+  const slots = daily.upcomingSlots(s, now, 30);
+  assert.equal(slots.length, 1);
+  assert.ok(Math.abs(slots[0].at - (now + 3600000)) < 61000, 'KST 시각을 UTC로 정확히 변환');
+  // 아직 20분 전이 아니면 글을 쓰지 않음
+  await daily.tick(now);
+  assert.equal(gen, 0);
+  const row = db.one('SELECT * FROM daily_posts WHERE schedule_id = ?', s.id);
+  assert.equal(row.status, 'pending');
+  // 발행 15분 전 → 생성, 발행 시각 → 게시
+  await daily.tick(now + 45 * 60000);
+  let p = db.one('SELECT * FROM daily_posts WHERE id = ?', row.id);
+  assert.equal(p.status, 'scheduled', p.last_error_message || '');
+  assert.equal(gen, 2, '반응 구걸 문구가 있어 1회 다시 씀');
+  assert.ok(!/좋아요 눌러/.test(p.post_text));
+  assert.ok(!/https?:|#/.test(p.post_text), '링크·해시태그 없음');
+  await daily.tick(now + 61 * 60000);
+  p = db.one('SELECT * FROM daily_posts WHERE id = ?', row.id);
+  assert.equal(p.status, 'published');
+  assert.equal(p.permalink, 'https://www.threads.com/@my.daily/post/d1');
+  assert.equal(published.length, 1);
+  assert.equal(published[0].tok, TK, '스케줄의 계정 토큰으로 발행');
+  await daily.tick(now + 62 * 60000);
+  assert.equal(published.length, 1, '같은 슬롯은 한 번만');
+  // 승인 모드: 미리 써두고 승인한 글만 발행
+  daily.updateSchedule(U, s.id, { mode: 'review', days: [0, 1, 2, 3, 4, 5, 6], times: ['00:00', '06:00', '12:00', '18:00'] });
+  const pv = await daily.previewNow(U, s.id);
+  assert.equal(pv.status, 'review');
+  await daily.tick(Date.now() + 2 * 3600000);
+  assert.equal(db.one('SELECT status FROM daily_posts WHERE id = ?', pv.id).status, 'review', '승인 전에는 발행 안 함');
+  daily.approve(U, pv.id, { post_text: '오늘은 일찍 잘 거야\n진짜로' });
+  await daily.tick(Date.now() + 2 * 3600000);
+  assert.equal(db.one('SELECT status FROM daily_posts WHERE id = ?', pv.id).status, 'published');
+  assert.equal(published.at(-1).text, '오늘은 일찍 잘 거야\n진짜로');
+  assert.ok(daily.BANNED_BAIT.test('맞팔해요') && daily.BANNED_BAIT.test('팔로우하면 정보 드림') && !daily.BANNED_BAIT.test('다들 어떻게 생각해?'));
+  // 계정을 지우면 스케줄 꺼짐
+  accounts.remove(U, acc.id);
+  assert.equal(daily.listSchedules(U)[0].enabled, false);
+  mk.restore();
+  creds.remove(U, 'gemini');
+});

@@ -340,3 +340,6 @@ details summary { cursor: pointer; font-weight: 600; color: var(--muted); font-s
 .acc-switch .acc-pick { flex: 1 1 100%; order: 3; min-width: 0; flex-wrap: nowrap; overflow-x: auto; padding-bottom: 2px; }
 .acc-switch > a { margin-left: auto; }
 .acc-switch .acc-pick label { white-space: nowrap; flex: none; }
+.input.secret { -webkit-text-security: disc; text-security: disc; font-family: ui-monospace, monospace; }
+.acc-add { width: 100%; margin-top: 12px; padding: 14px; border: 1.5px dashed var(--border); border-radius: 12px; background: transparent; color: var(--brand); font-weight: 700; font-size: 15px; cursor: pointer; }
+.acc-add:hover { border-color: var(--brand); background: color-mix(in srgb, var(--brand) 8%, transparent); }

@@ -123,6 +123,7 @@ const DEFAULTS = {
     tikhub_base: 'https://api.tikhub.io',
     tikhub_threads_search: '/api/v1/threads/web/search_top',
     tikhub_threads_search_param: 'query',
+    tikhub_threads_search_fallback: '/api/v1/threads/web/search_recent', // 주 검색이 계속 실패할 때 대신 쓰는 최신글 검색
     tikhub_threads_post_detail: '/api/v1/threads/web/fetch_post_detail',
     tikhub_threads_post_param: 'post_id',
     tikhub_threads_post_url_param: 'url',

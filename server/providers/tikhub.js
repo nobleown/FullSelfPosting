@@ -24,9 +24,10 @@ async function test(ownerId) {
   return { ok: true, detail: `인증 확인${balance != null ? ` · 잔액 ${balance}` : ''}`, raw_keys: Object.keys(d).slice(0, 10) };
 }
 
-async function searchThreads(ownerId, keyword, cursor) {
+async function searchThreads(ownerId, keyword, cursor, { fallback = false } = {}) {
   const ep = settings.getSection('endpoints');
-  const body = await get(ownerId, ep.tikhub_threads_search, { [ep.tikhub_threads_search_param]: keyword, cursor, end_cursor: cursor });
+  const path = fallback && ep.tikhub_threads_search_fallback ? ep.tikhub_threads_search_fallback : ep.tikhub_threads_search;
+  const body = await get(ownerId, path, { [ep.tikhub_threads_search_param]: keyword, cursor, end_cursor: cursor });
   return { posts: findThreadsPosts(body), next: findCursor(body) };
 }
 

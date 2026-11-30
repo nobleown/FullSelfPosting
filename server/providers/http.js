@@ -60,11 +60,15 @@ async function request(provider, url, { method = 'GET', headers = {}, body, time
     // 잔액 소진을 403·400 등으로 돌려주는 공급자(fal.ai: "User is locked. Reason: Exhausted balance")
     const noBalance = /exhausted balance|insufficient (balance|credit|funds)|top up your balance|credit balance is too low|out of credits/i.test(String(msg));
     if (noBalance) code = 'PROVIDER_PAYMENT_REQUIRED';
+    // TikHub 등이 일시적인 상위 서버 실패를 400 "Request failed. Please retry"로 돌려줌 → 형식 오류가 아니라 일시 장애(과금 없음)
+    const transient400 = res.status === 400 && /please retry|try again later|temporarily/i.test(String(msg));
+    if (transient400) code = 'PROVIDER_UNAVAILABLE';
     logUsage(ownerId, provider, label, res.status, false, code, Date.now() - started);
     const BILLING = { fal: 'fal.ai 대시보드 → Billing(fal.ai/dashboard/billing)', tikhub: 'TikHub 대시보드 → 잔액 충전', gemini: 'Google AI Studio → 결제 설정', coupang: '쿠팡파트너스' };
     throw new AppError(code, {
       provider, detail: scrub(`HTTP ${res.status}: ${msg}`),
       ...(noBalance ? { message: `${provider === 'fal' ? 'fal.ai' : provider} 크레딧 잔액이 부족해요.`, hint: `${BILLING[provider] || '공급자 대시보드'}에서 충전한 뒤 “실패한 것만 다시 생성”을 누르세요. 실패한 요청은 과금되지 않았어요.` } : {}),
+      ...(transient400 ? { message: `${provider === 'tikhub' ? 'TikHub' : provider} 서버가 일시적으로 요청을 처리하지 못했어요(과금 없음).`, hint: '잠시 후 자동으로 다시 시도해요. 계속되면 조금 뒤 "지금 수집"을 눌러 보세요.' } : {}),
     });
   }
   // 일부 공급자(TikHub 등)는 HTTP 200 + 본문 code 로 오류를 전달한다

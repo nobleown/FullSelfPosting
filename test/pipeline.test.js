@@ -1173,3 +1173,37 @@ test('다중 계정 수정·전환: 이름·메모·계정별 말투·토큰 교
   publisher.cancel(U, pub2.id);
   mk.restore();
 });
+
+test('수집: TikHub 주 검색이 계속 "Please retry"면 최신글 검색으로 대신 수집, 일시 오류 안내 문구, 전체 실패 시 30분 뒤 재수집', async () => {
+  creds.save(OWNER, 'tikhub', { api_key: 'tk-test-0123456789' });
+  const old = settings.getSection('collection');
+  settings.saveSection('collection', { keywords: ['대체검색'], max_pages_per_keyword: 1, auto_interval_hours: 12 });
+  const post = { pk: '99101', code: 'FB1', caption: { text: '쿠팡 추천템 대체' }, taken_at: Math.floor(Date.now() / 1000), like_count: 50, user: { username: 'fb' }, text_post_app_info: { direct_reply_count: 3, repost_count: 1 } };
+  let top = 0; let recent = 0;
+  const retry = () => json(400, { detail: { message: "Request failed. Please retry. You won't be charged for this request." } });
+  let mk = mockFetch([
+    [/threads\/web\/search_top/, () => { top++; return retry(); }],
+    [/threads\/web\/search_recent/, () => { recent++; return json(200, { data: { items: [post] } }); }],
+  ]);
+  let run = await collector.run(OWNER, 'manual');
+  mk.restore();
+  assert.equal(run.status, 'success', JSON.stringify(run.rejection_summary));
+  assert.equal(top, 4, '주 검색 4번(재시도 3번)');
+  assert.equal(recent, 1, '최신글 검색으로 대신 수집');
+  assert.equal(run.fetched_count, 1);
+  // 둘 다 실패 → 일시 오류로 안내(형식 오류 아님), 30분 지나면 자동 재수집
+  mk = mockFetch([[/threads\/web\/search_(top|recent)/, retry]]);
+  run = await collector.run(OWNER, 'manual');
+  mk.restore();
+  assert.equal(run.status, 'failed');
+  assert.equal(run.error_code, 'PROVIDER_UNAVAILABLE');
+  assert.ok(/일시적으로/.test(run.error_message), run.error_message);
+  assert.equal(collector.maybeScheduledCollect(OWNER), false, '30분 전에는 재수집 안 함');
+  db.run('UPDATE collection_runs SET started_at = ? WHERE id = ?', new Date(Date.now() - 31 * 60000).toISOString(), run.id);
+  mk = mockFetch([[/threads\/web\/search_top/, () => json(200, { data: { items: [post] } })]]);
+  assert.equal(collector.maybeScheduledCollect(OWNER), true, '일시 오류 실패 30분 뒤 자동 재수집');
+  for (let i = 0; i < 100 && collector.status(OWNER).running; i++) await new Promise((r) => setTimeout(r, 10));
+  mk.restore();
+  settings.saveSection('collection', { keywords: old.keywords, max_pages_per_keyword: old.max_pages_per_keyword, auto_interval_hours: 12 });
+  creds.remove(OWNER, 'tikhub');
+});

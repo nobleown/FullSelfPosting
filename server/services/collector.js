@@ -117,18 +117,32 @@ function pickProvider(ownerId) {
 
 const running = new Set();
 
-/** TikHub 일시 오류(400 "Please retry"·429·5xx·시간 초과)는 과금되지 않으므로 잠시 후 최대 2회 재시도 */
+/**
+ * TikHub 일시 오류(400 "Please retry"·429·5xx·시간 초과)는 과금되지 않으므로 간격을 늘려 최대 3회 재시도.
+ * 그래도 실패하면 첫 페이지는 최신글 검색(search_recent)으로 한 번 더 시도한다.
+ */
+const TRANSIENT = ['PROVIDER_UNAVAILABLE', 'PROVIDER_TIMEOUT', 'PROVIDER_NETWORK', 'PROVIDER_RATE_LIMITED'];
+const isTransient = (e) => TRANSIENT.includes(e.code) || (e.code === 'PROVIDER_BAD_REQUEST' && /retry/i.test(String(e.detail || '')));
 async function searchWithRetry(ownerId, kw, cursor) {
-  for (let attempt = 0; ; attempt++) {
+  const wait = (ms) => new Promise((r) => setTimeout(r, process.env.NODE_ENV === 'test' ? 5 : ms));
+  let last;
+  for (let attempt = 0; attempt < 4; attempt++) {
     try {
       return await tikhub.searchThreads(ownerId, kw, cursor);
     } catch (e) {
-      const transient = ['PROVIDER_UNAVAILABLE', 'PROVIDER_TIMEOUT', 'PROVIDER_NETWORK', 'PROVIDER_RATE_LIMITED'].includes(e.code)
-        || (e.code === 'PROVIDER_BAD_REQUEST' && /retry/i.test(String(e.detail || '')));
-      if (!transient || attempt >= 2) throw e;
-      await new Promise((r) => setTimeout(r, (attempt + 1) * (process.env.NODE_ENV === 'test' ? 5 : 2500)));
+      last = e;
+      if (!isTransient(e)) throw e;
+      if (attempt < 3) await wait([3000, 8000, 15000][attempt]);
     }
   }
+  if (!cursor) {
+    try {
+      const r = await tikhub.searchThreads(ownerId, kw, null, { fallback: true });
+      console.warn(`[collect] owner=${ownerId} kw="${kw}" 주 검색 실패 → 최신글 검색으로 대신 수집 (${r.posts.length}건)`);
+      return { ...r, next: null };
+    } catch (e2) { if (!isTransient(e2)) throw e2; }
+  }
+  throw last;
 }
 
 /** 수집 게시물 현황 (검색 결과가 없을 때 원인 안내·서버 로그용, 집계만) */
@@ -279,8 +293,13 @@ function maybeScheduledCollect(ownerId) {
   const hours = Number(settings.getSection('collection').auto_interval_hours) || 0;
   if (hours <= 0 || running.has(ownerId)) return false;
   try { pickProvider(ownerId); } catch { return false; }
-  const last = db.one("SELECT started_at FROM collection_runs WHERE owner_id = ? AND trigger != 'url' ORDER BY id DESC LIMIT 1", ownerId);
-  if (last && Date.now() - new Date(last.started_at).getTime() < hours * 3600000) return false;
+  const last = db.one("SELECT started_at, status, error_code FROM collection_runs WHERE owner_id = ? AND trigger != 'url' ORDER BY id DESC LIMIT 1", ownerId);
+  const elapsed = last ? Date.now() - new Date(last.started_at).getTime() : Infinity;
+  // 직전 수집이 일시 오류로 전부 실패했으면 다음 주기까지 기다리지 않고 30분 뒤 다시 (마지막 성공 이후 최대 4번)
+  const lastOk = db.one("SELECT MAX(started_at) AS t FROM collection_runs WHERE owner_id = ? AND trigger != 'url' AND status IN ('success','partial')", ownerId)?.t;
+  const failsSinceOk = db.one("SELECT COUNT(*) AS n FROM collection_runs WHERE owner_id = ? AND trigger != 'url' AND status = 'failed' AND started_at > ?", ownerId, lastOk || '').n;
+  const retrySoon = last?.status === 'failed' && TRANSIENT.concat('PROVIDER_BAD_REQUEST').includes(last.error_code) && failsSinceOk <= 4 && elapsed >= 30 * 60000;
+  if (last && elapsed < hours * 3600000 && !retrySoon) return false;
   run(ownerId, 'schedule').catch((e) => logError(ownerId, 'collect', e, { trigger: 'schedule' }));
   return true;
 }

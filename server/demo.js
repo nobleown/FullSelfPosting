@@ -229,4 +229,36 @@ async function runFix(runId, spec) {
   log('보완 완료', n);
 }
 
-module.exports = { run, run3, runImages, runFix };
+/** TikHub Threads 검색 진단: 후보 경로·파라미터별 응답 상태만 로그로 남긴다 (키·토큰은 남기지 않음) */
+async function runProbe(runId) {
+  const creds = require('./credentials');
+  const owner = db.one("SELECT id FROM users WHERE role = 'admin' ORDER BY id LIMIT 1")?.id;
+  const c = creds.resolve(owner, 'tikhub');
+  const base = settings.getSection('endpoints').tikhub_base;
+  const q = encodeURIComponent('쿠팡 추천템');
+  const cands = [
+    `/api/v1/tikhub/user/get_user_info`,
+    `/api/v1/threads/web/search_top?query=${q}`,
+    `/api/v1/threads/web/search_top?keyword=${q}`,
+    `/api/v1/threads/web/search_top?query=${encodeURIComponent('추천템')}`,
+    `/api/v1/threads/web/search_top?query=coupang`,
+    `/api/v1/threads/web/search_recent?query=${q}`,
+    `/api/v1/threads/web/search_profiles?query=${q}`,
+    `/api/v1/threads/web/fetch_user_info?username=zuck`,
+    `/api/v1/threads/web/fetch_user_posts?user_id=314216`,
+  ];
+  log(`probe ${runId} 시작`);
+  for (const path of cands) {
+    const t0 = Date.now();
+    try {
+      const r = await fetch(`${base}${path}`, { headers: { Authorization: `Bearer ${c.api_key}` }, signal: AbortSignal.timeout(45000) });
+      const txt = await r.text();
+      let items = '';
+      try { const j = JSON.parse(txt); const d = j.data; items = d ? ` dataKeys=${Object.keys(d).slice(0, 8).join(',')}` : ''; } catch { /* 텍스트 */ }
+      log(`probe ${r.status} ${Date.now() - t0}ms ${path.replace(/\?.*/, '')} ${path.includes('?') ? path.split('?')[1].replace(/=.*/, '') : ''}${items} :: ${short(txt, r.ok ? 160 : 400)}`);
+    } catch (e) { log(`probe ERR ${path} ${e.name} ${e.message}`); }
+  }
+  log(`probe ${runId} 끝`);
+}
+
+module.exports = { run, run3, runImages, runFix, runProbe };

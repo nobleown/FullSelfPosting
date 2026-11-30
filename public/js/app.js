@@ -6,7 +6,7 @@ const NAV = [
   { group: '작업' },
   { href: '#/', icon: 'home', label: '대시보드', match: /^#\/?$/ },
   { href: '#/create', icon: 'spark', label: '쇼핑 스레드 만들기', match: /^#\/(create|work)/ },
-  { href: '#/threads', icon: 'fire', label: '인기 쇼핑 스레드' },
+  { href: '#/threads', icon: 'fire', label: '인기 쇼핑 게시물' },
   { href: '#/drafts', icon: 'pen', label: '작업 목록' },
   { href: '#/schedule', icon: 'calendar', label: '예약 관리' },
   { href: '#/daily', icon: 'pen', label: '자동 일상글' },

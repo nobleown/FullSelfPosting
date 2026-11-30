@@ -1,14 +1,17 @@
 import { api, esc, dt, ago, n, errorBox, busy, toast, empty, icon, statusBadge, modal } from '../core.js';
 
+const PLAT = { threads: ['Threads', '@'], instagram: ['Instagram', '@'] };
+const platBadge = (p) => `<span class="plat plat-${p.platform === 'instagram' ? 'ig' : 'th'}">${p.platform === 'instagram' ? 'Instagram' : 'Threads'}</span>`;
+
 function postCard(p) {
   const thumb = p.media?.[0]?.thumb || (p.media?.[0]?.type === 'image' ? p.media[0].url : null);
   return `<div class="card post-card">
     <div class="post">
       ${thumb ? `<img class="thumb" src="${esc(thumb)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.style.visibility='hidden'">` : '<div class="thumb"></div>'}
       <div class="stack" style="gap:6px;min-width:0">
-        <div class="row" style="gap:6px"><b style="font-size:13px">@${esc(p.username || '알 수 없음')}</b><span class="faint" style="font-size:12px">${dt(p.posted_at)}</span></div>
+        <div class="row" style="gap:6px">${platBadge(p)}<b style="font-size:13px">@${esc(p.username || '알 수 없음')}</b><span class="faint" style="font-size:12px">${dt(p.posted_at)}</span></div>
         ${p.url ? `<a class="text" href="${esc(p.url)}" target="_blank" rel="noopener" style="color:inherit" title="원본 게시물 열기">${esc(p.text || '(본문 없음)')}</a>` : `<div class="text">${esc(p.text)}</div>`}
-        <div class="metrics"><span>♥ <b>${n(p.like_count)}</b></span><span>💬 <b>${n(p.reply_count)}</b></span><span>↻ <b>${n(p.repost_count)}</b></span>
+        <div class="metrics"><span>♥ <b>${n(p.like_count)}</b></span><span>💬 <b>${n(p.reply_count)}</b></span>${p.platform === 'instagram' ? (p.view_count != null ? `<span>▶ <b>${n(p.view_count)}</b></span>` : '') : `<span>↻ <b>${n(p.repost_count)}</b></span>`}
           ${p.metrics_source ? `<span class="faint">출처 ${esc(p.metrics_source)} · ${ago(p.observed_at)} 관측</span>` : '<span class="faint">지표 미제공</span>'}</div>
         <div class="chips">${p.shopping_signals.slice(0, 4).map((s) => `<span class="badge">${esc(s)}</span>`).join('')}</div>
         <div class="row" style="margin-top:2px">
@@ -23,19 +26,20 @@ const METRICS = [['likes', '좋아요'], ['replies', '댓글'], ['reposts', '리
 const SORT_KEY = 'ta.threads.sort.v2';
 const getSort = () => { try { return localStorage.getItem(SORT_KEY) || 'recent'; } catch { return 'recent'; } };
 const setSort = (v) => { try { localStorage.setItem(SORT_KEY, v); } catch { /* 무시 */ } };
-const filterSummary = (f) => [`게시 7~${f.days}일 전`, ...METRICS.filter(([k]) => f[k].on).map(([k, l]) => `${l} ${n(f[k].min)}+`)].join(' · ');
+const SOURCES = [['threads', 'Threads'], ['instagram', 'Instagram']];
+const filterSummary = (f) => [(f.sources || ['threads', 'instagram']).map((x) => (x === 'instagram' ? 'Instagram' : 'Threads')).join('+'), `게시 7~${f.days}일 전`, ...METRICS.filter(([k]) => f[k].on).map(([k, l]) => `${l} ${n(f[k].min)}+`)].join(' · ');
 
 /**
  * 만들기 화면: 지금 가장 핫한 쇼핑 스레드 상품 TOP 5 (서버 핫 점수 알고리즘)
  */
 export async function mountHot(el) {
   el.innerHTML = `
-    <div class="card-head" style="gap:8px;flex-wrap:wrap"><div><h2>🔥 지금 가장 핫한 상품 TOP 5</h2><div class="hint" id="hotStatus">게시 7~90일 된 쇼핑 스레드 중 반응이 빠르게 몰렸고 사진에 상품 실물이 보이는 글만 골랐어요.</div></div>
+    <div class="card-head" style="gap:8px;flex-wrap:wrap"><div><h2>🔥 지금 가장 핫한 상품 TOP 5</h2><div class="hint" id="hotStatus">게시 7~90일 된 쇼핑 게시물(Threads·Instagram 중 필터에서 고른 곳) 중 반응이 빠르게 몰렸고 사진에 상품 실물이 보이는 글만 골랐어요.</div></div>
       <a class="btn sm" href="#/threads">인기 탭에서 더 보기</a></div>
     <div id="hotList"><div class="skeleton"></div></div>`;
   const [hot, st] = await Promise.all([api.get('/threads/hot?limit=5'), api.get('/threads/status').catch(() => null)]);
   const ls = st?.last_success;
-  if (ls) el.querySelector('#hotStatus').textContent = `게시 7~90일 된 쇼핑 스레드 중 반응이 빠르게 몰렸고 사진에 상품 실물이 보이는 글만 골랐어요 · 마지막 수집 ${dt(ls.finished_at)}${ls.trigger === 'schedule' ? ' (자동)' : ''}`;
+  if (ls) el.querySelector('#hotStatus').textContent = `게시 7~90일 된 쇼핑 게시물(Threads·Instagram 중 필터에서 고른 곳) 중 반응이 빠르게 몰렸고 사진에 상품 실물이 보이는 글만 골랐어요 · 마지막 수집 ${dt(ls.finished_at)}${ls.trigger === 'schedule' ? ' (자동)' : ''}`;
   const list = el.querySelector('#hotList');
   list.innerHTML = hot.items.length ? `<div class="stack" style="gap:10px">${hot.items.map((p, i) => {
     const thumb = p.media?.[0]?.thumb || (p.media?.[0]?.type === 'image' ? p.media[0].url : null);
@@ -44,7 +48,7 @@ export async function mountHot(el) {
       ${thumb ? `<img class="hot-thumb" src="${esc(thumb)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.style.visibility='hidden'">` : '<div class="hot-thumb"></div>'}
       <div style="min-width:0;flex:1">
         <div class="hot-text">${esc(p.text || '(본문 없음)')}</div>
-        <div class="metrics"><span>@${esc(p.username || '')}</span><span>♥ <b>${n(p.like_count)}</b></span><span>💬 <b>${n(p.reply_count)}</b></span><span>↻ <b>${n(p.repost_count)}</b></span></div>
+        <div class="metrics">${platBadge(p)}<span>@${esc(p.username || '')}</span><span>♥ <b>${n(p.like_count)}</b></span><span>💬 <b>${n(p.reply_count)}</b></span>${p.platform === 'instagram' ? (p.view_count != null ? `<span>▶ <b>${n(p.view_count)}</b></span>` : '') : `<span>↻ <b>${n(p.repost_count)}</b></span>`}</div>
         <div class="chips" style="margin-top:4px">${p.hot_reasons.map((r) => `<span class="badge">${esc(r)}</span>`).join('')}</div>
         <div class="row" style="margin-top:6px">${p.url ? `<a class="btn sm" href="${esc(p.url)}" target="_blank" rel="noopener">${icon('ext')}원본</a>` : ''}<button type="button" class="btn sm primary" data-pick="${p.id}" data-busy="준비 중…">이 상품으로 시작</button></div>
       </div></div>`;
@@ -70,7 +74,7 @@ export async function mountPopular(el) {
   let polling = null;
 
   el.innerHTML = `
-    <div class="card-head" style="gap:8px;flex-wrap:wrap"><div><h2>쇼핑 스레드 검색</h2><div class="hint" id="popStatus">수집 상태 확인 중…</div></div>
+    <div class="card-head" style="gap:8px;flex-wrap:wrap"><div><h2>인기 쇼핑 게시물 검색</h2><div class="hint" id="popStatus">수집 상태 확인 중…</div></div>
       <button class="btn sm" id="collect" data-busy="수집 중…">${icon('refresh')}지금 수집</button></div>
     <div id="popAlert"></div>
     <div id="trends" style="margin-bottom:10px"></div>
@@ -95,6 +99,9 @@ export async function mountPopular(el) {
       <h2 style="margin:0 0 4px">검색 필터</h2>
       <p class="hint" style="margin:0 0 14px">같은 상품이 너무 가까운 시기에 겹치지 않도록 게시된 지 7일이 지난 글만 보여줘요. 기간은 항상 적용되고, 체크한 항목은 모두 만족(AND)해야 해요. 좋아요·댓글·리포스트 중 최소 1개는 체크해야 해요. 저장하면 이후 추천·검색에 계속 사용돼요.</p>
       <form class="stack" style="gap:12px">
+        <div class="row" style="gap:10px;align-items:center;flex-wrap:wrap"><label style="width:96px;flex-shrink:0"><b>끌어올 곳</b></label>
+          <div class="acc-pick">${SOURCES.map(([k, l]) => `<label><input type="checkbox" name="src" value="${k}" ${(filter.sources || ['threads', 'instagram']).includes(k) ? 'checked' : ''}>${l}</label>`).join('')}</div>
+          <span class="hint" style="flex-basis:100%">고른 곳에서 인기 쇼핑 게시물을 수집하고, 추천·검색에도 그곳 글만 보여줘요. 인스타그램은 수집 키워드를 해시태그로 찾아요(예: 쿠팡 추천템 → #쿠팡추천템). 인스타그램에는 리포스트 수가 없어 리포스트 조건을 켜면 빠져요.</span></div>
         <div class="row" style="gap:10px;align-items:center"><label style="width:96px;flex-shrink:0"><b>기간</b></label>
           <select class="input" name="days" style="width:auto">${[14, 30, 60, 90].map((d) => `<option value="${d}" ${filter.days === d ? 'selected' : ''}>7일 전 ~ ${d}일 전</option>`).join('')}</select></div>
         ${METRICS.map(([k, label]) => `<div class="row" style="gap:10px;align-items:center">
@@ -105,6 +112,9 @@ export async function mountPopular(el) {
         <div class="row" style="justify-content:flex-end"><button type="button" class="btn" data-close>취소</button><button class="btn primary" data-busy="저장 중…">저장</button></div>
       </form>`);
     const form = m.el.querySelector('form');
+    form.querySelectorAll('[name=src]').forEach((cb) => {
+      cb.onchange = () => { if (![...form.querySelectorAll('[name=src]')].some((x) => x.checked)) { cb.checked = true; toast('Threads·Instagram 중 하나는 꼭 선택해야 해요.', 'bad'); } };
+    });
     METRICS.forEach(([k]) => {
       const cb = form.querySelector(`[name=on_${k}]`);
       cb.onchange = () => {
@@ -114,14 +124,14 @@ export async function mountPopular(el) {
     });
     form.onsubmit = (e) => {
       e.preventDefault();
-      const next = { days: Number(form.days.value) };
+      const next = { days: Number(form.days.value), sources: [...form.querySelectorAll('[name=src]:checked')].map((x) => x.value) };
       METRICS.forEach(([k]) => { next[k] = { on: form.querySelector(`[name=on_${k}]`).checked, min: Number(form.querySelector(`[name=min_${k}]`).value || 0) }; });
       busy(e.submitter, async () => {
         try {
           filter = (await api.put('/threads/filter', { filter: next })).filter;
           m.close();
           showSummary();
-          toast('필터를 저장했어요. 이후 검색에 계속 적용돼요.');
+          toast(`필터를 저장했어요. 다음 수집부터 ${filter.sources.map((x) => (x === 'instagram' ? 'Instagram' : 'Threads')).join('·')}에서 끌어와요.`);
           page = 1;
           await loadList();
           loadTrends();
@@ -201,9 +211,9 @@ export async function mountPopular(el) {
 }
 
 export async function render({ el, setTitle }) {
-  setTitle('인기 쇼핑 스레드');
+  setTitle('인기 쇼핑 게시물');
   el.innerHTML = `
-    <div class="page-head"><div><h1>인기 쇼핑 스레드</h1><p>트렌드 키워드와 검색 조건에 맞는 쇼핑 스레드를 최신순으로 20개씩 보여줘요. 서버가 주기적으로 자동 수집하고, 다이소 상품은 제외돼요.</p></div></div>
+    <div class="page-head"><div><h1>인기 쇼핑 게시물</h1><p>Threads·Instagram에서 트렌드 키워드와 검색 조건에 맞는 쇼핑 게시물을 최신순으로 20개씩 보여줘요. 서버가 주기적으로 자동 수집하고, 다이소 상품은 제외돼요.</p></div></div>
     <div class="card" id="popular"></div>`;
   return mountPopular(el.querySelector('#popular'));
 }

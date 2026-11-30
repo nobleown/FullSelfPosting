@@ -115,7 +115,7 @@ function productHead(p, cost) {
         ${p.affiliate?.shorten_url ? '<span class="badge ok">파트너스 링크</span>' : ''}
         ${cost ? `<span class="badge ${cost.committed > cost.cap * 0.9 ? 'warn' : ''}" title="분석·이미지·재시도·글 작성 모두 포함">이 스레드 비용 ${cost.committed}원 / ${cost.cap}원</span>` : ''}
         ${p.matched?.price ? `<span class="faint num">${won(p.matched.price)}</span>` : ''}
-        ${p.source_post?.url ? `<a href="${esc(p.source_post.url)}" target="_blank" rel="noopener" class="faint">원본 스레드 ↗</a>` : ''}
+        ${p.source_post?.url ? `<a href="${esc(p.source_post.url)}" target="_blank" rel="noopener" class="faint">원본 게시물 ↗</a>` : ''}
       </div></div></div>`;
 }
 
@@ -196,10 +196,10 @@ async function stepMatch(env) {
         <div id="affOut"></div></div>` : ''}
       <div class="card">
         <div class="card-head"><div><h2>쿠팡에서 동일 상품 찾기</h2><div class="hint">일치도와 판정 근거를 참고해 고르세요. 규격·색상이 명확히 다른 상품과 사진이 상자 모습인 상품은 선택할 수 없어요.</div></div></div>
-        <form class="row" id="search"><input class="input" id="kw" value="${esc(a.search_queries?.[0] || [a.brand, a.model, a.product_name].filter(Boolean).join(' ') || (p().source_post ? '' : p().title))}" placeholder="${p().source_post && !a.extracted_at ? '원본 스레드에서 상품명을 찾는 중…' : '쿠팡 검색어'}" style="flex:1;min-width:200px"><button class="btn primary" data-busy="검색 중…">쿠팡 검색</button></form>
+        <form class="row" id="search"><input class="input" id="kw" value="${esc(a.search_queries?.[0] || [a.brand, a.model, a.product_name].filter(Boolean).join(' ') || (p().source_post ? '' : p().title))}" placeholder="${p().source_post && !a.extracted_at ? '원본 게시물에서 상품명을 찾는 중…' : '쿠팡 검색어'}" style="flex:1;min-width:200px"><button class="btn primary" data-busy="검색 중…">쿠팡 검색</button></form>
         <details style="margin-top:10px"><summary>상품 식별 정보 (판정 기준)</summary>
           <form class="grid grid-3" id="attrs" style="margin-top:10px">${[['product_name', '품목명'], ['brand', '브랜드'], ['model', '모델명'], ['spec', '규격'], ['color', '색상'], ['shape', '핵심 단어']].map(([k, l]) => `<div class="field"><label>${l}</label><input class="input" name="${k}" value="${esc(a[k] || '')}"></div>`).join('')}</form>
-          <div class="row" style="margin-top:8px"><button class="btn sm" id="saveAttrs">저장 후 재판정</button>${p().source_post ? '<button class="btn sm" id="extract" data-busy="분석 중…">원본 스레드에서 AI 추출</button>' : ''}</div></details>
+          <div class="row" style="margin-top:8px"><button class="btn sm" id="saveAttrs">저장 후 재판정</button>${p().source_post ? '<button class="btn sm" id="extract" data-busy="분석 중…">원본 게시물에서 AI 추출</button>' : ''}</div></details>
         <div id="searchOut" style="margin-top:10px">${searchErr ? errorBox(searchErr) : ''}</div>
         ${cands.length && cands.every(boxed) ? '<div class="alert warn" style="margin-top:12px"><b>모든 후보의 쿠팡 사진이 상자 모습이에요.</b>상품의 실제 모습을 알 수 없어 진행할 수 없어요. 다른 검색어로 찾아보거나 다른 상품으로 시작하세요.</div>' : ''}
         <div class="stack" style="margin-top:12px">${cands.length ? cands.map((c) => candCard(c, p().matched_candidate_id)).join('') : ''}</div>

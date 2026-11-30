@@ -87,13 +87,14 @@ function upsertPost(ownerId, p, ev, provider, runId, metricsSource) {
   const observed = db.now();
   db.run(
     `INSERT INTO threads_posts (owner_id, remote_id, shortcode, url, username, text, media, posted_at, observed_at, like_count, reply_count, repost_count, quote_count,
-       metrics_source, provider, run_id, is_shopping, shopping_signals, status, reject_reasons, item_type, product_view)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+       metrics_source, provider, run_id, is_shopping, shopping_signals, status, reject_reasons, item_type, product_view, platform, view_count)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
      ON CONFLICT(owner_id, remote_id) DO UPDATE SET
        url = COALESCE(excluded.url, url), text = excluded.text, media = excluded.media, posted_at = COALESCE(excluded.posted_at, posted_at),
        observed_at = excluded.observed_at,
        like_count = COALESCE(excluded.like_count, like_count), reply_count = COALESCE(excluded.reply_count, reply_count),
        repost_count = COALESCE(excluded.repost_count, repost_count), quote_count = COALESCE(excluded.quote_count, quote_count),
+       view_count = COALESCE(excluded.view_count, view_count),
        metrics_source = COALESCE(excluded.metrics_source, metrics_source), provider = excluded.provider, run_id = excluded.run_id,
        is_shopping = excluded.is_shopping, shopping_signals = excluded.shopping_signals, status = excluded.status, reject_reasons = excluded.reject_reasons,
        product_view = CASE WHEN threads_posts.product_view IS NULL OR threads_posts.product_view IN ('unavailable', 'no_image') THEN excluded.product_view ELSE threads_posts.product_view END`,
@@ -101,6 +102,7 @@ function upsertPost(ownerId, p, ev, provider, runId, metricsSource) {
     p.like_count, p.reply_count, p.repost_count, p.quote_count, metricsSource, provider, runId, ev.is_shopping ? 1 : 0, db.S(ev.signals), ev.status, db.S(ev.reasons),
     ev.is_shopping && looksNonProduct(p.text) ? 'service_hint' : null,
     visualUrls(p.media).length ? null : 'no_image',
+    p.platform === 'instagram' ? 'instagram' : 'threads', p.view_count ?? null,
   );
   return db.one('SELECT * FROM threads_posts WHERE owner_id = ? AND remote_id = ?', ownerId, p.remote_id);
 }
@@ -145,6 +147,24 @@ async function searchWithRetry(ownerId, kw, cursor) {
   throw last;
 }
 
+/** 인스타그램 해시태그: 일시 오류는 2회 재시도 후 대체 경로(v2) 1회 */
+async function igWithRetry(ownerId, kw, cursor) {
+  const wait = (ms) => new Promise((r) => setTimeout(r, process.env.NODE_ENV === 'test' ? 5 : ms));
+  let last;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try { return await tikhub.searchInstagram(ownerId, kw, cursor); } catch (e) {
+      last = e;
+      if (!isTransient(e)) break;
+      if (attempt < 2) await wait([3000, 8000][attempt]);
+    }
+  }
+  // 인증·결제 오류는 대체 경로도 똑같이 실패하므로 바로 중단
+  if (!cursor && !['PROVIDER_AUTH_FAILED', 'PROVIDER_PAYMENT_REQUIRED'].includes(last?.code)) {
+    try { return { ...(await tikhub.searchInstagram(ownerId, kw, null, { fallback: true })), next: null }; } catch { /* 처음 오류를 알림 */ }
+  }
+  throw last;
+}
+
 /** 수집 게시물 현황 (검색 결과가 없을 때 원인 안내·서버 로그용, 집계만) */
 function diagnostics(ownerId, f = getFilter(ownerId)) {
   const { since, until } = ageWindow(f.days);
@@ -164,12 +184,13 @@ async function run(ownerId, trigger = 'manual', { keywords } = {}) {
   const provider = pickProvider(ownerId);
   const cfg = settings.getSection('collection');
   const kws = (keywords && keywords.length ? keywords : cfg.keywords).slice(0, 30);
+  const sources = getFilter(ownerId).sources;
   const runId = Number(db.run('INSERT INTO collection_runs (owner_id, trigger, provider, keywords) VALUES (?,?,?,?)', ownerId, trigger, provider, db.S(kws)).lastInsertRowid);
   running.add(ownerId);
   const seen = new Map();
   const errors = [];
   try {
-    for (const kw of kws) {
+    for (const kw of sources.includes('threads') ? kws : []) {
       try {
         if (provider === 'tikhub') {
           let cursor;
@@ -204,6 +225,32 @@ async function run(ownerId, trigger = 'manual', { keywords } = {}) {
         logError(ownerId, 'collect', e, { keyword: kw, provider });
         // 인증/결제 오류는 이후 키워드도 동일하게 실패하므로 즉시 중단
         if (['PROVIDER_AUTH_FAILED', 'PROVIDER_PAYMENT_REQUIRED', 'PROVIDER_NOT_CONFIGURED'].includes(e.code)) break;
+      }
+    }
+    // 인스타그램: 키워드를 해시태그로 (TikHub 필요)
+    if (sources.includes('instagram')) {
+      if (provider !== 'tikhub') errors.push({ keyword: 'Instagram', code: 'COLLECT_NO_PROVIDER', message: '인스타그램 수집은 TikHub 연결이 필요해요.' });
+      else {
+        for (const kw of kws) {
+          try {
+            let cursor;
+            for (let page = 0; page < cfg.max_pages_per_keyword; page++) {
+              let r;
+              try { r = await igWithRetry(ownerId, kw, cursor); } catch (e) {
+                if (page > 0) { console.warn(`[collect] owner=${ownerId} IG #${kw} page=${page + 1} 실패(무시): ${e.code}`); break; }
+                throw e;
+              }
+              r.posts.forEach((p) => seen.set(p.remote_id, p));
+              if (!r.next || r.next === cursor) break;
+              cursor = r.next;
+            }
+          } catch (e) {
+            errors.push({ keyword: `IG #${kw.replace(/\s+/g, '')}`, code: e.code || 'UNKNOWN', message: e.message, detail: e.detail });
+            console.warn(`[collect] owner=${ownerId} IG #${kw} 실패: ${e.code} ${String(e.detail || e.message || '').slice(0, 200)}`);
+            logError(ownerId, 'collect', e, { keyword: kw, provider, platform: 'instagram' });
+            if (['PROVIDER_AUTH_FAILED', 'PROVIDER_PAYMENT_REQUIRED', 'PROVIDER_FORBIDDEN'].includes(e.code)) break;
+          }
+        }
       }
     }
     let accepted = 0;
@@ -335,11 +382,18 @@ const SEARCH_PAGE_SIZE = 10;
 const MIN_AGE_DAYS = 7;
 const MAX_AGE_DAYS = 90;
 const FILTER_DAYS = [14, 30, 60, 90];
-const DEFAULT_FILTER = { days: 90, likes: { on: true, min: 10 }, replies: { on: false, min: 5 }, reposts: { on: false, min: 5 } };
+const PLATFORMS = ['threads', 'instagram'];
+const DEFAULT_FILTER = { days: 90, sources: ['threads', 'instagram'], likes: { on: true, min: 10 }, replies: { on: false, min: 5 }, reposts: { on: false, min: 5 } };
+/** 플랫폼 조건 SQL (화이트리스트 값만 사용) */
+const platformSql = (sources) => `platform IN (${(sources && sources.length ? sources : PLATFORMS).filter((x) => PLATFORMS.includes(x)).map((x) => `'${x}'`).join(',')})`;
 const ageWindow = (days, now = Date.now()) => ({ since: new Date(now - days * 86400000).toISOString(), until: new Date(now - MIN_AGE_DAYS * 86400000).toISOString() });
 function normalizeFilter(f = {}, { lenient = false } = {}) {
   const out = { days: FILTER_DAYS.includes(Number(f.days)) ? Number(f.days) : lenient ? MAX_AGE_DAYS : null };
   if (!out.days) throw new AppError('VALIDATION', { message: `기간은 ${FILTER_DAYS.join('·')}일 전 중에서 선택하세요.`, fields: ['days'] });
+  // 끌어올 곳: Threads·Instagram 중 하나 이상 (예전 저장 필터에는 없음 → 둘 다)
+  const src = Array.isArray(f.sources) ? [...new Set(f.sources.filter((x) => PLATFORMS.includes(x)))] : null;
+  if (src && !src.length && !lenient) throw new AppError('VALIDATION', { message: 'Threads·Instagram 중 하나 이상을 선택하세요.', fields: ['sources'] });
+  out.sources = src && src.length ? PLATFORMS.filter((x) => src.includes(x)) : [...DEFAULT_FILTER.sources];
   for (const k of ['likes', 'replies', 'reposts']) {
     const v = f[k] || {};
     const min = Number(v.min ?? DEFAULT_FILTER[k].min);
@@ -362,18 +416,18 @@ function saveFilter(ownerId, f) {
 /** 저장된 필터 + 상품명(검색어)로 검색 */
 function searchSaved(ownerId, { q, sort, page, pageSize } = {}) {
   const f = getFilter(ownerId);
-  const out = search(ownerId, { days: f.days, likes: f.likes.on ? f.likes.min : undefined, replies: f.replies.on ? f.replies.min : undefined, reposts: f.reposts.on ? f.reposts.min : undefined, q, sort, page, pageSize });
+  const out = search(ownerId, { days: f.days, sources: f.sources, likes: f.likes.on ? f.likes.min : undefined, replies: f.replies.on ? f.replies.min : undefined, reposts: f.reposts.on ? f.reposts.min : undefined, q, sort, page, pageSize });
   return { ...out, filter: f, ...(out.total === 0 ? { diagnostics: diagnostics(ownerId, f) } : {}) };
 }
 
-function search(ownerId, { days, likes, replies, reposts, q, sort = 'likes', page = 1, pageSize } = {}) {
+function search(ownerId, { days, sources, likes, replies, reposts, q, sort = 'likes', page = 1, pageSize } = {}) {
   const size = Math.min(20, Math.max(1, Math.floor(Number(pageSize) || SEARCH_PAGE_SIZE)));
   const d = Number(days);
   if (!Number.isInteger(d) || d < MIN_AGE_DAYS + 1 || d > MAX_AGE_DAYS) throw new AppError('VALIDATION', { message: `기간은 ${MIN_AGE_DAYS + 1}~${MAX_AGE_DAYS}일 전 사이로 선택하세요.`, fields: ['days'] });
   const metrics = [['like_count', likes], ['reply_count', replies], ['repost_count', reposts]].filter(([, v]) => v !== undefined && v !== null && v !== '');
   if (!metrics.length) throw new AppError('VALIDATION', { message: '좋아요·댓글·리포스트 중 하나 이상을 선택하세요.' });
   const where = ['owner_id = ?', 'hidden = 0', 'is_shopping = 1', PRODUCT_ONLY_SQL, 'posted_at IS NOT NULL', 'posted_at >= ?', 'posted_at <= ?',
-    "COALESCE(reject_reasons, '') NOT LIKE '%EXCLUDED_TERM%'"];
+    "COALESCE(reject_reasons, '') NOT LIKE '%EXCLUDED_TERM%'", platformSql(sources)];
   const w = ageWindow(d);
   const args = [ownerId, w.since, w.until];
   for (const [col, v] of metrics) {
@@ -441,7 +495,7 @@ async function hotPicks(ownerId, limit = 5) {
 function rankHot(ownerId, limit) {
   const now = Date.now();
   const pick = (days) => db.all(`SELECT * FROM threads_posts WHERE owner_id = ? AND hidden = 0 AND is_shopping = 1 AND ${PRODUCT_ONLY_SQL} AND posted_at IS NOT NULL
-      AND (product_view IS NULL OR ${VISIBLE_SQL})
+      AND (product_view IS NULL OR ${VISIBLE_SQL}) AND ${platformSql(getFilter(ownerId).sources)}
       AND posted_at >= ? AND posted_at <= ? AND like_count IS NOT NULL AND COALESCE(reject_reasons, '') NOT LIKE '%EXCLUDED_TERM%'
       AND id NOT IN (SELECT source_post_id FROM products WHERE owner_id = ? AND source_post_id IS NOT NULL)`,
   ownerId, ageWindow(days, now).since, ageWindow(days, now).until, ownerId);
@@ -471,7 +525,7 @@ function rankHot(ownerId, limit) {
 const TREND_STOP = new Set(['그리고', '진짜', '너무', '이거', '이건', '정말', '완전', '그냥', '제가', '저는', '우리', '이렇게', '있어요', '있는', '하는', '해서', '했는데', '근데', '추천', '추천템', '쿠팡', '링크', '댓글', '구매', '제품', '상품', '정보', '프로필', '내돈내산', '꿀템', '살림템', '사용', '사세요', '할인', '최저가', '쇼핑', '득템', '강추', '여기', '이번', '오늘', '하나', '같아요', '있음', '없음', '좋아요', '좋은', '좋아', '하면', '해요', '합니다', '입니다', '있습니다', '때문에', '어디서', '샀어요', '샀냐', '궁금', '공유']);
 function trends(ownerId, { days = 7, limit = 12 } = {}) {
   const since = new Date(Date.now() - days * 86400000).toISOString();
-  const rows = db.all(`SELECT text, like_count, reply_count, repost_count FROM threads_posts WHERE owner_id = ? AND hidden = 0 AND is_shopping = 1 AND ${PRODUCT_ONLY_SQL}
+  const rows = db.all(`SELECT text, like_count, reply_count, repost_count FROM threads_posts WHERE owner_id = ? AND hidden = 0 AND is_shopping = 1 AND ${PRODUCT_ONLY_SQL} AND ${platformSql(getFilter(ownerId).sources)}
       AND posted_at >= ? AND COALESCE(reject_reasons, '') NOT LIKE '%EXCLUDED_TERM%'`, ownerId, since);
   const score = new Map();
   const count = new Map();
@@ -612,4 +666,4 @@ function mediaStats(ownerId) {
   return { total: rows.length, by_media: out, by_hour_kst: byHour };
 }
 
-module.exports = { MIN_AGE_DAYS, MAX_AGE_DAYS, FILTER_DAYS, VIEW_LABEL, checkVisuals, visualUrls, mediaStats, classifyPending, looksNonProduct, hotPicks, hotScore, trends, maybeScheduledCollect, diagnostics, search, searchSaved, getFilter, saveFilter, DEFAULT_FILTER, parseThreadsUrl, evaluatePost, shoppingSignals, run, inspectUrl, status, maybeAutoCollect, list, decoratePost, REASONS };
+module.exports = { PLATFORMS, MIN_AGE_DAYS, MAX_AGE_DAYS, FILTER_DAYS, VIEW_LABEL, checkVisuals, visualUrls, mediaStats, classifyPending, looksNonProduct, hotPicks, hotScore, trends, maybeScheduledCollect, diagnostics, search, searchSaved, getFilter, saveFilter, DEFAULT_FILTER, parseThreadsUrl, evaluatePost, shoppingSignals, run, inspectUrl, status, maybeAutoCollect, list, decoratePost, REASONS };

@@ -31,6 +31,82 @@ async function searchThreads(ownerId, keyword, cursor, { fallback = false } = {}
   return { posts: findThreadsPosts(body), next: findCursor(body) };
 }
 
+/**
+ * 인스타그램 인기 쇼핑 게시물: 키워드를 해시태그로 바꿔(공백 제거) 해시태그 인기 게시물을 가져온다.
+ * 주 경로 v1(fetch_hashtag_posts, end_cursor) → 대체 v2(fetch_hashtag_posts, feed_type=top, pagination_token)
+ */
+async function searchInstagram(ownerId, keyword, cursor, { fallback = false } = {}) {
+  const ep = settings.getSection('endpoints');
+  const tag = String(keyword || '').replace(/^#/, '').replace(/\s+/g, '');
+  const body = fallback
+    ? await get(ownerId, ep.tikhub_ig_hashtag_fallback, { keyword: tag, feed_type: 'top', pagination_token: cursor })
+    : await get(ownerId, ep.tikhub_ig_hashtag, { hashtag: tag, end_cursor: cursor });
+  return { posts: findInstagramPosts(body), next: findIgCursor(body) };
+}
+
+function looksLikeIgPost(o) {
+  return !Array.isArray(o) && !!(o.code || o.shortcode) && (o.taken_at != null || o.taken_at_timestamp != null)
+    && (o.caption !== undefined || o.edge_media_to_caption || o.like_count != null || o.edge_liked_by) && !o.text_post_app_info;
+}
+const igImg = (x) => x?.image_versions2?.candidates?.[0]?.url || x?.display_url || x?.thumbnail_src || x?.display_uri || x?.thumbnail_url || x?.image_versions?.items?.[0]?.url || null;
+function igMedia(o) {
+  const one = (x) => {
+    const img = igImg(x);
+    const vid = x?.video_versions?.[0]?.url || x?.video_url || null;
+    if (vid || x?.is_video || x?.media_type === 2) return vid || img ? { type: 'video', url: vid || img, thumb: img } : null;
+    return img ? { type: 'image', url: img } : null;
+  };
+  const kids = o.carousel_media || o.edge_sidecar_to_children?.edges?.map((e) => e.node);
+  const list = Array.isArray(kids) && kids.length ? kids.map(one) : [one(o)];
+  return list.filter(Boolean).slice(0, 10);
+}
+function normalizeInstagramPost(o) {
+  const code = o.code || o.shortcode;
+  const id = String(o.pk ?? (o.id ? String(o.id).split('_')[0] : code));
+  const caption = typeof o.caption === 'string' ? o.caption : o.caption?.text ?? o.edge_media_to_caption?.edges?.[0]?.node?.text ?? '';
+  return {
+    platform: 'instagram',
+    remote_id: `ig_${id}`,
+    shortcode: code,
+    url: code ? `https://www.instagram.com/p/${code}/` : null,
+    username: o.user?.username || o.owner?.username || null,
+    text: String(caption || ''),
+    posted_at: toIso(o.taken_at ?? o.taken_at_timestamp),
+    like_count: num(o.like_count, o.edge_liked_by?.count, o.edge_media_preview_like?.count),
+    reply_count: num(o.comment_count, o.edge_media_to_comment?.count),
+    repost_count: num(o.reshare_count, o.media_repost_count),
+    quote_count: null,
+    view_count: num(o.play_count, o.video_view_count, o.ig_play_count),
+    media: igMedia(o),
+  };
+}
+/** 게시물 객체를 찾으면 그 안(캐러셀 자식)은 다시 보지 않는다 */
+function findInstagramPosts(body) {
+  const map = new Map();
+  const seen = new Set();
+  const visit = (node, depth = 0) => {
+    if (!node || typeof node !== 'object' || depth > 14 || seen.has(node)) return;
+    seen.add(node);
+    if (looksLikeIgPost(node)) {
+      const p = normalizeInstagramPost(node);
+      if (p.remote_id && !map.has(p.remote_id)) map.set(p.remote_id, p);
+      return;
+    }
+    for (const v of Array.isArray(node) ? node : Object.values(node)) visit(v, depth + 1);
+  };
+  visit(body);
+  return [...map.values()];
+}
+function findIgCursor(body) {
+  let cur = null;
+  walk(body, (o) => {
+    if (cur) return;
+    const c = o.pagination_token || o.end_cursor || o.next_max_id;
+    if (typeof c === 'string' && c && o.has_next_page !== false && o.more_available !== false) cur = c;
+  });
+  return cur;
+}
+
 async function threadsPostDetail(ownerId, { postId, url }) {
   const ep = settings.getSection('endpoints');
   const params = postId ? { [ep.tikhub_threads_post_param]: postId } : { [ep.tikhub_threads_post_url_param]: url };
@@ -179,4 +255,4 @@ function findDouyinVideos(body) {
   return [...out.values()];
 }
 
-module.exports = { test, searchThreads, threadsPostDetail, searchXhs, searchDouyin, findThreadsPosts, normalizeThreadsPost, findXhsNotes, findDouyinVideos, findCursor, toIso };
+module.exports = { searchInstagram, findInstagramPosts, normalizeInstagramPost, test, searchThreads, threadsPostDetail, searchXhs, searchDouyin, findThreadsPosts, normalizeThreadsPost, findXhsNotes, findDouyinVideos, findCursor, toIso };

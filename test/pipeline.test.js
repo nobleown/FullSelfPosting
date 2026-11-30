@@ -22,6 +22,8 @@ const writer = require('../server/services/writer');
 const ffmpeg = require('../server/services/ffmpeg');
 
 const OWNER = 1;
+// 기존 수집 테스트는 Threads만 대상 (인스타그램 수집은 별도 테스트)
+collector.saveFilter(OWNER, { days: 90, sources: ['threads'], likes: { on: true, min: 10 }, replies: { on: false, min: 5 }, reposts: { on: false, min: 5 } });
 db.run("INSERT INTO users (id, email, name, password_hash, role) VALUES (1, 'owner@x.co', '테스터', 'x', 'admin')");
 for (const [p, s] of [['gemini', { api_key: 'g-key-123456789' }], ['tikhub', { api_key: 't-key-123456789' }], ['coupang', { access_key: 'ak-123456789', secret_key: 'sk-123456789' }], ['fal', { api_key: 'f-key-123456789' }], ['threads', { access_token: 'THAAtesttoken0123456789abcdefghijklmnopqrstuvwxyz', user_id: '777' }]]) creds.save(OWNER, p, s);
 
@@ -65,6 +67,8 @@ function apiMock(extra = []) {
       if (text.includes('Threads 쇼핑 게시물 본문')) return geminiReply({ post_text: '틈새 공간 정리에 딱 맞는 슬림 선반을 소개해요.\n4단 구조라 양념통 정리가 쉬워요.', comment_text: '자세한 정보는 아래에서 확인하세요', cta: '확인' });
       return json(400, { error: { message: `unexpected prompt ${text.slice(0, 40)}` } });
     }],
+    // TikHub 인스타그램 (기본 테스트에서는 결과 없음)
+    [/api\.tikhub\.io\/api\/v1\/instagram\//, () => json(200, { code: 200, data: { data: { items: [] } } })],
     // TikHub
     [/api\.tikhub\.io\/api\/v1\/threads\/web\/search_top/, () => json(200, { code: 200, data: { items: [
       { post: { pk: '1001', code: 'POPULAR1', taken_at: NOW - 86400, like_count: 3200, caption: { text: '냉장고 틈새 정리 끝! 쿠팡 링크 댓글에' }, user: { username: 'living.pick' }, text_post_app_info: { direct_reply_count: 210, repost_count: 40 }, image_versions2: { candidates: [{ url: 'https://cdn.example/a.jpg' }] } } },
@@ -1206,4 +1210,62 @@ test('수집: TikHub 주 검색이 계속 "Please retry"면 최신글 검색으�
   mk.restore();
   settings.saveSection('collection', { keywords: old.keywords, max_pages_per_keyword: old.max_pages_per_keyword, auto_interval_hours: 12 });
   creds.remove(OWNER, 'tikhub');
+});
+
+test('인스타그램 인기 쇼핑 게시물: 해시태그 수집(v1 → 실패 시 v2), 출처 선택(Threads·Instagram)으로 수집·검색·추천', async () => {
+  const U = 795;
+  db.run("INSERT OR IGNORE INTO users (id, email, name, password_hash, role) VALUES (?, 'ig@x.co', 'i', 'x', 'member')", U);
+  creds.save(U, 'tikhub', { api_key: 'tk-test-0123456789' });
+  const old = settings.getSection('collection');
+  settings.saveSection('collection', { keywords: ['쿠팡 추천템'], max_pages_per_keyword: 1 });
+  assert.throws(() => collector.saveFilter(U, { days: 90, sources: [], likes: { on: true, min: 1 } }), (e) => e.code === 'VALIDATION', '출처는 하나 이상');
+  collector.saveFilter(U, { days: 90, sources: ['instagram'], likes: { on: true, min: 0 } });
+  const ts = Math.floor(Date.now() / 1000) - 10 * 86400;
+  const v1 = { status: 'ok', data: { hashtag: { edge_hashtag_to_top_posts: { page_info: { has_next_page: true, end_cursor: 'C2' }, edges: [
+    { node: { id: '3101', shortcode: 'IGA1', taken_at_timestamp: ts, edge_media_to_caption: { edges: [{ node: { text: '쿠팡 늦으면 못사는 3가지\n프로필 링크 클릭' } }] }, edge_liked_by: { count: 16249 }, edge_media_to_comment: { count: 1116 }, display_url: 'https://cdn.example/ig1.jpg', owner: { id: '9', username: 'salim_nam' }, is_video: true, video_view_count: 3092585, video_url: 'https://cdn.example/ig1.mp4' } },
+    { node: { id: '3102', shortcode: 'IGA2', taken_at_timestamp: ts, edge_media_to_caption: { edges: [{ node: { text: '오늘 날씨 좋다' } }] }, edge_liked_by: { count: 50 }, edge_media_to_comment: { count: 2 }, display_url: 'https://cdn.example/ig2.jpg', owner: { username: 'daily' } } },
+  ] } } } };
+  const v2 = { data: { data: { items: [{ pk: '3201', code: 'IGB1', taken_at: ts, caption: { text: '쿠팡 추천템 수납함' }, like_count: 900, comment_count: 40, play_count: 1000, user: { username: 'store_b' },
+    carousel_media: [{ image_versions2: { candidates: [{ url: 'https://cdn.example/b1.jpg' }] } }, { image_versions2: { candidates: [{ url: 'https://cdn.example/b2.jpg' }] } }] }] }, pagination_token: null } };
+  let threadsCalls = 0; let v1Calls = 0; let v2Calls = 0; let tagSent = null;
+  let mk = mockFetch([
+    [/threads\/web\//, () => { threadsCalls++; return json(200, { data: { items: [] } }); }],
+    [/instagram\/v1\/fetch_hashtag_posts/, (u) => { v1Calls++; tagSent = new URL(u).searchParams.get('hashtag'); return json(200, { code: 200, data: v1 }); }],
+    [/instagram\/v2\/fetch_hashtag_posts/, () => { v2Calls++; return json(200, { code: 200, data: v2 }); }],
+  ]);
+  let run = await collector.run(U, 'manual');
+  mk.restore();
+  assert.equal(run.status, 'success', JSON.stringify(run.rejection_summary));
+  assert.equal(threadsCalls, 0, 'Instagram만 선택하면 Threads는 수집 안 함');
+  assert.equal(tagSent, '쿠팡추천템', '키워드 → 해시태그(공백 제거)');
+  const ig = db.one("SELECT * FROM threads_posts WHERE owner_id = ? AND remote_id = 'ig_3101'", U);
+  assert.equal(ig.platform, 'instagram');
+  assert.equal(ig.url, 'https://www.instagram.com/p/IGA1/');
+  assert.equal(ig.username, 'salim_nam');
+  assert.equal(ig.like_count, 16249); assert.equal(ig.reply_count, 1116); assert.equal(ig.view_count, 3092585);
+  assert.deepEqual(JSON.parse(ig.media), [{ type: 'video', url: 'https://cdn.example/ig1.mp4', thumb: 'https://cdn.example/ig1.jpg' }]);
+  assert.equal(db.one("SELECT is_shopping FROM threads_posts WHERE remote_id = 'ig_3102'").is_shopping, 0, '쇼핑 신호 없는 글은 쇼핑 아님');
+  // v1 실패 → v2 대체
+  mk = mockFetch([
+    [/instagram\/v1\/fetch_hashtag_posts/, () => { v1Calls++; return json(400, { detail: { message: 'Request failed. Please retry.' } }); }],
+    [/instagram\/v2\/fetch_hashtag_posts/, () => { v2Calls++; return json(200, { code: 200, data: v2 }); }],
+  ]);
+  run = await collector.run(U, 'manual');
+  mk.restore();
+  assert.equal(run.status, 'success');
+  assert.equal(v2Calls, 1, 'v1이 계속 실패하면 v2로 대신 수집');
+  const b = db.one("SELECT * FROM threads_posts WHERE remote_id = 'ig_3201'");
+  assert.equal(b.platform, 'instagram');
+  assert.equal(JSON.parse(b.media).length, 2, '캐러셀 이미지 2장');
+  // 검색·추천은 선택한 출처만
+  db.run("UPDATE threads_posts SET product_view = 'visible', item_type = 'product' WHERE owner_id = ?", U);
+  db.run("INSERT INTO threads_posts (owner_id, remote_id, username, text, media, posted_at, observed_at, like_count, reply_count, is_shopping, status, provider, item_type, product_view, platform) VALUES (?, 'th1', 'tt', '쿠팡 추천템 스레드', '[]', ?, ?, 99999, 10, 1, 'accepted', 'tikhub', 'product', 'visible', 'threads')", U, new Date(ts * 1000).toISOString(), db.now());
+  let r = collector.searchSaved(U, {});
+  assert.ok(r.items.length >= 2 && r.items.every((x) => x.platform === 'instagram'), JSON.stringify(r.items.map((x) => x.platform)));
+  assert.ok((await collector.hotPicks(U, 5)).every((x) => x.platform === 'instagram'));
+  collector.saveFilter(U, { days: 90, sources: ['threads', 'instagram'], likes: { on: true, min: 0 } });
+  r = collector.searchSaved(U, {});
+  assert.ok(r.items.some((x) => x.platform === 'threads') && r.items.some((x) => x.platform === 'instagram'), '둘 다 선택하면 함께');
+  settings.saveSection('collection', { keywords: old.keywords, max_pages_per_keyword: old.max_pages_per_keyword });
+  creds.remove(U, 'tikhub');
 });

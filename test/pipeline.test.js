@@ -1426,7 +1426,7 @@ test('작동 방식 오류 방지: 잡는 곳·작동 부위·나오는 곳과 �
   mk.restore();
   assert.ok(sawImg, '상품 실제 사진을 보고 설계');
   assert.equal(d.operation.output, 'a nozzle on the bottom of the base');
-  assert.equal(creativeSvc.get(OWNER, pid).design_version, 2);
+  assert.equal(creativeSvc.get(OWNER, pid).design_version, 3);
   // 생성 → 검수에서 작동 방식 오류 → 실패 이유를 넣어 다시 생성 → 통과
   const jid = Number(db.run("INSERT INTO generation_jobs (owner_id, product_id, generation_options, idempotency_key, budget_cap_krw, job_status, plan) VALUES (?, ?, '{}', 'op-1', 250, 'generating_ai_image', ?)",
     OWNER, pid, JSON.stringify({ options: { ai_image: true }, reference_asset_id: ref.id, finals: [], ai_images: [] })).lastInsertRowid);
@@ -1463,4 +1463,47 @@ test('작동 방식 바로잡기: 판매자 메모(한국어→영문)가 지시
   const pr = analysisSvc.buildImagePrompt({}, null, { effect_scenes: [{ scene: 'x', scene_ko: 'x' }] }, 'effect', null, 0, { operation: creativeSvc.get(OWNER, pid).operation });
   assert.ok(pr.includes("SELLER'S CORRECTION OF HOW IT WORKS") && pr.includes('straight down'));
   assert.equal((await creativeSvc.setOperationNote(OWNER, pid, '')).user_note, null, '비우면 삭제');
+});
+
+test('실제 사용 사진 근거: 업로드한 사용 사진으로 작동 방식 재분석, 사용 장면 이미지에만 기준 이미지로 추가, 검수도 비교', async () => {
+  const creativeSvc = require('../server/services/creative');
+  const pid = Number(db.run("INSERT INTO products (owner_id, title, stage, attributes) VALUES (?, '사용사진 상품', 'produce', ?)", OWNER,
+    JSON.stringify({ creative: { angle_id: 'daily_scene', scene: 's', physical: { size: '100ml' }, operation: { grip: 'old guess' }, design_version: 3, usage_key: '', effect_scenes: [{ scene: 'a', scene_ko: 'a' }, { scene: 'b', scene_ko: 'b' }] } })).lastInsertRowid);
+  const prodRef = await assets.saveBuffer({ ownerId: OWNER, productId: pid, buffer: makeImage(dir, 'us-prod.jpg', 'white'), kind: 'original_image', sourceType: 'coupang', rights: 'supplier' });
+  const use = await assets.saveBuffer({ ownerId: OWNER, productId: pid, buffer: makeImage(dir, 'us-use.jpg', 'pink'), kind: 'original_image', sourceType: 'usage_ref', rights: 'reference_only' });
+  db.run('UPDATE media_assets SET include_in_post = 0 WHERE id = ?', use.id);
+  assert.ok(!analysis.referenceImages(pid, OWNER).some((x) => x.id === use.id), '사용 사진은 상품 기준 사진과 분리');
+  assert.equal(analysis.usageRefs(pid, OWNER)[0].id, use.id);
+  // 사용 사진이 생기면 다시 분석 (라벨을 붙여 함께 전달)
+  let labels = [];
+  let mk = mockFetch([[/generateContent/, (u, o) => {
+    labels = JSON.parse(o.body).contents[0].parts.map((x) => x.text).filter((t) => t && t.startsWith('['));
+    return geminiReply({ physical: { size: '100 ml', scale: 'hand-sized', handling: 'held in the air', avoid: '-' },
+      operation: { orientation: 'held upright in the air', grip: 'hand wraps the white lower body', hand_pose: 'fingers squeeze the front lever', actuation: 'squeeze the lever', output: 'bottom nozzle', output_point: 'the flat bottom face below the logo', direction: 'cone straight down', wrong: 'spray from the lever side or top', summary_ko: '본체를 감싸 쥐고 레버를 누르면 바닥면에서 아래로 원뿔 분사', evidence: 'usage_photo', confidence: 0.95 },
+      scenes: [{ scene: 'cone mist down onto salad', scene_ko: '샐러드 위 하향 분사' }, { scene: 'steak pan mist', scene_ko: '팬 위 분사' }] });
+  }]]);
+  const d = await creativeSvc.ensureDesign(OWNER, pid, { effects: true });
+  mk.restore();
+  assert.ok(labels.some((t) => t.includes('실제 사용 사진 1')) && labels.some((t) => t.includes('상품 사진 1')), JSON.stringify(labels));
+  assert.equal(d.operation.evidence, 'usage_photo');
+  assert.ok(d.operation.output_point.includes('flat bottom face'));
+  // 생성: ③ 효과 장면에는 사용 사진을 마지막 기준 이미지로, 지시문에 따라 그리라고
+  const jid = Number(db.run("INSERT INTO generation_jobs (owner_id, product_id, generation_options, idempotency_key, budget_cap_krw, job_status, plan) VALUES (?, ?, '{}', 'us-1', 250, 'generating_ai_image', ?)",
+    OWNER, pid, JSON.stringify({ options: { ai_image: true }, reference_asset_id: prodRef.id, finals: [], ai_images: [] })).lastInsertRowid);
+  db.run("INSERT INTO generation_scenes (job_id, scene_order, scene_type, duration, model_id, scene_status, extra) VALUES (?, 1, 'ai_image', 0, 'fal-ai/gpt-image-1.5/edit', 'pending', ?)", jid, JSON.stringify({ role: 'effect', effect_index: 0 }));
+  const bodies = []; let reviewImgs = 0;
+  mk = apiMock([
+    [(u, o) => /queue\.fal\.run\/fal-ai\/.+\/edit$/.test(u) && o.method === 'POST', (u, o) => { bodies.push(JSON.parse(o.body)); return json(200, { request_id: 'us-1', status_url: 'https://queue.fal.run/x/requests/us-1/status', response_url: 'https://queue.fal.run/x/requests/us-1' }); }],
+    [/requests\/us-1\/status/, () => json(200, { status: 'COMPLETED' })], [/requests\/us-1$/, () => json(200, { images: [{ url: 'https://fal.media/out/ai.jpg' }] })],
+    [(u, o) => /generateContent/.test(u) && (JSON.parse(o.body).contents[0].parts[0].text || '').includes('실제 판매 상품의 기준 이미지'), (u, o) => {
+      const parts = JSON.parse(o.body).contents[0].parts; reviewImgs = parts.filter((x) => x.inlineData).length;
+      assert.ok(parts[0].text.includes('실제로 사용하는 사진') && parts[0].text.includes('flat bottom face'));
+      return geminiReply({ ...PASS_REVIEW, operation_correct: true });
+    }],
+  ]);
+  for (let i = 0; i < 4; i++) await production.advance(jid);
+  mk.restore();
+  assert.equal(bodies[0].image_urls.length, 2, '상품 사진 + 사용 사진');
+  assert.ok(bodies[0].prompt.includes('REFERENCE IMAGE 2 is a real photo of this product being used') && bodies[0].prompt.includes('exact output point'));
+  assert.equal(reviewImgs, 3, '검수: 상품 사진 + 사용 사진 + 대상');
 });

@@ -389,10 +389,24 @@ async function stepMedia(env) {
     if (!box) return;
     box.innerHTML = `<div class="concept-card">
       <div class="row between" style="gap:8px;flex-wrap:wrap"><b>🔧 실제 작동 방식 <span class="faint" style="font-weight:400">(AI 이미지·검수 기준)</span></b>
-        <div class="row" style="gap:6px">${op ? '<button type="button" class="btn sm" id="opEdit">바로잡기</button>' : `<button type="button" class="btn sm" id="opMake" ${opBusy ? 'disabled' : ''}>${opBusy ? '확인 중…' : '미리 확인'}</button>`}</div></div>
+        <div class="row" style="gap:6px"><label class="btn sm" style="cursor:pointer">📷 사용 사진 올리기<input type="file" id="opPhoto" accept="image/*" multiple hidden></label>${op ? '<button type="button" class="btn sm" id="opEdit">바로잡기</button>' : `<button type="button" class="btn sm" id="opMake" ${opBusy ? 'disabled' : ''}>${opBusy ? '확인 중…' : '미리 확인'}</button>`}</div></div>
+      ${(() => { const n = env.assets.filter((a) => a.source_type === 'usage_ref').length; return n ? `<div class="hint" style="margin-top:6px">📷 실제 사용 사진 ${n}장을 근거로 분석했어요 (게시 안 함)</div>` : ''; })()}
+      ${op && (op.evidence === 'product_photo_only' || (op.confidence != null && op.confidence < 0.6)) && !op.user_note_ko ? '<div class="alert warn" style="margin-top:8px">실제로 쓰는 장면 사진 없이 상품 사진과 설명만으로 추정했어요. 상세페이지에서 <b>손으로 사용하는 장면</b>을 캡처해 "사용 사진 올리기"로 올리면, AI가 잡는 법과 나오는 위치를 그대로 따라 그려요.</div>' : ''}
       <div class="hint" style="margin-top:6px;line-height:1.6">${op ? `${esc(op.summary_ko || [op.grip, op.actuation, op.output, op.direction].filter(Boolean).join(' · '))}${op.user_note_ko ? `<br>✏️ 내가 바로잡은 내용(최우선): ${esc(op.user_note_ko)}` : ''}<br><span class="faint">이와 다르게 잡거나·누르거나·분사되는 이미지는 검수에서 탈락시키고 다시 만들어요. 틀렸다면 "바로잡기"로 고쳐 주세요.</span>`
         : '상품 사진과 정보를 보고 어디를 잡고, 무엇을 눌러, 어디서 어느 방향으로 나오는지 정리해요. AI 이미지를 만들 때 자동으로 확인하고, 미리 확인해서 고칠 수도 있어요.'}</div>
       ${err ? errorBox(err) : ''}</div>`;
+    box.querySelector('#opPhoto')?.addEventListener('change', async (ev) => {
+      const files = [...ev.target.files].slice(0, 3);
+      if (!files.length) return;
+      opBusy = true; drawOp();
+      try {
+        let r = null;
+        for (const f of files) r = await api(`/products/${id}/usage-refs`, { method: 'POST', raw: f, headers: { 'content-type': 'application/octet-stream' } });
+        op = r?.operation || op;
+        await refreshAssets(); opBusy = false; drawOp(); drawPick();
+        toast('사용 사진으로 작동 방식을 다시 확인했어요. 다음 이미지부터 그대로 따라 그려요.');
+      } catch (x) { opBusy = false; drawOp(x); }
+    });
     box.querySelector('#opMake')?.addEventListener('click', async () => {
       opBusy = true; drawOp();
       try { op = (await api.post(`/products/${id}/design`)).operation; opBusy = false; drawOp(); } catch (x) { opBusy = false; drawOp(x); }
@@ -582,7 +596,7 @@ async function stepMedia(env) {
       <div class="row" style="gap:12px;align-items:flex-start;margin:8px 0 12px">${a?.thumb_url ? `<img src="${a.thumb_url}" alt="" style="width:84px;height:112px;object-fit:cover;border-radius:10px;flex:none">` : ''}
         <p class="hint" style="margin:0">원하는 방향을 적으면 그대로 반영하고, 비워 두면 검수에서 지적된 점(비율·모양·어색함)을 고치고 더 실제 사용기 같은 콘셉트로 자동으로 다시 만들어요. 상품 모양은 원문 그대로 유지해요. 새 이미지는 같은 순서 자리에 들어가고, 이전 이미지는 보관돼요.</p></div>
       <div class="field"><label>원하는 방향 (선택)</label><textarea class="input" id="rgText" rows="3" maxlength="300" placeholder="예: 로프를 바닥에 길게 펼치고 양 끝을 잡고 흔드는 장면, 땀 흘리는 20대 남성, 헬스장 말고 거실"></textarea></div>
-      <p class="hint" style="margin:0">비용은 이 스레드의 250원 한도 안에서만 써요. 남은 금액이 부족하면 가성비 모델로 만들고, 그것도 안 되면 알려 드려요.</p>
+      <p class="hint" style="margin:0">사용 방법(잡는 법·나오는 위치)이 틀리게 나온다면, 위 "🔧 실제 작동 방식"에서 <b>상세페이지의 사용 장면 사진</b>을 올리면 가장 정확해져요.<br>비용은 이 스레드의 250원 한도 안에서만 써요. 남은 금액이 부족하면 가성비 모델로 만들고, 그것도 안 되면 알려 드려요.</p>
       <div id="rgOut"></div>
       <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn" data-close>취소</button><button class="btn primary" id="rgGo" data-busy="콘셉트 다듬는 중…">↻ 다시 만들기</button></div>`);
     m.el.querySelector('#rgGo').onclick = (e) => busy(e.currentTarget, async () => {

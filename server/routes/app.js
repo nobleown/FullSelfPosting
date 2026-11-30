@@ -330,6 +330,19 @@ r.post('/products/:id/creative', a(async (req, res) => {
 }));
 // 실제 크기·작동 방식 설계 (AI 이미지 기준) + 판매자 수정
 r.post('/products/:id/design', a(async (req, res) => { products.getOwned(int(req.params.id), uid(req)); res.json(await require('../services/creative').ensureDesign(uid(req), int(req.params.id), { effects: true })); }));
+// 실제 사용 방법 사진 올리기 (상세페이지 사용 장면 캡처 등) → 작동 방식 다시 분석. 생성·검수 참고 전용, 게시 안 함
+r.post('/products/:id/usage-refs', express.raw({ type: () => true, limit: 15 * 1024 * 1024 }), a(async (req, res) => {
+  const pid = int(req.params.id);
+  products.getOwned(pid, uid(req));
+  const t = req.body?.length ? assets.sniff(req.body) : null;
+  if (!t || t.type !== 'image') throw new AppError('ASSET_UNSUPPORTED', { message: '사용 방법 사진은 JPG·PNG·WEBP 이미지만 올릴 수 있어요.' });
+  const asset = await assets.saveBuffer({ ownerId: uid(req), productId: pid, buffer: req.body, kind: 'original_image', sourceType: 'usage_ref', rights: 'reference_only', rightsNote: '실제 사용 방법 참고 사진 · AI 생성·검수 기준 전용, 게시 안 함', allowDuplicate: true });
+  db.run('UPDATE media_assets SET include_in_post = 0 WHERE id = ?', asset.id);
+  // 최근 3장만 유지
+  for (const old of db.all("SELECT id FROM media_assets WHERE product_id = ? AND source_type = 'usage_ref' AND deleted_at IS NULL ORDER BY id DESC LIMIT -1 OFFSET 3", pid)) db.run('UPDATE media_assets SET deleted_at = ? WHERE id = ?', db.now(), old.id);
+  const d = await require('../services/creative').ensureDesign(uid(req), pid, { effects: true });
+  res.json({ asset: assets.decorate(asset), operation: d.operation, usage_count: analysisSvc.usageRefs(pid, uid(req)).length });
+}));
 r.put('/products/:id/design/operation', a(async (req, res) => res.json({ operation: await require('../services/creative').setOperationNote(uid(req), int(req.params.id), req.body?.note) })));
 r.get('/products/:id/references', (req, res) => { products.getOwned(int(req.params.id), uid(req)); res.json({ items: writer.references(uid(req), int(req.params.id), 5) }); });
 r.post('/products/:id/write', auth.requireFeature('publish'), a(async (req, res) => res.json({ draft: await writer.generate(uid(req), int(req.params.id), req.body || {}) })));

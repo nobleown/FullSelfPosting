@@ -407,6 +407,7 @@ async function stepAiImages(job) {
   // 상품만 나온 참고 이미지(웹 검색 출처, 같은 상품 확인) — 상품마다 처음 한 번, 생성 기준 전용
   if (process.env.NODE_ENV !== 'test') { try { await require('./refimages').collectWebRefs(job.owner_id, job.product_id); } catch (e) { logError(job.owner_id, 'refimages', e, { job_id: job.id }); } }
   const refs = analysisSvc.referenceImages(job.product_id, job.owner_id).slice(0, 3);
+  const usage = analysisSvc.usageRefs(job.product_id, job.owner_id).slice(0, 1); // 실제 사용 방법 사진 (사용 장면 이미지에만 추가 기준)
   const mcfg = settings.getSection('models');
   let creative = null;
   try { creative = await creativeSvc.ensure(job.owner_id, job.product_id); } catch { creative = null; }
@@ -436,23 +437,25 @@ async function stepAiImages(job) {
       const role = roleOf(s, imgIdx);
       // 이미지마다 다른 구도·배경·빛·느낌 (같은 글 안에서 겹치지 않고, 최근 이미지와도 다르게). 재시도 때는 같은 연출 유지
       if (!s.extra.variety) s.extra = { ...s.extra, variety: variety.pick(job.owner_id, role, all.filter((x) => x.id !== s.id).map((x) => x.extra.variety)) };
-      const extras = { physical: creative?.physical, operation: creative?.operation, sceneOverride: s.extra.scene_override, instruction: s.extra.instruction_en, person, request: oc.image_request_en, fixNotes: s.extra.fix_notes };
+      // 사용 장면(②·③④)에는 실제 사용 사진을 마지막 기준 이미지로 함께 준다 → 잡는 법·나오는 곳을 그대로 따르게
+      const sceneRefs = usage.length && ['usage', 'effect'].includes(role) && !s.extra.safe_retry ? [...refs, usage[0]] : refs;
+      const extras = { physical: creative?.physical, operation: creative?.operation, usageRefIndex: sceneRefs.length > refs.length ? sceneRefs.length : 0, sceneOverride: s.extra.scene_override, instruction: s.extra.instruction_en, person, request: oc.image_request_en, fixNotes: s.extra.fix_notes };
       const prompt = s.extra.safe_retry ? analysisSvc.buildImagePrompt(analysis, null, null, 'plain', null, 0, { physical: creative?.physical, operation: creative?.operation, fixNotes: s.extra.fix_notes })
         : analysisSvc.buildImagePrompt(analysis, tpl, creative, role, s.extra.variety, s.extra.effect_index ?? Math.max(0, imgIdx - 2), extras);
       sceneUpdate(s.id, { submit_state: 'submitting', generation_prompt: prompt, extra: s.extra });
       if (cfg.provider === 'gemini') {
         let out;
         try {
-          out = await gemini.editImage({ ownerId: job.owner_id, model: s.model_id, prompt, images: refs.map((r) => ({ buffer: assets.readFile(r), mime: r.mime })) });
+          out = await gemini.editImage({ ownerId: job.owner_id, model: s.model_id, prompt, images: sceneRefs.map((r) => ({ buffer: assets.readFile(r), mime: r.mime })) });
         } catch (e) { return submitError(job, s, e); }
         sceneUpdate(s.id, { submit_state: 'sync', scene_status: 'running', extra: { ...s.extra, resolved_model: out.model } });
-        await finishImage(job, s, out.buffer, refs, ref, creative);
+        await finishImage(job, s, out.buffer, refs, ref, { ...creative, usage });
         continue;
       }
       let sub;
       try {
         // 모델마다 입력 형식이 다름: image_urls(여러 장) / image_url(1장) + 모델별 추가 입력
-        const urls = refs.map(imageUrlFor);
+        const urls = sceneRefs.map(imageUrlFor);
         const input = cfg.input_style === 'image_url'
           ? { prompt, image_url: urls[0], num_images: 1, ...(cfg.extra_input || {}) }
           : { prompt, image_urls: urls, num_images: 1, ...(cfg.extra_input || { aspect_ratio: '3:4', output_format: 'jpeg' }) };
@@ -513,7 +516,7 @@ async function stepAiImages(job) {
       }
       let buf;
       try { buf = await fal.download(job.owner_id, url); } catch (e) { return downloadFailed(job, s, e, url); }
-      await finishImage(job, s, buf, refs, ref, creative);
+      await finishImage(job, s, buf, refs, ref, { ...creative, usage });
     }
   }
   if (scenesOf(job.id, 'ai_image').every((s) => ['done', 'failed', 'skipped'].includes(s.scene_status))) setStatus(job.id, nextAfter(job, 'ai_image'));
@@ -539,7 +542,7 @@ async function finishImage(job, s, buf, refs, ref, design = null) {
   }
   try {
     geminiCall(job);
-    const r = await review.reviewImage(job.owner_id, asset, refs, { physical: design?.physical, operation: design?.operation });
+    const r = await review.reviewImage(job.owner_id, asset, refs, { physical: design?.physical, operation: design?.operation, usageRefs: design?.usage || [] });
     sceneUpdate(s.id, { validation_status: r.status });
     if (r.status === 'FAIL') {
       // 상품 모양이 바뀐 이미지는 게시에서 빼고, AI 이미지가 하나도 남지 않으면 원문 이미지로 되돌림

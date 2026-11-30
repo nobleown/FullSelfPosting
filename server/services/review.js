@@ -76,17 +76,19 @@ realism 에는 실제 크기·비율·원근이 현실과 맞는지, 상품을 �
 상품의 크기·비율이 현실과 크게 다르거나(예: 긴 로프가 짧은 막대처럼, 큰 가구가 손바닥만 하게), 실제와 다른 방식으로 쓰이거나, 사람 손·몸이 부자연스러우면 critical_failures 에 기록하세요.
 즉시 탈락 조건에 해당하면 critical_failures 에 기록하세요.`;
 
-async function reviewImage(ownerId, asset, refs, { physical, operation } = {}) {
+async function reviewImage(ownerId, asset, refs, { physical, operation, usageRefs = [] } = {}) {
   const passScore = settings.getSection('production').qa_pass_score;
   const sizeNote = physical && (physical.size || physical.handling) ? `\n상품의 실제 크기·사용 방법: ${[physical.size, physical.scale, physical.handling].filter(Boolean).join(' / ')}` : '';
   const opNote = operation && (operation.grip || operation.output) ? [
     '\n상품의 실제 작동 방식(사용 장면이면 반드시 이대로여야 함):',
-    `- 사용할 때 방향: ${operation.orientation || '-'}`, `- 손으로 잡는 곳: ${operation.grip || '-'}`, `- 작동시키는 방법: ${operation.actuation || '-'}`,
+    `- 사용할 때 방향: ${operation.orientation || '-'}`, `- 손으로 잡는 곳: ${operation.grip || '-'}`, `- 손 모양: ${operation.hand_pose || '-'}`, `- 작동시키는 방법: ${operation.actuation || '-'}`,
+    `- 나오는 정확한 지점: ${operation.output_point || '-'}`,
     `- 나오는 곳·방향: ${operation.output || '-'} / ${operation.direction || '-'}`, `- 흔한 잘못된 묘사: ${operation.wrong || '-'}`,
     ...(operation.user_note_ko ? [`- 판매자가 바로잡은 작동 방식(최우선): ${operation.user_note_ko}`] : []),
     '이미지에 상품을 쓰는 장면이 있으면 위와 비교해 operation_correct 를 판정하세요. 다른 곳을 잡거나, 다른 부위를 누르거나, 다른 곳·다른 방향으로 나오면 false 이고 operation_issue 에 무엇이 틀렸는지 한 줄로 쓰세요. 사용 장면이 없으면 true.',
   ].join('\n') : '';
-  const r = await gem(ownerId, INTRO('AI 생성 이미지') + sizeNote + opNote, refs, [{ buffer: assets.readFile(asset), mime: asset.mime }]);
+  const useNote = usageRefs.length ? `\n기준 이미지 중 마지막 ${usageRefs.length}장은 이 상품을 실제로 사용하는 사진입니다. 검수 대상의 잡는 법·누르는 부위·나오는 지점과 방향이 이 사진과 같은지 비교하세요(동일성 점수는 상품 사진 기준).` : '';
+  const r = await gem(ownerId, INTRO('AI 생성 이미지') + sizeNote + opNote + useNote, [...refs, ...usageRefs], [{ buffer: assets.readFile(asset), mime: asset.mime }]);
   const s = r.json;
   // 작동 방식이 틀리면 점수와 관계없이 탈락 (예: 하향 분사 제품이 위로 분사, 레버가 아닌 용기를 잡음)
   if (s && s.operation_correct === false) {

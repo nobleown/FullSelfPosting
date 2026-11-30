@@ -63,8 +63,13 @@ function validate(schema, value, pathStr = '$') {
 
 function referenceImages(productId, ownerId) {
   const rights = [...assets.USABLE_RIGHTS, 'reference_only']; // 참고용 웹 이미지는 생성 기준으로만 (게시 불가)
-  return db.all(`SELECT * FROM media_assets WHERE product_id = ? AND owner_id = ? AND kind = 'original_image' AND deleted_at IS NULL
+  return db.all(`SELECT * FROM media_assets WHERE product_id = ? AND owner_id = ? AND kind = 'original_image' AND deleted_at IS NULL AND COALESCE(source_type, '') != 'usage_ref'
                  AND rights_status IN (${rights.map(() => '?').join(',')}) ORDER BY is_cover DESC, (rights_status = 'reference_only') ASC, sort_order LIMIT 6`, productId, ownerId, ...rights);
+}
+
+/** 실제 사용 방법 사진 (판매자가 올린 상세페이지 캡처 등): 잡는 법·나오는 곳의 근거. 생성·검수 참고 전용, 게시 안 함 */
+function usageRefs(productId, ownerId) {
+  return db.all("SELECT * FROM media_assets WHERE product_id = ? AND owner_id = ? AND kind = 'original_image' AND source_type = 'usage_ref' AND deleted_at IS NULL ORDER BY id DESC LIMIT 3", productId, ownerId);
 }
 
 async function analyze(ownerId, productId) {
@@ -158,7 +163,7 @@ const EFFECT_SHOT = 'IMAGE ROLE: real-life benefit photo (shows what the product
 /** role: 'hook' = 첫 장(후킹 콘셉트 장면) / 'usage' = 둘째 장(상품 실사용 느낌 사진) / 'effect' = 3·4장(효과 컨셉, effectIndex 0·1) */
 const PERSON_EN = { gender: { female: 'woman', male: 'man' }, age: { '20s': 'in their 20s', '30s': 'in their 30s', '40s': 'in their 40s', '50s': 'in their 50s or older' } };
 /**
- * extras: { physical: {size, scale, handling, avoid}, operation: {orientation, grip, actuation, output, direction, wrong}, sceneOverride, instruction, person: {gender, age}, request, fixNotes }
+ * extras: { physical, operation: {orientation, grip, hand_pose, actuation, output, output_point, direction, wrong, user_note}, usageRefIndex, sceneOverride, instruction, person: {gender, age}, request, fixNotes }
  *  physical  = 실제 크기·비율·사용 방법 (원근·크기 왜곡 방지)
  *  sceneOverride = 다시 만들기에서 개선한 장면, instruction = 다시 만들 때 사용자가 쓴 의도(영문), request = 제작 옵션의 이미지 요청사항(영문)
  */
@@ -178,9 +183,11 @@ function buildImagePrompt(analysis, template, creative, role = 'hook', variety =
     ...(ph && (ph.size || ph.handling) ? [`REAL SIZE & HANDLING (must be physically correct): ${[ph.size && `size: ${ph.size}`, ph.scale && `scale: ${ph.scale}`, ph.handling && `how it is held/used: ${ph.handling}`, ph.avoid && `never depict it as: ${ph.avoid}`].filter(Boolean).join('; ')}.`] : []),
     ...(ex.operation && (ex.operation.grip || ex.operation.output) ? [`HOW THIS PRODUCT IS ACTUALLY USED (any in-use scene must show exactly this, copied from the reference images): ${[
       ex.operation.orientation && `orientation while in use: ${ex.operation.orientation}`, ex.operation.grip && `the hand holds: ${ex.operation.grip}`,
+      ex.operation.hand_pose && `hand pose: ${ex.operation.hand_pose}`, ex.operation.output_point && `exact output point (visible landmark): ${ex.operation.output_point}`,
       ex.operation.actuation && `it is operated by: ${ex.operation.actuation}`, ex.operation.output && `the output comes out of: ${ex.operation.output}`,
       ex.operation.direction && `output direction: ${ex.operation.direction}`].filter(Boolean).join('; ')}.`,
       ...(ex.operation.user_note ? [`SELLER'S CORRECTION OF HOW IT WORKS (overrides anything above): ${ex.operation.user_note}`] : []),
+      ...(ex.usageRefIndex ? [`REFERENCE IMAGE ${ex.usageRefIndex} is a real photo of this product being used: copy exactly how the hand holds it, which part is pressed, and where and in which direction the output comes out. Create a new scene with a different background, person and framing; do not copy that photo.`] : []),
       ...(ex.operation.wrong ? [`DO NOT depict the common wrong version: ${ex.operation.wrong}. If you cannot show the operation exactly right, show the product resting in place or the result instead of a wrong operation.`] : [])] : []),
     ...(ex.fixNotes ? [`THE PREVIOUS ATTEMPT WAS REJECTED FOR: ${ex.fixNotes}. Fix exactly these problems in this image.`] : []),
     ...(role !== 'plain' && (g || ag) ? [`PERSON (if a person appears): a Korean ${g || 'adult'}${ag ? ` ${ag}` : ''}, face not shown as described above.`] : []),
@@ -219,4 +226,4 @@ function assertPreserved(prompt) {
   if (missing.length) throw new AppError('GEMINI_SCHEMA_INVALID', { message: '프롬프트에 상품 보존 조건이 누락되었습니다.', detail: missing.join(',') });
 }
 
-module.exports = { ANALYSIS_SCHEMA, ANALYSIS_VERSION, PROMPT_VERSION, validate, analyze, latest, referenceImages, buildImagePrompt, buildVideoPrompt, NEGATIVE, RISK };
+module.exports = { usageRefs, ANALYSIS_SCHEMA, ANALYSIS_VERSION, PROMPT_VERSION, validate, analyze, latest, referenceImages, buildImagePrompt, buildVideoPrompt, NEGATIVE, RISK };

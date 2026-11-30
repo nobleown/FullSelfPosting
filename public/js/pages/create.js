@@ -279,6 +279,7 @@ async function stepMedia(env) {
     image_count: saved.image_count || prod.default_image_count, duration: saved.duration ?? prod.default_duration ?? 5, quality: saved.quality || prod.default_quality,
     template: saved.template || 'auto', mix_mode: saved.mix_mode || 'mixed', auto_optimize: saved.auto_optimize ?? true,
     image_model: saved.image_model || caps.default_image_model,
+    person_gender: saved.person_gender || 'auto', person_age: saved.person_age || 'auto', image_request: saved.image_request || '',
   };
   let plan = null; let planErr = null; let poll = null;
   const prep = { img: 'idle', info: 'idle', an: 'idle', infoErr: null, anErr: null };
@@ -332,6 +333,11 @@ async function stepMedia(env) {
         <div class="grid grid-2" style="margin-top:12px">
           <div class="field" ${o.ai_image ? '' : 'hidden'}><label>AI 이미지 수량</label><div class="seg" id="cnt">${[1, 2, 3, 4].slice(0, prod.max_image_count).map((c) => `<button type="button" data-v="${c}" class="${Number(o.image_count) === c ? 'active' : ''}">${c}장</button>`).join('')}</div></div>
           <div class="field" ${o.ai_image ? '' : 'hidden'}><label>①② 이미지 모델 <span class="faint">(③④ 효과 장면은 가성비 모델)</span></label><select class="input" id="imgModel">${(caps.image_models || []).map((mm) => `<option value="${esc(mm.id)}" ${o.image_model === mm.id ? 'selected' : ''} ${mm.verified ? '' : 'disabled'}>${esc(mm.label)}${mm.tier ? ` (${({ value: '가성비', balanced: '밸런스', quality: '고품질' })[mm.tier]})` : ''} · 약 ${Math.round(mm.usd * 1500)}원/장${mm.verified ? '' : ' · 가격 미확인'}</option>`).join('')}</select></div>
+          <div class="grid grid-2" ${o.ai_image ? '' : 'hidden'}>
+            <div class="field"><label>이미지 속 인물 성별</label><select class="input" id="pGender">${[['auto', '자동 (상품에 맞게)'], ['female', '여성'], ['male', '남성']].map(([k, l]) => `<option value="${k}" ${o.person_gender === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+            <div class="field"><label>이미지 속 인물 연령</label><select class="input" id="pAge">${[['auto', '자동'], ['20s', '20대'], ['30s', '30대'], ['40s', '40대'], ['50s', '50대 이상']].map(([k, l]) => `<option value="${k}" ${o.person_age === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+          </div>
+          <div class="field" ${o.ai_image ? '' : 'hidden'}><label>이미지 요청사항 <span class="faint">(선택)</span></label><textarea class="input" id="imgReq" rows="2" maxlength="300" placeholder="예: 홈트하는 20대 여성, 밝은 거실, 운동 후 땀이 살짝 맺힌 느낌">${esc(o.image_request || '')}</textarea><div class="hint">인물은 얼굴이 보이지 않게 나와요. 상품 모양을 바꾸는 요청은 반영하지 않아요.</div></div>
           <div class="field" ${o.ai_image ? '' : 'hidden'}><label>촬영 스타일</label><select class="input" id="tpl"><option value="auto">AI 자동 추천</option>${templates.map((t) => `<option value="${t.id}" ${o.template === t.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></div>
         </div>
         <div id="planBox" style="margin-top:14px"></div>
@@ -365,6 +371,9 @@ async function stepMedia(env) {
     seg('#cnt', 'image_count', Number);
     const tplSel = body.querySelector('#tpl'); if (tplSel) tplSel.onchange = (ev) => { o.template = ev.target.value; refreshPlan(); };
     const imSel = body.querySelector('#imgModel'); if (imSel) imSel.onchange = (ev) => { o.image_model = ev.target.value; refreshPlan(); };
+    const pg = body.querySelector('#pGender'); if (pg) pg.onchange = (ev) => { o.person_gender = ev.target.value; refreshPlan(); };
+    const pa = body.querySelector('#pAge'); if (pa) pa.onchange = (ev) => { o.person_age = ev.target.value; refreshPlan(); };
+    const ir = body.querySelector('#imgReq'); if (ir) ir.oninput = (ev) => { o.image_request = ev.target.value; refreshPlan(); };
     const opt = body.querySelector('#opt'); if (opt) opt.onchange = () => { o.auto_optimize = opt.checked; refreshPlan(); };
     drawPlan(); drawJob(); drawPick(); drawInfo(); drawPrep(); drawTasks(); drawConcept();
   };
@@ -519,12 +528,15 @@ async function stepMedia(env) {
         <div class="meta"><div class="row"><span class="badge">${KIND[a.kind] || a.kind}</span>${a.validation_status !== 'unchecked' ? statusBadge(a.validation_status, ({ pass: '검수 통과', review: '확인 필요', fail: '불합격', approved: '승인', error: '검수 오류' })[a.validation_status]) : ''}</div>
           ${a.quality_score != null ? `<span class="faint">품질 ${a.quality_score}점${a.cost_krw ? ` · ${won(a.cost_krw)}` : ''}</span>` : ''}
           ${needsApprove ? `<button class="btn sm" data-approve="${a.id}">확인 후 사용 승인</button>` : ''}
+          ${a.kind === 'ai_image' ? `<button class="btn sm" data-regen="${a.id}" title="마음에 들지 않으면 다시 만들기">↻ 다시 만들기</button>` : ''}
+          ${a.rights_status === 'reference_only' ? '<span class="hint">AI 생성 참고용 (게시 안 함)</span>' : ''}
           ${a.review?.failure_reasons?.length ? `<details><summary>검수 사유</summary><div class="hint">${a.review.failure_reasons.map(esc).join('<br>')}</div></details>` : ''}</div>
         <div class="acts">${order ? `<button data-move="-1" data-id="${a.id}" ${order === 1 ? 'disabled' : ''}>←</button><button data-move="1" data-id="${a.id}" ${order === included.length ? 'disabled' : ''}>→</button>` : ''}
-          <button data-include="${a.id}" data-on="${a.include_in_post ? 1 : 0}" ${a.validation_status === 'fail' && !a.include_in_post ? 'disabled' : ''}>${a.include_in_post ? '✓ 선택됨' : '선택'}</button><button data-del="${a.id}">삭제</button></div></div>`;
+          <button data-include="${a.id}" data-on="${a.include_in_post ? 1 : 0}" ${(a.validation_status === 'fail' && !a.include_in_post) || a.rights_status === 'reference_only' ? 'disabled' : ''}>${a.include_in_post ? '✓ 선택됨' : '선택'}</button><button data-del="${a.id}">삭제</button></div></div>`;
     }).join('')}</div>` : empty('아직 이미지가 없어요.');
     box.querySelectorAll('[data-view]').forEach((f) => { f.onclick = () => openMedia(f.dataset.view, f.dataset.type); });
     box.querySelectorAll('[data-include]').forEach((b) => { b.onclick = async () => { await api.patch(`/assets/${b.dataset.include}`, { include_in_post: b.dataset.on !== '1' }); await refreshAssets(); drawPick(); }; });
+    box.querySelectorAll('[data-regen]').forEach((b) => { b.onclick = () => regen(Number(b.dataset.regen)); });
     box.querySelectorAll('[data-approve]').forEach((b) => { b.onclick = async () => { try { await api.patch(`/assets/${b.dataset.approve}`, { approve: true }); await refreshAssets(); drawPick(); } catch (x) { toast(x.message, 'bad'); } }; });
     box.querySelectorAll('[data-del]').forEach((b) => { b.onclick = async () => { if (await confirmBox('삭제할까요?', { ok: '삭제', danger: true })) { await api.del(`/assets/${b.dataset.del}`); await refreshAssets(); draw(); } }; });
     box.querySelectorAll('[data-move]').forEach((b) => {
@@ -534,6 +546,26 @@ async function stepMedia(env) {
         await api.post(`/products/${id}/assets/reorder`, { ids: [...ids, ...env.assets.filter((a) => !a.include_in_post).map((a) => a.id)] });
         await refreshAssets(); drawPick();
       };
+    });
+  }
+
+  // AI 이미지 다시 만들기: 원하는 방향(선택) → 없으면 검수 지적·이전 장면을 바탕으로 더 나은 콘셉트로 자동 개선
+  function regen(assetId) {
+    const a = env.assets.find((x) => x.id === assetId);
+    const m = modal(`<h2 style="margin:0 0 4px">이 이미지 다시 만들기</h2>
+      <div class="row" style="gap:12px;align-items:flex-start;margin:8px 0 12px">${a?.thumb_url ? `<img src="${a.thumb_url}" alt="" style="width:84px;height:112px;object-fit:cover;border-radius:10px;flex:none">` : ''}
+        <p class="hint" style="margin:0">원하는 방향을 적으면 그대로 반영하고, 비워 두면 검수에서 지적된 점(비율·모양·어색함)을 고치고 더 실제 사용기 같은 콘셉트로 자동으로 다시 만들어요. 상품 모양은 원문 그대로 유지해요. 새 이미지는 같은 순서 자리에 들어가고, 이전 이미지는 보관돼요.</p></div>
+      <div class="field"><label>원하는 방향 (선택)</label><textarea class="input" id="rgText" rows="3" maxlength="300" placeholder="예: 로프를 바닥에 길게 펼치고 양 끝을 잡고 흔드는 장면, 땀 흘리는 20대 남성, 헬스장 말고 거실"></textarea></div>
+      <p class="hint" style="margin:0">비용은 이 스레드의 250원 한도 안에서만 써요. 남은 금액이 부족하면 가성비 모델로 만들고, 그것도 안 되면 알려 드려요.</p>
+      <div id="rgOut"></div>
+      <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn" data-close>취소</button><button class="btn primary" id="rgGo" data-busy="콘셉트 다듬는 중…">↻ 다시 만들기</button></div>`);
+    m.el.querySelector('#rgGo').onclick = (e) => busy(e.currentTarget, async () => {
+      try {
+        const r = await api.post(`/media/assets/${assetId}/regenerate`, { instruction: m.el.querySelector('#rgText').value });
+        m.close();
+        job = r.job; drawJob(); startPoll();
+        toast(`다시 만드는 중 · ${r.summary || ''}`);
+      } catch (x) { m.el.querySelector('#rgOut').innerHTML = errorBox(x); }
     });
   }
 

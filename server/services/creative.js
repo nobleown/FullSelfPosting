@@ -116,7 +116,8 @@ async function generate(ownerId, productId, { exclude } = {}) {
   }
   if (!brief) brief = ruleBased(f, avoid, exclude);
   const angle = BY_ID[brief.angle_id];
-  const creative = { ...brief, effect_scenes: null, label: angle.label, text_guide: angle.text, image_guide: angle.image, season: currentSeason(), trend_words: trendWords.slice(0, 5), created_at: db.now() };
+  // 실제 크기·사용법은 상품 고유 정보라 콘셉트를 다시 골라도 유지 (효과 장면은 새 콘셉트에 맞게 다시)
+  const creative = { ...brief, physical: attrs.creative?.physical || null, effect_scenes: null, label: angle.label, text_guide: angle.text, image_guide: angle.image, season: currentSeason(), trend_words: trendWords.slice(0, 5), created_at: db.now() };
   products.patch(ownerId, productId, { attributes: { creative } });
   return creative;
 }
@@ -139,46 +140,101 @@ const EFFECT_FALLBACK = [
   { scene: 'A person actually using the product for its normal purpose in a realistic home, captured mid-use; the person\'s face is out of frame or turned away; the product is clearly visible and unchanged.', scene_ko: '실제로 사용하는 장면' },
   { scene: 'The pleasant result of using the product in daily life (a tidy, comfortable, finished scene) with the product naturally placed in it; no people or only hands.', scene_ko: '사용 후 달라진 모습' },
 ];
-async function ensureEffects(ownerId, productId) {
+/** 상품 실제 크기·비율·사용 방법 + 효과 장면 2개를 한 번에 설계 (Gemini 1회). 이미 있으면 그대로 */
+async function ensureDesign(ownerId, productId, { effects = true } = {}) {
   const p = products.getOwned(productId, ownerId);
   const attrs = db.J(p.attributes, {});
   const c = attrs.creative || {};
-  if (Array.isArray(c.effect_scenes) && c.effect_scenes.length >= 2) return c.effect_scenes;
+  const haveFx = Array.isArray(c.effect_scenes) && c.effect_scenes.length >= 2;
+  if (c.physical && (!effects || haveFx)) return { physical: c.physical, effect_scenes: c.effect_scenes || null };
   const a = analysisSvc.latest(productId)?.analysis || null;
-  const f = facts(p, a, attrs.product_info || null);
-  let scenes = null;
+  const info = attrs.product_info || null;
+  const f = facts(p, a, info);
+  const specs = (info?.specs || []).map((x) => `${x.name}: ${x.value}`).join(' / ');
+  let out = null;
   if (creds.resolve(ownerId, 'gemini', { required: false })) {
     try {
       const gemini = require('../providers/gemini');
       const r = await gemini.generateJSON({
-        ownerId, temperature: 0.8,
-        system: '당신은 쇼핑 콘텐츠 사진 디렉터입니다. 상품이 실제 생활에 가져오는 효과·변화를 사용기 사진처럼 보여주는 장면을 설계합니다. 허위 효능·과장·비포애프터 대비는 하지 않습니다.',
+        ownerId, temperature: 0.7,
+        system: '당신은 쇼핑 콘텐츠 사진 디렉터입니다. 상품의 실제 크기와 실제 사용 방법을 정확히 파악하고, 상품이 생활에 가져오는 효과를 사용기 사진처럼 보여주는 장면을 설계합니다. 허위 효능·과장·비포애프터 대비는 하지 않습니다.',
         parts: [{ text: [
-          `상품: ${f.name}`, `확인된 특징: ${f.features.join(' / ') || '없음'}`, `장점: ${f.benefits.join(' / ') || '없음'}`,
-          `추천 대상: ${f.targets.join(' / ') || '없음'}`, `사용 환경: ${f.environment || '일반 가정'}`,
-          '', '이 상품을 써서 생기는 효과·기대감을 보여주는 실사 사진 장면 2개를 서로 다르게 만드세요.',
-          '예시) 운동기구: 땀이 맺힌 채 이 기구로 운동하는 탄탄한 몸 / 이 기구를 들고 있는 날씬하고 근육 있는 사람',
-          '수납 가구: 이 가구 덕분에 깔끔하고 편리하게 정리된 수납공간 / 조리도구: 이 도구로 실제 요리하는 모습과 완성된 음식',
-          '뷰티: 바른 뒤 촉촉하고 깨끗해 보이는 피부(손등·팔 등) / 청소용품: 사용 직후 반짝이는 공간',
-          '규칙: 상품 모양·색은 원본 그대로, 화면에서 상품이 분명히 보일 것. 사람이 나오면 얼굴은 화면 밖·뒷모습·턱 아래로 잘린 구도.',
-          '확인되지 않은 기능·효과를 지어내지 말 것. 비포·애프터 대비, 극단적인 몸 변화, 의학적 효과 금지. 글자·로고 추가 금지.',
-          'scene: 이미지 생성 모델에 줄 영어 장면 설명(2~3문장: 누가/무엇을/어디서/빛). scene_ko: 한국어 한 줄 요약.',
+          `상품: ${f.name}`, `사양: ${specs || '정보 없음'}`, `확인된 특징: ${f.features.join(' / ') || '없음'}`, `장점: ${f.benefits.join(' / ') || '없음'}`,
+          `추천 대상: ${f.targets.join(' / ') || '없음'}`, `사용 환경: ${f.environment || '일반 가정'}`, `생김새: ${a?.product_identity || ''}`,
+          '', '1) physical (영어): 사진에서 크기·비율·원근이 현실과 똑같도록 이 상품의 실제 크기와 쓰는 방법을 적으세요.',
+          '   size: 실제 치수(사양에 있으면 그대로, 없으면 상품 종류의 일반적인 범위). scale: 사람 몸·가구와 비교한 크기(예: longer than an adult is tall).',
+          '   handling: 실제로 들고·놓고·쓰는 방법(예: both ends held at waist height while the middle is anchored on the floor 3 m away). avoid: 흔한 잘못된 묘사(예: a short bar, a coiled garden hose).',
+          ...(effects ? ['', '2) scenes: 이 상품을 써서 생기는 효과·기대감을 보여주는 실사 장면 2개(서로 다르게). 위 physical 과 맞게 실제 사용 방식으로.',
+            '예) 운동기구: 땀이 맺힌 채 이 기구로 운동하는 탄탄한 몸 / 이 기구를 든 날씬하고 근육 있는 사람. 수납 가구: 깔끔하게 정리된 수납공간. 조리도구: 이 도구로 요리하는 모습.',
+            '사람이 나오면 얼굴은 화면 밖·뒷모습·턱 아래로 잘린 구도. 확인되지 않은 효과·비포애프터·극단적 몸 변화 금지. scene: 영어 2~3문장, scene_ko: 한국어 한 줄.'] : []),
         ].join('\n') }],
-        schema: { type: 'OBJECT', required: ['scenes'], properties: { scenes: { type: 'ARRAY', items: { type: 'OBJECT', required: ['scene', 'scene_ko'], properties: { scene: { type: 'STRING' }, scene_ko: { type: 'STRING' } } } } } },
+        schema: { type: 'OBJECT', required: ['physical', 'scenes'], properties: {
+          physical: { type: 'OBJECT', required: ['size', 'scale', 'handling', 'avoid'], properties: { size: { type: 'STRING' }, scale: { type: 'STRING' }, handling: { type: 'STRING' }, avoid: { type: 'STRING' } } },
+          scenes: { type: 'ARRAY', items: { type: 'OBJECT', required: ['scene', 'scene_ko'], properties: { scene: { type: 'STRING' }, scene_ko: { type: 'STRING' } } } } } },
       });
-      const list = (r.json?.scenes || []).filter((x) => x.scene && x.scene_ko).slice(0, 2);
-      if (list.length === 2) scenes = list.map((x) => ({ scene: String(x.scene).slice(0, 600), scene_ko: String(x.scene_ko).slice(0, 60) }));
+      const j = r.json || {};
+      const clip = (v, n) => String(v || '').slice(0, n);
+      out = {
+        physical: j.physical ? { size: clip(j.physical.size, 200), scale: clip(j.physical.scale, 200), handling: clip(j.physical.handling, 300), avoid: clip(j.physical.avoid, 200) } : null,
+        effect_scenes: (j.scenes || []).filter((x) => x.scene && x.scene_ko).slice(0, 2).map((x) => ({ scene: clip(x.scene, 600), scene_ko: clip(x.scene_ko, 60) })),
+      };
       const cost = require('../settings').getSection('budget').gemini_call_krw || 0;
-      if (cost) require('./budget').recordSpent({ ownerId, productId, provider: 'gemini', modelId: r.model, krw: cost, note: `효과 컨셉 장면 · 상품 #${productId}` });
-    } catch (e) { logError(ownerId, 'creative', e, { product_id: productId, step: 'effects' }); }
+      if (cost) require('./budget').recordSpent({ ownerId, productId, provider: 'gemini', modelId: r.model, krw: cost, note: `실제 크기·효과 장면 설계 · 상품 #${productId}` });
+    } catch (e) { logError(ownerId, 'creative', e, { product_id: productId, step: 'design' }); }
   }
-  if (!scenes) scenes = EFFECT_FALLBACK.map((x) => ({ ...x }));
-  products.patch(ownerId, productId, { attributes: { creative: { ...c, effect_scenes: scenes } } });
-  return scenes;
+  const physical = out?.physical || c.physical || (specs ? { size: specs.slice(0, 200), scale: '', handling: '', avoid: '' } : null);
+  const effectScenes = out?.effect_scenes?.length === 2 ? out.effect_scenes : haveFx ? c.effect_scenes : effects ? EFFECT_FALLBACK.map((x) => ({ ...x })) : null;
+  products.patch(ownerId, productId, { attributes: { creative: { ...c, physical, effect_scenes: effectScenes } } });
+  return { physical, effect_scenes: effectScenes };
+}
+async function ensureEffects(ownerId, productId) {
+  return (await ensureDesign(ownerId, productId, { effects: true })).effect_scenes;
+}
+
+/** 한국어 요청을 이미지 모델용 영어로 (비용 기록) */
+async function toEnglish(ownerId, productId, text) {
+  const t = String(text || '').trim().slice(0, 300);
+  if (!t) return '';
+  if (!/[가-힣]/.test(t) || !creds.resolve(ownerId, 'gemini', { required: false })) return t;
+  try {
+    const r = await require('../providers/gemini').generateJSON({ ownerId, temperature: 0,
+      system: 'Translate the Korean photo-direction request into one concise English instruction for an image generation model. Keep every concrete detail. Do not add anything.',
+      parts: [{ text: t }], schema: { type: 'OBJECT', required: ['en'], properties: { en: { type: 'STRING' } } } });
+    const cost = require('../settings').getSection('budget').gemini_call_krw || 0;
+    if (cost) require('./budget').recordSpent({ ownerId, productId, provider: 'gemini', modelId: r.model, krw: cost, note: `이미지 요청 번역 · 상품 #${productId}` });
+    return String(r.json?.en || t).slice(0, 400);
+  } catch { return t; }
+}
+
+/**
+ * 다시 만들기: 이전 장면·검수 지적·사용자 의도(선택)로 더 나은 장면을 설계한다.
+ * 의도가 없으면 검수에서 지적된 문제(비율·모양·어색함)를 고치고 더 실제 사용기다운 장면으로.
+ */
+async function improveScene(ownerId, productId, { role, prevPrompt, issues = [], instruction = '', physical = null }) {
+  const fallback = { scene: '', instruction_en: '', summary_ko: instruction ? `요청 반영: ${instruction.slice(0, 40)}` : '더 실제 사용기처럼 다시' };
+  if (!creds.resolve(ownerId, 'gemini', { required: false })) return { ...fallback, instruction_en: instruction };
+  try {
+    const r = await require('../providers/gemini').generateJSON({ ownerId, temperature: 0.8,
+      system: '당신은 쇼핑 사용기 사진 디렉터입니다. 상품 모양은 바꾸지 않고, 실제 휴대폰으로 찍은 리뷰 사진처럼 보이는 장면을 설계합니다.',
+      parts: [{ text: [
+        `이미지 역할: ${({ hook: '첫 장 후킹 이미지', usage: '실사용 느낌 사진', effect: '상품 효과 장면(사람 가능, 얼굴 비노출)' })[role] || role}`,
+        physical ? `상품 실제 크기·사용법: ${[physical.size, physical.scale, physical.handling].filter(Boolean).join(' / ')}` : '',
+        `이전 이미지 지시문(일부): ${String(prevPrompt || '').slice(0, 1500)}`,
+        issues.length ? `이전 이미지의 문제(검수): ${issues.slice(0, 6).join(' / ')}` : '',
+        instruction ? `판매자 요청(최우선): ${instruction}` : '판매자 요청 없음: 이전보다 더 사실적이고 실제 사용기다운, 상품 장점이 잘 드러나는 장면으로 개선하세요.',
+        'scene: 이미지 모델에 줄 영어 장면 설명 2~3문장(장소·사람·행동·빛·구도). 실제 크기와 사용 방법을 지킬 것.',
+        'instruction_en: 판매자 요청을 영어 한 문장으로(없으면 빈 문자열). summary_ko: 바뀐 점 한국어 한 줄.',
+      ].filter(Boolean).join('\n') }],
+      schema: { type: 'OBJECT', required: ['scene', 'instruction_en', 'summary_ko'], properties: { scene: { type: 'STRING' }, instruction_en: { type: 'STRING' }, summary_ko: { type: 'STRING' } } } });
+    const cost = require('../settings').getSection('budget').gemini_call_krw || 0;
+    if (cost) require('./budget').recordSpent({ ownerId, productId, provider: 'gemini', modelId: r.model, krw: cost, note: `다시 만들기 장면 개선 · 상품 #${productId}` });
+    const j = r.json || {};
+    return { scene: String(j.scene || '').slice(0, 700), instruction_en: String(j.instruction_en || '').slice(0, 400), summary_ko: String(j.summary_ko || fallback.summary_ko).slice(0, 80) };
+  } catch (e) { logError(ownerId, 'creative', e, { product_id: productId, step: 'improve' }); return { ...fallback, instruction_en: instruction }; }
 }
 
 function get(ownerId, productId) {
   return db.J(products.getOwned(productId, ownerId).attributes, {}).creative || null;
 }
 
-module.exports = { ensureEffects, EFFECT_FALLBACK, ANGLES, generate, ensure, get, recentAngles, recentFirstLines, recentLastLines, currentSeason };
+module.exports = { ensureDesign, toEnglish, improveScene, ensureEffects, EFFECT_FALLBACK, ANGLES, generate, ensure, get, recentAngles, recentFirstLines, recentLastLines, currentSeason };

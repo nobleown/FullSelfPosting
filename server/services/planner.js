@@ -37,6 +37,10 @@ function normalizeOptions(raw = {}, prod = settings.getSection('production')) {
     auto_optimize: !!raw.auto_optimize,
     video_family: raw.video_family || 'auto',
     image_model: typeof raw.image_model === 'string' && raw.image_model ? raw.image_model : null,
+    // 이미지 속 인물·요청사항 (선택)
+    person_gender: ['female', 'male'].includes(raw.person_gender) ? raw.person_gender : 'auto',
+    person_age: ['20s', '30s', '40s', '50s'].includes(raw.person_age) ? raw.person_age : 'auto',
+    image_request: String(raw.image_request || '').trim().slice(0, 300),
   };
   if (!o.ai_image) o.image_count = 0;
   return o;

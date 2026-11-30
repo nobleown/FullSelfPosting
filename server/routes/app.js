@@ -244,9 +244,11 @@ r.patch('/assets/:id', (req, res) => {
   if (req.body.rights_status !== undefined) {
     if (!assets.RIGHTS[req.body.rights_status] || req.body.rights_status === 'ai_from_verified') throw new AppError('VALIDATION', { message: '권리 상태 값이 올바르지 않습니다.' });
     if (asset.ai_generated) throw new AppError('VALIDATION', { message: 'AI 생성물의 권리 상태는 기준 소재를 따릅니다.' });
+    if (asset.rights_status === 'reference_only' || req.body.rights_status === 'reference_only') throw new AppError('VALIDATION', { message: 'AI 생성 참고용 이미지의 권리 상태는 바꿀 수 없어요.' });
     sets.push('rights_status = ?'); vals.push(req.body.rights_status);
   }
   if (req.body.rights_note !== undefined) { sets.push('rights_note = ?'); vals.push(String(req.body.rights_note).slice(0, 300)); }
+  if (req.body.include_in_post && asset.rights_status === 'reference_only') throw new AppError('RIGHTS_UNVERIFIED', { message: 'AI 생성 참고용 이미지는 게시할 수 없어요.' });
   if (req.body.include_in_post !== undefined) { sets.push('include_in_post = ?'); vals.push(req.body.include_in_post ? 1 : 0); }
   if (req.body.trim_start !== undefined) { sets.push('trim_start = ?'); vals.push(req.body.trim_start === null ? null : Math.max(0, Number(req.body.trim_start))); }
   if (req.body.trim_end !== undefined) { sets.push('trim_end = ?'); vals.push(req.body.trim_end === null ? null : Math.max(0, Number(req.body.trim_end))); }
@@ -308,6 +310,7 @@ r.get('/media/jobs', (req, res) => {
   res.json({ items: rows.map((x) => production.getJob(x.id, uid(req))) });
 });
 r.get('/media/jobs/:id', (req, res) => res.json({ job: production.getJob(int(req.params.id), uid(req)) }));
+r.post('/media/assets/:id/regenerate', auth.requireFeature('produce'), a(async (req, res) => res.json(await production.createRegenJob(uid(req), int(req.params.id), { instruction: req.body?.instruction }))));
 r.post('/media/jobs/:id/cancel', (req, res) => res.json({ job: production.requestCancel(int(req.params.id), uid(req)) }));
 r.post('/media/jobs/:id/retry', (req, res) => res.json({ job: production.retry(int(req.params.id), uid(req), req.body.scene_ids) }));
 r.post('/media/jobs/:id/validate', (req, res) => res.json({ job: production.revalidate(int(req.params.id), uid(req)) }));

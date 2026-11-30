@@ -68,11 +68,14 @@ async function gem(ownerId, intro, refs, targets) {
 const INTRO = (what) => `처음 이미지들은 실제 판매 상품의 기준 이미지입니다. 이후 ${what}이(가) 같은 상품을 정확히 재현하는지 0~100점으로 평가하세요.
 항목: identity(실제 상품과의 동일성: 형태·색상·재질·비율·버튼·로고·단자·구성품), realism(실제 스마트폰 촬영 같은 자연스러움), consistency(상품 형태 안정성),
 interaction(손과 상품의 자연스러운 접촉; 손이 없으면 hands_present=false), camera(구도·카메라 움직임), clarity(해상도·선명도).
+realism 에는 실제 크기·비율·원근이 현실과 맞는지, 상품을 실제 사용하는 방식대로 쓰고 있는지가 포함됩니다.
+상품의 크기·비율이 현실과 크게 다르거나(예: 긴 로프가 짧은 막대처럼, 큰 가구가 손바닥만 하게), 실제와 다른 방식으로 쓰이거나, 사람 손·몸이 부자연스러우면 critical_failures 에 기록하세요.
 즉시 탈락 조건에 해당하면 critical_failures 에 기록하세요.`;
 
-async function reviewImage(ownerId, asset, refs) {
+async function reviewImage(ownerId, asset, refs, { physical } = {}) {
   const passScore = settings.getSection('production').qa_pass_score;
-  const r = await gem(ownerId, INTRO('AI 생성 이미지'), refs, [{ buffer: assets.readFile(asset), mime: asset.mime }]);
+  const sizeNote = physical && (physical.size || physical.handling) ? `\n상품의 실제 크기·사용 방법: ${[physical.size, physical.scale, physical.handling].filter(Boolean).join(' / ')}` : '';
+  const r = await gem(ownerId, INTRO('AI 생성 이미지') + sizeNote, refs, [{ buffer: assets.readFile(asset), mime: asset.mime }]);
   const s = r.json;
   const total = computeScore(s);
   const st = classify(total, (s.critical_failures || []).length > 0, passScore);

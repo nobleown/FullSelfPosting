@@ -62,8 +62,9 @@ function validate(schema, value, pathStr = '$') {
 }
 
 function referenceImages(productId, ownerId) {
+  const rights = [...assets.USABLE_RIGHTS, 'reference_only']; // 참고용 웹 이미지는 생성 기준으로만 (게시 불가)
   return db.all(`SELECT * FROM media_assets WHERE product_id = ? AND owner_id = ? AND kind = 'original_image' AND deleted_at IS NULL
-                 AND rights_status IN (${assets.USABLE_RIGHTS.map(() => '?').join(',')}) ORDER BY is_cover DESC, sort_order LIMIT 6`, productId, ownerId, ...assets.USABLE_RIGHTS);
+                 AND rights_status IN (${rights.map(() => '?').join(',')}) ORDER BY is_cover DESC, (rights_status = 'reference_only') ASC, sort_order LIMIT 6`, productId, ownerId, ...rights);
 }
 
 async function analyze(ownerId, productId) {
@@ -131,6 +132,7 @@ Show no hands or people unless holding the product is essential. For appliances 
 If a hand is essential, show only one natural hand with accurate anatomy, realistic scale, and physically accurate contact with the product.
 Do not redesign the product, invent functions, add unverified accessories, change the product color, or generate false packaging.
 No promotional graphics, artificial advertising effects, unnecessary text, or exaggerated visual styling.
+Camera realism: shot on a smartphone main camera (about 26mm equivalent) from a natural distance, with correct perspective and depth; the product must have its true real-world size relative to hands, people and furniture, and be used or placed the way it is physically used in real life.
 The result should resemble a genuine everyday product photograph while preserving the exact identity of the reference product.`;
 
 const VIDEO_BASE = `Create a short, photorealistic UGC-style product showcase or product demonstration video based on the supplied reference image.
@@ -154,12 +156,29 @@ const USAGE_SHOT = 'IMAGE ROLE: real-use review photo. Keep the exact silhouette
 const EFFECT_SHOT = 'IMAGE ROLE: real-life benefit photo (shows what the product brings to daily life, like a genuine user\'s photo). For this image a real adult person MAY appear, overriding the no-people rule above: natural healthy body with realistic anatomy, at most two hands, the face out of frame, turned away or cropped below the chin (no identifiable face, no celebrity). The product must stay exactly as in the reference (shape, color, parts) and be clearly visible in the scene. No before/after comparison, no exaggerated or medical results, no text, no logos added.';
 
 /** role: 'hook' = 첫 장(후킹 콘셉트 장면) / 'usage' = 둘째 장(상품 실사용 느낌 사진) / 'effect' = 3·4장(효과 컨셉, effectIndex 0·1) */
-function buildImagePrompt(analysis, template, creative, role = 'hook', variety = null, effectIndex = 0) {
-  const eff = role === 'effect' ? (creative?.effect_scenes?.[effectIndex] || require('./creative').EFFECT_FALLBACK[effectIndex % 2]) : null;
+const PERSON_EN = { gender: { female: 'woman', male: 'man' }, age: { '20s': 'in their 20s', '30s': 'in their 30s', '40s': 'in their 40s', '50s': 'in their 50s or older' } };
+/**
+ * extras: { physical: {size, scale, handling, avoid}, sceneOverride, instruction, person: {gender, age}, request }
+ *  physical  = 실제 크기·비율·사용 방법 (원근·크기 왜곡 방지)
+ *  sceneOverride = 다시 만들기에서 개선한 장면, instruction = 다시 만들 때 사용자가 쓴 의도(영문), request = 제작 옵션의 이미지 요청사항(영문)
+ */
+function buildImagePrompt(analysis, template, creative, role = 'hook', variety = null, effectIndex = 0, extras = {}) {
+  const ex = extras || {};
+  let eff = role === 'effect' ? (creative?.effect_scenes?.[effectIndex] || require('./creative').EFFECT_FALLBACK[effectIndex % 2]) : null;
+  if (ex.sceneOverride && role === 'effect') eff = { ...eff, scene: ex.sceneOverride };
+  if (ex.sceneOverride && role === 'hook') creative = { ...(creative || {}), scene: ex.sceneOverride };
+  const ph = ex.physical;
+  const g = PERSON_EN.gender[ex.person?.gender];
+  const ag = PERSON_EN.age[ex.person?.age];
   const a = analysis || {};
   const lines = [IMAGE_BASE, '', `PRODUCT: ${a.product_name || ''} — ${a.product_identity || ''}`,
     ...(role === 'plain' ? [] : role === 'effect' ? [EFFECT_SHOT, `SCENE (benefit): ${eff.scene}`] : role === 'usage' ? [USAGE_SHOT]
       : creative?.scene ? ['IMAGE ROLE: scroll-stopping hook image (first image of the post).', `SCENE CONCEPT (hook): ${creative.scene}`, `CONCEPT GUIDE: ${creative.image_guide || ''}`, 'Keep the product exactly as in the reference; create the hook only with the scene, situation, props, light and composition. No text, no logos added, no faces.'] : []),
+    ...(role === 'usage' && ex.sceneOverride ? [`SCENE: ${ex.sceneOverride}`] : []),
+    ...(ph && (ph.size || ph.handling) ? [`REAL SIZE & HANDLING (must be physically correct): ${[ph.size && `size: ${ph.size}`, ph.scale && `scale: ${ph.scale}`, ph.handling && `how it is held/used: ${ph.handling}`, ph.avoid && `never depict it as: ${ph.avoid}`].filter(Boolean).join('; ')}.`] : []),
+    ...(role !== 'plain' && (g || ag) ? [`PERSON (if a person appears): a Korean ${g || 'adult'}${ag ? ` ${ag}` : ''}, face not shown as described above.`] : []),
+    ...(role !== 'plain' && ex.request ? [`ADDITIONAL REQUEST (follow it as long as the product stays exactly the same): ${ex.request}`] : []),
+    ...(role !== 'plain' && ex.instruction ? [`SELLER'S REGENERATION REQUEST (highest priority after product preservation): ${ex.instruction}`] : []),
     ...(role === 'plain' ? [] : require('./variety').promptLines(variety)),
     `VERIFIED FEATURES: ${(a.verified_features || []).join('; ')}`,
     `COLOR/MATERIAL: ${a.product_color || ''} / ${a.product_material || ''}`,

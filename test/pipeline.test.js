@@ -1309,3 +1309,97 @@ test('효과 컨셉 이미지 2장(③④): 상품이 가져오는 효과 장면
   assert.ok(plan.warnings.some((w) => w.code === 'AUTO_OPTIMIZED'));
   settings.saveSection('budget', { video_cap_krw: oldB.video_cap_krw });
 });
+
+test('이미지 지시문: 실제 크기·사용법, 인물 성별·연령, 요청사항, 다시 만들기 의도 / 옵션 정규화', () => {
+  const analysisSvc = require('../server/services/analysis');
+  const planner = require('../server/services/planner');
+  const physical = { size: 'about 9 m long, 38 mm thick', scale: 'longer than an adult is tall', handling: 'both ends held at waist height, middle anchored on the floor', avoid: 'a short bar or a coiled hose' };
+  const pr = analysisSvc.buildImagePrompt({ product_name: '배틀로프' }, null, { effect_scenes: [{ scene: 'workout', scene_ko: 'w' }] }, 'effect', null, 0,
+    { physical, person: { gender: 'female', age: '20s' }, request: 'bright living room', instruction: 'rope stretched long on the floor', sceneOverride: 'Woman swinging the long rope' });
+  assert.ok(pr.includes('REAL SIZE & HANDLING') && pr.includes('9 m long') && pr.includes('never depict it as: a short bar'));
+  assert.ok(pr.includes('a Korean woman in their 20s'));
+  assert.ok(pr.includes('ADDITIONAL REQUEST') && pr.includes('bright living room'));
+  assert.ok(pr.includes("SELLER'S REGENERATION REQUEST") && pr.includes('Woman swinging the long rope') && !pr.includes('SCENE (benefit): workout'));
+  assert.ok(pr.includes('26mm') && pr.includes('true real-world size'), '휴대폰 카메라·실제 크기 지시');
+  const plain = analysisSvc.buildImagePrompt({ product_name: '배틀로프' }, null, null, 'plain', null, 0, { physical, person: { gender: 'male' }, request: 'x' });
+  assert.ok(plain.includes('REAL SIZE') && !plain.includes('PERSON') && !plain.includes('ADDITIONAL REQUEST'), '안전 재시도는 크기만 유지');
+  const o = planner.normalizeOptions({ ai_image: true, person_gender: 'female', person_age: '30s', image_request: '  밝은 거실 ' });
+  assert.deepEqual([o.person_gender, o.person_age, o.image_request], ['female', '30s', '밝은 거실']);
+  const o2 = planner.normalizeOptions({ ai_image: true, person_gender: 'x', person_age: '99' });
+  assert.deepEqual([o2.person_gender, o2.person_age, o2.image_request], ['auto', 'auto', '']);
+});
+
+test('AI 이미지 다시 만들기: 의도(선택) 반영, 같은 자리 교체·이전 보관, 250원 한도 안에서 가성비 모델로/부족하면 막기', async () => {
+  const pid = Number(db.run("INSERT INTO products (owner_id, title, stage) VALUES (?, '다시 만들기 상품', 'produce')", OWNER).lastInsertRowid);
+  const ref = await assets.saveBuffer({ ownerId: OWNER, productId: pid, buffer: makeImage(dir, 'rg-ref.jpg', 'gray'), kind: 'original_image', sourceType: 'upload', rights: 'owned' });
+  const src = Number(db.run("INSERT INTO generation_jobs (owner_id, product_id, generation_options, idempotency_key, budget_cap_krw, job_status, plan) VALUES (?, ?, '{}', 'rg-src', 250, 'completed', ?)",
+    OWNER, pid, JSON.stringify({ options: { ai_image: true, image_count: 2 }, reference_asset_id: ref.id, finals: [], ai_images: [] })).lastInsertRowid);
+  const old1 = await assets.saveBuffer({ ownerId: OWNER, productId: pid, buffer: makeImage(dir, 'rg-a.jpg', 'red'), kind: 'ai_image', sourceType: 'ai_generation', rights: 'ai_from_verified', aiGenerated: true });
+  const old2 = await assets.saveBuffer({ ownerId: OWNER, productId: pid, buffer: makeImage(dir, 'rg-b.jpg', 'green'), kind: 'ai_image', sourceType: 'ai_generation', rights: 'ai_from_verified', aiGenerated: true });
+  db.run('UPDATE media_assets SET include_in_post = 1, sort_order = 1 WHERE id = ?', old1.id);
+  db.run('UPDATE media_assets SET include_in_post = 1, sort_order = 2 WHERE id = ?', old2.id);
+  db.run("INSERT INTO generation_scenes (job_id, scene_order, scene_type, duration, model_id, scene_status, generated_asset_id, generation_prompt, extra) VALUES (?, 1, 'ai_image', 0, 'fal-ai/flux-2-pro/edit', 'done', ?, 'old hook prompt', '{}')", src, old1.id);
+  db.run("INSERT INTO generation_scenes (job_id, scene_order, scene_type, duration, model_id, scene_status, generated_asset_id, generation_prompt, extra) VALUES (?, 2, 'ai_image', 0, 'fal-ai/flux-2-pro/edit', 'done', ?, 'old usage prompt', '{}')", src, old2.id);
+  db.run("INSERT INTO quality_reviews (asset_id, review_model, review_version, review_status, failure_reasons) VALUES (?, 'g', 'v', 'FAIL', ?)", old2.id, JSON.stringify(['로프가 짧은 막대처럼 보임']));
+  let improveText = '';
+  let mk = mockFetch([[/generateContent/, (u, o) => {
+    const t = JSON.parse(o.body).contents[0].parts[0].text || '';
+    if (t.includes('이전 이미지 지시문')) { improveText = t; return geminiReply({ scene: 'The long rope stretched across the living room floor, held at both ends', instruction_en: 'stretch the rope long on the floor', summary_ko: '로프를 길게 펼쳐 실제 사용처럼' }); }
+    return geminiReply({ physical: { size: 'about 9 m', scale: 'longer than a person', handling: 'both ends held', avoid: 'short bar' }, scenes: [] });
+  }]]);
+  const r = await production.createRegenJob(OWNER, old2.id, { instruction: '로프를 바닥에 길게 펼친 모습' });
+  mk.restore();
+  assert.ok(improveText.includes('로프가 짧은 막대처럼 보임') && improveText.includes('로프를 바닥에 길게 펼친 모습'), '검수 지적·의도 전달');
+  assert.equal(r.summary, '로프를 길게 펼쳐 실제 사용처럼');
+  const sc = db.one('SELECT * FROM generation_scenes WHERE job_id = ?', r.job.id);
+  const ex = JSON.parse(sc.extra);
+  assert.equal(ex.role, 'usage'); assert.equal(ex.regen_of, old2.id);
+  assert.ok(ex.scene_override.includes('stretched across'));
+  // 생성 → 같은 자리(2번)에 교체, 이전 이미지는 게시에서 빠지고 보관
+  db.run("UPDATE generation_jobs SET job_status = 'generating_ai_image' WHERE id = ?", r.job.id);
+  const prompts = [];
+  mk = apiMock([[(u, o) => /queue\.fal\.run\/fal-ai\/.+\/edit$/.test(u) && o.method === 'POST', (u, o) => { prompts.push(JSON.parse(o.body).prompt); return json(200, { request_id: 'rg-1', status_url: 'https://queue.fal.run/x/requests/rg-1/status', response_url: 'https://queue.fal.run/x/requests/rg-1' }); }],
+    [/requests\/rg-1\/status/, () => json(200, { status: 'COMPLETED' })], [/requests\/rg-1$/, () => json(200, { images: [{ url: 'https://fal.media/out/ai.jpg' }] })]]);
+  for (let i = 0; i < 4; i++) await production.advance(r.job.id);
+  mk.restore();
+  assert.ok(prompts[0].includes('stretched across'), 'scene'); assert.ok(prompts[0].includes("SELLER'S REGENERATION REQUEST"), 'instr'); assert.ok(prompts[0].includes('REAL SIZE'), prompts[0].split('\n').slice(-8).join(' / '));
+  const done = db.one('SELECT * FROM generation_scenes WHERE job_id = ?', r.job.id);
+  assert.ok(done.generated_asset_id, JSON.stringify(done));
+  const fresh = db.one('SELECT * FROM media_assets WHERE id = ?', done.generated_asset_id);
+  assert.equal(fresh.sort_order, 2); assert.equal(fresh.include_in_post, 1);
+  assert.equal(db.one('SELECT include_in_post, deleted_at FROM media_assets WHERE id = ?', old2.id).include_in_post, 0, '이전 이미지는 게시에서 빠짐(보관)');
+  assert.equal(db.one('SELECT include_in_post FROM media_assets WHERE id = ?', old1.id).include_in_post, 1, '다른 이미지는 그대로');
+  // 한도: 남은 금액이 FLUX.2 보다 적으면 가성비 모델, 그것도 안 되면 막기
+  db.run("INSERT INTO budget_ledger (owner_id, product_id, transaction_type, provider, actual_krw, reconciliation_status, note) VALUES (?, ?, 'settle', 'x', ?, 'estimated', 'test')", OWNER, pid, 250 - 35 - 60 - budget_spent(pid));
+  mk = mockFetch([[/generateContent/, () => geminiReply({ scene: 's', instruction_en: '', summary_ko: '자동 개선' })]]);
+  const r2 = await production.createRegenJob(OWNER, old1.id, {});
+  assert.equal(r2.model, 'fal-ai/gpt-image-1.5/edit', '한도 부족 → 가성비 모델');
+  db.run("UPDATE generation_jobs SET job_status = 'cancelled' WHERE id = ?", r2.job.id);
+  db.run("INSERT INTO budget_ledger (owner_id, product_id, transaction_type, provider, actual_krw, reconciliation_status, note) VALUES (?, ?, 'settle', 'x', 60, 'estimated', 'test')", OWNER, pid);
+  await assert.rejects(() => production.createRegenJob(OWNER, old1.id, {}), (e) => e.code === 'BUDGET_EXCEEDED' && /250원 한도/.test(e.message));
+  mk.restore();
+  function budget_spent(id) { return require('../server/services/budget').productSpent(id).committed; }
+});
+
+test('상품 참고 이미지: 출처 페이지 대표 이미지 중 같은 상품·상품만 나온 사진만 생성 기준(게시 안 함)으로', async () => {
+  const refimages = require('../server/services/refimages');
+  assert.deepEqual(refimages.imageUrlsFromHtml('<meta property="og:image" content="/img/p1.jpg"><meta name="twitter:image" content="https://cdn.x/p2.png"><link rel="icon" href="/favicon.ico">', 'https://maker.example/item'),
+    ['https://maker.example/img/p1.jpg', 'https://cdn.x/p2.png']);
+  const pid = Number(db.run("INSERT INTO products (owner_id, title, attributes) VALUES (?, '참고 이미지 상품', ?)", OWNER, JSON.stringify({ product_info: { sources: [{ uri: 'https://maker.example/item' }, { uri: 'https://shop.example/p' }] } })).lastInsertRowid);
+  const base = await assets.saveBuffer({ ownerId: OWNER, productId: pid, buffer: makeImage(dir, 'rf-base.jpg', 'yellow'), kind: 'original_image', sourceType: 'coupang', rights: 'supplier' });
+  const good = makeImage(dir, 'rf-good.jpg', 'orange'); const bad = makeImage(dir, 'rf-bad.jpg', 'purple');
+  const mk = mockFetch([
+    [/maker\.example\/item/, () => new Response('<html><meta property="og:image" content="https://cdn.example/good.jpg"></html>', { status: 200, headers: { 'content-type': 'text/html' } })],
+    [/shop\.example\/p/, () => new Response('<meta property="og:image" content="https://cdn.example/bad.jpg">', { status: 200 })],
+    [/cdn\.example\/good/, () => bin(good, 'image/jpeg')], [/cdn\.example\/bad/, () => bin(bad, 'image/jpeg')],
+    [/generateContent/, () => geminiReply({ items: [{ index: 1, same_product: true, product_only: true }, { index: 2, same_product: false, product_only: true }] })],
+  ]);
+  const r = await refimages.collectWebRefs(OWNER, pid);
+  mk.restore();
+  assert.equal(r.added, 1);
+  const refs = analysis.referenceImages(pid, OWNER);
+  assert.equal(refs[0].id, base.id, '쿠팡 대표 사진이 먼저');
+  assert.equal(refs[1].rights_status, 'reference_only');
+  assert.equal(refs[1].include_in_post, 0, '게시에는 넣지 않음');
+  assert.equal((await refimages.collectWebRefs(OWNER, pid)).skipped, 'done', '상품마다 한 번만');
+});

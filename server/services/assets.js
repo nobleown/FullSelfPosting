@@ -15,6 +15,7 @@ const RIGHTS = {
   licensed: '사용 허락 받음',
   supplier: '제조사·공급업체 제공(허가)',
   ai_from_verified: '권리 확인 소재 기반 AI 생성',
+  reference_only: 'AI 생성 참고용 (게시 안 함)',
 };
 const USABLE_RIGHTS = ['owned', 'licensed', 'supplier', 'ai_from_verified'];
 const KINDS = ['original_image', 'original_video', 'ai_image', 'ai_video', 'final_video', 'motion_clip'];

@@ -287,4 +287,50 @@ async function runProbeIg(runId) {
   log(`probeig ${runId} 끝`);
 }
 
-module.exports = { run, run3, runImages, runFix, runProbe, runProbeIg };
+/** 인스타그램 해시태그·릴스 검색 실제 호출: 상태·응답 구조(게시물 객체 키) 확인 */
+async function runProbeIg2(runId) {
+  const creds = require('./credentials');
+  const owner = db.one("SELECT id FROM users WHERE role = 'admin' ORDER BY id LIMIT 1")?.id;
+  const c = creds.resolve(owner, 'tikhub');
+  const base = settings.getSection('endpoints').tikhub_base;
+  log(`probeig2 ${runId} 시작`);
+  try {
+    const u = await (await fetch(`${base}/api/v1/tikhub/user/get_user_info`, { headers: { Authorization: `Bearer ${c.api_key}` } })).json();
+    const sc = (u.api_key_data?.api_key_scopes || []).filter((x) => /instagram|threads/.test(x));
+    log(`probeig2 scopes(ig/threads) ${JSON.stringify(sc)}`);
+  } catch (e) { log(`probeig2 scopes ERR ${e.message}`); }
+  const tag = encodeURIComponent('쿠팡추천템');
+  const cands = [
+    `/api/v1/instagram/v2/fetch_hashtag_posts?keyword=${tag}&feed_type=top`,
+    `/api/v1/instagram/v1/fetch_hashtag_posts?hashtag=${tag}`,
+    `/api/v1/instagram/v3/get_hashtag_posts?tag=${tag}`,
+    `/api/v1/instagram/v2/search_reels?keyword=${encodeURIComponent('쿠팡 추천템')}`,
+  ];
+  const findPost = (node, depth = 0) => {
+    if (!node || typeof node !== 'object' || depth > 10) return null;
+    if (!Array.isArray(node) && (node.code || node.shortcode) && (node.caption !== undefined || node.edge_media_to_caption) && (node.taken_at || node.taken_at_timestamp)) return node;
+    for (const v of Array.isArray(node) ? node : Object.values(node)) { const f = findPost(v, depth + 1); if (f) return f; }
+    return null;
+  };
+  for (const path of cands) {
+    const t0 = Date.now();
+    try {
+      const r = await fetch(`${base}${path}`, { headers: { Authorization: `Bearer ${c.api_key}` }, signal: AbortSignal.timeout(60000) });
+      const txt = await r.text();
+      let info = '';
+      try {
+        const j = JSON.parse(txt);
+        const p = findPost(j.data);
+        let count = 0; const cnt = (n, d = 0) => { if (!n || typeof n !== 'object' || d > 10) return; if (!Array.isArray(n) && (n.code || n.shortcode) && (n.taken_at || n.taken_at_timestamp)) count++; for (const v of Array.isArray(n) ? n : Object.values(n)) cnt(v, d + 1); }; cnt(j.data);
+        info = ` dataKeys=${j.data ? Object.keys(j.data).slice(0, 8).join(',') : '-'} posts~${count}` + (p ? ` postKeys=${Object.keys(p).slice(0, 60).join(',')}` : '');
+        if (p) info += ` | sample like=${p.like_count ?? p.edge_liked_by?.count ?? p.edge_media_preview_like?.count} cmt=${p.comment_count ?? p.edge_media_to_comment?.count} play=${p.play_count ?? p.video_view_count ?? ''} user=${p.user?.username || p.owner?.username || ''} cap=${short(typeof p.caption === 'string' ? p.caption : p.caption?.text || p.edge_media_to_caption?.edges?.[0]?.node?.text || '', 60)} img=${!!(p.image_versions2 || p.display_url || p.thumbnail_src)} carousel=${!!(p.carousel_media || p.edge_sidecar_to_children)}`;
+        const cur = JSON.stringify(j.data || {}).match(/"(pagination_token|end_cursor|next_max_id|max_id)":"?([^",}]{0,40})/);
+        if (cur) info += ` cursor=${cur[1]}`;
+      } catch { /* 텍스트 */ }
+      log(`probeig2 ${r.status} ${Date.now() - t0}ms ${path.split('?')[0]}${info} :: ${r.ok ? '' : short(txt, 300)}`);
+    } catch (e) { log(`probeig2 ERR ${path} ${e.message}`); }
+  }
+  log(`probeig2 ${runId} 끝`);
+}
+
+module.exports = { run, run3, runImages, runFix, runProbe, runProbeIg, runProbeIg2 };

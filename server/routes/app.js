@@ -329,7 +329,13 @@ r.post('/products/:id/creative', a(async (req, res) => {
   res.json({ creative: await c.generate(uid(req), int(req.params.id), { exclude: req.body?.change ? cur?.angle_id : undefined }) });
 }));
 // 실제 크기·작동 방식 설계 (AI 이미지 기준) + 판매자 수정
-r.post('/products/:id/design', a(async (req, res) => { products.getOwned(int(req.params.id), uid(req)); res.json(await require('../services/creative').ensureDesign(uid(req), int(req.params.id), { effects: true })); }));
+r.post('/products/:id/design', a(async (req, res) => {
+  const pid = int(req.params.id);
+  products.getOwned(pid, uid(req));
+  // 구글 검색으로 실제 사용 사진을 먼저 자동 확보 → 그 사진을 근거로 작동 방식 분석
+  const usage = await require('../services/refimages').collectUsageRefs(uid(req), pid).catch(() => null);
+  res.json({ ...(await require('../services/creative').ensureDesign(uid(req), pid, { effects: true })), usage, usage_count: analysisSvc.usageRefs(pid, uid(req)).length });
+}));
 // 실제 사용 방법 사진 올리기 (상세페이지 사용 장면 캡처 등) → 작동 방식 다시 분석. 생성·검수 참고 전용, 게시 안 함
 r.post('/products/:id/usage-refs', express.raw({ type: () => true, limit: 15 * 1024 * 1024 }), a(async (req, res) => {
   const pid = int(req.params.id);

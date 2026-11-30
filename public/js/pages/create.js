@@ -377,6 +377,7 @@ async function stepMedia(env) {
     const ir = body.querySelector('#imgReq'); if (ir) ir.oninput = (ev) => { o.image_request = ev.target.value; refreshPlan(); };
     const opt = body.querySelector('#opt'); if (opt) opt.onchange = () => { o.auto_optimize = opt.checked; refreshPlan(); };
     drawPlan(); drawJob(); drawPick(); drawInfo(); drawPrep(); drawTasks(); drawConcept(); drawOp();
+    autoOp();
   };
 
   // 후킹 콘셉트: 이미지 장면과 본문이 같은 이야기가 되도록 상품마다 콘셉트를 정함 (계정 최근 콘셉트는 피함)
@@ -389,11 +390,16 @@ async function stepMedia(env) {
     if (!box) return;
     box.innerHTML = `<div class="concept-card">
       <div class="row between" style="gap:8px;flex-wrap:wrap"><b>🔧 실제 작동 방식 <span class="faint" style="font-weight:400">(AI 이미지·검수 기준)</span></b>
-        <div class="row" style="gap:6px"><label class="btn sm" style="cursor:pointer">📷 사용 사진 올리기<input type="file" id="opPhoto" accept="image/*" multiple hidden></label>${op ? '<button type="button" class="btn sm" id="opEdit">바로잡기</button>' : `<button type="button" class="btn sm" id="opMake" ${opBusy ? 'disabled' : ''}>${opBusy ? '확인 중…' : '미리 확인'}</button>`}</div></div>
-      ${(() => { const n = env.assets.filter((a) => a.source_type === 'usage_ref').length; return n ? `<div class="hint" style="margin-top:6px">📷 실제 사용 사진 ${n}장을 근거로 분석했어요 (게시 안 함)</div>` : ''; })()}
-      ${op && (op.evidence === 'product_photo_only' || (op.confidence != null && op.confidence < 0.6)) && !op.user_note_ko ? '<div class="alert warn" style="margin-top:8px">실제로 쓰는 장면 사진 없이 상품 사진과 설명만으로 추정했어요. 상세페이지에서 <b>손으로 사용하는 장면</b>을 캡처해 "사용 사진 올리기"로 올리면, AI가 잡는 법과 나오는 위치를 그대로 따라 그려요.</div>' : ''}
+        <div class="row" style="gap:6px"><label class="btn sm ghost" style="cursor:pointer" title="자동으로 못 찾았을 때만">직접 올리기<input type="file" id="opPhoto" accept="image/*" multiple hidden></label>${op ? '<button type="button" class="btn sm" id="opEdit">바로잡기</button>' : `<button type="button" class="btn sm" id="opMake" ${opBusy ? 'disabled' : ''}>${opBusy ? '확인 중…' : '미리 확인'}</button>`}</div></div>
+      ${(() => {
+        const u = env.assets.filter((a) => a.source_type === 'usage_ref');
+        const auto = u.filter((a) => a.source_url);
+        return u.length ? `<div class="hint" style="margin-top:6px">${auto.length ? `🔎 구글에서 찾은 실제 사용 사진 ${auto.length}장` : ''}${auto.length && u.length > auto.length ? ' + ' : ''}${u.length > auto.length ? `직접 올린 사진 ${u.length - auto.length}장` : ''}을 근거로 분석했어요 (생성·검수 참고용, 게시 안 함)</div>
+          <div class="row" style="gap:6px;margin-top:6px">${u.map((a) => `<img src="${a.thumb_url}" alt="" data-view="${a.id}" data-type="image" style="width:56px;height:56px;object-fit:cover;border-radius:8px;cursor:zoom-in">`).join('')}</div>` : '';
+      })()}
+      ${op && (op.evidence === 'product_photo_only' || (op.confidence != null && op.confidence < 0.6)) && !op.user_note_ko ? '<div class="alert warn" style="margin-top:8px">구글 검색에서 이 상품을 실제로 쓰는 장면 사진을 찾지 못해 상품 사진과 설명으로 추정했어요. 내용이 틀렸다면 "바로잡기"로 고치거나, 사용 장면 사진이 있으면 "직접 올리기"를 이용하세요.</div>' : ''}
       <div class="hint" style="margin-top:6px;line-height:1.6">${op ? `${esc(op.summary_ko || [op.grip, op.actuation, op.output, op.direction].filter(Boolean).join(' · '))}${op.user_note_ko ? `<br>✏️ 내가 바로잡은 내용(최우선): ${esc(op.user_note_ko)}` : ''}<br><span class="faint">이와 다르게 잡거나·누르거나·분사되는 이미지는 검수에서 탈락시키고 다시 만들어요. 틀렸다면 "바로잡기"로 고쳐 주세요.</span>`
-        : '상품 사진과 정보를 보고 어디를 잡고, 무엇을 눌러, 어디서 어느 방향으로 나오는지 정리해요. AI 이미지를 만들 때 자동으로 확인하고, 미리 확인해서 고칠 수도 있어요.'}</div>
+        : (opBusy ? '같은 모델명으로 구글에서 실제 사용 사진을 찾고, 어디를 잡고 무엇을 눌러 어디서 어느 방향으로 나오는지 분석하는 중이에요… (30초~1분)' : '같은 모델명으로 구글에서 실제 사용 사진을 자동으로 찾아, 어디를 잡고 무엇을 눌러 어디서 어느 방향으로 나오는지 분석해요. AI 이미지를 만들기 전에 자동으로 진행돼요.')}</div>
       ${err ? errorBox(err) : ''}</div>`;
     box.querySelector('#opPhoto')?.addEventListener('change', async (ev) => {
       const files = [...ev.target.files].slice(0, 3);
@@ -407,6 +413,7 @@ async function stepMedia(env) {
         toast('사용 사진으로 작동 방식을 다시 확인했어요. 다음 이미지부터 그대로 따라 그려요.');
       } catch (x) { opBusy = false; drawOp(x); }
     });
+    box.querySelectorAll('[data-view]').forEach((f) => { f.onclick = () => openMedia(f.dataset.view, 'image'); });
     box.querySelector('#opMake')?.addEventListener('click', async () => {
       opBusy = true; drawOp();
       try { op = (await api.post(`/products/${id}/design`)).operation; opBusy = false; drawOp(); } catch (x) { opBusy = false; drawOp(x); }
@@ -419,6 +426,13 @@ async function stepMedia(env) {
         try { op = (await api.put(`/products/${id}/design/operation`, { note: m.el.querySelector('#opNote').value })).operation; m.close(); drawOp(); toast('작동 방식을 바로잡았어요. 다음 이미지부터 적용돼요.'); } catch (x) { m.el.querySelector('#opOut').innerHTML = errorBox(x); }
       });
     });
+  }
+  // 이미지 단계에 들어오면 (상품 분석이 끝났고 작동 방식이 아직 없을 때) 실제 사용 사진 검색·분석을 자동으로 시작
+  let opAutoStarted = false;
+  function autoOp() {
+    if (opAutoStarted || op || opBusy || !analysis) return;
+    opAutoStarted = true; opBusy = true; drawOp();
+    api.post(`/products/${id}/design`).then(async (r) => { op = r.operation; await refreshAssets(); }).catch(() => {}).finally(() => { opBusy = false; drawOp(); drawPick(); });
   }
   let conceptBusy = false;
   function drawConcept(err) {

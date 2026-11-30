@@ -149,6 +149,7 @@ async function createRegenJob(ownerId, assetId, { instruction = '' } = {}) {
   // 장면 개선 (의도 반영 또는 자동 개선)
   const rv = db.one('SELECT * FROM quality_reviews WHERE asset_id = ? ORDER BY id DESC LIMIT 1', asset.id);
   const issues = rv ? [...db.J(rv.failure_reasons, []), ...db.J(rv.uncertain_items, [])].map(String) : [];
+  if (process.env.NODE_ENV !== 'test') await require('./refimages').collectUsageRefs(ownerId, asset.product_id).catch(() => null);
   const design = await creativeSvc.ensureDesign(ownerId, asset.product_id, { effects: role === 'effect' }).catch(() => ({}));
   const imp = await creativeSvc.improveScene(ownerId, asset.product_id, { role, prevPrompt: scene?.generation_prompt, issues, instruction: String(instruction || '').trim().slice(0, 300), physical: design.physical, operation: design.operation });
   const variety = require('./variety').pick(ownerId, role, [sx.variety].filter(Boolean));
@@ -406,6 +407,8 @@ async function stepAiImages(job) {
   const ref = db.one('SELECT * FROM media_assets WHERE id = ?', plan.reference_asset_id);
   // 상품만 나온 참고 이미지(웹 검색 출처, 같은 상품 확인) — 상품마다 처음 한 번, 생성 기준 전용
   if (process.env.NODE_ENV !== 'test') { try { await require('./refimages').collectWebRefs(job.owner_id, job.product_id); } catch (e) { logError(job.owner_id, 'refimages', e, { job_id: job.id }); } }
+  // 같은 모델명으로 구글 검색 → 실제 사용 사진 자동 확보 (작동 방식 분석·생성·검수 근거) — 상품마다 처음 한 번
+  if (process.env.NODE_ENV !== 'test') { try { await require('./refimages').collectUsageRefs(job.owner_id, job.product_id); } catch (e) { logError(job.owner_id, 'refimages', e, { job_id: job.id, step: 'usage' }); } }
   const refs = analysisSvc.referenceImages(job.product_id, job.owner_id).slice(0, 3);
   const usage = analysisSvc.usageRefs(job.product_id, job.owner_id).slice(0, 1); // 실제 사용 방법 사진 (사용 장면 이미지에만 추가 기준)
   const mcfg = settings.getSection('models');

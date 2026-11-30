@@ -1507,3 +1507,33 @@ test('실제 사용 사진 근거: 업로드한 사용 사진으로 작동 방�
   assert.ok(bodies[0].prompt.includes('REFERENCE IMAGE 2 is a real photo of this product being used') && bodies[0].prompt.includes('exact output point'));
   assert.equal(reviewImgs, 3, '검수: 상품 사진 + 사용 사진 + 대상');
 });
+
+test('실제 사용 사진 자동 확보: 같은 모델명 구글 검색 → 페이지 이미지 수집 → 같은 상품·사용 장면만 2장 (게시 안 함)', async () => {
+  const refimages = require('../server/services/refimages');
+  const { execFileSync } = require('node:child_process');
+  const big = (name) => { const f = require('node:path').join(dir, name); execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=size=800x1000:rate=1', '-frames:v', '1', '-q:v', '2', f]); return fs.readFileSync(f); };
+  assert.equal(refimages.fetchableUrl('https://blog.naver.com/PostView.naver?blogId=abc&logNo=123'), 'https://m.blog.naver.com/abc/123', '네이버 블로그는 모바일 본문');
+  assert.deepEqual(refimages.allImageUrls('<img src="/a.jpg"><img data-src="https://cdn.x/b.jpg"><img src="/logo.png"><img src="/x.gif">', 'https://r.example/p'), ['https://r.example/a.jpg', 'https://cdn.x/b.jpg']);
+  const pid = Number(db.run("INSERT INTO products (owner_id, title, attributes) VALUES (?, '키텐실 오일스프레이', ?)", OWNER, JSON.stringify({ brand: '키텐실', model: 'OS-100', category: '오일 스프레이' })).lastInsertRowid);
+  await assets.saveBuffer({ ownerId: OWNER, productId: pid, buffer: makeImage(dir, 'ur-base.jpg', 'white'), kind: 'original_image', sourceType: 'coupang', rights: 'supplier' });
+  const imgA = big('ur-a.jpg'); const imgB = big('ur-b.jpg');
+  let searchPrompt = '';
+  const mk = mockFetch([
+    [(u, o) => /generateContent/.test(u) && JSON.parse(o.body).tools, (u, o) => {
+      searchPrompt = JSON.parse(o.body).contents[0].parts[0].text;
+      return json(200, { candidates: [{ content: { parts: [{ text: '찾은 페이지: 후기 블로그' }] }, groundingMetadata: { groundingChunks: [{ web: { uri: 'https://blog.naver.com/PostView.naver?blogId=cook&logNo=9', title: '키텐실 후기' } }] } }] });
+    }],
+    [/m\.blog\.naver\.com\/cook\/9/, () => new Response('<html><img src="https://postfiles.example/use1.jpg"><img src="https://postfiles.example/pack.jpg"><img src="/icon.png"></html>', { status: 200 })],
+    [/postfiles\.example\/use1/, () => bin(imgA, 'image/jpeg')], [/postfiles\.example\/pack/, () => bin(imgB, 'image/jpeg')],
+    [/generateContent/, () => geminiReply({ items: [{ index: 1, same_product: true, in_use: true, score: 92 }, { index: 2, same_product: true, in_use: false, score: 10 }] })],
+  ]);
+  const r = await refimages.collectUsageRefs(OWNER, pid);
+  mk.restore();
+  assert.ok(searchPrompt.includes('키텐실 OS-100') && searchPrompt.includes('실제로 사용하는 모습'), searchPrompt);
+  assert.equal(r.added, 1, '사용 장면만 저장 (포장 사진 제외)');
+  const u = analysis.usageRefs(pid, OWNER);
+  assert.equal(u.length, 1);
+  assert.equal(u[0].source_url, 'https://postfiles.example/use1.jpg');
+  assert.equal(u[0].rights_status, 'reference_only'); assert.equal(u[0].include_in_post, 0);
+  assert.equal((await refimages.collectUsageRefs(OWNER, pid)).skipped, 'done', '상품마다 한 번');
+});

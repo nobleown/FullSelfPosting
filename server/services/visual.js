@@ -26,7 +26,11 @@ const KIND = {
 async function fetchSmall(ownerId, url) {
   const { request } = require('../providers/http');
   const r = await request('download', url, { raw: true, ownerId, timeoutMs: 20000, endpointLabel: 'product image' });
-  const buf = r.body;
+  return shrink(r.body);
+}
+
+/** 이미지 버퍼를 긴 변 max px JPEG 로 */
+async function shrink(buf, max = 512) {
   if (!buf?.length || buf.length > 12 * 1024 * 1024) return null;
   const fs = require('node:fs');
   const os = require('node:os');
@@ -36,7 +40,7 @@ async function fetchSmall(ownerId, url) {
   const out = path.join(os.tmpdir(), `tv-${tag}.jpg`);
   try {
     fs.writeFileSync(inp, buf);
-    await require('./ffmpeg').ff(['-i', inp, '-vf', "scale='min(512,iw)':'min(512,ih)':force_original_aspect_ratio=decrease", '-frames:v', '1', '-q:v', '5', out], { timeoutMs: 30000 });
+    await require('./ffmpeg').ff(['-i', inp, '-vf', `scale='min(${max},iw)':'min(${max},ih)':force_original_aspect_ratio=decrease`, '-frames:v', '1', '-q:v', '5', out], { timeoutMs: 30000 });
     return { buf: fs.readFileSync(out), mime: 'image/jpeg' };
   } catch {
     const t = require('./assets').sniff(buf);
@@ -96,4 +100,4 @@ async function judge(ownerId, items, { kind = 'thread', onBatch } = {}) {
   return out;
 }
 
-module.exports = { judge, fetchSmall, VIEWS };
+module.exports = { judge, fetchSmall, shrink, VIEWS };

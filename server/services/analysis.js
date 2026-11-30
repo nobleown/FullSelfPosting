@@ -151,16 +151,19 @@ const PRESERVATION_MARKERS = ['Preserve', 'geometry', 'color', 'branding', 'Do n
 
 const USAGE_SHOT = 'IMAGE ROLE: real-use review photo. Keep the exact silhouette, parts, straps, openings and structure of the product from the reference, seen from a similar viewpoint; do not reshape or rearrange any part. Show the product being used or placed exactly as in normal daily use, like a quick photo the owner took for an honest review: ordinary real home background, casual framing, no styling, no props for decoration. If using it naturally involves a hand, show only one natural hand; otherwise no hands. No text, no faces.';
 
-/** role: 'hook' = 첫 장(후킹 콘셉트 장면) / 'usage' = 둘째 장(상품 실사용 느낌 사진) */
-function buildImagePrompt(analysis, template, creative, role = 'hook', variety = null) {
+const EFFECT_SHOT = 'IMAGE ROLE: real-life benefit photo (shows what the product brings to daily life, like a genuine user\'s photo). For this image a real adult person MAY appear, overriding the no-people rule above: natural healthy body with realistic anatomy, at most two hands, the face out of frame, turned away or cropped below the chin (no identifiable face, no celebrity). The product must stay exactly as in the reference (shape, color, parts) and be clearly visible in the scene. No before/after comparison, no exaggerated or medical results, no text, no logos added.';
+
+/** role: 'hook' = 첫 장(후킹 콘셉트 장면) / 'usage' = 둘째 장(상품 실사용 느낌 사진) / 'effect' = 3·4장(효과 컨셉, effectIndex 0·1) */
+function buildImagePrompt(analysis, template, creative, role = 'hook', variety = null, effectIndex = 0) {
+  const eff = role === 'effect' ? (creative?.effect_scenes?.[effectIndex] || require('./creative').EFFECT_FALLBACK[effectIndex % 2]) : null;
   const a = analysis || {};
   const lines = [IMAGE_BASE, '', `PRODUCT: ${a.product_name || ''} — ${a.product_identity || ''}`,
-    ...(role === 'plain' ? [] : role === 'usage' ? [USAGE_SHOT]
+    ...(role === 'plain' ? [] : role === 'effect' ? [EFFECT_SHOT, `SCENE (benefit): ${eff.scene}`] : role === 'usage' ? [USAGE_SHOT]
       : creative?.scene ? ['IMAGE ROLE: scroll-stopping hook image (first image of the post).', `SCENE CONCEPT (hook): ${creative.scene}`, `CONCEPT GUIDE: ${creative.image_guide || ''}`, 'Keep the product exactly as in the reference; create the hook only with the scene, situation, props, light and composition. No text, no logos added, no faces.'] : []),
     ...(role === 'plain' ? [] : require('./variety').promptLines(variety)),
     `VERIFIED FEATURES: ${(a.verified_features || []).join('; ')}`,
     `COLOR/MATERIAL: ${a.product_color || ''} / ${a.product_material || ''}`,
-    `SETTING: ${a.usage_environment || ''}. ${template && role !== 'usage' ? template.prompt : ''}`,
+    `SETTING: ${a.usage_environment || ''}. ${template && role === 'hook' ? template.prompt : ''}`,
     `FORBIDDEN: ${(a.prohibited_ai_actions || []).join('; ')}`];
   const prompt = lines.join('\n');
   assertPreserved(prompt);

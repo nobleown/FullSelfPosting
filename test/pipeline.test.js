@@ -34,7 +34,7 @@ for (const id of Object.keys(m.video)) patch.video[id] = { pricing_verified: tru
 for (const id of Object.keys(m.image)) patch.image[id] = { pricing_verified: true };
 settings.saveSection('models', { ...patch, default_image_model: 'fal-ai/gpt-image-1.5/edit' }); // 기존 시나리오는 저가 모델 기준
 settings.saveSection('budget', { gemini_cost_verified: true, video_cap_krw: 100 }); // 기존 100원 시나리오 검증 (기본값 150원은 별도 테스트)
-settings.saveSection('production', { operator_review_required: false, feature_ai_video: true }); // 영상 코드 회귀 테스트용 (서비스 기본값은 영상 끔)
+settings.saveSection('production', { operator_review_required: false, feature_ai_video: true, default_image_count: 2 }); // 영상 코드 회귀 테스트용 (서비스 기본값은 영상 끔), 기존 시나리오는 이미지 2장
 
 const NOW = Math.floor(Date.now() / 1000);
 const aiVideoFile = makeVideo(dir, 'ai.mp4', { size: '480x640', seconds: 5.4, fps: 30 });
@@ -828,7 +828,7 @@ test('후킹 콘셉트: 상품별 콘셉트 선택(최근 콘셉트 회피) → 
   assert.ok(humanize.detect('냉장고 틈새가 이렇게 쓸모 있을 줄\n몰랐지', { recentFirst: ['현관 신발 정리 이제 안 해도 됨'] }).ok);
 });
 
-test('이미지 2장: 1장 후킹 장면 / 2장 실사용 느낌 지시, 작업별 모델 선택, 기본 2장', () => {
+test('이미지 역할: 1장 후킹 장면 / 2장 실사용 느낌 지시, 작업별 모델 선택', () => {
   const analysisSvc = require('../server/services/analysis');
   const planner = require('../server/services/planner');
   const c = { scene: 'On a beige blanket with autumn leaves', image_guide: 'g' };
@@ -837,12 +837,13 @@ test('이미지 2장: 1장 후킹 장면 / 2장 실사용 느낌 지시, 작업�
   assert.ok(hook.includes('hook image') && hook.includes('autumn leaves'));
   assert.ok(usage.includes('real-use review photo') && !usage.includes('autumn leaves'));
   assert.ok(usage.includes('Preserve') && hook.includes('Preserve'), '두 장 모두 상품 보존');
-  assert.equal(settings.DEFAULTS.production.default_image_count, 2);
+  assert.equal(settings.DEFAULTS.production.default_image_count, 4, '서비스 기본 4장(후킹·실사용·효과 2)');
   const o = planner.normalizeOptions({ ai_image: true, image_count: 2, image_model: 'fal-ai/flux-pro/kontext' });
   assert.equal(o.image_model, 'fal-ai/flux-pro/kontext');
   const plan = production.previewPlan(OWNER, productId, { ai_image: true, image_count: 2, image_model: 'fal-ai/flux-pro/kontext' });
   assert.deepEqual(plan.ai_images.map((x) => x.purpose), ['후킹 이미지', '실사용 느낌 사진']);
-  assert.ok(plan.ai_images.every((x) => x.model_id === 'fal-ai/flux-pro/kontext'));
+  assert.equal(plan.ai_images[0].model_id, 'fal-ai/flux-pro/kontext', '고른 모델로 ① 후킹');
+  assert.ok(plan.estimate.within_cap, '상한(테스트 100원)에 맞춰 ②는 필요 시 가성비 모델로');
 });
 
 test('이미지 생성이 콘텐츠 필터에 걸리면 장면 연출 없이 1회 다시 생성', async () => {
@@ -1268,4 +1269,43 @@ test('인스타그램 인기 쇼핑 게시물: 해시태그 수집(v1 → 실패
   assert.ok(r.items.some((x) => x.platform === 'threads') && r.items.some((x) => x.platform === 'instagram'), '둘 다 선택하면 함께');
   settings.saveSection('collection', { keywords: old.keywords, max_pages_per_keyword: old.max_pages_per_keyword });
   creds.remove(U, 'tikhub');
+});
+
+test('효과 컨셉 이미지 2장(③④): 상품이 가져오는 효과 장면, 사람 허용(얼굴 제외), 가성비 모델, 250원 상한 자동 맞춤', async () => {
+  const analysisSvc = require('../server/services/analysis');
+  const creativeSvc = require('../server/services/creative');
+  const planner = require('../server/services/planner');
+  // 프롬프트: 효과 장면·사람 허용 규칙·상품 보존
+  const c = { scene: 'hook scene', image_guide: 'g', effect_scenes: [{ scene: 'A fit person mid-workout with the battle rope, sweat on the arms', scene_ko: '땀 흘리며 운동' }, { scene: 'A lean muscular person holding the rope', scene_ko: '로프를 든 탄탄한 몸' }] };
+  const e1 = analysisSvc.buildImagePrompt({ product_name: '배틀로프' }, null, c, 'effect', null, 0);
+  const e2 = analysisSvc.buildImagePrompt({ product_name: '배틀로프' }, null, c, 'effect', null, 1);
+  assert.ok(e1.includes('benefit photo') && e1.includes('sweat on the arms') && e1.includes('face out of frame') && e1.includes('Preserve'));
+  assert.ok(e2.includes('holding the rope') && !e2.includes('sweat on the arms'), '두 장은 서로 다른 장면');
+  assert.ok(/before\/after/i.test(e1), '비포·애프터 금지 문구');
+  // Gemini 로 장면 설계 (상품별), 실패하면 기본 장면
+  const pid = Number(db.run("INSERT INTO products (owner_id, title, attributes) VALUES (?, '배틀로프', ?)", OWNER, JSON.stringify({ creative: { angle_id: 'daily_scene', scene: 's' } })).lastInsertRowid);
+  let mk = mockFetch([[/generateContent/, (u, o) => {
+    const t = JSON.parse(o.body).contents[0].parts[0].text;
+    assert.ok(t.includes('효과') && t.includes('운동기구'));
+    return geminiReply({ scenes: [{ scene: 'Person mid-workout, sweat, face out of frame', scene_ko: '운동 중 땀' }, { scene: 'Lean person holding the rope at home gym', scene_ko: '로프를 든 탄탄한 몸' }] });
+  }]]);
+  const sc = await creativeSvc.ensureEffects(OWNER, pid);
+  mk.restore();
+  assert.deepEqual(sc.map((x) => x.scene_ko), ['운동 중 땀', '로프를 든 탄탄한 몸']);
+  assert.equal(creativeSvc.get(OWNER, pid).angle_id, 'daily_scene', '후킹 콘셉트는 그대로');
+  // 계획: 4장 = 후킹·실사용(선택 모델) + 효과 2장(가성비 모델), 상한 넘으면 자동 맞춤
+  const oldB = settings.getSection('budget');
+  settings.saveSection('budget', { video_cap_krw: 250 });
+  let plan = production.previewPlan(OWNER, productId, { ai_image: true, image_count: 4, image_model: 'fal-ai/flux-2-pro/edit' });
+  assert.deepEqual(plan.ai_images.map((x) => x.purpose).slice(0, 4), ['후킹 이미지', '실사용 느낌 사진', '효과 컨셉 1', '효과 컨셉 2'].slice(0, plan.ai_images.length));
+  assert.ok(plan.ai_images.slice(2).every((x) => x.model_id === 'fal-ai/gpt-image-1.5/edit'), '효과 컨셉은 가성비 모델');
+  assert.ok(plan.estimate.within_cap, JSON.stringify(plan.estimate));
+  // 상한이 빠듯하면: ② 가성비 모델로 → 효과 1장 → 효과 없음 (막히지 않고 맞춤)
+  settings.saveSection('budget', { video_cap_krw: 150 });
+  plan = production.previewPlan(OWNER, productId, { ai_image: true, image_count: 4, image_model: 'fal-ai/flux-2-pro/edit' });
+  assert.ok(plan.estimate.within_cap, `맞춤 후 상한 안: ${plan.estimate.total_krw}/${plan.estimate.cap_krw}`);
+  assert.equal(plan.ai_images[0].model_id, 'fal-ai/flux-2-pro/edit', '① 후킹은 고른 모델 유지');
+  assert.equal(plan.ai_images[1].model_id, 'fal-ai/gpt-image-1.5/edit', '② 가성비로 바뀜');
+  assert.ok(plan.warnings.some((w) => w.code === 'AUTO_OPTIMIZED'));
+  settings.saveSection('budget', { video_cap_krw: oldB.video_cap_krw });
 });

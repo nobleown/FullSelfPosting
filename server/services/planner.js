@@ -139,10 +139,14 @@ function build({ ownerId, productId, rawOptions, analysisRow, alreadySpentKrw = 
   // ---- 모델 선택 + 장면 구성 + 비용 ----
   // 작업마다 이미지 모델 선택 가능 (활성 모델만), 없으면 기본(fal 소진 시 Gemini)
   const imgModel = o.image_model && m.image[o.image_model]?.enabled ? o.image_model : imageModel.effectiveImageModel();
+  // ③④ 효과 컨셉은 가성비 모델(사람·장면 표현, 250원 한도 안). fal 소진·비활성이면 기본 모델과 같게
+  const effCfgId = prod.effect_image_model;
+  const effModel = effCfgId && m.image[effCfgId]?.enabled && m.image[effCfgId]?.pricing_verified && !imageModel.falExhausted() ? effCfgId : imgModel;
   const aiImages = [];
   for (let i = 0; i < o.image_count; i++) {
     const tid = a.recommended_templates?.[i % Math.max(1, a.recommended_templates.length)] || aiTemplate?.id || 'hand_showcase';
-    aiImages.push({ order: i + 1, model_id: imgModel, template_id: templates.get(tid)?.prefers_real_video ? (aiTemplate?.id || 'hand_showcase') : tid, purpose: i === 0 ? '후킹 이미지' : i === 1 ? '실사용 느낌 사진' : '추가 실사 이미지' });
+    aiImages.push({ order: i + 1, model_id: i >= 2 ? effModel : imgModel, role: i === 0 ? 'hook' : i === 1 ? 'usage' : 'effect', template_id: templates.get(tid)?.prefers_real_video ? (aiTemplate?.id || 'hand_showcase') : tid,
+      purpose: i === 0 ? '후킹 이미지' : i === 1 ? '실사용 느낌 사진' : `효과 컨셉 ${i - 1}` });
   }
   if (o.ai_image && !m.image[imgModel]?.enabled) blockers.push({ code: 'MODEL_DISABLED', message: '기본 이미지 생성 모델이 비활성화되어 있습니다.', alternatives: ['운영자 설정에서 이미지 모델을 활성화하세요.'] });
 
@@ -271,6 +275,22 @@ function build({ ownerId, productId, rawOptions, analysisRow, alreadySpentKrw = 
     }
   } else {
     chosen = assemble(null);
+    // 스레드 1개 비용 상한(250원)은 필수: ② 실사용 사진을 가성비 모델로 → 효과 컨셉 1장으로 → 효과 컨셉 없이 (① 후킹은 고른 모델 유지)
+    if (!chosen.estimate.within_cap && o.ai_image) {
+      const steps = [
+        () => (aiImages[1] && aiImages[1].model_id !== effModel ? ((aiImages[1] = { ...aiImages[1], model_id: effModel }), '② 실사용 사진을 가성비 모델로 바꿨어요') : null),
+        () => (aiImages.length > 3 ? (aiImages.pop(), '효과 컨셉 이미지를 1장으로 줄였어요') : null),
+        () => (aiImages.length > 2 ? (aiImages.pop(), '효과 컨셉 이미지를 뺐어요') : null),
+      ];
+      for (const step of steps) {
+        const label = step();
+        if (!label) continue;
+        o.image_count = aiImages.length;
+        chosen = assemble(null);
+        warnings.push({ code: 'AUTO_OPTIMIZED', message: `스레드 1개 비용 상한(${chosen.estimate.cap_krw}원)에 맞추려고 ${label}.` });
+        if (chosen.estimate.within_cap) break;
+      }
+    }
     if (!chosen.estimate.within_cap) blockers.push({ code: 'BUDGET_EXCEEDED', message: `예상 제작비 ${chosen.estimate.total_krw}원이 상한을 초과합니다.`, alternatives: _noAlt ? [] : alternatives(o, rawOptions, { ownerId, productId, analysisRow, alreadySpentKrw, capKrw }) });
   }
   if (chosen?.estimate.pricing_unverified.length && (o.ai_image || o.ai_video)) {

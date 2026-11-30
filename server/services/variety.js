@@ -74,7 +74,7 @@ const POOLS = {
     P('feature', '핵심 기능 부분 사용', 'Showing one verified key part of the product while it is being used.'),
   ],
 };
-const DIMS = { hook: ['angle', 'light', 'look', 'surface'], usage: ['framing', 'light', 'look', 'interior', 'moment'] };
+const DIMS = { hook: ['angle', 'light', 'look', 'surface'], usage: ['framing', 'light', 'look', 'interior', 'moment'], effect: ['light', 'look', 'interior'] };
 
 function recentVarieties(ownerId, limit = 12) {
   return db.all(`SELECT gs.extra FROM generation_scenes gs JOIN generation_jobs gj ON gj.id = gs.job_id

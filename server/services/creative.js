@@ -116,7 +116,7 @@ async function generate(ownerId, productId, { exclude } = {}) {
   }
   if (!brief) brief = ruleBased(f, avoid, exclude);
   const angle = BY_ID[brief.angle_id];
-  const creative = { ...brief, label: angle.label, text_guide: angle.text, image_guide: angle.image, season: currentSeason(), trend_words: trendWords.slice(0, 5), created_at: db.now() };
+  const creative = { ...brief, effect_scenes: null, label: angle.label, text_guide: angle.text, image_guide: angle.image, season: currentSeason(), trend_words: trendWords.slice(0, 5), created_at: db.now() };
   products.patch(ownerId, productId, { attributes: { creative } });
   return creative;
 }
@@ -129,8 +129,56 @@ async function ensure(ownerId, productId) {
   return generate(ownerId, productId);
 }
 
+/**
+ * 효과 컨셉 장면 2개: 상품이 가져오는 효과·변화를 실제 사용기처럼 보여주는 장면 (3·4번째 이미지)
+ * 예) 운동기구 → 땀 흘리며 운동하는 탄탄한 몸 / 운동기구를 든 날씬하고 탄탄한 사람
+ *     수납 가구 → 깔끔하게 정리된 수납공간 / 조리도구 → 그 도구로 요리하는 모습
+ * 사람이 나올 수 있지만 얼굴은 화면 밖·뒷모습·턱 아래로 잘린 구도. 비포·애프터 대비, 과장된 효과 금지.
+ */
+const EFFECT_FALLBACK = [
+  { scene: 'A person actually using the product for its normal purpose in a realistic home, captured mid-use; the person\'s face is out of frame or turned away; the product is clearly visible and unchanged.', scene_ko: '실제로 사용하는 장면' },
+  { scene: 'The pleasant result of using the product in daily life (a tidy, comfortable, finished scene) with the product naturally placed in it; no people or only hands.', scene_ko: '사용 후 달라진 모습' },
+];
+async function ensureEffects(ownerId, productId) {
+  const p = products.getOwned(productId, ownerId);
+  const attrs = db.J(p.attributes, {});
+  const c = attrs.creative || {};
+  if (Array.isArray(c.effect_scenes) && c.effect_scenes.length >= 2) return c.effect_scenes;
+  const a = analysisSvc.latest(productId)?.analysis || null;
+  const f = facts(p, a, attrs.product_info || null);
+  let scenes = null;
+  if (creds.resolve(ownerId, 'gemini', { required: false })) {
+    try {
+      const gemini = require('../providers/gemini');
+      const r = await gemini.generateJSON({
+        ownerId, temperature: 0.8,
+        system: '당신은 쇼핑 콘텐츠 사진 디렉터입니다. 상품이 실제 생활에 가져오는 효과·변화를 사용기 사진처럼 보여주는 장면을 설계합니다. 허위 효능·과장·비포애프터 대비는 하지 않습니다.',
+        parts: [{ text: [
+          `상품: ${f.name}`, `확인된 특징: ${f.features.join(' / ') || '없음'}`, `장점: ${f.benefits.join(' / ') || '없음'}`,
+          `추천 대상: ${f.targets.join(' / ') || '없음'}`, `사용 환경: ${f.environment || '일반 가정'}`,
+          '', '이 상품을 써서 생기는 효과·기대감을 보여주는 실사 사진 장면 2개를 서로 다르게 만드세요.',
+          '예시) 운동기구: 땀이 맺힌 채 이 기구로 운동하는 탄탄한 몸 / 이 기구를 들고 있는 날씬하고 근육 있는 사람',
+          '수납 가구: 이 가구 덕분에 깔끔하고 편리하게 정리된 수납공간 / 조리도구: 이 도구로 실제 요리하는 모습과 완성된 음식',
+          '뷰티: 바른 뒤 촉촉하고 깨끗해 보이는 피부(손등·팔 등) / 청소용품: 사용 직후 반짝이는 공간',
+          '규칙: 상품 모양·색은 원본 그대로, 화면에서 상품이 분명히 보일 것. 사람이 나오면 얼굴은 화면 밖·뒷모습·턱 아래로 잘린 구도.',
+          '확인되지 않은 기능·효과를 지어내지 말 것. 비포·애프터 대비, 극단적인 몸 변화, 의학적 효과 금지. 글자·로고 추가 금지.',
+          'scene: 이미지 생성 모델에 줄 영어 장면 설명(2~3문장: 누가/무엇을/어디서/빛). scene_ko: 한국어 한 줄 요약.',
+        ].join('\n') }],
+        schema: { type: 'OBJECT', required: ['scenes'], properties: { scenes: { type: 'ARRAY', items: { type: 'OBJECT', required: ['scene', 'scene_ko'], properties: { scene: { type: 'STRING' }, scene_ko: { type: 'STRING' } } } } } },
+      });
+      const list = (r.json?.scenes || []).filter((x) => x.scene && x.scene_ko).slice(0, 2);
+      if (list.length === 2) scenes = list.map((x) => ({ scene: String(x.scene).slice(0, 600), scene_ko: String(x.scene_ko).slice(0, 60) }));
+      const cost = require('../settings').getSection('budget').gemini_call_krw || 0;
+      if (cost) require('./budget').recordSpent({ ownerId, productId, provider: 'gemini', modelId: r.model, krw: cost, note: `효과 컨셉 장면 · 상품 #${productId}` });
+    } catch (e) { logError(ownerId, 'creative', e, { product_id: productId, step: 'effects' }); }
+  }
+  if (!scenes) scenes = EFFECT_FALLBACK.map((x) => ({ ...x }));
+  products.patch(ownerId, productId, { attributes: { creative: { ...c, effect_scenes: scenes } } });
+  return scenes;
+}
+
 function get(ownerId, productId) {
   return db.J(products.getOwned(productId, ownerId).attributes, {}).creative || null;
 }
 
-module.exports = { ANGLES, generate, ensure, get, recentAngles, recentFirstLines, recentLastLines, currentSeason };
+module.exports = { ensureEffects, EFFECT_FALLBACK, ANGLES, generate, ensure, get, recentAngles, recentFirstLines, recentLastLines, currentSeason };

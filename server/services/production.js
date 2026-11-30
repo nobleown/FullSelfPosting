@@ -355,6 +355,10 @@ async function stepAiImages(job) {
   const mcfg = settings.getSection('models');
   let creative = null;
   try { creative = await creativeSvc.ensure(job.owner_id, job.product_id); } catch { creative = null; }
+  // ③④ 효과 컨셉 장면 (상품이 가져오는 효과·변화) — 처음 한 번만 설계
+  if (scenesOf(job.id, 'ai_image').length > 2 && creative && !(creative.effect_scenes?.length >= 2)) {
+    try { creative = { ...creative, effect_scenes: await creativeSvc.ensureEffects(job.owner_id, job.product_id) }; } catch { /* 기본 장면 사용 */ }
+  }
   for (const s of scenesOf(job.id, 'ai_image')) {
     if (['done', 'failed', 'skipped'].includes(s.scene_status)) continue;
     const cfg = mcfg.image[s.model_id];
@@ -363,10 +367,10 @@ async function stepAiImages(job) {
       if (s.submit_state === 'submitting') return failUnknown(job, s);
       const all = scenesOf(job.id, 'ai_image');
       const imgIdx = all.findIndex((x) => x.id === s.id);
-      const role = imgIdx === 0 ? 'hook' : 'usage';
+      const role = imgIdx === 0 ? 'hook' : imgIdx === 1 ? 'usage' : 'effect';
       // 이미지마다 다른 구도·배경·빛·느낌 (같은 글 안에서 겹치지 않고, 최근 이미지와도 다르게). 재시도 때는 같은 연출 유지
       if (!s.extra.variety) s.extra = { ...s.extra, variety: variety.pick(job.owner_id, role, all.filter((x) => x.id !== s.id).map((x) => x.extra.variety)) };
-      const prompt = s.extra.safe_retry ? analysisSvc.buildImagePrompt(analysis, null, null, 'plain') : analysisSvc.buildImagePrompt(analysis, tpl, creative, role, s.extra.variety);
+      const prompt = s.extra.safe_retry ? analysisSvc.buildImagePrompt(analysis, null, null, 'plain') : analysisSvc.buildImagePrompt(analysis, tpl, creative, role, s.extra.variety, Math.max(0, imgIdx - 2));
       sceneUpdate(s.id, { submit_state: 'submitting', generation_prompt: prompt, extra: s.extra });
       if (cfg.provider === 'gemini') {
         let out;

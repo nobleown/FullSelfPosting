@@ -326,12 +326,12 @@ async function stepMedia(env) {
         </details>
       </div>
       <div class="card task-card" id="taskMake">
-        <div class="card-head"><div><h2><span class="task-no">1</span>AI 실사 이미지 만들기</h2><div class="hint">기본 2장: ① 후킹 콘셉트 장면 ② 상품을 실제로 쓰는 느낌의 사진. 상품 모양은 원문 그대로 유지해요. 끄면 원문 이미지만으로 진행해요(비용 없음).</div></div><span id="makeBadge"></span></div>
+        <div class="card-head"><div><h2><span class="task-no">1</span>AI 실사 이미지 만들기</h2><div class="hint">기본 4장: ① 후킹 콘셉트 장면 ② 상품을 실제로 쓰는 느낌의 사진 ③④ 상품이 가져오는 효과 장면(예: 운동기구 → 땀 흘리며 운동하는 탄탄한 몸, 수납가구 → 깔끔해진 수납공간, 조리도구 → 요리하는 모습). 상품 모양은 원문 그대로 유지하고, 사람이 나와도 얼굴은 보이지 않게 해요. 250원 한도에 맞춰 필요하면 ②를 가성비 모델로 바꾸거나 ③④를 줄여요. 끄면 원문 이미지만으로 진행해요(비용 없음).</div></div><span id="makeBadge"></span></div>
         <div id="conceptBox" style="margin-bottom:12px"></div>
         ${checkCard('ai_image', 'AI 실사 이미지 만들기', '생활 공간에서 찍은 듯한 상품 사진', o.ai_image, !prod.feature_ai_image)}
         <div class="grid grid-2" style="margin-top:12px">
           <div class="field" ${o.ai_image ? '' : 'hidden'}><label>AI 이미지 수량</label><div class="seg" id="cnt">${[1, 2, 3, 4].slice(0, prod.max_image_count).map((c) => `<button type="button" data-v="${c}" class="${Number(o.image_count) === c ? 'active' : ''}">${c}장</button>`).join('')}</div></div>
-          <div class="field" ${o.ai_image ? '' : 'hidden'}><label>이미지 모델</label><select class="input" id="imgModel">${(caps.image_models || []).map((mm) => `<option value="${esc(mm.id)}" ${o.image_model === mm.id ? 'selected' : ''} ${mm.verified ? '' : 'disabled'}>${esc(mm.label)}${mm.tier ? ` (${({ value: '가성비', balanced: '밸런스', quality: '고품질' })[mm.tier]})` : ''} · 약 ${Math.round(mm.usd * 1500)}원/장${mm.verified ? '' : ' · 가격 미확인'}</option>`).join('')}</select></div>
+          <div class="field" ${o.ai_image ? '' : 'hidden'}><label>①② 이미지 모델 <span class="faint">(③④ 효과 장면은 가성비 모델)</span></label><select class="input" id="imgModel">${(caps.image_models || []).map((mm) => `<option value="${esc(mm.id)}" ${o.image_model === mm.id ? 'selected' : ''} ${mm.verified ? '' : 'disabled'}>${esc(mm.label)}${mm.tier ? ` (${({ value: '가성비', balanced: '밸런스', quality: '고품질' })[mm.tier]})` : ''} · 약 ${Math.round(mm.usd * 1500)}원/장${mm.verified ? '' : ' · 가격 미확인'}</option>`).join('')}</select></div>
           <div class="field" ${o.ai_image ? '' : 'hidden'}><label>촬영 스타일</label><select class="input" id="tpl"><option value="auto">AI 자동 추천</option>${templates.map((t) => `<option value="${t.id}" ${o.template === t.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></div>
         </div>
         <div id="planBox" style="margin-top:14px"></div>

@@ -261,4 +261,30 @@ async function runProbe(runId) {
   log(`probe ${runId} 끝`);
 }
 
-module.exports = { run, run3, runImages, runFix, runProbe };
+/** TikHub 명세에서 인스타그램 검색 관련 경로·파라미터, API 키 허용 범위를 로그로 남긴다 */
+async function runProbeIg(runId) {
+  const creds = require('./credentials');
+  const owner = db.one("SELECT id FROM users WHERE role = 'admin' ORDER BY id LIMIT 1")?.id;
+  const c = creds.resolve(owner, 'tikhub');
+  const base = settings.getSection('endpoints').tikhub_base;
+  log(`probeig ${runId} 시작`);
+  try {
+    const u = await (await fetch(`${base}/api/v1/tikhub/user/get_user_info`, { headers: { Authorization: `Bearer ${c.api_key}` } })).json();
+    log(`probeig scopes ${JSON.stringify(u.api_key_data?.api_key_scopes || u.data?.api_key_data?.api_key_scopes || []).slice(0, 900)}`);
+  } catch (e) { log(`probeig scopes ERR ${e.message}`); }
+  try {
+    const spec = await (await fetch(`${base}/openapi.json`, { signal: AbortSignal.timeout(60000) })).json();
+    const paths = Object.entries(spec.paths || {}).filter(([p]) => /\/instagram\//.test(p));
+    log(`probeig instagram paths ${paths.length}`);
+    for (const [p, ops] of paths) {
+      if (!/search|hashtag|tag|explore|keyword|reel|top|post_detail|media_info|by_url|by_code/i.test(p)) continue;
+      for (const [method, op] of Object.entries(ops)) {
+        const params = (op.parameters || []).map((x) => `${x.name}${x.required ? '*' : ''}${x.schema?.default !== undefined ? `=${x.schema.default}` : ''}`).join(',');
+        log(`probeig ${method.toUpperCase()} ${p} (${params})${op.deprecated ? ' DEPRECATED' : ''} :: ${String(op.summary || '').slice(0, 80)}`);
+      }
+    }
+  } catch (e) { log(`probeig spec ERR ${e.message}`); }
+  log(`probeig ${runId} 끝`);
+}
+
+module.exports = { run, run3, runImages, runFix, runProbe, runProbeIg };

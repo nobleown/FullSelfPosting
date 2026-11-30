@@ -150,7 +150,7 @@ async function createRegenJob(ownerId, assetId, { instruction = '' } = {}) {
   const rv = db.one('SELECT * FROM quality_reviews WHERE asset_id = ? ORDER BY id DESC LIMIT 1', asset.id);
   const issues = rv ? [...db.J(rv.failure_reasons, []), ...db.J(rv.uncertain_items, [])].map(String) : [];
   const design = await creativeSvc.ensureDesign(ownerId, asset.product_id, { effects: role === 'effect' }).catch(() => ({}));
-  const imp = await creativeSvc.improveScene(ownerId, asset.product_id, { role, prevPrompt: scene?.generation_prompt, issues, instruction: String(instruction || '').trim().slice(0, 300), physical: design.physical });
+  const imp = await creativeSvc.improveScene(ownerId, asset.product_id, { role, prevPrompt: scene?.generation_prompt, issues, instruction: String(instruction || '').trim().slice(0, 300), physical: design.physical, operation: design.operation });
   const variety = require('./variety').pick(ownerId, role, [sx.variety].filter(Boolean));
   const est = budget.estimate({ aiImages: [{ model_id: model }], geminiCalls: 1, capKrw: Math.max(0, room) });
   const plan = { ...srcPlan, options: { ...(srcPlan.options || {}), ai_image: true, ai_video: false, image_count: 1 }, ai_images: [{ order: 1, model_id: model, role, template_id: scene?.template_id || srcPlan.template_id || null, purpose: `다시 만들기 · ${imp.summary_ko}` }],
@@ -161,7 +161,7 @@ async function createRegenJob(ownerId, assetId, { instruction = '' } = {}) {
         VALUES (?,?,?,?, 'queued', ?,?,?,?,?,?)`, ownerId, asset.product_id, db.S(plan.options), db.S(plan), plan.reference_asset_id || null, plan.template_id || null, analysisSvc.PROMPT_VERSION, key, Math.max(0, room), est.total_krw).lastInsertRowid);
     db.run(`INSERT INTO generation_scenes (job_id, scene_order, scene_type, purpose, template_id, duration, model_id, extra) VALUES (?, 1, 'ai_image', ?, ?, 0, ?, ?)`,
       id, plan.ai_images[0].purpose, plan.ai_images[0].template_id, model,
-      db.S({ attempts: 0, role, effect_index: effectIndex, regen_of: asset.id, scene_override: imp.scene || null, instruction_en: imp.instruction_en || null, instruction_ko: instruction || null, variety }));
+      db.S({ attempts: 0, role, effect_index: effectIndex, regen_of: asset.id, fix_notes: issues.slice(0, 5).join('; ').slice(0, 600) || null, scene_override: imp.scene || null, instruction_en: imp.instruction_en || null, instruction_ko: instruction || null, variety }));
     return id;
   });
   return { job: getJob(jobId, ownerId), summary: imp.summary_ko, model, estimated_krw: est.total_krw };
@@ -415,7 +415,7 @@ async function stepAiImages(job) {
   const needFx = scenesOf(job.id, 'ai_image').some((sc, i) => roleOf(sc, i) === 'effect');
   try {
     const d = await creativeSvc.ensureDesign(job.owner_id, job.product_id, { effects: needFx });
-    creative = { ...(creative || {}), physical: d.physical, effect_scenes: d.effect_scenes || creative?.effect_scenes };
+    creative = { ...(creative || {}), physical: d.physical, operation: d.operation, effect_scenes: d.effect_scenes || creative?.effect_scenes };
   } catch { /* 설계 없이 진행 */ }
   // 제작 옵션: 인물 성별·연령, 이미지 요청사항(영문 변환은 작업당 1번)
   const opts = plan.options || {};
@@ -436,8 +436,8 @@ async function stepAiImages(job) {
       const role = roleOf(s, imgIdx);
       // 이미지마다 다른 구도·배경·빛·느낌 (같은 글 안에서 겹치지 않고, 최근 이미지와도 다르게). 재시도 때는 같은 연출 유지
       if (!s.extra.variety) s.extra = { ...s.extra, variety: variety.pick(job.owner_id, role, all.filter((x) => x.id !== s.id).map((x) => x.extra.variety)) };
-      const extras = { physical: creative?.physical, sceneOverride: s.extra.scene_override, instruction: s.extra.instruction_en, person, request: oc.image_request_en };
-      const prompt = s.extra.safe_retry ? analysisSvc.buildImagePrompt(analysis, null, null, 'plain', null, 0, { physical: creative?.physical })
+      const extras = { physical: creative?.physical, operation: creative?.operation, sceneOverride: s.extra.scene_override, instruction: s.extra.instruction_en, person, request: oc.image_request_en, fixNotes: s.extra.fix_notes };
+      const prompt = s.extra.safe_retry ? analysisSvc.buildImagePrompt(analysis, null, null, 'plain', null, 0, { physical: creative?.physical, operation: creative?.operation, fixNotes: s.extra.fix_notes })
         : analysisSvc.buildImagePrompt(analysis, tpl, creative, role, s.extra.variety, s.extra.effect_index ?? Math.max(0, imgIdx - 2), extras);
       sceneUpdate(s.id, { submit_state: 'submitting', generation_prompt: prompt, extra: s.extra });
       if (cfg.provider === 'gemini') {
@@ -446,7 +446,7 @@ async function stepAiImages(job) {
           out = await gemini.editImage({ ownerId: job.owner_id, model: s.model_id, prompt, images: refs.map((r) => ({ buffer: assets.readFile(r), mime: r.mime })) });
         } catch (e) { return submitError(job, s, e); }
         sceneUpdate(s.id, { submit_state: 'sync', scene_status: 'running', extra: { ...s.extra, resolved_model: out.model } });
-        await finishImage(job, s, out.buffer, refs, ref, creative?.physical);
+        await finishImage(job, s, out.buffer, refs, ref, creative);
         continue;
       }
       let sub;
@@ -513,14 +513,14 @@ async function stepAiImages(job) {
       }
       let buf;
       try { buf = await fal.download(job.owner_id, url); } catch (e) { return downloadFailed(job, s, e, url); }
-      await finishImage(job, s, buf, refs, ref, creative?.physical);
+      await finishImage(job, s, buf, refs, ref, creative);
     }
   }
   if (scenesOf(job.id, 'ai_image').every((s) => ['done', 'failed', 'skipped'].includes(s.scene_status))) setStatus(job.id, nextAfter(job, 'ai_image'));
   return undefined;
 }
 
-async function finishImage(job, s, buf, refs, ref, physical = null) {
+async function finishImage(job, s, buf, refs, ref, design = null) {
   const reserveId = s.extra.reserve_id;
   const actual = reserveId ? budget.settle(reserveId, { status: 'unit_based', note: 'AI 이미지 생성 (과금 단위 기준)' }) : 0;
   const asset = await assets.saveBuffer({ ownerId: job.owner_id, productId: job.product_id, buffer: buf, kind: 'ai_image', sourceType: 'ai_generation',
@@ -539,7 +539,7 @@ async function finishImage(job, s, buf, refs, ref, physical = null) {
   }
   try {
     geminiCall(job);
-    const r = await review.reviewImage(job.owner_id, asset, refs, { physical });
+    const r = await review.reviewImage(job.owner_id, asset, refs, { physical: design?.physical, operation: design?.operation });
     sceneUpdate(s.id, { validation_status: r.status });
     if (r.status === 'FAIL') {
       // 상품 모양이 바뀐 이미지는 게시에서 빼고, AI 이미지가 하나도 남지 않으면 원문 이미지로 되돌림
@@ -548,13 +548,15 @@ async function finishImage(job, s, buf, refs, ref, physical = null) {
       // 스레드 상한 안에서 저가 모델로 1회 재생성 (원문 모양 보존 지시 강화)
       if (!s.extra.qa_retry) {
         const mm = settings.getSection('models').image;
-        const cheap = ['fal-ai/gpt-image-1.5/edit', 'fal-ai/flux-pro/kontext'].find((id) => id !== s.model_id && mm[id]?.enabled && mm[id]?.pricing_verified);
+        // 가성비 모델로 1회 (같은 모델이어도 됨: 실패 이유를 지시문에 넣어 다시 만든다)
+        const cheap = ['fal-ai/gpt-image-1.5/edit', 'fal-ai/flux-pro/kontext'].find((id) => mm[id]?.enabled && mm[id]?.pricing_verified);
+        const fixNotes = [...(r.critical || []), ...(r.failure_reasons || [])].map(String).filter(Boolean).slice(0, 5).join('; ').slice(0, 600);
         if (cheap) {
           try {
             const item = budget.estimate({ aiImages: [{ model_id: cheap }] }).items.find((i) => i.model_id === cheap);
             const rid = budget.reserve({ ownerId: job.owner_id, jobId: job.id, sceneId: s.id, item, capKrw: job.budget_cap_krw });
             sceneUpdate(s.id, { model_id: cheap, scene_status: 'pending', submit_state: 'none', provider_request_id: null, validation_status: 'unchecked',
-              extra: { ...s.extra, qa_retry: true, failed_asset_id: asset.id, reserve_id: rid, status_url: null, response_url: null } });
+              extra: { ...s.extra, qa_retry: true, fix_notes: fixNotes || null, failed_asset_id: asset.id, reserve_id: rid, status_url: null, response_url: null } });
             return;
           } catch (re) { logError(job.owner_id, 'production', re, { job_id: job.id, scene_id: s.id, note: '검수 불합격 재생성 예산 부족' }); }
         }

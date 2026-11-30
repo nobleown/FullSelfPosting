@@ -328,6 +328,9 @@ r.post('/products/:id/creative', a(async (req, res) => {
   const cur = c.get(uid(req), int(req.params.id));
   res.json({ creative: await c.generate(uid(req), int(req.params.id), { exclude: req.body?.change ? cur?.angle_id : undefined }) });
 }));
+// 실제 크기·작동 방식 설계 (AI 이미지 기준) + 판매자 수정
+r.post('/products/:id/design', a(async (req, res) => { products.getOwned(int(req.params.id), uid(req)); res.json(await require('../services/creative').ensureDesign(uid(req), int(req.params.id), { effects: true })); }));
+r.put('/products/:id/design/operation', a(async (req, res) => res.json({ operation: await require('../services/creative').setOperationNote(uid(req), int(req.params.id), req.body?.note) })));
 r.get('/products/:id/references', (req, res) => { products.getOwned(int(req.params.id), uid(req)); res.json({ items: writer.references(uid(req), int(req.params.id), 5) }); });
 r.post('/products/:id/write', auth.requireFeature('publish'), a(async (req, res) => res.json({ draft: await writer.generate(uid(req), int(req.params.id), req.body || {}) })));
 r.post('/products/:id/draft/validate', (req, res) => {

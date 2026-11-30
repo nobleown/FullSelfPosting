@@ -1403,3 +1403,64 @@ test('상품 참고 이미지: 출처 페이지 대표 이미지 중 같은 상�
   assert.equal(refs[1].include_in_post, 0, '게시에는 넣지 않음');
   assert.equal((await refimages.collectWebRefs(OWNER, pid)).skipped, 'done', '상품마다 한 번만');
 });
+
+test('작동 방식 오류 방지: 잡는 곳·작동 부위·나오는 곳과 방향을 지시, 틀리면 검수 탈락 → 실패 이유를 넣어 1회 다시 생성', async () => {
+  const analysisSvc = require('../server/services/analysis');
+  const creativeSvc = require('../server/services/creative');
+  const operation = { orientation: 'kept upright above the pan', grip: 'fingers around the white base, thumb on the grey front lever', actuation: 'squeezing the grey lever', output: 'a nozzle on the bottom of the base', direction: 'a fine mist straight down', wrong: 'spraying from the top cap; holding the glass bottle' };
+  const pr = analysisSvc.buildImagePrompt({ product_name: '오일스프레이' }, null, { effect_scenes: [{ scene: 'cooking', scene_ko: 'c' }] }, 'effect', null, 0, { operation, fixNotes: '분사가 위쪽 뚜껑에서 나옴' });
+  assert.ok(pr.includes('HOW THIS PRODUCT IS ACTUALLY USED') && pr.includes('thumb on the grey front lever') && pr.includes('straight down'));
+  assert.ok(pr.includes('DO NOT depict the common wrong version: spraying from the top cap'));
+  assert.ok(pr.includes('THE PREVIOUS ATTEMPT WAS REJECTED FOR: 분사가 위쪽 뚜껑에서 나옴'));
+  // 설계: 실제 사진을 보고 작동 방식까지 (예전 v1 설계는 다시)
+  const pid = Number(db.run("INSERT INTO products (owner_id, title, stage, attributes) VALUES (?, '하향분사 오일스프레이', 'produce', ?)", OWNER,
+    JSON.stringify({ product_info: { summary: '하단 노즐 하향 분사', features: ['하향 분사'], specs: [] }, creative: { angle_id: 'daily_scene', scene: 's', physical: { size: '100ml' } } })).lastInsertRowid);
+  const ref = await assets.saveBuffer({ ownerId: OWNER, productId: pid, buffer: makeImage(dir, 'op-ref.jpg', 'white'), kind: 'original_image', sourceType: 'coupang', rights: 'supplier' });
+  let sawImg = false;
+  let mk = mockFetch([[/generateContent/, (u, o) => {
+    const parts = JSON.parse(o.body).contents[0].parts;
+    sawImg = parts.some((x) => x.inlineData);
+    return geminiReply({ physical: { size: '100 ml, 20 cm tall', scale: 'hand-sized', handling: 'held upright', avoid: 'a perfume bottle' }, operation, scenes: [{ scene: 'Spraying straight down onto a pan', scene_ko: '팬 위로 하향 분사' }, { scene: 'Evenly oiled vegetables', scene_ko: '고르게 코팅된 채소' }] });
+  }]]);
+  const d = await creativeSvc.ensureDesign(OWNER, pid, { effects: true });
+  mk.restore();
+  assert.ok(sawImg, '상품 실제 사진을 보고 설계');
+  assert.equal(d.operation.output, 'a nozzle on the bottom of the base');
+  assert.equal(creativeSvc.get(OWNER, pid).design_version, 2);
+  // 생성 → 검수에서 작동 방식 오류 → 실패 이유를 넣어 다시 생성 → 통과
+  const jid = Number(db.run("INSERT INTO generation_jobs (owner_id, product_id, generation_options, idempotency_key, budget_cap_krw, job_status, plan) VALUES (?, ?, '{}', 'op-1', 250, 'generating_ai_image', ?)",
+    OWNER, pid, JSON.stringify({ options: { ai_image: true }, reference_asset_id: ref.id, finals: [], ai_images: [] })).lastInsertRowid);
+  const sid = Number(db.run("INSERT INTO generation_scenes (job_id, scene_order, scene_type, duration, model_id, scene_status, extra) VALUES (?, 1, 'ai_image', 0, 'fal-ai/gpt-image-1.5/edit', 'pending', '{}')", jid).lastInsertRowid);
+  const prompts = []; let reviews = 0; let reviewText = '';
+  mk = apiMock([
+    [(u, o) => /queue\.fal\.run\/fal-ai\/.+\/edit$/.test(u) && o.method === 'POST', (u, o) => { prompts.push(JSON.parse(o.body).prompt); return json(200, { request_id: `op-${prompts.length}`, status_url: `https://queue.fal.run/x/requests/op-${prompts.length}/status`, response_url: `https://queue.fal.run/x/requests/op-${prompts.length}` }); }],
+    [/requests\/op-\d\/status/, () => json(200, { status: 'COMPLETED' })], [/requests\/op-\d$/, () => json(200, { images: [{ url: 'https://fal.media/out/ai.jpg' }] })],
+    [(u, o) => /generateContent/.test(u) && (JSON.parse(o.body).contents[0].parts[0].text || '').includes('실제 판매 상품의 기준 이미지'), (u, o) => {
+      reviews++; reviewText = JSON.parse(o.body).contents[0].parts[0].text;
+      return geminiReply(reviews === 1 ? { ...PASS_REVIEW, operation_correct: false, operation_issue: '분사가 위쪽 뚜껑에서 옆으로 나오고 유리 용기를 잡고 있음' } : { ...PASS_REVIEW, operation_correct: true });
+    }],
+  ]);
+  for (let i = 0; i < 8; i++) await production.advance(jid);
+  mk.restore();
+  assert.ok(reviewText.includes('손으로 잡는 곳') && reviewText.includes('grey front lever'), '검수에 실제 작동 방식 전달');
+  assert.equal(prompts.length, 2, '탈락 후 1회 다시 생성');
+  assert.ok(prompts[0].includes('HOW THIS PRODUCT IS ACTUALLY USED'));
+  assert.ok(prompts[1].includes('REJECTED FOR') && prompts[1].includes('위쪽 뚜껑에서 옆으로'), '실패 이유를 다음 지시문에');
+  const sc = db.one('SELECT * FROM generation_scenes WHERE id = ?', sid);
+  const first = db.one("SELECT * FROM quality_reviews WHERE asset_id = (SELECT MIN(id) FROM media_assets WHERE product_id = ? AND kind = 'ai_image')", pid);
+  assert.equal(first.review_status, 'FAIL', '작동 방식이 틀리면 점수와 관계없이 탈락');
+  assert.equal(sc.validation_status, 'PASS');
+});
+
+test('작동 방식 바로잡기: 판매자 메모(한국어→영문)가 지시문·검수에 최우선으로, 다시 설계해도 유지', async () => {
+  const creativeSvc = require('../server/services/creative');
+  const analysisSvc = require('../server/services/analysis');
+  const pid = Number(db.run("INSERT INTO products (owner_id, title, attributes) VALUES (?, '메모 상품', ?)", OWNER, JSON.stringify({ creative: { angle_id: 'daily_scene', operation: { grip: 'the bottle', summary_ko: '병을 잡음' }, design_version: 2, physical: { size: 's' }, effect_scenes: [{ scene: 'a', scene_ko: 'a' }, { scene: 'b', scene_ko: 'b' }] } })).lastInsertRowid);
+  const mk = mockFetch([[/generateContent/, () => geminiReply({ en: 'Hold the white base upright and press the grey lever; the mist goes straight down from the bottom nozzle.' })]]);
+  const op = await creativeSvc.setOperationNote(OWNER, pid, '흰 본체를 세워 잡고 회색 레버를 누르면 바닥에서 아래로 분사');
+  mk.restore();
+  assert.ok(op.user_note.includes('straight down') && op.user_note_ko.includes('회색 레버'));
+  const pr = analysisSvc.buildImagePrompt({}, null, { effect_scenes: [{ scene: 'x', scene_ko: 'x' }] }, 'effect', null, 0, { operation: creativeSvc.get(OWNER, pid).operation });
+  assert.ok(pr.includes("SELLER'S CORRECTION OF HOW IT WORKS") && pr.includes('straight down'));
+  assert.equal((await creativeSvc.setOperationNote(OWNER, pid, '')).user_note, null, '비우면 삭제');
+});

@@ -158,7 +158,7 @@ const EFFECT_SHOT = 'IMAGE ROLE: real-life benefit photo (shows what the product
 /** role: 'hook' = 첫 장(후킹 콘셉트 장면) / 'usage' = 둘째 장(상품 실사용 느낌 사진) / 'effect' = 3·4장(효과 컨셉, effectIndex 0·1) */
 const PERSON_EN = { gender: { female: 'woman', male: 'man' }, age: { '20s': 'in their 20s', '30s': 'in their 30s', '40s': 'in their 40s', '50s': 'in their 50s or older' } };
 /**
- * extras: { physical: {size, scale, handling, avoid}, sceneOverride, instruction, person: {gender, age}, request }
+ * extras: { physical: {size, scale, handling, avoid}, operation: {orientation, grip, actuation, output, direction, wrong}, sceneOverride, instruction, person: {gender, age}, request, fixNotes }
  *  physical  = 실제 크기·비율·사용 방법 (원근·크기 왜곡 방지)
  *  sceneOverride = 다시 만들기에서 개선한 장면, instruction = 다시 만들 때 사용자가 쓴 의도(영문), request = 제작 옵션의 이미지 요청사항(영문)
  */
@@ -176,6 +176,13 @@ function buildImagePrompt(analysis, template, creative, role = 'hook', variety =
       : creative?.scene ? ['IMAGE ROLE: scroll-stopping hook image (first image of the post).', `SCENE CONCEPT (hook): ${creative.scene}`, `CONCEPT GUIDE: ${creative.image_guide || ''}`, 'Keep the product exactly as in the reference; create the hook only with the scene, situation, props, light and composition. No text, no logos added, no faces.'] : []),
     ...(role === 'usage' && ex.sceneOverride ? [`SCENE: ${ex.sceneOverride}`] : []),
     ...(ph && (ph.size || ph.handling) ? [`REAL SIZE & HANDLING (must be physically correct): ${[ph.size && `size: ${ph.size}`, ph.scale && `scale: ${ph.scale}`, ph.handling && `how it is held/used: ${ph.handling}`, ph.avoid && `never depict it as: ${ph.avoid}`].filter(Boolean).join('; ')}.`] : []),
+    ...(ex.operation && (ex.operation.grip || ex.operation.output) ? [`HOW THIS PRODUCT IS ACTUALLY USED (any in-use scene must show exactly this, copied from the reference images): ${[
+      ex.operation.orientation && `orientation while in use: ${ex.operation.orientation}`, ex.operation.grip && `the hand holds: ${ex.operation.grip}`,
+      ex.operation.actuation && `it is operated by: ${ex.operation.actuation}`, ex.operation.output && `the output comes out of: ${ex.operation.output}`,
+      ex.operation.direction && `output direction: ${ex.operation.direction}`].filter(Boolean).join('; ')}.`,
+      ...(ex.operation.user_note ? [`SELLER'S CORRECTION OF HOW IT WORKS (overrides anything above): ${ex.operation.user_note}`] : []),
+      ...(ex.operation.wrong ? [`DO NOT depict the common wrong version: ${ex.operation.wrong}. If you cannot show the operation exactly right, show the product resting in place or the result instead of a wrong operation.`] : [])] : []),
+    ...(ex.fixNotes ? [`THE PREVIOUS ATTEMPT WAS REJECTED FOR: ${ex.fixNotes}. Fix exactly these problems in this image.`] : []),
     ...(role !== 'plain' && (g || ag) ? [`PERSON (if a person appears): a Korean ${g || 'adult'}${ag ? ` ${ag}` : ''}, face not shown as described above.`] : []),
     ...(role !== 'plain' && ex.request ? [`ADDITIONAL REQUEST (follow it as long as the product stays exactly the same): ${ex.request}`] : []),
     ...(role !== 'plain' && ex.instruction ? [`SELLER'S REGENERATION REQUEST (highest priority after product preservation): ${ex.instruction}`] : []),

@@ -329,6 +329,7 @@ async function stepMedia(env) {
       <div class="card task-card" id="taskMake">
         <div class="card-head"><div><h2><span class="task-no">1</span>AI 실사 이미지 만들기</h2><div class="hint">기본 4장: ① 후킹 콘셉트 장면 ② 상품을 실제로 쓰는 느낌의 사진 ③④ 상품이 가져오는 효과 장면(예: 운동기구 → 땀 흘리며 운동하는 탄탄한 몸, 수납가구 → 깔끔해진 수납공간, 조리도구 → 요리하는 모습). 상품 모양은 원문 그대로 유지하고, 사람이 나와도 얼굴은 보이지 않게 해요. 250원 한도에 맞춰 필요하면 ②를 가성비 모델로 바꾸거나 ③④를 줄여요. 끄면 원문 이미지만으로 진행해요(비용 없음).</div></div><span id="makeBadge"></span></div>
         <div id="conceptBox" style="margin-bottom:12px"></div>
+        <div id="opBox" style="margin-bottom:12px"></div>
         ${checkCard('ai_image', 'AI 실사 이미지 만들기', '생활 공간에서 찍은 듯한 상품 사진', o.ai_image, !prod.feature_ai_image)}
         <div class="grid grid-2" style="margin-top:12px">
           <div class="field" ${o.ai_image ? '' : 'hidden'}><label>AI 이미지 수량</label><div class="seg" id="cnt">${[1, 2, 3, 4].slice(0, prod.max_image_count).map((c) => `<button type="button" data-v="${c}" class="${Number(o.image_count) === c ? 'active' : ''}">${c}장</button>`).join('')}</div></div>
@@ -375,11 +376,36 @@ async function stepMedia(env) {
     const pa = body.querySelector('#pAge'); if (pa) pa.onchange = (ev) => { o.person_age = ev.target.value; refreshPlan(); };
     const ir = body.querySelector('#imgReq'); if (ir) ir.oninput = (ev) => { o.image_request = ev.target.value; refreshPlan(); };
     const opt = body.querySelector('#opt'); if (opt) opt.onchange = () => { o.auto_optimize = opt.checked; refreshPlan(); };
-    drawPlan(); drawJob(); drawPick(); drawInfo(); drawPrep(); drawTasks(); drawConcept();
+    drawPlan(); drawJob(); drawPick(); drawInfo(); drawPrep(); drawTasks(); drawConcept(); drawOp();
   };
 
   // 후킹 콘셉트: 이미지 장면과 본문이 같은 이야기가 되도록 상품마다 콘셉트를 정함 (계정 최근 콘셉트는 피함)
   let concept = p().attributes?.creative || null;
+  // 실제 작동 방식: AI 이미지가 흔한 비슷한 제품처럼 잘못 그리지 않도록 (잡는 곳·누르는 곳·나오는 곳과 방향)
+  let op = p().attributes?.creative?.operation || null;
+  let opBusy = false;
+  function drawOp(err) {
+    const box = body.querySelector('#opBox');
+    if (!box) return;
+    box.innerHTML = `<div class="concept-card">
+      <div class="row between" style="gap:8px;flex-wrap:wrap"><b>🔧 실제 작동 방식 <span class="faint" style="font-weight:400">(AI 이미지·검수 기준)</span></b>
+        <div class="row" style="gap:6px">${op ? '<button type="button" class="btn sm" id="opEdit">바로잡기</button>' : `<button type="button" class="btn sm" id="opMake" ${opBusy ? 'disabled' : ''}>${opBusy ? '확인 중…' : '미리 확인'}</button>`}</div></div>
+      <div class="hint" style="margin-top:6px;line-height:1.6">${op ? `${esc(op.summary_ko || [op.grip, op.actuation, op.output, op.direction].filter(Boolean).join(' · '))}${op.user_note_ko ? `<br>✏️ 내가 바로잡은 내용(최우선): ${esc(op.user_note_ko)}` : ''}<br><span class="faint">이와 다르게 잡거나·누르거나·분사되는 이미지는 검수에서 탈락시키고 다시 만들어요. 틀렸다면 "바로잡기"로 고쳐 주세요.</span>`
+        : '상품 사진과 정보를 보고 어디를 잡고, 무엇을 눌러, 어디서 어느 방향으로 나오는지 정리해요. AI 이미지를 만들 때 자동으로 확인하고, 미리 확인해서 고칠 수도 있어요.'}</div>
+      ${err ? errorBox(err) : ''}</div>`;
+    box.querySelector('#opMake')?.addEventListener('click', async () => {
+      opBusy = true; drawOp();
+      try { op = (await api.post(`/products/${id}/design`)).operation; opBusy = false; drawOp(); } catch (x) { opBusy = false; drawOp(x); }
+    });
+    box.querySelector('#opEdit')?.addEventListener('click', () => {
+      const m = modal(`<h2 style="margin:0 0 4px">작동 방식 바로잡기</h2><p class="hint" style="margin:0 0 10px">AI가 파악한 내용: ${esc(op.summary_ko || '')}</p>
+        <div class="field"><label>실제 사용 방법 (비우면 수정 내용 삭제)</label><textarea class="input" id="opNote" rows="3" maxlength="300" placeholder="예: 흰 본체를 세워서 잡고, 앞쪽 회색 레버를 엄지로 누르면 바닥 노즐에서 아래로 분사돼요. 유리 용기는 잡지 않아요.">${esc(op.user_note_ko || '')}</textarea></div>
+        <div id="opOut"></div><div class="row" style="justify-content:flex-end;margin-top:10px"><button class="btn" data-close>취소</button><button class="btn primary" id="opSave" data-busy="저장 중…">저장</button></div>`);
+      m.el.querySelector('#opSave').onclick = (e) => busy(e.currentTarget, async () => {
+        try { op = (await api.put(`/products/${id}/design/operation`, { note: m.el.querySelector('#opNote').value })).operation; m.close(); drawOp(); toast('작동 방식을 바로잡았어요. 다음 이미지부터 적용돼요.'); } catch (x) { m.el.querySelector('#opOut').innerHTML = errorBox(x); }
+      });
+    });
+  }
   let conceptBusy = false;
   function drawConcept(err) {
     const box = body.querySelector('#conceptBox');

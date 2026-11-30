@@ -3,6 +3,7 @@ const db = require('../db');
 const creds = require('../credentials');
 const products = require('./products');
 const analysisSvc = require('./analysis');
+const assets = require('./assets');
 const { logError } = require('./logs');
 
 /**
@@ -141,16 +142,19 @@ const EFFECT_FALLBACK = [
   { scene: 'The pleasant result of using the product in daily life (a tidy, comfortable, finished scene) with the product naturally placed in it; no people or only hands.', scene_ko: '사용 후 달라진 모습' },
 ];
 /** 상품 실제 크기·비율·사용 방법 + 효과 장면 2개를 한 번에 설계 (Gemini 1회). 이미 있으면 그대로 */
+const DESIGN_VERSION = 2;
 async function ensureDesign(ownerId, productId, { effects = true } = {}) {
   const p = products.getOwned(productId, ownerId);
   const attrs = db.J(p.attributes, {});
   const c = attrs.creative || {};
   const haveFx = Array.isArray(c.effect_scenes) && c.effect_scenes.length >= 2;
-  if (c.physical && (!effects || haveFx)) return { physical: c.physical, effect_scenes: c.effect_scenes || null };
+  // design v2 = 실제 크기 + 작동 방식(잡는 곳·작동 부위·나오는 곳과 방향). 예전 설계는 다시 만든다
+  if (c.physical && c.operation && c.design_version >= DESIGN_VERSION && (!effects || haveFx)) return { physical: c.physical, operation: c.operation, effect_scenes: c.effect_scenes || null };
   const a = analysisSvc.latest(productId)?.analysis || null;
   const info = attrs.product_info || null;
   const f = facts(p, a, info);
   const specs = (info?.specs || []).map((x) => `${x.name}: ${x.value}`).join(' / ');
+  const refImgs = analysisSvc.referenceImages(productId, ownerId).slice(0, 3); // 쿠팡 대표 + 상품 참고 이미지 (부품 위치 확인)
   let out = null;
   if (creds.resolve(ownerId, 'gemini', { required: false })) {
     try {
@@ -158,24 +162,33 @@ async function ensureDesign(ownerId, productId, { effects = true } = {}) {
       const r = await gemini.generateJSON({
         ownerId, temperature: 0.7,
         system: '당신은 쇼핑 콘텐츠 사진 디렉터입니다. 상품의 실제 크기와 실제 사용 방법을 정확히 파악하고, 상품이 생활에 가져오는 효과를 사용기 사진처럼 보여주는 장면을 설계합니다. 허위 효능·과장·비포애프터 대비는 하지 않습니다.',
-        parts: [{ text: [
-          `상품: ${f.name}`, `사양: ${specs || '정보 없음'}`, `확인된 특징: ${f.features.join(' / ') || '없음'}`, `장점: ${f.benefits.join(' / ') || '없음'}`,
+        parts: [...refImgs.map((r) => require('../providers/gemini').imagePart(assets.readFile(r), r.mime)), { text: [
+          '위 이미지는 판매 상품의 실제 사진입니다. 부품의 위치(손잡이·레버·버튼·노즐·뚜껑 등)를 사진에서 직접 확인하세요.',
+          `상품: ${f.name}`, `사양: ${specs || '정보 없음'}`, `상품 설명: ${info?.summary || ''} ${(info?.features || []).join(' / ')}`, `확인된 특징: ${f.features.join(' / ') || '없음'}`, `장점: ${f.benefits.join(' / ') || '없음'}`,
           `추천 대상: ${f.targets.join(' / ') || '없음'}`, `사용 환경: ${f.environment || '일반 가정'}`, `생김새: ${a?.product_identity || ''}`,
           '', '1) physical (영어): 사진에서 크기·비율·원근이 현실과 똑같도록 이 상품의 실제 크기와 쓰는 방법을 적으세요.',
           '   size: 실제 치수(사양에 있으면 그대로, 없으면 상품 종류의 일반적인 범위). scale: 사람 몸·가구와 비교한 크기(예: longer than an adult is tall).',
           '   handling: 실제로 들고·놓고·쓰는 방법(예: both ends held at waist height while the middle is anchored on the floor 3 m away). avoid: 흔한 잘못된 묘사(예: a short bar, a coiled garden hose).',
-          ...(effects ? ['', '2) scenes: 이 상품을 써서 생기는 효과·기대감을 보여주는 실사 장면 2개(서로 다르게). 위 physical 과 맞게 실제 사용 방식으로.',
+          '2) operation (영어): 사진과 상품 설명으로 확인한 실제 작동 방식. 이미지 모델이 흔한 비슷한 제품처럼 잘못 그리지 않도록 아주 구체적으로(부품 색·위치 포함).',
+          '   orientation: 쓸 때 상품 방향(예: kept upright, held above the pan). grip: 손으로 잡는 부위(예: fingers wrap around the white base and the thumb rests on the grey lever on its front).',
+          '   actuation: 작동시키는 동작(예: squeezing the grey side lever). output: 내용물·결과가 나오는 곳(예: a nozzle on the bottom of the base). direction: 나오는 방향(예: a fine mist straight down onto the pan).',
+          '   wrong: 이미지 모델이 흔히 잘못 그리는 모습(예: spraying from the top cap, a sideways spray, a hand holding the glass bottle). 작동 부위가 없는 상품(가구 등)은 놓는 방법을 쓰세요.',
+          '   summary_ko: 위 작동 방식을 판매자가 확인할 수 있게 한국어 한 문장으로(예: 본체를 세워 잡고 앞쪽 회색 레버를 누르면 바닥 노즐에서 아래로 분사).',
+          ...(effects ? ['', '3) scenes: 이 상품을 써서 생기는 효과·기대감을 보여주는 실사 장면 2개(서로 다르게). 위 physical 과 맞게 실제 사용 방식으로.',
             '예) 운동기구: 땀이 맺힌 채 이 기구로 운동하는 탄탄한 몸 / 이 기구를 든 날씬하고 근육 있는 사람. 수납 가구: 깔끔하게 정리된 수납공간. 조리도구: 이 도구로 요리하는 모습.',
+            '사용 장면은 위 operation 과 정확히 같게(잡는 곳·누르는 곳·나오는 곳과 방향). 작동이 복잡하면 한 장은 결과 위주 장면으로.',
             '사람이 나오면 얼굴은 화면 밖·뒷모습·턱 아래로 잘린 구도. 확인되지 않은 효과·비포애프터·극단적 몸 변화 금지. scene: 영어 2~3문장, scene_ko: 한국어 한 줄.'] : []),
         ].join('\n') }],
-        schema: { type: 'OBJECT', required: ['physical', 'scenes'], properties: {
+        schema: { type: 'OBJECT', required: ['physical', 'operation', 'scenes'], properties: {
           physical: { type: 'OBJECT', required: ['size', 'scale', 'handling', 'avoid'], properties: { size: { type: 'STRING' }, scale: { type: 'STRING' }, handling: { type: 'STRING' }, avoid: { type: 'STRING' } } },
+          operation: { type: 'OBJECT', required: ['orientation', 'grip', 'actuation', 'output', 'direction', 'wrong', 'summary_ko'], properties: { orientation: { type: 'STRING' }, grip: { type: 'STRING' }, actuation: { type: 'STRING' }, output: { type: 'STRING' }, direction: { type: 'STRING' }, wrong: { type: 'STRING' }, summary_ko: { type: 'STRING' } } },
           scenes: { type: 'ARRAY', items: { type: 'OBJECT', required: ['scene', 'scene_ko'], properties: { scene: { type: 'STRING' }, scene_ko: { type: 'STRING' } } } } } },
       });
       const j = r.json || {};
       const clip = (v, n) => String(v || '').slice(0, n);
       out = {
         physical: j.physical ? { size: clip(j.physical.size, 200), scale: clip(j.physical.scale, 200), handling: clip(j.physical.handling, 300), avoid: clip(j.physical.avoid, 200) } : null,
+        operation: j.operation ? Object.fromEntries(['orientation', 'grip', 'actuation', 'output', 'direction', 'wrong', 'summary_ko'].map((k) => [k, clip(j.operation[k], 300)])) : null,
         effect_scenes: (j.scenes || []).filter((x) => x.scene && x.scene_ko).slice(0, 2).map((x) => ({ scene: clip(x.scene, 600), scene_ko: clip(x.scene_ko, 60) })),
       };
       const cost = require('../settings').getSection('budget').gemini_call_krw || 0;
@@ -183,12 +196,25 @@ async function ensureDesign(ownerId, productId, { effects = true } = {}) {
     } catch (e) { logError(ownerId, 'creative', e, { product_id: productId, step: 'design' }); }
   }
   const physical = out?.physical || c.physical || (specs ? { size: specs.slice(0, 200), scale: '', handling: '', avoid: '' } : null);
+  const operation = out?.operation ? { ...out.operation, ...(c.operation?.user_note ? { user_note: c.operation.user_note, user_note_ko: c.operation.user_note_ko } : {}) } : (c.operation || null);
+  // 작동 방식이 바뀌면 효과 장면도 새로 (예전 장면에 잘못된 사용법이 있을 수 있음)
   const effectScenes = out?.effect_scenes?.length === 2 ? out.effect_scenes : haveFx ? c.effect_scenes : effects ? EFFECT_FALLBACK.map((x) => ({ ...x })) : null;
-  products.patch(ownerId, productId, { attributes: { creative: { ...c, physical, effect_scenes: effectScenes } } });
-  return { physical, effect_scenes: effectScenes };
+  products.patch(ownerId, productId, { attributes: { creative: { ...c, physical, operation, effect_scenes: effectScenes, design_version: out ? DESIGN_VERSION : (c.design_version || 1) } } });
+  return { physical, operation, effect_scenes: effectScenes };
 }
 async function ensureEffects(ownerId, productId) {
   return (await ensureDesign(ownerId, productId, { effects: true })).effect_scenes;
+}
+
+/** 판매자가 작동 방식을 직접 바로잡기 (한국어 → 영어 지시문). 비우면 수정 메모 삭제 */
+async function setOperationNote(ownerId, productId, noteKo) {
+  const p = products.getOwned(productId, ownerId);
+  const c = db.J(p.attributes, {}).creative || {};
+  const ko = String(noteKo || '').trim().slice(0, 300);
+  const en = ko ? await toEnglish(ownerId, productId, ko) : '';
+  const operation = { ...(c.operation || {}), user_note: en || null, user_note_ko: ko || null };
+  products.patch(ownerId, productId, { attributes: { creative: { ...c, operation } } });
+  return operation;
 }
 
 /** 한국어 요청을 이미지 모델용 영어로 (비용 기록) */
@@ -210,7 +236,7 @@ async function toEnglish(ownerId, productId, text) {
  * 다시 만들기: 이전 장면·검수 지적·사용자 의도(선택)로 더 나은 장면을 설계한다.
  * 의도가 없으면 검수에서 지적된 문제(비율·모양·어색함)를 고치고 더 실제 사용기다운 장면으로.
  */
-async function improveScene(ownerId, productId, { role, prevPrompt, issues = [], instruction = '', physical = null }) {
+async function improveScene(ownerId, productId, { role, prevPrompt, issues = [], instruction = '', physical = null, operation = null }) {
   const fallback = { scene: '', instruction_en: '', summary_ko: instruction ? `요청 반영: ${instruction.slice(0, 40)}` : '더 실제 사용기처럼 다시' };
   if (!creds.resolve(ownerId, 'gemini', { required: false })) return { ...fallback, instruction_en: instruction };
   try {
@@ -219,6 +245,7 @@ async function improveScene(ownerId, productId, { role, prevPrompt, issues = [],
       parts: [{ text: [
         `이미지 역할: ${({ hook: '첫 장 후킹 이미지', usage: '실사용 느낌 사진', effect: '상품 효과 장면(사람 가능, 얼굴 비노출)' })[role] || role}`,
         physical ? `상품 실제 크기·사용법: ${[physical.size, physical.scale, physical.handling].filter(Boolean).join(' / ')}` : '',
+        operation ? `실제 작동 방식(반드시 이대로): 잡는 곳 ${operation.grip} / 작동 ${operation.actuation} / 나오는 곳 ${operation.output} / 방향 ${operation.direction} / 금지: ${operation.wrong}` : '',
         `이전 이미지 지시문(일부): ${String(prevPrompt || '').slice(0, 1500)}`,
         issues.length ? `이전 이미지의 문제(검수): ${issues.slice(0, 6).join(' / ')}` : '',
         instruction ? `판매자 요청(최우선): ${instruction}` : '판매자 요청 없음: 이전보다 더 사실적이고 실제 사용기다운, 상품 장점이 잘 드러나는 장면으로 개선하세요.',
@@ -237,4 +264,4 @@ function get(ownerId, productId) {
   return db.J(products.getOwned(productId, ownerId).attributes, {}).creative || null;
 }
 
-module.exports = { ensureDesign, toEnglish, improveScene, ensureEffects, EFFECT_FALLBACK, ANGLES, generate, ensure, get, recentAngles, recentFirstLines, recentLastLines, currentSeason };
+module.exports = { setOperationNote, ensureDesign, toEnglish, improveScene, ensureEffects, EFFECT_FALLBACK, ANGLES, generate, ensure, get, recentAngles, recentFirstLines, recentLastLines, currentSeason };

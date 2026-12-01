@@ -158,12 +158,16 @@ const PRESERVATION_MARKERS = ['Preserve', 'geometry', 'color', 'branding', 'Do n
 
 const USAGE_SHOT = 'IMAGE ROLE: real-use review photo. Keep the exact silhouette, parts, straps, openings and structure of the product from the reference, seen from a similar viewpoint; do not reshape or rearrange any part. Show the product being used or placed exactly as in normal daily use, like a quick photo the owner took for an honest review: ordinary real home background, casual framing, no styling, no props for decoration. If using it naturally involves a hand, show only one natural hand; otherwise no hands. No text, no faces.';
 
+/** 사용 장면(②③④): 사용 영상의 한 장면을 캡처한 듯한 사진 — 역동적이되 AI 티가 나지 않게 */
+const VIDEO_STILL = 'PHOTO STYLE: a still frame grabbed from a vertical smartphone video that a real user filmed while demonstrating the product (like a TikTok or Reels demo). First-person or over-the-hand view; the hand enters naturally from the edge of the frame and is caught mid-action using the product. Show the verified effect happening right now where it applies (water being wiped away, dust or debris blowing off, a flame lighting, steam, a press sinking in) with natural motion blur only on the moving parts. Video-frame look: slightly soft focus, mild compression, auto exposure, a little noise in shadows, imperfect slightly tilted framing, ordinary uncleaned real background (garage, sink, desk, car, floor). Never studio light, never a posed advertisement.';
+const ANTI_AI = 'MUST NOT LOOK AI-GENERATED: realistic skin with pores, small wrinkles, natural nails and uneven tone on hands; exactly five fingers with correct joints; physically correct reflections and shadows; real-world clutter and wear; no glossy plastic surfaces, no waxy skin, no perfect symmetry, no oversaturated or HDR colors, no dreamy bokeh, no floating objects, no warped background lines, no gibberish text.';
+
 const EFFECT_SHOT = 'IMAGE ROLE: real-life benefit photo (shows what the product brings to daily life, like a genuine user\'s photo). For this image a real adult person MAY appear, overriding the no-people rule above: natural healthy body with realistic anatomy, at most two hands, the face out of frame, turned away or cropped below the chin (no identifiable face, no celebrity). The product must stay exactly as in the reference (shape, color, parts) and be clearly visible in the scene. No before/after comparison, no exaggerated or medical results, no text, no logos added.';
 
 /** role: 'hook' = 첫 장(후킹 콘셉트 장면) / 'usage' = 둘째 장(상품 실사용 느낌 사진) / 'effect' = 3·4장(효과 컨셉, effectIndex 0·1) */
 const PERSON_EN = { gender: { female: 'woman', male: 'man' }, age: { '20s': 'in their 20s', '30s': 'in their 30s', '40s': 'in their 40s', '50s': 'in their 50s or older' } };
 /**
- * extras: { physical, operation: {orientation, grip, hand_pose, actuation, output, output_point, direction, wrong, user_note}, usageRefIndex, sceneOverride, instruction, person: {gender, age}, request, fixNotes }
+ * extras: { prevFrameIndex(③→④ 연속 장면 기준 이미지 번호), physical, operation: {orientation, grip, hand_pose, actuation, output, output_point, direction, wrong, user_note}, usageRefIndex, sceneOverride, instruction, person: {gender, age}, request, fixNotes }
  *  physical  = 실제 크기·비율·사용 방법 (원근·크기 왜곡 방지)
  *  sceneOverride = 다시 만들기에서 개선한 장면, instruction = 다시 만들 때 사용자가 쓴 의도(영문), request = 제작 옵션의 이미지 요청사항(영문)
  */
@@ -177,7 +181,7 @@ function buildImagePrompt(analysis, template, creative, role = 'hook', variety =
   const ag = PERSON_EN.age[ex.person?.age];
   const a = analysis || {};
   const lines = [IMAGE_BASE, '', `PRODUCT: ${a.product_name || ''} — ${a.product_identity || ''}`,
-    ...(role === 'plain' ? [] : role === 'effect' ? [EFFECT_SHOT, `SCENE (benefit): ${eff.scene}`] : role === 'usage' ? [USAGE_SHOT]
+    ...(role === 'plain' ? [] : role === 'effect' ? [EFFECT_SHOT, `SCENE (benefit): ${eff.scene}`, ...(creative?.effect_shared ? [`SAME SCENE FOR BOTH SEQUENCE FRAMES: ${creative.effect_shared}`] : []), `SEQUENCE: this is frame ${effectIndex + 1} of 2 from the same short video (${effectIndex === 0 ? 'frame 1 = the moment just before or as the action starts' : 'frame 2 = the action in progress and its visible result'}).`] : role === 'usage' ? [USAGE_SHOT]
       : creative?.scene ? ['IMAGE ROLE: scroll-stopping hook image (first image of the post).', `SCENE CONCEPT (hook): ${creative.scene}`, `CONCEPT GUIDE: ${creative.image_guide || ''}`, 'Keep the product exactly as in the reference; create the hook only with the scene, situation, props, light and composition. No text, no logos added, no faces.'] : []),
     ...(role === 'usage' && ex.sceneOverride ? [`SCENE: ${ex.sceneOverride}`] : []),
     ...(ph && (ph.size || ph.handling) ? [`REAL SIZE & HANDLING (must be physically correct): ${[ph.size && `size: ${ph.size}`, ph.scale && `scale: ${ph.scale}`, ph.handling && `how it is held/used: ${ph.handling}`, ph.avoid && `never depict it as: ${ph.avoid}`].filter(Boolean).join('; ')}.`] : []),
@@ -193,6 +197,9 @@ function buildImagePrompt(analysis, template, creative, role = 'hook', variety =
     ...(role !== 'plain' && (g || ag) ? [`PERSON (if a person appears): a Korean ${g || 'adult'}${ag ? ` ${ag}` : ''}, face not shown as described above.`] : []),
     ...(role !== 'plain' && ex.request ? [`ADDITIONAL REQUEST (follow it as long as the product stays exactly the same): ${ex.request}`] : []),
     ...(role !== 'plain' && ex.instruction ? [`SELLER'S REGENERATION REQUEST (highest priority after product preservation): ${ex.instruction}`] : []),
+    ...(['usage', 'effect'].includes(role) ? [VIDEO_STILL] : []),
+    ...(role !== 'plain' ? [ANTI_AI] : []),
+    ...(ex.prevFrameIndex ? [`REFERENCE IMAGE ${ex.prevFrameIndex} is the previous frame of this same video: keep the exact same place, background, light, camera angle and the same hand/person; show the next moment of the action. Do not copy it unchanged.`] : []),
     ...(role === 'plain' ? [] : require('./variety').promptLines(variety)),
     `VERIFIED FEATURES: ${(a.verified_features || []).join('; ')}`,
     `COLOR/MATERIAL: ${a.product_color || ''} / ${a.product_material || ''}`,

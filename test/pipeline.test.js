@@ -1426,7 +1426,7 @@ test('작동 방식 오류 방지: 잡는 곳·작동 부위·나오는 곳과 �
   mk.restore();
   assert.ok(sawImg, '상품 실제 사진을 보고 설계');
   assert.equal(d.operation.output, 'a nozzle on the bottom of the base');
-  assert.equal(creativeSvc.get(OWNER, pid).design_version, 3);
+  assert.equal(creativeSvc.get(OWNER, pid).design_version, 4);
   // 생성 → 검수에서 작동 방식 오류 → 실패 이유를 넣어 다시 생성 → 통과
   const jid = Number(db.run("INSERT INTO generation_jobs (owner_id, product_id, generation_options, idempotency_key, budget_cap_krw, job_status, plan) VALUES (?, ?, '{}', 'op-1', 250, 'generating_ai_image', ?)",
     OWNER, pid, JSON.stringify({ options: { ai_image: true }, reference_asset_id: ref.id, finals: [], ai_images: [] })).lastInsertRowid);
@@ -1590,4 +1590,39 @@ test('네이버쇼핑 인기검색어: 데이터랩 분야별 순위 20개 + 전
   naver._cache.clear();
   await assert.rejects(() => naver.popular({ cid: '50000004' }), (e) => e.code === 'PROVIDER_BAD_RESPONSE');
   bad.restore();
+});
+
+test('사용기 영상 캡처 같은 역동적 장면: ③④는 같은 영상의 연속 두 장면(④는 ③ 결과를 이전 프레임으로), AI 티 방지 지시·검수', async () => {
+  const analysisSvc = require('../server/services/analysis');
+  const c = { effect_scenes: [{ scene: 'hand grabs the towel', scene_ko: '시작' }, { scene: 'wiping water off the sink', scene_ko: '닦는 중' }], effect_shared: 'a steel kitchen sink with water drops, daylight' };
+  const f1 = analysisSvc.buildImagePrompt({}, null, c, 'effect', null, 0, {});
+  const f2 = analysisSvc.buildImagePrompt({}, null, c, 'effect', null, 1, { prevFrameIndex: 2 });
+  assert.ok(f1.includes('still frame grabbed from a vertical smartphone video') && f1.includes('frame 1 of 2') && f1.includes('SAME SCENE FOR BOTH SEQUENCE FRAMES'));
+  assert.ok(f2.includes('frame 2 of 2') && f2.includes('REFERENCE IMAGE 2 is the previous frame'));
+  assert.ok(f1.includes('MUST NOT LOOK AI-GENERATED') && f1.includes('five fingers'));
+  const hook = analysisSvc.buildImagePrompt({}, null, { scene: 'h' }, 'hook', null, 0, {});
+  assert.ok(hook.includes('MUST NOT LOOK AI-GENERATED') && !hook.includes('vertical smartphone video'), '후킹은 영상 캡처 스타일 강제 안 함');
+  // 생산: ④는 ③이 끝날 때까지 기다리고, ③ 결과를 기준 이미지로 + 같은 빛·인테리어
+  const pid = Number(db.run("INSERT INTO products (owner_id, title, stage, attributes) VALUES (?, '행주', 'produce', ?)", OWNER,
+    JSON.stringify({ creative: { angle_id: 'daily_scene', scene: 's', physical: { size: 'x' }, operation: { grip: 'g' }, design_version: 4, usage_key: '', ...c } })).lastInsertRowid);
+  const ref = await assets.saveBuffer({ ownerId: OWNER, productId: pid, buffer: makeImage(dir, 'sq-ref.jpg', 'yellow'), kind: 'original_image', sourceType: 'coupang', rights: 'supplier' });
+  const jid = Number(db.run("INSERT INTO generation_jobs (owner_id, product_id, generation_options, idempotency_key, budget_cap_krw, job_status, plan) VALUES (?, ?, '{}', 'sq-1', 250, 'generating_ai_image', ?)",
+    OWNER, pid, JSON.stringify({ options: { ai_image: true }, reference_asset_id: ref.id, finals: [], ai_images: [] })).lastInsertRowid);
+  const s3 = Number(db.run("INSERT INTO generation_scenes (job_id, scene_order, scene_type, duration, model_id, scene_status, extra) VALUES (?, 1, 'ai_image', 0, 'fal-ai/gpt-image-1.5/edit', 'pending', ?)", jid, JSON.stringify({ role: 'effect', effect_index: 0 })).lastInsertRowid);
+  const s4 = Number(db.run("INSERT INTO generation_scenes (job_id, scene_order, scene_type, duration, model_id, scene_status, extra) VALUES (?, 2, 'ai_image', 0, 'fal-ai/gpt-image-1.5/edit', 'pending', ?)", jid, JSON.stringify({ role: 'effect', effect_index: 1 })).lastInsertRowid);
+  const subs = [];
+  const mk = apiMock([
+    [(u, o) => /queue\.fal\.run\/fal-ai\/.+\/edit$/.test(u) && o.method === 'POST', (u, o) => { const b = JSON.parse(o.body); subs.push(b); const n = subs.length; return json(200, { request_id: `sq-${n}`, status_url: `https://queue.fal.run/x/requests/sq-${n}/status`, response_url: `https://queue.fal.run/x/requests/sq-${n}` }); }],
+    [/requests\/sq-\d\/status/, () => json(200, { status: 'COMPLETED' })], [/requests\/sq-\d$/, () => json(200, { images: [{ url: 'https://fal.media/out/ai.jpg' }] })],
+  ]);
+  await production.advance(jid);
+  assert.equal(subs.length, 1, '④는 ③이 끝나기 전에는 제출하지 않음');
+  for (let i = 0; i < 6; i++) await production.advance(jid);
+  mk.restore();
+  assert.equal(subs.length, 2);
+  assert.equal(subs[1].image_urls.length, subs[0].image_urls.length + 1, '④ 기준 이미지에 ③ 결과 추가');
+  assert.ok(subs[1].prompt.includes('previous frame of this same video'));
+  const v3 = JSON.parse(db.one('SELECT extra FROM generation_scenes WHERE id = ?', s3).extra).variety;
+  const v4 = JSON.parse(db.one('SELECT extra FROM generation_scenes WHERE id = ?', s4).extra).variety;
+  assert.deepEqual([v4.light, v4.look, v4.interior], [v3.light, v3.look, v3.interior], '같은 영상이라 빛·느낌·인테리어 동일');
 });

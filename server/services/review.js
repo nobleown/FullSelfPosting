@@ -13,7 +13,7 @@ const ffmpeg = require('./ffmpeg');
 const REVIEW_VERSION = 'review-v1';
 const WEIGHTS = { identity: 35, realism: 25, consistency: 15, interaction: 10, camera: 10, clarity: 5 };
 const CRITICAL = ['다른 상품 등장', '상품 형태 심각한 변형', '버튼·주요 구조 변경', '브랜드·로고 왜곡', '판매 옵션과 다른 색상', '존재하지 않는 기능 표현', '실제와 다른 설치 방법', '허위 작동·시연', '심각한 손가락·인체 왜곡', '동일 상품 확인 불가',
-  '잘못된 사용 방법(잡는 위치·작동 부위·나오는 위치나 방향)', '크기·비율 비현실적'];
+  '잘못된 사용 방법(잡는 위치·작동 부위·나오는 위치나 방향)', '크기·비율 비현실적', 'AI 생성 티가 뚜렷함'];
 
 const SCORE = { type: 'INTEGER' };
 const REVIEW_SCHEMA = {
@@ -73,6 +73,7 @@ const INTRO = (what) => `처음 이미지들은 실제 판매 상품의 기준 �
 항목: identity(실제 상품과의 동일성: 형태·색상·재질·비율·버튼·로고·단자·구성품), realism(실제 스마트폰 촬영 같은 자연스러움), consistency(상품 형태 안정성),
 interaction(손과 상품의 자연스러운 접촉; 손이 없으면 hands_present=false), camera(구도·카메라 움직임), clarity(해상도·선명도).
 realism 에는 실제 크기·비율·원근이 현실과 맞는지, 상품을 실제 사용하는 방식대로 쓰고 있는지가 포함됩니다.
+실제 휴대폰으로 찍은 사용기·영상 캡처처럼 보여야 합니다. 매끈한 플라스틱 같은 피부, 과한 보정·광택, 비현실적인 빛, 손가락 개수·관절 이상, 휘어진 배경 선, 떠 있는 물체처럼 AI로 만든 티가 나면 realism 을 낮게 주고, 한눈에 AI 같다면 critical_failures 에 'AI 생성 티가 뚜렷함'을 넣으세요.
 상품의 크기·비율이 현실과 크게 다르거나(예: 긴 로프가 짧은 막대처럼, 큰 가구가 손바닥만 하게), 실제와 다른 방식으로 쓰이거나, 사람 손·몸이 부자연스러우면 critical_failures 에 기록하세요.
 즉시 탈락 조건에 해당하면 critical_failures 에 기록하세요.`;
 

@@ -142,7 +142,7 @@ const EFFECT_FALLBACK = [
   { scene: 'The pleasant result of using the product in daily life (a tidy, comfortable, finished scene) with the product naturally placed in it; no people or only hands.', scene_ko: '사용 후 달라진 모습' },
 ];
 /** 상품 실제 크기·비율·사용 방법 + 효과 장면 2개를 한 번에 설계 (Gemini 1회). 이미 있으면 그대로 */
-const DESIGN_VERSION = 3; // v3: 사용 사진 근거(판매자 업로드·원본 게시물) + 손 모양·나오는 지점(눈에 보이는 기준점)
+const DESIGN_VERSION = 4; // v4: ③④ = 같은 사용 영상의 연속 두 장면(공통 장면 + 시작/작동·결과) // v3: 사용 사진 근거(판매자 업로드·원본 게시물) + 손 모양·나오는 지점(눈에 보이는 기준점)
 async function ensureDesign(ownerId, productId, { effects = true } = {}) {
   const p = products.getOwned(productId, ownerId);
   const attrs = db.J(p.attributes, {});
@@ -151,7 +151,7 @@ async function ensureDesign(ownerId, productId, { effects = true } = {}) {
   // 사용 방법 사진이 새로 올라오면(또는 예전 설계면) 다시 분석한다
   const usage = analysisSvc.usageRefs(productId, ownerId).slice(0, 2);
   const usageKey = usage.map((u) => u.id).join(',');
-  if (c.physical && c.operation && c.design_version >= DESIGN_VERSION && (c.usage_key || '') === usageKey && (!effects || haveFx)) return { physical: c.physical, operation: c.operation, effect_scenes: c.effect_scenes || null };
+  if (c.physical && c.operation && c.design_version >= DESIGN_VERSION && (c.usage_key || '') === usageKey && (!effects || haveFx)) return { physical: c.physical, operation: c.operation, effect_scenes: c.effect_scenes || null, effect_shared: c.effect_shared || null };
   const a = analysisSvc.latest(productId)?.analysis || null;
   const info = attrs.product_info || null;
   const f = facts(p, a, info);
@@ -189,12 +189,13 @@ async function ensureDesign(ownerId, productId, { effects = true } = {}) {
           '   wrong: 이미지 모델이 흔히 잘못 그리는 모습(예: spraying from the top cap, a sideways spray, a hand holding the glass bottle). 작동 부위가 없는 상품(가구 등)은 놓는 방법을 쓰세요.',
           '   summary_ko: 위 작동 방식을 판매자가 확인할 수 있게 한국어 한 문장으로(예: 흰 본체를 감싸 쥐고 앞쪽 레버를 손가락으로 누르면 맨 아래 바닥면에서 원뿔 모양으로 아래로 분사).',
           '   evidence: usage_photo(판매자 사용 사진) / post_photo(원본 게시물 사용 장면) / product_photo_only(사용 장면 없음). confidence: 0~1.',
-          ...(effects ? ['', '3) scenes: 이 상품을 써서 생기는 효과·기대감을 보여주는 실사 장면 2개(서로 다르게). 위 physical 과 맞게 실제 사용 방식으로.',
+          ...(effects ? ['', '3) scenes: 이 상품을 실제로 쓰는 짧은 사용 영상(틱톡·릴스 시연)의 연속 두 장면. shared: 두 장면 공통 장소·사람·빛(영어). scenes[0]: 손이 상품을 잡고 막 쓰기 시작하는 순간(또는 쓰기 직전 문제 상황). scenes[1]: 작동 중이고 효과가 눈에 보이는 순간(물기 닦임·먼지 날림·불꽃·거품·눌림 등 확인된 효과만). 위 physical·operation 과 맞게.',
             '예) 운동기구: 땀이 맺힌 채 이 기구로 운동하는 탄탄한 몸 / 이 기구를 든 날씬하고 근육 있는 사람. 수납 가구: 깔끔하게 정리된 수납공간. 조리도구: 이 도구로 요리하는 모습.',
             '사용 장면은 위 operation 과 정확히 같게(잡는 곳·누르는 곳·나오는 곳과 방향). 작동이 복잡하면 한 장은 결과 위주 장면으로.',
             '사람이 나오면 얼굴은 화면 밖·뒷모습·턱 아래로 잘린 구도. 확인되지 않은 효과·비포애프터·극단적 몸 변화 금지. scene: 영어 2~3문장, scene_ko: 한국어 한 줄.'] : []),
         ].join('\n') }],
-        schema: { type: 'OBJECT', required: ['physical', 'operation', 'scenes'], properties: {
+        schema: { type: 'OBJECT', required: ['physical', 'operation', 'scenes', 'shared'], properties: {
+          shared: { type: 'STRING' },
           physical: { type: 'OBJECT', required: ['size', 'scale', 'handling', 'avoid'], properties: { size: { type: 'STRING' }, scale: { type: 'STRING' }, handling: { type: 'STRING' }, avoid: { type: 'STRING' } } },
           operation: { type: 'OBJECT', required: ['orientation', 'grip', 'hand_pose', 'actuation', 'output', 'output_point', 'direction', 'wrong', 'summary_ko', 'evidence', 'confidence'], properties: {
             orientation: { type: 'STRING' }, grip: { type: 'STRING' }, hand_pose: { type: 'STRING' }, actuation: { type: 'STRING' }, output: { type: 'STRING' }, output_point: { type: 'STRING' },
@@ -208,6 +209,7 @@ async function ensureDesign(ownerId, productId, { effects = true } = {}) {
         operation: j.operation ? { ...Object.fromEntries(['orientation', 'grip', 'hand_pose', 'actuation', 'output', 'output_point', 'direction', 'wrong', 'summary_ko', 'evidence'].map((k) => [k, clip(j.operation[k], 300)])),
           confidence: Math.max(0, Math.min(1, Number(j.operation.confidence) || 0)) } : null,
         effect_scenes: (j.scenes || []).filter((x) => x.scene && x.scene_ko).slice(0, 2).map((x) => ({ scene: clip(x.scene, 600), scene_ko: clip(x.scene_ko, 60) })),
+        effect_shared: clip(j.shared, 400) || null,
       };
       const cost = require('../settings').getSection('budget').gemini_call_krw || 0;
       if (cost) require('./budget').recordSpent({ ownerId, productId, provider: 'gemini', modelId: r.model, krw: cost, note: `실제 크기·효과 장면 설계 · 상품 #${productId}` });
@@ -217,8 +219,9 @@ async function ensureDesign(ownerId, productId, { effects = true } = {}) {
   const operation = out?.operation ? { ...out.operation, ...(c.operation?.user_note ? { user_note: c.operation.user_note, user_note_ko: c.operation.user_note_ko } : {}) } : (c.operation || null);
   // 작동 방식이 바뀌면 효과 장면도 새로 (예전 장면에 잘못된 사용법이 있을 수 있음)
   const effectScenes = out?.effect_scenes?.length === 2 ? out.effect_scenes : haveFx ? c.effect_scenes : effects ? EFFECT_FALLBACK.map((x) => ({ ...x })) : null;
-  products.patch(ownerId, productId, { attributes: { creative: { ...c, physical, operation, effect_scenes: effectScenes, design_version: out ? DESIGN_VERSION : (c.design_version || 1), usage_key: out ? usageKey : (c.usage_key || '') } } });
-  return { physical, operation, effect_scenes: effectScenes };
+  const effectShared = out?.effect_scenes?.length === 2 ? (out.effect_shared || null) : (c.effect_shared || null);
+  products.patch(ownerId, productId, { attributes: { creative: { ...c, physical, operation, effect_scenes: effectScenes, effect_shared: effectShared, design_version: out ? DESIGN_VERSION : (c.design_version || 1), usage_key: out ? usageKey : (c.usage_key || '') } } });
+  return { physical, operation, effect_scenes: effectScenes, effect_shared: effectShared };
 }
 async function ensureEffects(ownerId, productId) {
   return (await ensureDesign(ownerId, productId, { effects: true })).effect_scenes;

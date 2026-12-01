@@ -162,7 +162,7 @@ async function createRegenJob(ownerId, assetId, { instruction = '' } = {}) {
         VALUES (?,?,?,?, 'queued', ?,?,?,?,?,?)`, ownerId, asset.product_id, db.S(plan.options), db.S(plan), plan.reference_asset_id || null, plan.template_id || null, analysisSvc.PROMPT_VERSION, key, Math.max(0, room), est.total_krw).lastInsertRowid);
     db.run(`INSERT INTO generation_scenes (job_id, scene_order, scene_type, purpose, template_id, duration, model_id, extra) VALUES (?, 1, 'ai_image', ?, ?, 0, ?, ?)`,
       id, plan.ai_images[0].purpose, plan.ai_images[0].template_id, model,
-      db.S({ attempts: 0, role, effect_index: effectIndex, regen_of: asset.id, fix_notes: issues.slice(0, 5).join('; ').slice(0, 600) || null, scene_override: imp.scene || null, instruction_en: imp.instruction_en || null, instruction_ko: instruction || null, variety }));
+      db.S({ attempts: 0, role, effect_index: effectIndex, prev_asset_id: role === 'effect' && effectIndex === 1 ? (scenesOf(srcJob.id, 'ai_image').find((x, i) => (x.extra.role || (i === 0 ? 'hook' : i === 1 ? 'usage' : 'effect')) === 'effect' && (x.extra.effect_index ?? Math.max(0, i - 2)) === 0)?.generated_asset_id || null) : null, regen_of: asset.id, fix_notes: issues.slice(0, 5).join('; ').slice(0, 600) || null, scene_override: imp.scene || null, instruction_en: imp.instruction_en || null, instruction_ko: instruction || null, variety }));
     return id;
   });
   return { job: getJob(jobId, ownerId), summary: imp.summary_ko, model, estimated_krw: est.total_krw };
@@ -419,7 +419,7 @@ async function stepAiImages(job) {
   const needFx = scenesOf(job.id, 'ai_image').some((sc, i) => roleOf(sc, i) === 'effect');
   try {
     const d = await creativeSvc.ensureDesign(job.owner_id, job.product_id, { effects: needFx });
-    creative = { ...(creative || {}), physical: d.physical, operation: d.operation, effect_scenes: d.effect_scenes || creative?.effect_scenes };
+    creative = { ...(creative || {}), physical: d.physical, operation: d.operation, effect_scenes: d.effect_scenes || creative?.effect_scenes, effect_shared: d.effect_shared || creative?.effect_shared };
   } catch { /* 설계 없이 진행 */ }
   // 제작 옵션: 인물 성별·연령, 이미지 요청사항(영문 변환은 작업당 1번)
   const opts = plan.options || {};
@@ -438,11 +438,24 @@ async function stepAiImages(job) {
       const all = scenesOf(job.id, 'ai_image');
       const imgIdx = all.findIndex((x) => x.id === s.id);
       const role = roleOf(s, imgIdx);
+      const effIdx = s.extra.effect_index ?? Math.max(0, imgIdx - 2);
+      // ④(효과 2번째 장면)는 같은 영상의 다음 장면: ③이 끝나길 기다렸다가 ③ 결과를 이전 프레임으로 쓴다
+      let prevFrame = null;
+      if (role === 'effect' && effIdx === 1) {
+        const sib = all.find((x, i) => x.id !== s.id && roleOf(x, i) === 'effect' && (x.extra.effect_index ?? Math.max(0, i - 2)) === 0);
+        const sibNow = sib ? db.one('SELECT scene_status, generated_asset_id, extra FROM generation_scenes WHERE id = ?', sib.id) : null;
+        if (sibNow && !['done', 'failed', 'skipped'].includes(sibNow.scene_status)) continue;
+        const pid = sibNow?.generated_asset_id || s.extra.prev_asset_id;
+        prevFrame = pid ? db.one("SELECT * FROM media_assets WHERE id = ? AND deleted_at IS NULL", pid) : null;
+        if (!s.extra.variety && sibNow) { const v = db.J(sibNow.extra, {}).variety; if (v) s.extra = { ...s.extra, variety: { ...v, role: 'effect' } }; } // 같은 빛·인테리어·느낌
+      }
       // 이미지마다 다른 구도·배경·빛·느낌 (같은 글 안에서 겹치지 않고, 최근 이미지와도 다르게). 재시도 때는 같은 연출 유지
       if (!s.extra.variety) s.extra = { ...s.extra, variety: variety.pick(job.owner_id, role, all.filter((x) => x.id !== s.id).map((x) => x.extra.variety)) };
       // 사용 장면(②·③④)에는 실제 사용 사진을 마지막 기준 이미지로 함께 준다 → 잡는 법·나오는 곳을 그대로 따르게
-      const sceneRefs = usage.length && ['usage', 'effect'].includes(role) && !s.extra.safe_retry ? [...refs, usage[0]] : refs;
-      const extras = { physical: creative?.physical, operation: creative?.operation, usageRefIndex: sceneRefs.length > refs.length ? sceneRefs.length : 0, sceneOverride: s.extra.scene_override, instruction: s.extra.instruction_en, person, request: oc.image_request_en, fixNotes: s.extra.fix_notes };
+      const sceneRefs = usage.length && ['usage', 'effect'].includes(role) && !s.extra.safe_retry ? [...refs, usage[0]] : [...refs];
+      const usageIdx = sceneRefs.length > refs.length ? sceneRefs.length : 0;
+      if (prevFrame && !s.extra.safe_retry) sceneRefs.push(prevFrame);
+      const extras = { prevFrameIndex: prevFrame && !s.extra.safe_retry ? sceneRefs.length : 0, physical: creative?.physical, operation: creative?.operation, usageRefIndex: usageIdx, sceneOverride: s.extra.scene_override, instruction: s.extra.instruction_en, person, request: oc.image_request_en, fixNotes: s.extra.fix_notes };
       const prompt = s.extra.safe_retry ? analysisSvc.buildImagePrompt(analysis, null, null, 'plain', null, 0, { physical: creative?.physical, operation: creative?.operation, fixNotes: s.extra.fix_notes })
         : analysisSvc.buildImagePrompt(analysis, tpl, creative, role, s.extra.variety, s.extra.effect_index ?? Math.max(0, imgIdx - 2), extras);
       sceneUpdate(s.id, { submit_state: 'submitting', generation_prompt: prompt, extra: s.extra });

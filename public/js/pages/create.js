@@ -365,7 +365,7 @@ async function stepMedia(env) {
         </details>
       </div>
       <div class="card task-card" id="taskMake">
-        <div class="card-head"><div><h2><span class="task-no">1</span>AI 실사 이미지 만들기</h2><div class="hint">기본 4장: ① 후킹 콘셉트 장면 ② 상품을 실제로 쓰는 느낌의 사진 ③④ 상품이 가져오는 효과 장면(예: 운동기구 → 땀 흘리며 운동하는 탄탄한 몸, 수납가구 → 깔끔해진 수납공간, 조리도구 → 요리하는 모습). 상품 모양은 원문 그대로 유지하고, 사람이 나와도 얼굴은 보이지 않게 해요. 250원 한도에 맞춰 필요하면 ②를 가성비 모델로 바꾸거나 ③④를 줄여요. 끄면 원문 이미지만으로 진행해요(비용 없음).</div></div><span id="makeBadge"></span></div>
+        <div class="card-head"><div><h2><span class="task-no">1</span>AI 실사 이미지 만들기</h2><div class="hint">기본 4장: ① 후킹 콘셉트 장면 ② 상품을 실제로 쓰는 사진 ③④ 사용 영상을 캡처한 듯한 연속 두 장면(③ 쓰기 시작 → ④ 작동·효과가 보이는 순간, 같은 장소·같은 손). ②③④는 휴대폰으로 시연 영상을 찍다 멈춘 듯한 역동적인 사용기 느낌으로 만들고, AI 티(매끈한 피부·과한 보정·손가락 이상)가 나면 검수에서 걸러요. 상품 모양은 원문 그대로 유지하고, 사람이 나와도 얼굴은 보이지 않게 해요. 250원 한도에 맞춰 필요하면 ②를 가성비 모델로 바꾸거나 ③④를 줄여요. 끄면 원문 이미지만으로 진행해요(비용 없음).</div></div><span id="makeBadge"></span></div>
         <div id="conceptBox" style="margin-bottom:12px"></div>
         <div id="opBox" style="margin-bottom:12px"></div>
         ${checkCard('ai_image', 'AI 실사 이미지 만들기', '생활 공간에서 찍은 듯한 상품 사진', o.ai_image, !prod.feature_ai_image)}

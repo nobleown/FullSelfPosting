@@ -333,4 +333,23 @@ async function runProbeIg2(runId) {
   log(`probeig2 ${runId} 끝`);
 }
 
-module.exports = { run, run3, runImages, runFix, runProbe, runProbeIg, runProbeIg2 };
+/** 네이버 데이터랩 쇼핑인사이트 분야별 인기검색어 접근 확인 */
+async function runProbeNaver(runId) {
+  log(`probenv ${runId} 시작`);
+  const d = new Date(Date.now() + 9 * 3600000 - 86400000);
+  const ymd = (x) => x.toISOString().slice(0, 10);
+  const start = new Date(d.getTime() - 6 * 86400000);
+  for (const cid of ['50000008', '50000004']) {
+    try {
+      const body = new URLSearchParams({ cid, timeUnit: 'date', startDate: ymd(start), endDate: ymd(d), age: '', gender: '', device: '', page: '1', count: '20' }).toString();
+      const r = await fetch('https://datalab.naver.com/shoppingInsight/getCategoryKeywordRank.naver', { method: 'POST', body,
+        headers: { 'content-type': 'application/x-www-form-urlencoded; charset=UTF-8', referer: 'https://datalab.naver.com/shoppingInsight/sCategory.naver', 'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36', 'x-requested-with': 'XMLHttpRequest' },
+        signal: AbortSignal.timeout(20000) });
+      const t = await r.text();
+      log(`probenv ${cid} ${r.status} ${short(t, 500)}`);
+    } catch (e) { log(`probenv ${cid} ERR ${e.message}`); }
+  }
+  log(`probenv ${runId} 끝`);
+}
+
+module.exports = { run, run3, runImages, runFix, runProbe, runProbeIg, runProbeIg2, runProbeNaver };

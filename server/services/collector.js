@@ -522,21 +522,49 @@ function rankHot(ownerId, limit) {
 }
 
 /** 인기 탭 트렌드 키워드: 기간 안 쇼핑 글에서 반응 가중치로 많이 등장한 단어 */
-const TREND_STOP = new Set(['그리고', '진짜', '너무', '이거', '이건', '정말', '완전', '그냥', '제가', '저는', '우리', '이렇게', '있어요', '있는', '하는', '해서', '했는데', '근데', '추천', '추천템', '쿠팡', '링크', '댓글', '구매', '제품', '상품', '정보', '프로필', '내돈내산', '꿀템', '살림템', '사용', '사세요', '할인', '최저가', '쇼핑', '득템', '강추', '여기', '이번', '오늘', '하나', '같아요', '있음', '없음', '좋아요', '좋은', '좋아', '하면', '해요', '합니다', '입니다', '있습니다', '때문에', '어디서', '샀어요', '샀냐', '궁금', '공유']);
+const TREND_STOP = new Set(['만원대', '천원대', '분들', '사이즈', '가지', '자주', '가장', '정말로', '이거는', '저도', '여기서', '보내', '남겨', '남겨주세', '댓글로', '프로필', '링크는', '구매링크', '정보는', '가격', '할인가', '최저가', '로켓', '로켓배송', '무료배송', '배송', '후기', '리뷰', '광고', '협찬', '추천템', '꿀템', '살림템', '인생템', '필수템', '육아템', '자취템', '주방템', '아이템', '제품명', '상품명', '쿠팡추천', '쿠팡추천템', '쿠팡템', '오늘의', '이번엔', '진짜로', '완전히', '너무너무', '그리고', '진짜', '너무', '이거', '이건', '정말', '완전', '그냥', '제가', '저는', '우리', '이렇게', '있어요', '있는', '하는', '해서', '했는데', '근데', '추천', '추천템', '쿠팡', '링크', '댓글', '구매', '제품', '상품', '정보', '프로필', '내돈내산', '꿀템', '살림템', '사용', '사세요', '할인', '최저가', '쇼핑', '득템', '강추', '여기', '이번', '오늘', '하나', '같아요', '있음', '없음', '좋아요', '좋은', '좋아', '하면', '해요', '합니다', '입니다', '있습니다', '때문에', '어디서', '샀어요', '샀냐', '궁금', '공유']);
+/** AI 키워드 정리: 짧은 명사만, 일반 쇼핑어·광고 문구 제외 */
+function cleanKeywords(list) {
+  const out = [];
+  for (const k0 of Array.isArray(list) ? list : []) {
+    const k = String(k0 || '').replace(/[#@"'“”‘’()[\]{}.,!?~]/g, '').replace(/\s+/g, ' ').trim().slice(0, 20);
+    if (k.length < 2 || TREND_STOP.has(k.replace(/\s/g, '')) || out.includes(k)) continue;
+    out.push(k);
+  }
+  return out.slice(0, 3);
+}
+// 동사·형용사·안내 문구 어미 (예: 보내드릴게, 남겨주시면, 있어서) — 단어 방식 대체 집계에서 제외
+const TREND_VERBISH = /(드릴게|드려요|드림|주시면|주세요|주셔|해요|했어|하는|하면|하고|해서|있어|있어서|없어|같아|싶어|봤어|어요|아요|게요|네요|죠|니다|습니다|시면|으면|면서|는데|지만|거든|라서|이라|였어|됐어|된다|한다|할게|줄게|세요|세$|서$|게$|면$|어$|고$|지$)$/;
+/** 조사 떼기: 받침에 맞는 조사만 (예: 스프레이의 '이'는 조사가 아님) */
+function stripParticle(w) {
+  const batchim = (ch) => { const c = ch.charCodeAt(0) - 0xac00; return c >= 0 && c < 11172 && c % 28 !== 0; };
+  for (const sfx of ['에서', '까지', '부터', '처럼', '이랑', '으로', '랑', '에', '의', '도', '만', '요', '은', '을', '이', '과', '는', '를', '가', '와', '로']) {
+    if (!w.endsWith(sfx) || w.length - sfx.length < 2) continue;
+    const prev = w[w.length - sfx.length - 1];
+    if (['은', '을', '이', '과', '으로'].includes(sfx) && !batchim(prev)) continue; // 받침 뒤에만 오는 조사
+    if (['는', '를', '가', '와'].includes(sfx) && batchim(prev)) continue;       // 받침 없는 말 뒤에만 오는 조사
+    return w.slice(0, -sfx.length);
+  }
+  return w;
+}
 function trends(ownerId, { days = 7, limit = 12 } = {}) {
   const since = new Date(Date.now() - days * 86400000).toISOString();
-  const rows = db.all(`SELECT text, like_count, reply_count, repost_count FROM threads_posts WHERE owner_id = ? AND hidden = 0 AND is_shopping = 1 AND ${PRODUCT_ONLY_SQL} AND ${platformSql(getFilter(ownerId).sources)}
+  const rows = db.all(`SELECT text, keywords, like_count, reply_count, repost_count FROM threads_posts WHERE owner_id = ? AND hidden = 0 AND is_shopping = 1 AND ${PRODUCT_ONLY_SQL} AND ${platformSql(getFilter(ownerId).sources)}
       AND posted_at >= ? AND COALESCE(reject_reasons, '') NOT LIKE '%EXCLUDED_TERM%'`, ownerId, since);
   const score = new Map();
   const count = new Map();
-  for (const r of rows) {
+  const add = (word, w) => { score.set(word, (score.get(word) || 0) + w); count.set(word, (count.get(word) || 0) + 1); };
+  // AI 가 뽑은 상품 키워드가 있는 글이 절반 이상이면 그것만으로 (상품명 위주의 트렌드)
+  const withKw = rows.filter((r) => db.J(r.keywords, []).length);
+  const useAi = withKw.length >= Math.max(3, rows.length * 0.5);
+  for (const r of useAi ? withKw : rows) {
     const w = 1 + Math.log10(1 + (r.like_count || 0) + (r.reply_count || 0) * 3 + (r.repost_count || 0) * 4);
+    if (useAi) { for (const k of new Set(db.J(r.keywords, []))) add(k, w); continue; }
     const words = new Set(String(r.text || '').replace(/https?:\/\/\S+/g, ' ').replace(/[#@][^\s]+/g, ' ').match(/[가-힣A-Za-z]{2,}/g) || []);
     for (let word of words) {
-      word = word.replace(/(은|는|이|가|을|를|에|의|도|로|으로|에서|이랑|랑|까지|부터|처럼|만|요)$/, '');
-      if (word.length < 2 || TREND_STOP.has(word) || /^[A-Za-z]{1,2}$/.test(word)) continue;
-      score.set(word, (score.get(word) || 0) + w);
-      count.set(word, (count.get(word) || 0) + 1);
+      word = stripParticle(word);
+      if (word.length < 2 || TREND_STOP.has(word) || TREND_VERBISH.test(word) || /^[A-Za-z]{1,2}$/.test(word)) continue;
+      add(word, w);
     }
   }
   return [...score.entries()].filter(([w]) => count.get(w) >= 2).sort((a, b) => b[1] - a[1]).slice(0, limit)
@@ -556,25 +584,27 @@ async function classifyPending(ownerId, { max = 200 } = {}) {
   let done = 0;
   try {
     while (done < max) {
-      const rows = db.all(`SELECT id, text FROM threads_posts WHERE owner_id = ? AND is_shopping = 1 AND (item_type IS NULL OR item_type = 'service_hint')
-          ORDER BY posted_at DESC LIMIT 25`, ownerId);
+      const rows = db.all(`SELECT id, text FROM threads_posts WHERE owner_id = ? AND is_shopping = 1
+          AND (item_type IS NULL OR item_type = 'service_hint' OR (item_type = 'product' AND keywords IS NULL AND posted_at >= ?))
+          ORDER BY posted_at DESC LIMIT 25`, ownerId, new Date(Date.now() - 90 * 86400000).toISOString());
       if (!rows.length) break;
       const list = rows.map((r) => `[${r.id}] ${String(r.text || '').replace(/https?:\/\/\S+/g, '').replace(/\s+/g, ' ').slice(0, 280)}`).join('\n');
       const r = await gemini.generateJSON({
         ownerId, temperature: 0,
         system: '당신은 쇼핑 콘텐츠 분류기입니다. Threads 게시물이 쿠팡 등에서 살 수 있는 "물건(실물 상품)"을 소개·추천하는지 판별합니다.',
-        parts: [{ text: `각 게시물을 분류하세요.\n- product: 실물 상품(생활용품·주방·뷰티·식품·가전·패션·육아·반려 등)을 소개·추천·후기\n- service: 앱·플랫폼·구독·대출·보험·여행·숙소 등 서비스나 앱 홍보\n- education: 부업·재테크·수익화·쿠팡파트너스 하는 법·강의·전자책·노하우·마케팅 교육\n- other: 그 밖(일상·이벤트·나눔·채용 등)\n본문에 광고 고지("쿠팡 파트너스 활동의 일환…")가 있는 것만으로 education 이 아닙니다. 물건을 소개하면 product 입니다.\n\n${list}` }],
-        schema: { type: 'OBJECT', required: ['items'], properties: { items: { type: 'ARRAY', items: { type: 'OBJECT', required: ['id', 'type'], properties: { id: { type: 'INTEGER' }, type: { type: 'STRING', enum: ['product', 'service', 'education', 'other'] } } } } } },
+        parts: [{ text: `각 게시물을 분류하고, product 이면 소개하는 상품을 가리키는 짧은 명사 키워드 1~3개를 keywords 에 넣으세요 (예: 오일스프레이, 가습기, 수납함, 텀블러, 니트 원피스). 브랜드명·광고 문구·동사·"추천템·꿀템·만원대·사이즈" 같은 일반어는 넣지 마세요.\n- product: 실물 상품(생활용품·주방·뷰티·식품·가전·패션·육아·반려 등)을 소개·추천·후기\n- service: 앱·플랫폼·구독·대출·보험·여행·숙소 등 서비스나 앱 홍보\n- education: 부업·재테크·수익화·쿠팡파트너스 하는 법·강의·전자책·노하우·마케팅 교육\n- other: 그 밖(일상·이벤트·나눔·채용 등)\n본문에 광고 고지("쿠팡 파트너스 활동의 일환…")가 있는 것만으로 education 이 아닙니다. 물건을 소개하면 product 입니다.\n\n${list}` }],
+        schema: { type: 'OBJECT', required: ['items'], properties: { items: { type: 'ARRAY', items: { type: 'OBJECT', required: ['id', 'type'], properties: { id: { type: 'INTEGER' }, type: { type: 'STRING', enum: ['product', 'service', 'education', 'other'] }, keywords: { type: 'ARRAY', items: { type: 'STRING' } } } } } } },
       });
       const ids = new Set(rows.map((x) => x.id));
       const seen = new Set();
       for (const it of r.json?.items || []) {
         if (!ids.has(Number(it.id)) || !['product', 'service', 'education', 'other'].includes(it.type)) continue;
-        db.run('UPDATE threads_posts SET item_type = ? WHERE id = ? AND owner_id = ?', it.type, Number(it.id), ownerId);
+        const kws = it.type === 'product' ? cleanKeywords(it.keywords) : [];
+        db.run('UPDATE threads_posts SET item_type = ?, keywords = ? WHERE id = ? AND owner_id = ?', it.type, db.S(kws), Number(it.id), ownerId);
         seen.add(Number(it.id));
       }
       // 응답에서 빠진 글은 키워드 추정으로 확정해 무한 반복을 막는다
-      for (const row of rows) if (!seen.has(row.id)) db.run("UPDATE threads_posts SET item_type = ? WHERE id = ?", looksNonProduct(row.text) ? 'other' : 'product', row.id);
+      for (const row of rows) if (!seen.has(row.id)) db.run("UPDATE threads_posts SET item_type = COALESCE(CASE WHEN item_type = 'product' THEN 'product' END, ?), keywords = COALESCE(keywords, '[]') WHERE id = ?", looksNonProduct(row.text) ? 'other' : 'product', row.id);
       const cost = settings.getSection('budget').gemini_call_krw || 0;
       if (cost > 0) {
         db.run(`INSERT INTO budget_ledger (owner_id, job_id, transaction_type, provider, model_id, billing_unit, quantity, actual_krw, reconciliation_status, note)

@@ -1537,3 +1537,32 @@ test('실제 사용 사진 자동 확보: 같은 모델명 구글 검색 → 페
   assert.equal(u[0].rights_status, 'reference_only'); assert.equal(u[0].include_in_post, 0);
   assert.equal((await refimages.collectUsageRefs(OWNER, pid)).skipped, 'done', '상품마다 한 번');
 });
+
+test('트렌드 키워드: AI가 뽑은 상품 키워드로 집계 (안내 문구·동사 제외), 키워드 없으면 개선된 단어 방식', async () => {
+  const U = 796;
+  db.run("INSERT OR IGNORE INTO users (id, email, name, password_hash, role) VALUES (?, 'tr@x.co', 't', 'x', 'member')", U);
+  const ins = (i, text) => Number(db.run(`INSERT INTO threads_posts (owner_id, remote_id, username, text, media, posted_at, observed_at, like_count, reply_count, is_shopping, status, provider, platform)
+     VALUES (?, ?, ?, ?, '[]', ?, ?, 100, 20, 1, 'accepted', 'tikhub', 'instagram')`, U, `tr${i}`, `u${i}`, text, new Date(Date.now() - 3 * 86400000).toISOString(), db.now()).lastInsertRowid);
+  const texts = ['만원대 오일스프레이 댓글 남겨주시면 보내드릴게요 이런 분들 있어서', '주방 오일스프레이 남겨주세요 보내드릴게 사이즈 가지', '가습기 추천 댓글 남겨주시면 보내드릴게요 자주 있어', '무선 가습기 만원대 분들 남겨주세 기름 가장'];
+  // 키워드 없이(분류 전) → 개선된 단어 방식: 동사·안내 문구 제외
+  texts.forEach((t, i) => ins(i, t));
+  let words = collector.trends(U, { days: 14 }).map((x) => x.word);
+  for (const bad of ['보내드릴게', '남겨주시면', '있어', '만원대', '분들', '남겨주세', '있어서', '사이즈', '가지', '자주', '가장']) assert.ok(!words.includes(bad), `${bad} 제외: ${words}`);
+  assert.ok(words.includes('오일스프레이') && words.includes('가습기'), JSON.stringify(words));
+  // AI 분류 때 상품 키워드 추출 → 트렌드는 그 키워드로
+  creds.save(U, 'gemini', { api_key: 'g-test-key-0123456789' });
+  const mk = mockFetch([[/generateContent/, (u, o) => {
+    const t = JSON.parse(o.body).contents[0].parts[0].text;
+    assert.ok(t.includes('keywords'));
+    const items = [...t.matchAll(/\[(\d+)\] (.*)/g)].map(([, id, x]) => ({ id: Number(id), type: 'product', keywords: /오일/.test(x) ? ['오일스프레이', '추천템'] : ['가습기', '만원대'] }));
+    return geminiReply({ items });
+  }]]);
+  const r = await collector.classifyPending(U);
+  mk.restore();
+  assert.equal(r.classified, 4);
+  assert.deepEqual(JSON.parse(db.one("SELECT keywords FROM threads_posts WHERE owner_id = ? AND remote_id = 'tr0'", U).keywords), ['오일스프레이'], '일반어(추천템) 제거');
+  words = collector.trends(U, { days: 14 }).map((x) => x.word);
+  assert.deepEqual(words.sort(), ['가습기', '오일스프레이']);
+  assert.equal((await collector.classifyPending(U)).classified, 0, '키워드 추출 끝난 글은 다시 처리하지 않음');
+  creds.remove(U, 'gemini');
+});

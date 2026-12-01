@@ -121,6 +121,11 @@ r.put('/threads-accounts/:id', a(async (req, res) => res.json({ account: await a
 r.delete('/threads-accounts/:id', (req, res) => res.json({ items: accounts.remove(uid(req), int(req.params.id)) }));
 
 // ---------------- 인기 쇼핑 스레드 ----------------
+// 네이버쇼핑 인기검색어 (화면을 열 때만 조회, 1시간 보관)
+r.get('/naver/popular', a(async (req, res) => {
+  const naver = require('../services/naver');
+  res.json({ ...(await naver.popular({ cid: req.query.cid, gender: req.query.gender, age: req.query.age })), categories: naver.CATEGORIES.map(([id, name]) => ({ id, name })) });
+}));
 r.get('/threads/status', (req, res) => res.json(collector.status(uid(req))));
 r.get('/threads/posts', (req, res) => res.json({ items: collector.list(uid(req), { status: req.query.status === 'rejected' ? 'rejected' : 'accepted', sort: req.query.sort, limit: int(req.query.limit) || 100 }) }));
 // days 를 지정하면 그 조건으로, 없으면 저장된 필터 + 상품명(q)으로 검색

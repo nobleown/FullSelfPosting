@@ -159,6 +159,7 @@ async function stepDiscover(env) {
         <button class="btn primary" data-busy="찾는 중…">상품 찾기</button></form>
       <div id="discOut" style="margin-top:10px"></div>
     </div>
+    <div class="card" id="naverPop"><div class="hint">네이버쇼핑 인기검색어를 불러오는 중…</div></div>
     <div class="card" id="popular"><div class="hint">핫한 상품을 고르는 중…</div></div>
     ${drafts.items.length ? `<div class="card"><div class="card-head"><h2>이어서 작업하기</h2><a class="btn sm" href="#/drafts">작업 목록</a></div><div class="stack">${drafts.items.slice(0, 5).map((d) => `<a class="row between" href="#/create/${d.id}" style="color:inherit;padding:6px 0"><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(d.title)}</span><span class="badge">${esc(STEPS.find((s) => s.id === (STAGE_TO_STEP[d.stage] || 'match'))?.label || '')}</span></a>`).join('')}</div></div>` : ''}`;
   body.querySelector('#disc').onsubmit = (e) => {
@@ -171,9 +172,46 @@ async function stepDiscover(env) {
       } catch (x) { body.querySelector('#discOut').innerHTML = errorBox(x); }
     });
   };
+  // 네이버쇼핑 인기검색어: 누르면 위 '직접 상품 찾기'에 검색어가 들어감 (상품 찾기는 직접 누름)
+  mountNaver(body.querySelector('#naverPop'), (kw) => {
+    const q = body.querySelector('#q');
+    q.value = kw;
+    q.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    q.focus();
+    q.classList.add('flash'); setTimeout(() => q.classList.remove('flash'), 1200);
+  });
   const { mountHot } = await import('./threads.js');
   try { await mountHot(body.querySelector('#popular')); } catch (x) { body.querySelector('#popular').innerHTML = errorBox(x); }
   return undefined;
+}
+
+/** 네이버쇼핑 인기검색어 카드 (네이버 데이터랩 분야별 순위, 화면을 열 때만 최신화) */
+async function mountNaver(el, onPick) {
+  const KEY = 'ta.naverpop.v1';
+  let st = { cid: '50000008', gender: '', age: '' };
+  try { st = { ...st, ...JSON.parse(localStorage.getItem(KEY) || '{}') }; } catch { /* 기본값 */ }
+  const save = () => { try { localStorage.setItem(KEY, JSON.stringify(st)); } catch { /* 저장 안 됨 */ } };
+  const mark = { up: '<span class="nv-ch up" title="순위 상승">▲</span>', down: '<span class="nv-ch down" title="순위 하락">▼</span>', new: '<span class="nv-ch new">NEW</span>', same: '<span class="nv-ch same">–</span>' };
+  async function load() {
+    el.innerHTML = `<div class="card-head"><div><h2>네이버쇼핑 인기검색어</h2></div></div><div class="skeleton"></div>`;
+    let r;
+    try { r = await api.get(`/naver/popular?${new URLSearchParams(st)}`); } catch (x) { el.innerHTML = `<div class="card-head"><h2>네이버쇼핑 인기검색어</h2></div>${errorBox(x)}<button class="btn sm" id="nvRetry">다시 불러오기</button>`; el.querySelector('#nvRetry').onclick = load; return; }
+    el.innerHTML = `
+      <div class="card-head" style="gap:8px;flex-wrap:wrap"><div><h2 style="display:inline">인기검색어</h2> <span class="faint" style="font-size:13px">${esc(r.label)} · ${esc(r.category.name)}</span>
+        <div class="hint">네이버 데이터랩 쇼핑인사이트 기준 · 누르면 위 '직접 상품 찾기'에 들어가요</div></div>
+        <div class="row" style="gap:6px">
+          <select class="input" id="nvG" style="width:auto;padding:6px 10px">${[['', '전체 성별'], ['f', '여성'], ['m', '남성']].map(([k, l]) => `<option value="${k}" ${st.gender === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+          <select class="input" id="nvA" style="width:auto;padding:6px 10px">${[['', '전체 연령'], ['20', '20대'], ['30', '30대'], ['40', '40대'], ['50', '50대'], ['60', '60대+']].map(([k, l]) => `<option value="${k}" ${st.age === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+        </div></div>
+      <div class="nv-cats">${r.categories.map((c) => `<button type="button" data-cid="${c.id}" class="${c.id === r.category.id ? 'on' : ''}">${esc(c.name)}</button>`).join('')}</div>
+      ${r.items.length ? `<ol class="nv-grid">${r.items.map((x) => `<li><button type="button" data-kw="${esc(x.keyword)}" title="${esc(x.keyword)} 으로 상품 찾기"><b class="nv-rank ${x.rank <= 3 ? 'top' : ''}">${x.rank}</b>${mark[x.change] || ''}<span class="nv-kw">${esc(x.keyword)}</span></button></li>`).join('')}</ol>`
+        : empty('이 조건의 인기검색어가 아직 없어요.')}`;
+    el.querySelectorAll('[data-kw]').forEach((b) => { b.onclick = () => onPick(b.dataset.kw); });
+    el.querySelectorAll('[data-cid]').forEach((b) => { b.onclick = () => { st.cid = b.dataset.cid; save(); load(); }; });
+    el.querySelector('#nvG').onchange = (e) => { st.gender = e.target.value; save(); load(); };
+    el.querySelector('#nvA').onchange = (e) => { st.age = e.target.value; save(); load(); };
+  }
+  await load();
 }
 
 // ================= 2. 쿠팡 매칭 =================

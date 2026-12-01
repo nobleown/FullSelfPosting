@@ -1566,3 +1566,28 @@ test('트렌드 키워드: AI가 뽑은 상품 키워드로 집계 (안내 문�
   assert.equal((await collector.classifyPending(U)).classified, 0, '키워드 추출 끝난 글은 다시 처리하지 않음');
   creds.remove(U, 'gemini');
 });
+
+test('네이버쇼핑 인기검색어: 데이터랩 분야별 순위 20개 + 전날 대비 ▲▼NEW, 같은 조건은 1시간 보관', async () => {
+  const naver = require('../server/services/naver');
+  naver._cache.clear();
+  const sent = [];
+  const mk = mockFetch([[/datalab\.naver\.com\/shoppingInsight\/getCategoryKeywordRank/, (u, o) => {
+    const p = new URLSearchParams(o.body); sent.push(Object.fromEntries(p));
+    const today = p.get('count') === '20';
+    const ranks = today ? ['비데', '텀블러', '빨래건조대', '난방텐트'] : ['텀블러', '비데', '빨래건조대', '멀티탭'];
+    return json(200, { statusCode: 200, range: p.get('startDate'), ranks: ranks.map((k, i) => ({ rank: i + 1, keyword: k, linkId: k })) });
+  }]]);
+  const r = await naver.popular({ cid: '50000008', gender: 'm', age: '40' });
+  assert.equal(sent[0].cid, '50000008'); assert.equal(sent[0].gender, 'm'); assert.equal(sent[0].age, '40');
+  assert.deepEqual(r.items.map((x) => [x.keyword, x.change]), [['비데', 'up'], ['텀블러', 'down'], ['빨래건조대', 'same'], ['난방텐트', 'new']]);
+  assert.ok(/기준, 40대 남성$/.test(r.label), r.label);
+  const n = sent.length;
+  const again = await naver.popular({ cid: '50000008', gender: 'm', age: '40' });
+  assert.equal(sent.length, n, '1시간 안에는 다시 조회하지 않음');
+  assert.ok(again.cached);
+  mk.restore();
+  const bad = mockFetch([[/datalab/, () => new Response('<html>blocked</html>', { status: 200 })]]);
+  naver._cache.clear();
+  await assert.rejects(() => naver.popular({ cid: '50000004' }), (e) => e.code === 'PROVIDER_BAD_RESPONSE');
+  bad.restore();
+});

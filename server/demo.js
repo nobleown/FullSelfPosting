@@ -185,6 +185,57 @@ async function runImages(runId, ids) {
   log('이미지 예시 완료', n, '개');
 }
 
+/**
+ * 이미지 모델 오류 진단: 실패한 장면과 같은 입력을 한 가지씩 줄여 가며 보내고 처음 성공하는 지점에서 멈춘다.
+ * (fal 은 5xx 실패를 과금하지 않음 → 비용은 성공한 1건만, 약 20원)
+ */
+async function runProbeImg(runId) {
+  const done = db.one("SELECT value FROM settings WHERE key = 'demo_run'");
+  if (done && db.J(done.value, {}).id === runId) { log('이미 실행한 진단 ID', runId); return; }
+  db.run(`INSERT INTO settings (key, value, updated_at) VALUES ('demo_run', ?, ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`, db.S({ id: runId, at: db.now() }), db.now());
+  const fal = require('./providers/fal');
+  const assets = require('./services/assets');
+  const analysis = require('./services/analysis');
+  const jobId = Number(runId.split(':')[1]);
+  const model = runId.split(':')[2] || 'fal-ai/gpt-image-1.5/edit';
+  const job = db.one('SELECT * FROM generation_jobs WHERE id = ?', jobId);
+  const sc = db.one("SELECT * FROM generation_scenes WHERE job_id = ? AND scene_type = 'ai_image' AND scene_status = 'failed' ORDER BY scene_order LIMIT 1", jobId);
+  if (!job || !sc) { log('probeimg 대상 없음', jobId); return; }
+  const refs = analysis.referenceImages(job.product_id, job.owner_id).slice(0, 3);
+  const usage = analysis.usageRefs(job.product_id, job.owner_id).slice(0, 1);
+  for (const r of [...refs, ...usage]) log(`probeimg ref id=${r.id} kind=${r.kind} src=${r.source_type} mime=${r.mime} ${r.width}x${r.height} bytes=${r.file_size || r.size_bytes || '?'} rights=${r.rights_status}`);
+  const prompt = sc.generation_prompt || '';
+  log(`probeimg prompt chars=${prompt.length} model=${model}`);
+  const cfg = settings.getSection('models').image[model] || {};
+  const url = (a) => `${config.publicBaseUrl}/m/${sec.signMediaToken(a.id, 3 * 3600)}`;
+  const variants = [
+    ['same', { prompt, image_urls: [...refs, ...usage].map(url), num_images: 1, ...(cfg.extra_input || {}) }],
+    ['no-usage', { prompt, image_urls: refs.map(url), num_images: 1, ...(cfg.extra_input || {}) }],
+    ['one-ref', { prompt, image_urls: refs.slice(0, 1).map(url), num_images: 1, ...(cfg.extra_input || {}) }],
+    ['short-prompt', { prompt: 'A realistic smartphone photo of this exact product on a kitchen table.', image_urls: refs.slice(0, 1).map(url), num_images: 1, ...(cfg.extra_input || {}) }],
+    ['defaults', { prompt: 'A realistic smartphone photo of this exact product on a kitchen table.', image_urls: refs.slice(0, 1).map(url) }],
+  ];
+  for (const [name, input] of variants) {
+    const t0 = Date.now();
+    try {
+      const sub = await fal.submit(job.owner_id, model, input);
+      let st = {};
+      for (let i = 0; i < 60; i++) {
+        await new Promise((ok) => setTimeout(ok, 4000));
+        try { st = await fal.status(job.owner_id, model, sub); } catch (e) { st = { status: 'ERR', e: `${e.code} ${short(e.detail || e.message, 300)}` }; }
+        if (st.status === 'COMPLETED' || st.status === 'ERR') break;
+      }
+      let res = null; let err = null;
+      try { res = await fal.result(job.owner_id, model, sub); } catch (e) { err = `${e.code} ${short(e.detail || e.message, 600)}`; }
+      const ok = !!(res?.images?.[0]?.url);
+      log(`probeimg ${name} ${ok ? 'OK' : 'FAIL'} ${Math.round((Date.now() - t0) / 1000)}s status=${st.status} ${err || ''} ${ok ? '' : short(JSON.stringify(res || {}), 400)} logs=${short(JSON.stringify(st.logs || ''), 300)}`);
+      if (ok) break;
+    } catch (e) { log(`probeimg ${name} submit ERR ${e.code} ${short(e.detail || e.message, 400)}`); }
+  }
+  log('probeimg 끝');
+}
+
 /** 보완: retry = 실패 장면만 다시, fresh = 이미지 2장 새로, 이후 지정 상품 전체 결과 출력 */
 async function runFix(runId, spec) {
   const done = db.one("SELECT value FROM settings WHERE key = 'demo_run'");
@@ -543,4 +594,4 @@ async function runProbeDisc2(runId) {
   log(`probedisc2 ${runId} 끝`);
 }
 
-module.exports = { run, run3, runImages, runFix, runProbe, runProbeIg, runProbeIg2, runProbeNaver, runProbeDisc, runProbeDisc2 };
+module.exports = { runProbeImg, run, run3, runImages, runFix, runProbe, runProbeIg, runProbeIg2, runProbeNaver, runProbeDisc, runProbeDisc2 };

@@ -641,13 +641,18 @@ async function runProbeCp(runId) {
   for (const r of db.all("SELECT substr(created_at,1,10) AS d, status_code, ok, error_code, COUNT(*) AS n FROM api_usage WHERE provider = 'coupang' AND endpoint LIKE '%deeplink%' GROUP BY d, status_code, ok, error_code ORDER BY d DESC LIMIT 15")) {
     log(`probecp usage ${r.d} HTTP ${r.status_code} ok=${r.ok} ${r.error_code || ''} x${r.n}`);
   }
-  const ps = db.all("SELECT id, owner_id, title, matched_candidate_id, affiliate FROM products WHERE archived = 0 AND (title LIKE '%폼폼%' OR title LIKE '%매직 페이퍼%') ORDER BY id DESC LIMIT 2");
+  const ps = db.all(`SELECT p.id, p.owner_id, p.title, p.matched_candidate_id, p.affiliate FROM products p LEFT JOIN coupang_candidates c ON c.id = p.matched_candidate_id
+    WHERE p.archived = 0 AND (p.id = 25 OR c.name LIKE '%폼폼%' OR p.title LIKE '%폼폼%') ORDER BY p.id DESC LIMIT 2`);
   for (const p of ps) {
     const c = p.matched_candidate_id ? db.one('SELECT * FROM coupang_candidates WHERE id = ?', p.matched_candidate_id) : null;
     log(`probecp product #${p.id} ${short(p.title, 60)} cand=${c?.id} pid=${JSON.stringify(c?.coupang_product_id)} url=${short(c?.url, 200)} aff=${short(p.affiliate, 120)}`);
     if (!c) continue;
     const pu = `https://www.coupang.com/vp/products/${c.coupang_product_id}`;
-    const tries = [['상품주소+subId', [pu], `ta${p.id}`], ['상품주소', [pu], null], ['검색결과주소', [c.url], null]];
+    let q = {};
+    try { q = Object.fromEntries(new URL(c.url).searchParams); } catch { q = {}; }
+    log(`probecp cand name=${short(c.name, 80)} itemId=${q.itemId || ''} vendorItemId=${q.vendorItemId || ''} pageKey=${q.pageKey || ''}`);
+    const full = q.itemId ? `${pu}?itemId=${q.itemId}${q.vendorItemId ? `&vendorItemId=${q.vendorItemId}` : ''}` : null;
+    const tries = [['상품주소', [pu], null], ...(full ? [['상품주소+itemId', [full], `ta${p.id}`]] : []), ['검색결과주소', [c.url], null], ['검색결과주소+subId', [c.url], `ta${p.id}`]];
     for (const [label, urls, subId] of tries) {
       try {
         const d = await coupang.deeplink(p.owner_id, urls, subId ? { subId } : {});
@@ -655,8 +660,21 @@ async function runProbeCp(runId) {
       } catch (e) { log(`probecp try ${label} FAIL ${e.code} ${short(e.detail || e.message, 300)}`); }
     }
   }
+  // 쿠팡 검색에 지금도 그 상품이 나오는지 (판매 중지·파트너스 제외 여부)
+  for (const p of ps) {
+    const c = p.matched_candidate_id ? db.one('SELECT * FROM coupang_candidates WHERE id = ?', p.matched_candidate_id) : null;
+    if (!c?.name) continue;
+    try {
+      const items = await coupang.search(p.owner_id, c.name.slice(0, 40), 10);
+      const same = items.find((x) => x.coupang_product_id === String(c.coupang_product_id));
+      log(`probecp search ${items.length}건 same=${!!same} ${same ? short(same.url, 200) : short(items.map((x) => `${x.coupang_product_id}:${x.name.slice(0, 20)}`).join(' | '), 400)}`);
+      if (same && same.url !== c.url) {
+        try { const d = await coupang.deeplink(p.owner_id, [same.url], { subId: `ta${p.id}` }); log(`probecp try 새검색주소+subId OK ${short(JSON.stringify(d), 300)}`); } catch (e) { log(`probecp try 새검색주소+subId FAIL ${e.code} ${short(e.detail || e.message, 200)}`); }
+      }
+    } catch (e) { log(`probecp search FAIL ${e.code} ${short(e.detail || e.message, 200)}`); }
+  }
   // 다른 상품도 지금 링크가 만들어지는지 (subId 문제인지 상품 문제인지 구분)
-  const other = db.one("SELECT p.id, p.owner_id, c.coupang_product_id FROM products p JOIN coupang_candidates c ON c.id = p.matched_candidate_id WHERE p.archived = 0 AND p.title NOT LIKE '%폼폼%' ORDER BY p.id DESC LIMIT 1");
+  const other = db.one("SELECT p.id, p.owner_id, c.coupang_product_id FROM products p JOIN coupang_candidates c ON c.id = p.matched_candidate_id WHERE p.archived = 0 AND p.id <> 25 AND c.name NOT LIKE '%폼폼%' AND p.affiliate LIKE '%shorten_url%' ORDER BY p.id DESC LIMIT 1");
   if (other) {
     try { const d = await coupang.deeplink(other.owner_id, [`https://www.coupang.com/vp/products/${other.coupang_product_id}`], { subId: `ta${other.id}` }); log(`probecp other #${other.id} OK ${short(JSON.stringify(d), 200)}`); } catch (e) { log(`probecp other #${other.id} FAIL ${e.code} ${short(e.detail || e.message, 300)}`); }
   }

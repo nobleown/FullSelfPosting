@@ -181,7 +181,7 @@ function productHead(p, cost, { linkBusy = false } = {}) {
   const link = p.affiliate?.shorten_url;
   const matched = p.match_status && p.match_status !== 'none';
   const linkHtml = link
-    ? `<a class="badge ok ph-link" href="${esc(link)}" target="_blank" rel="noopener" title="쿠팡파트너스 링크 · 상품 ID 검증 완료">🔗 ${esc(link.replace(/^https?:\/\//, ''))}</a><button type="button" class="ph-copy" data-copy="${esc(link)}" title="링크 복사">복사</button>`
+    ? `<a class="badge ok ph-link" href="${esc(link)}" target="_blank" rel="noopener" title="${esc(p.affiliate.via === 'search' ? `쿠팡파트너스 공식 링크(검색 API) · 상품 ID 검증 완료 · ${p.affiliate.note || ''}` : '쿠팡파트너스 링크 · 상품 ID 검증 완료')}">🔗 ${p.affiliate.via === 'search' ? '쿠팡파트너스 공식 링크 (긴 주소)' : esc(link.replace(/^https?:\/\//, ''))}</a><button type="button" class="ph-copy" data-copy="${esc(link)}" title="링크 복사">복사</button>`
     : matched ? `<span class="badge ${linkBusy ? '' : 'warn'}">${linkBusy ? '<span class="spin" style="width:10px;height:10px"></span>파트너스 링크 만드는 중…' : '파트너스 링크 없음'}</span>` : '';
   return `<div class="product-head card" id="productHead" style="padding:12px 14px">
     ${p.matched?.image ? `<img src="${esc(p.matched.image)}" alt="" referrerpolicy="no-referrer" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'ph'}))">` : '<div class="ph"></div>'}
@@ -311,14 +311,14 @@ async function stepMatch(env) {
     ensureLink.busy = false;
     if (!body.isConnected) return;
     env.drawHead(); draw();
-    if (!linkErr) toast('쿠팡파트너스 링크를 만들었어요.');
+    if (!linkErr) toast(p().affiliate?.via === 'search' ? '쿠팡이 이 상품은 단축 링크를 안 만들어 줘서, 쿠팡 검색 API가 준 공식 파트너스 링크로 연결했어요.' : '쿠팡파트너스 링크를 만들었어요.');
   };
   const draw = (searchErr) => {
     const a = p().attributes || {};
     const sel = p().matched;
     // 이미 고른 상품은 맨 위 상품 카드에 있으니 후보 목록에서는 뺀다
     const cands = env.data().candidates.filter((c) => c.id !== p().matched_candidate_id);
-    abInfo.innerHTML = p().affiliate?.shorten_url ? '✓ 링크 생성 완료' : '';
+    abInfo.innerHTML = p().affiliate?.shorten_url ? (p().affiliate.via === 'search' ? '✓ 링크 생성 완료 (쿠팡이 단축 변환을 거부해 검색 API의 공식 파트너스 링크 사용)' : '✓ 링크 생성 완료') : '';
     body.innerHTML = `
       ${sel && boxed(sel) ? `<div class="alert bad"><b>선택한 쿠팡 상품 사진이 상자 모습이에요.</b>상품의 실제 모습을 알 수 없어 다음 단계로 진행할 수 없어요. 아래에서 실물 사진이 있는 다른 후보를 고르세요.</div>` : ''}
       ${linkErr ? `<div class="alert bad"><b>파트너스 링크를 만들지 못했어요.</b> ${esc(linkErr.message)}${linkErr.hint ? `<div>${esc(linkErr.hint)}</div>` : ''}

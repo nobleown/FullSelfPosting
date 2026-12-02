@@ -1700,6 +1700,39 @@ test('쿠팡 파트너스 링크에 글(상품)별 subId 를 넣어 클릭·주�
   assert.equal(p.affiliate.sub_id, `ta${pid}`);
 });
 
+test('쿠팡이 상품 링크 변환을 거부하면(url convert failed) 검색 API 의 공식 파트너스 링크로 대신하고, 그것도 없으면 이유를 알려줌', async () => {
+  const searchUrl = 'https://link.coupang.com/re/AFFSDP?lptag=AF7&pageKey=9405&itemId=279&vendorItemId=949&traceid=V0&requestid=20261202&token=31850C%7CGM';
+  const pid = Number(db.run("INSERT INTO products (owner_id, title) VALUES (?, '거부 상품')", OWNER).lastInsertRowid);
+  const cid = Number(db.run("INSERT INTO coupang_candidates (product_id, coupang_product_id, name, url, verdict, score, image_view) VALUES (?, '9405', '폼폼', ?, 'same', 90, 'visible')", pid, searchUrl).lastInsertRowid);
+  db.run('UPDATE products SET matched_candidate_id = ? WHERE id = ?', cid, pid);
+  creds.save(OWNER, 'coupang', { access_key: 'ak-test', secret_key: 'sk-test' });
+  const refuse = () => json(200, { rCode: '400', rMessage: 'url convert failed', data: null });
+  let mk = mockFetch([[/deeplink/, refuse]]);
+  const p = await matching.createAffiliateLink(OWNER, pid);
+  mk.restore();
+  assert.equal(p.affiliate.shorten_url, searchUrl, '주소를 고치지 않고 그대로');
+  assert.equal(p.affiliate.via, 'search');
+  assert.equal(p.affiliate.sub_id, null);
+  assert.ok(db.one("SELECT 1 FROM error_logs WHERE area = 'coupang_link' AND detail LIKE '%url convert failed%'"), '원인 기록');
+  // 후보 링크도 같은 방식
+  assert.equal(await matching.candidatePartnerLink(OWNER, pid, cid), searchUrl);
+  // 다른 상품 ID 의 주소·쿠팡 도메인이 아닌 주소는 인정하지 않음
+  assert.equal(matching.searchPartnerUrl({ coupang_product_id: '1', url: searchUrl }), null);
+  assert.equal(matching.searchPartnerUrl({ coupang_product_id: '9405', url: searchUrl.replace('link.coupang.com', 'link.coupang.com.evil.kr') }), null);
+  assert.equal(matching.searchPartnerUrl({ coupang_product_id: '9405', url: searchUrl.replace('lptag=AF7&', '') }), null);
+  // 검색 주소가 없으면 쿠팡의 거부 이유를 알기 쉽게
+  db.run("UPDATE coupang_candidates SET url = 'https://www.coupang.com/vp/products/9405', partner_url = NULL WHERE id = ?", cid);
+  db.run("UPDATE products SET affiliate = '{}' WHERE id = ?", pid);
+  mk = mockFetch([[/deeplink/, refuse]]);
+  await assert.rejects(matching.createAffiliateLink(OWNER, pid), (e) => e.code === 'COUPANG_LINK_REFUSED' && e.message.includes('거부'));
+  // 다른 형식 오류는 그대로 (대체하지 않음)
+  mk.restore();
+  db.run("UPDATE coupang_candidates SET url = ? WHERE id = ?", searchUrl, cid);
+  mk = mockFetch([[/deeplink/, () => json(200, { rCode: '400', rMessage: 'invalid subId' })]]);
+  await assert.rejects(matching.createAffiliateLink(OWNER, pid), (e) => e.code === 'PROVIDER_BAD_REQUEST');
+  mk.restore();
+});
+
 test('이미지 구성: 기본 3장(①② 고품질 + ③ 효과 한 장), 한도가 빠듯하면 ④부터 빼고 ②의 고품질은 마지막까지 유지', async () => {
   const analysisSvc = require('../server/services/analysis');
   const oldB = settings.getSection('budget');

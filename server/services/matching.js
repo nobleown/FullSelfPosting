@@ -296,23 +296,58 @@ async function confirmMatch(ownerId, productId, candidateId) {
 /** 쿠팡 리포트에서 이 글(상품)의 클릭·주문을 구분하는 태그 (영문+숫자) */
 const subIdFor = (productId) => `ta${productId}`;
 
-/** 공식 파트너스 딥링크 생성 + 동일 상품 연결 검증 */
+/** 쿠팡이 이 상품 주소의 링크 변환 자체를 거부한 경우 (HTTP 200 + rCode 400 "url convert failed") */
+const convertRefused = (e) => e?.code === 'PROVIDER_BAD_REQUEST' && /url convert failed/i.test(String(e.detail || ''));
+
+/**
+ * 쿠팡 검색 API 가 돌려준 상품 주소는 이미 내 파트너스 태그(lptag)가 붙은 공식 링크다.
+ * link.coupang.com 이고 pageKey 가 그 상품 ID 일 때만 인정한다 (주소는 고치지 않고 그대로 쓴다).
+ */
+function searchPartnerUrl(c) {
+  let u;
+  try { u = new URL(String(c?.url || '')); } catch { return null; }
+  if (u.protocol !== 'https:' || u.hostname !== 'link.coupang.com' || !u.pathname.startsWith('/re/')) return null;
+  if (!u.searchParams.get('lptag') || u.searchParams.get('pageKey') !== String(c.coupang_product_id)) return null;
+  return { url: c.url, subid: u.searchParams.get('subid') || u.searchParams.get('subId') || null };
+}
+
+/**
+ * 공식 파트너스 링크 1개: 딥링크 API(단축 주소 + 글별 subId) → 쿠팡이 그 상품의 변환을 거부하면
+ * 검색 API 가 준 공식 파트너스 링크(긴 주소)로 대신한다. 둘 다 안 되면 이유를 알려준다.
+ */
+async function partnerLink(ownerId, productId, c) {
+  const productUrl = `https://www.coupang.com/vp/products/${c.coupang_product_id}`;
+  try {
+    const d = (await coupang.deeplink(ownerId, [productUrl], { subId: subIdFor(productId) }))[0];
+    if (!d?.shortenUrl) throw new AppError('PROVIDER_BAD_RESPONSE', { provider: 'coupang', detail: 'shortenUrl 없음' });
+    const checks = verifyAffiliate(d, c.coupang_product_id);
+    if (!checks.ok) throw new AppError('AFFILIATE_LINK_MISMATCH', { detail: checks.issues.join(', ') });
+    return { sub_id: subIdFor(productId), shorten_url: d.shortenUrl, landing_url: d.landingUrl || null, original_url: d.originalUrl || productUrl, via: 'deeplink', checks: checks.passed };
+  } catch (e) {
+    if (!convertRefused(e)) { logError(ownerId, 'coupang_link', e, { product_id: productId, coupang_product_id: c.coupang_product_id }); throw e; }
+    logError(ownerId, 'coupang_link', e, { product_id: productId, coupang_product_id: c.coupang_product_id, fallback: 'search_url' });
+    const s = searchPartnerUrl(c);
+    if (!s) throw new AppError('COUPANG_LINK_REFUSED', { provider: 'coupang', detail: e.detail });
+    return {
+      sub_id: s.subid, shorten_url: s.url, landing_url: s.url, original_url: productUrl, via: 'search',
+      note: '쿠팡이 이 상품의 단축 링크 변환을 거부해서(url convert failed), 쿠팡 검색 API가 준 공식 파트너스 링크를 그대로 사용해요.',
+      checks: ['공식 link.coupang.com 링크', `상품 ID ${c.coupang_product_id} 일치`, '내 파트너스 태그(lptag) 포함'],
+    };
+  }
+}
+
+/** 공식 파트너스 링크 생성 + 동일 상품 연결 검증 */
 async function createAffiliateLink(ownerId, productId) {
   const p = products.getOwned(productId, ownerId);
   if (!p.matched_candidate_id) throw new AppError('VALIDATION', { message: '먼저 동일 상품을 선택하세요.' });
   const c = db.one('SELECT * FROM coupang_candidates WHERE id = ?', p.matched_candidate_id);
-  const productUrl = `https://www.coupang.com/vp/products/${c.coupang_product_id}`;
-  const data = await coupang.deeplink(ownerId, [productUrl], { subId: subIdFor(productId) });
-  const d = data[0];
-  if (!d?.shortenUrl) throw new AppError('PROVIDER_BAD_RESPONSE', { provider: 'coupang', detail: 'shortenUrl 없음' });
-  const checks = verifyAffiliate(d, c.coupang_product_id);
-  if (!checks.ok) throw new AppError('AFFILIATE_LINK_MISMATCH', { detail: checks.issues.join(', ') });
-  const affiliate = { sub_id: subIdFor(productId), shorten_url: d.shortenUrl, landing_url: d.landingUrl || null, original_url: d.originalUrl || productUrl, coupang_product_id: c.coupang_product_id, verified_at: db.now(), checks: checks.passed };
+  const link = await partnerLink(ownerId, productId, c);
+  const affiliate = { ...link, coupang_product_id: c.coupang_product_id, verified_at: db.now() };
   db.run('UPDATE products SET affiliate = ?, stage = CASE WHEN stage = \'match\' THEN \'assets\' ELSE stage END, updated_at = ? WHERE id = ?', db.S(affiliate), db.now(), productId);
   return products.decorate(db.one('SELECT * FROM products WHERE id = ?', productId));
 }
 
-/** 후보 상품의 쿠팡파트너스 단축 링크 (한 번 만들면 저장해 재사용) */
+/** 후보 상품의 쿠팡파트너스 링크 (한 번 만들면 저장해 재사용) */
 async function candidatePartnerLink(ownerId, productId, candidateId) {
   const p = products.getOwned(productId, ownerId);
   const c = db.one('SELECT * FROM coupang_candidates WHERE id = ? AND product_id = ?', candidateId, productId);
@@ -320,13 +355,9 @@ async function candidatePartnerLink(ownerId, productId, candidateId) {
   const aff = typeof p.affiliate === 'string' ? db.J(p.affiliate, {}) : (p.affiliate || {});
   if (p.matched_candidate_id === c.id && aff.shorten_url) return aff.shorten_url;
   if (c.partner_url) return c.partner_url;
-  const productUrl = `https://www.coupang.com/vp/products/${c.coupang_product_id}`;
-  const d = (await coupang.deeplink(ownerId, [productUrl], { subId: subIdFor(productId) }))[0];
-  if (!d?.shortenUrl) throw new AppError('PROVIDER_BAD_RESPONSE', { provider: 'coupang', detail: 'shortenUrl 없음' });
-  const checks = verifyAffiliate(d, c.coupang_product_id);
-  if (!checks.ok) throw new AppError('AFFILIATE_LINK_MISMATCH', { detail: checks.issues.join(', ') });
-  db.run('UPDATE coupang_candidates SET partner_url = ? WHERE id = ?', d.shortenUrl, c.id);
-  return d.shortenUrl;
+  const link = await partnerLink(ownerId, productId, c);
+  db.run('UPDATE coupang_candidates SET partner_url = ? WHERE id = ?', link.shorten_url, c.id);
+  return link.shorten_url;
 }
 
 /** 쿠팡 상품 대표 이미지를 기준 소재로 자동 확보 (파트너스 홍보용 상품 이미지) */
@@ -362,4 +393,4 @@ function verifyAffiliate(d, productId) {
   return { ok: issues.length === 0, issues, passed };
 }
 
-module.exports = { subIdFor, cleanQueries, relevant, checkCandidateViews, assertVisible, VIEW_BLOCK, candidatePartnerLink, importCoupangImages, scoreCandidate, specTokens, extractAttributes, searchCandidates, rescore, visualCompare, listCandidates, confirmMatch, createAffiliateLink, verifyAffiliate };
+module.exports = { subIdFor, searchPartnerUrl, partnerLink, cleanQueries, relevant, checkCandidateViews, assertVisible, VIEW_BLOCK, candidatePartnerLink, importCoupangImages, scoreCandidate, specTokens, extractAttributes, searchCandidates, rescore, visualCompare, listCandidates, confirmMatch, createAffiliateLink, verifyAffiliate };

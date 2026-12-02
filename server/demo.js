@@ -635,6 +635,20 @@ async function runProbeDisc2(runId) {
 async function runProbeCp(runId) {
   const coupang = require('./providers/coupang');
   log(`probecp ${runId} 시작`);
+  // probecp:link:<상품번호> — 고친 링크 생성(대체 경로 포함)을 실제 상품에 한 번 실행 (사용자가 '링크 다시 만들기'를 누른 것과 같음)
+  const m = /^probecp:link:(\d+)$/.exec(runId);
+  if (m) {
+    const matching = require('./services/matching');
+    const p = db.one('SELECT id, owner_id, affiliate FROM products WHERE id = ?', Number(m[1]));
+    if (!p) { log(`probecp link #${m[1]} 없음`); return; }
+    if (db.J(p.affiliate, {}).shorten_url) { log(`probecp link #${p.id} 이미 있음 ${short(db.J(p.affiliate, {}).shorten_url, 200)}`); return; }
+    try {
+      const r = await matching.createAffiliateLink(p.owner_id, p.id);
+      log(`probecp link #${p.id} OK via=${r.affiliate.via} sub=${r.affiliate.sub_id} ${short(r.affiliate.shorten_url, 220)} stage=${r.stage}`);
+    } catch (e) { log(`probecp link #${p.id} FAIL ${e.code} ${short(e.message, 120)} ${short(e.detail || '', 200)}`); }
+    log(`probecp ${runId} 끝`);
+    return;
+  }
   for (const r of db.all("SELECT created_at, area, code, message, detail FROM error_logs WHERE (detail LIKE '%coupang%' OR area LIKE '%match%' OR area LIKE '%affil%') AND created_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-2 day') ORDER BY id DESC LIMIT 8")) {
     log(`probecp err ${r.created_at} ${r.area} ${r.code} ${short(r.message, 120)} ${short(r.detail, 400)}`);
   }

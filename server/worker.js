@@ -86,6 +86,8 @@ async function tickAll() {
 let pubTimer = null;
 function start() {
   if (timer) return;
+  // 서버가 다시 시작되면 이전 프로세스가 잡아 둔 작업 잠금은 의미가 없다 (인스턴스 1개) → 바로 이어서 진행
+  try { db.run('UPDATE generation_jobs SET lock_until = NULL WHERE lock_until IS NOT NULL'); } catch { /* 무시 */ }
   const loop = async () => { await workTick(); timer = setTimeout(loop, config.workerIntervalMs); };
   const pubLoop = async () => { await publishTick(); pubTimer = setTimeout(pubLoop, Math.min(3000, config.workerIntervalMs)); };
   timer = setTimeout(loop, 1000);

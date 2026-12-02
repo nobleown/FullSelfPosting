@@ -140,7 +140,8 @@ async function createRegenJob(ownerId, assetId, { instruction = '' } = {}) {
   const room = ps.cap - ps.committed - (hasDraft ? 0 : (b.text_reserve_krw ?? 35)); // 글을 이미 썼으면 글 몫을 남기지 않음
   const cheap = settings.getSection('production').effect_image_model;
   const cost = (id) => budget.estimate({ aiImages: [{ model_id: id }], geminiCalls: 2 }).total_krw;
-  const cands = [scene?.model_id, cheap].filter((id, i, arr) => id && arr.indexOf(id) === i && m.image[id]?.enabled && m.image[id]?.pricing_verified);
+  const cands = [scene?.model_id, cheap, 'fal-ai/flux-pro/kontext', 'fal-ai/flux-2-pro/edit'].filter((id, i, arr) => id && arr.indexOf(id) === i && imageModel.usableModel(id))
+    .sort((x, y) => (x === scene?.model_id ? -1 : y === scene?.model_id ? 1 : 0) || cost(x) - cost(y));
   const model = cands.find((id) => cost(id) <= room);
   if (!model) {
     throw new AppError('BUDGET_EXCEEDED', { message: `이 스레드의 250원 한도에서 남은 금액(${Math.max(0, room)}원)으로는 다시 만들 수 없어요.`,
@@ -617,6 +618,7 @@ async function stepAiImages(job) {
         if (e.code === 'GENERATION_FAILED' || e.code === 'PROVIDER_BAD_REQUEST') return generationFailed(job, s, e);
         throw e;
       }
+      imageModel.recordSuccess(s.model_id);
       let buf;
       try { buf = await fal.download(job.owner_id, url); } catch (e) { return downloadFailed(job, s, e, url); }
       await finishImage(job, s, buf, refs, ref, { ...creative, usage });
@@ -645,7 +647,10 @@ async function finishImage(job, s, buf, refs, ref, design = null) {
   }
   try {
     geminiCall(job);
-    const r = await review.reviewImage(job.owner_id, asset, refs, { physical: design?.physical, operation: design?.operation, usageRefs: design?.usage || [], sceneNote: require('./sourcescene').reviewNote(require('./sourcescene').get(job.product_id)) });
+    const ssNow = require('./sourcescene').get(job.product_id);
+    const isHook = (s.extra.role || (s.scene_order === 1 ? 'hook' : '')) === 'hook';
+    const mustShow = isHook && require('./sourcescene').usable(ssNow) ? (ssNow.must_show_ko || ssNow.key_moment_ko || '') : '';
+    const r = await review.reviewImage(job.owner_id, asset, refs, { physical: design?.physical, operation: design?.operation, usageRefs: design?.usage || [], sceneNote: require('./sourcescene').reviewNote(ssNow), mustShow });
     sceneUpdate(s.id, { validation_status: r.status });
     if (r.status === 'FAIL') {
       // 상품 모양이 바뀐 이미지는 게시에서 빼고, AI 이미지가 하나도 남지 않으면 원문 이미지로 되돌림
@@ -655,7 +660,7 @@ async function finishImage(job, s, buf, refs, ref, design = null) {
       if (!s.extra.qa_retry) {
         const mm = settings.getSection('models').image;
         // 가성비 모델로 1회 (같은 모델이어도 됨: 실패 이유를 지시문에 넣어 다시 만든다)
-        const cheap = ['fal-ai/gpt-image-1.5/edit', 'fal-ai/flux-pro/kontext'].find((id) => mm[id]?.enabled && mm[id]?.pricing_verified);
+        const cheap = ['fal-ai/gpt-image-1.5/edit', 'fal-ai/flux-pro/kontext'].find((id) => mm[id] && imageModel.usableModel(id));
         const fixNotes = [...(r.critical || []), ...(r.failure_reasons || [])].map(String).filter(Boolean).slice(0, 5).join('; ').slice(0, 600);
         if (cheap) {
           try {
@@ -725,21 +730,26 @@ function reserveImage(job, s, modelId) {
  */
 function providerFailed(job, s, e) {
   logError(job.owner_id, 'production', e, { job_id: job.id, scene_id: s.id, model: s.model_id, note: '이미지 공급자 내부 오류 → 다시 생성' });
-  if (s.extra.reserve_id) budget.markPending(s.extra.reserve_id, '공급자 내부 오류로 생성 실패 — 과금 여부 정산 확인');
+  // fal 정책: HTTP 5xx 로 실패한 요청은 과금하지 않음 → 예약을 풀어 다시 만들 때 쓸 수 있게
+  if (s.extra.reserve_id) budget.release(s.extra.reserve_id, '공급자 서버 오류(5xx)로 생성 실패 — fal 정책상 미과금');
+  imageModel.recordFailure(s.model_id, 'downstream_service_error');
   const tries = s.extra.provider_retries || 0;
-  const mm = settings.getSection('models').image;
-  const next = tries === 0 ? s.model_id
-    : tries === 1 ? (IMAGE_ALTS.find((id) => id !== s.model_id && id !== s.extra.stuck_from && mm[id]?.enabled && mm[id]?.pricing_verified) || null) : null;
-  const rid = next ? reserveImage(job, s, next) : null;
+  // 다른 모델(남은 한도 안에서 가장 싼 것)부터, 없으면 같은 모델로 한 번 더 (같은 모델이 쉬는 중이면 제외)
+  const others = [...IMAGE_ALTS, 'fal-ai/gpt-image-1.5/edit'].filter((id, i, arr) => arr.indexOf(id) === i && id !== s.model_id && imageModel.usableModel(id));
+  const order = tries < 2 ? [...others, ...(imageModel.usableModel(s.model_id) && tries === 0 ? [s.model_id] : [])] : [];
+  let next = null; let rid = null;
+  for (const id of order) { rid = reserveImage(job, s, id); if (rid) { next = id; break; } }
+  if (!next && order.length) next = order[0]; // 예산 부족 안내용
   if (next && rid) {
     sceneUpdate(s.id, { model_id: next, scene_status: 'pending', submit_state: 'none', provider_request_id: null, error_code: null, error_message: null,
       extra: { ...s.extra, reserve_id: rid, provider_retries: tries + 1, ...(next !== s.model_id ? { stuck_from: s.model_id } : {}), poll_errors: 0, provider_status: null, status_url: null, response_url: null, cancel_url: null } });
     return undefined;
   }
+  const label = settings.getSection('models').image[s.model_id]?.label || s.model_id;
   sceneUpdate(s.id, { scene_status: 'failed', error_code: 'PROVIDER_ERROR',
     error_message: next && !rid
-      ? 'AI 이미지 서버 쪽 오류로 이 이미지는 만들지 못했어요. 이 상품의 남은 예산으로는 자동으로 다시 만들 수 없었어요. 나중에 \'다시 만들기\'로 만들 수 있어요.'
-      : 'AI 이미지 서버 쪽 오류가 반복돼 이 이미지는 건너뛰었어요. 잠시 뒤 \'다시 만들기\'로 만들 수 있어요.' });
+      ? `이미지 모델(${label})이 공급자 쪽 오류로 만들지 못했어요(요금은 나가지 않았어요). 남은 한도로 쓸 수 있는 다른 모델이 없어 이 이미지는 건너뛰었어요.`
+      : `이미지 모델(${label})이 공급자 쪽 오류로 계속 실패해 이 이미지는 건너뛰었어요(요금은 나가지 않았어요). 잠시 뒤 '다시 만들기'로 만들 수 있어요.` });
   return undefined;
 }
 
@@ -1056,20 +1066,35 @@ function retry(jobId, ownerId, sceneIds) {
   if (!failed.length) throw new AppError('JOB_NOT_RETRYABLE');
   const plan = j.plan;
   const b = settings.getSection('budget');
+  // 공급자 서버 오류(5xx)로 실패한 요청은 fal 정책상 미과금 → 정산 대기로 묶인 예약을 풀어 다시 만들 때 쓴다
+  const fivexx = (s) => s.error_code === 'PROVIDER_ERROR' || (s.error_code === 'PROVIDER_STUCK' && /HTTP 5\d\d|downstream/i.test(s.error_message || ''));
+  for (const s of failed) if (fivexx(s) && s.extra.reserve_id) budget.release(s.extra.reserve_id, '공급자 서버 오류(5xx)로 생성 실패 — fal 정책상 미과금');
+  // 이미지 모델이 공급자 오류로 쉬는 중이면 남은 한도 안의 다른 모델로
+  const itemFor = (id) => plan.estimate.items.find((i) => i.model_id === id) || budget.estimate({ aiImages: [{ model_id: id }] }).items.find((i) => i.model_id === id);
+  const modelFor = (s) => {
+    if (s.scene_type !== 'ai_image' || imageModel.usableModel(s.model_id)) return s.model_id;
+    const alts = ['fal-ai/flux-pro/kontext', 'fal-ai/flux-2-pro/edit', 'fal-ai/gpt-image-1.5/edit'].filter((id) => imageModel.usableModel(id))
+      .sort((x, y) => budget.itemMaxKrw(itemFor(x)) - budget.itemMaxKrw(itemFor(y)));
+    return alts[0] || s.model_id;
+  };
+  const chosen = new Map(failed.map((s) => [s.id, modelFor(s)]));
   db.tx(() => {
     for (const s of failed) {
       if (s.submit_state === 'unknown') throw new AppError('JOB_NOT_RETRYABLE', { message: '제출 결과가 불명확한 장면은 운영자 정산 확인 전 재생성할 수 없습니다.' });
-      const item = plan.estimate.items.find((i) => i.model_id === s.model_id);
+      const item = itemFor(chosen.get(s.id));
       if (!item) throw new AppError('JOB_NOT_RETRYABLE');
       const t = budget.jobTotals(jobId);
       const need = budget.itemMaxKrw(item) + budget.itemMaxKrw({ krw_milli: 2 * b.gemini_call_krw * 1000, taxable: true });
-      if (t.committed + need > j.budget_cap_krw) throw new AppError('BUDGET_EXCEEDED', { detail: `남은 예산 ${j.budget_cap_krw - t.committed}원 < 재생성 예상 ${need}원` });
+      if (t.committed + need > j.budget_cap_krw) {
+        throw new AppError('BUDGET_EXCEEDED', { message: `이 제작의 비용 한도에서 남은 금액(${Math.max(0, j.budget_cap_krw - t.committed)}원)으로는 다시 만들 수 없어요(약 ${need}원 필요).`,
+          hint: '다른 이미지를 게시에 고르거나, 운영자 설정에서 스레드 비용 상한을 조정하세요.', detail: `남은 예산 ${j.budget_cap_krw - t.committed}원 < 재생성 예상 ${need}원` });
+      }
     }
   });
   for (const s of failed) {
-    const item = plan.estimate.items.find((i) => i.model_id === s.model_id);
+    const item = itemFor(chosen.get(s.id));
     const rid = budget.reserve({ ownerId, jobId, sceneId: s.id, item, capKrw: j.budget_cap_krw });
-    sceneUpdate(s.id, { scene_status: 'pending', submit_state: 'none', provider_request_id: null, error_code: null, error_message: null, generated_asset_id: null,
+    sceneUpdate(s.id, { model_id: chosen.get(s.id), scene_status: 'pending', submit_state: 'none', provider_request_id: null, error_code: null, error_message: null, generated_asset_id: null,
       validation_status: 'unchecked', extra: { ...db.J(db.one('SELECT extra FROM generation_scenes WHERE id = ?', s.id).extra, {}), reserve_id: rid, attempts: (s.extra.attempts || 0) + 1, result_url: null, download_tries: 0 } });
   }
   const gid = budget.reserve({ ownerId, jobId, item: { label: '재생성 검수 Gemini', provider: 'gemini', model_id: settings.getSection('models').gemini_text_model, billing_unit: 'call', quantity: 2, usd_micros: 0, krw_milli: 2 * b.gemini_call_krw * 1000, taxable: true }, capKrw: j.budget_cap_krw });

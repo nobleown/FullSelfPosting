@@ -145,7 +145,9 @@ function build({ ownerId, productId, rawOptions, analysisRow, alreadySpentKrw = 
   const imgModel = o.image_model && m.image[o.image_model]?.enabled ? o.image_model : imageModel.effectiveImageModel();
   // ③④ 효과 컨셉은 가성비 모델(사람·장면 표현, 250원 한도 안). fal 소진·비활성이면 기본 모델과 같게
   const effCfgId = prod.effect_image_model;
-  const effModel = effCfgId && m.image[effCfgId]?.enabled && m.image[effCfgId]?.pricing_verified && !imageModel.falExhausted() ? effCfgId : imgModel;
+  const effModel = effCfgId && imageModel.usableModel(effCfgId) ? effCfgId : imgModel;
+  const effDown = effCfgId && imageModel.isDown(effCfgId);
+  if (o.ai_image && o.image_count > 2 && effDown) warnings.push({ code: 'MODEL_DOWN', message: `③④용 가성비 이미지 모델(${m.image[effCfgId]?.label || effCfgId})이 지금 공급자 쪽 오류로 일시 제외됐어요. 남은 한도 안에서 다른 모델로 만들고, 모자라면 장수를 줄여요.` });
   const aiImages = [];
   for (let i = 0; i < o.image_count; i++) {
     const tid = a.recommended_templates?.[i % Math.max(1, a.recommended_templates.length)] || aiTemplate?.id || 'hand_showcase';

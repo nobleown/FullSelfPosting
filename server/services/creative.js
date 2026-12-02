@@ -161,7 +161,7 @@ const EFFECT_FALLBACK = [
   { scene: 'The pleasant result of using the product in daily life (a tidy, comfortable, finished scene) with the product naturally placed in it; no people or only hands.', scene_ko: '사용 후 달라진 모습' },
 ];
 /** 상품 실제 크기·비율·사용 방법 + 효과 장면 2개를 한 번에 설계 (Gemini 1회). 이미 있으면 그대로 */
-const DESIGN_VERSION = 4; // v4: ③④ = 같은 사용 영상의 연속 두 장면(공통 장면 + 시작/작동·결과) // v3: 사용 사진 근거(판매자 업로드·원본 게시물) + 손 모양·나오는 지점(눈에 보이는 기준점)
+const DESIGN_VERSION = 5; // +1: 여러 단계 사용 과정·상품에 없는 도구(드라이기 등) // v4: ③④ = 같은 사용 영상의 연속 두 장면(공통 장면 + 시작/작동·결과) // v3: 사용 사진 근거(판매자 업로드·원본 게시물) + 손 모양·나오는 지점(눈에 보이는 기준점)
 async function ensureDesign(ownerId, productId, { effects = true } = {}) {
   const p = products.getOwned(productId, ownerId);
   const attrs = db.J(p.attributes, {});
@@ -198,6 +198,8 @@ async function ensureDesign(ownerId, productId, { effects = true } = {}) {
           '위 이미지는 판매 상품의 실제 사진입니다. 부품의 위치(손잡이·레버·버튼·노즐·뚜껑 등)를 사진에서 직접 확인하세요.',
           '작동 방식은 반드시 "실제 사용 사진" → "원본 게시물 사진" 순서로 근거를 찾으세요. 사용 장면 사진에서 손이 어디를 감싸고, 어느 부위를 누르고, 내용물이 정확히 어느 지점에서 어느 방향·모양으로 나오는지 그대로 옮기세요.',
           '사용 장면 근거가 없으면 상품 설명 문구(예: 하향 분사)와 상품 사진의 구조로 추론하고 confidence 를 낮게 주세요. 흔한 비슷한 제품의 방식으로 추측하지 마세요.',
+          '사용이 여러 단계이거나 상품에 들어 있지 않은 도구가 필요하면(예: 워터브러시로 칠한 뒤 드라이기로 말리면 부풀어 오름 / 전자레인지에 돌림 / 물을 부음) 근거들을 합쳐 전체 과정을 순서대로 operation.process_steps 에, 필요한 도구를 operation.tools 에 적으세요. 근거마다 다른 단계가 보이면 한쪽을 버리지 말고 합치세요.',
+          ...(ss?.process_ko ? [`원문 영상에서 확인한 사용 과정: ${ss.process_ko}${ss.required_props?.length ? ` / 필요한 도구: ${ss.required_props.join(', ')}` : ''}`] : []),
           `상품: ${f.name}`, `사양: ${specs || '정보 없음'}`, `상품 설명: ${info?.summary || ''} ${(info?.features || []).join(' / ')}`, `확인된 특징: ${f.features.join(' / ') || '없음'}`, `장점: ${f.benefits.join(' / ') || '없음'}`,
           `추천 대상: ${f.targets.join(' / ') || '없음'}`, `사용 환경: ${f.environment || '일반 가정'}`, `생김새: ${a?.product_identity || ''}`,
           '', '1) physical (영어): 사진에서 크기·비율·원근이 현실과 똑같도록 이 상품의 실제 크기와 쓰는 방법을 적으세요.',
@@ -219,7 +221,8 @@ async function ensureDesign(ownerId, productId, { effects = true } = {}) {
         schema: { type: 'OBJECT', required: ['physical', 'operation', 'scenes', 'shared'], properties: {
           shared: { type: 'STRING' },
           physical: { type: 'OBJECT', required: ['size', 'scale', 'handling', 'avoid'], properties: { size: { type: 'STRING' }, scale: { type: 'STRING' }, handling: { type: 'STRING' }, avoid: { type: 'STRING' } } },
-          operation: { type: 'OBJECT', required: ['orientation', 'grip', 'hand_pose', 'actuation', 'output', 'output_point', 'direction', 'wrong', 'summary_ko', 'evidence', 'confidence'], properties: {
+          operation: { type: 'OBJECT', required: ['orientation', 'grip', 'hand_pose', 'actuation', 'output', 'output_point', 'direction', 'wrong', 'summary_ko', 'evidence', 'confidence', 'process_steps', 'tools'], properties: {
+            process_steps: { type: 'ARRAY', items: { type: 'STRING' } }, tools: { type: 'ARRAY', items: { type: 'STRING' } },
             orientation: { type: 'STRING' }, grip: { type: 'STRING' }, hand_pose: { type: 'STRING' }, actuation: { type: 'STRING' }, output: { type: 'STRING' }, output_point: { type: 'STRING' },
             direction: { type: 'STRING' }, wrong: { type: 'STRING' }, summary_ko: { type: 'STRING' }, evidence: { type: 'STRING', enum: ['usage_photo', 'post_photo', 'product_photo_only'] }, confidence: { type: 'NUMBER' } } },
           scenes: { type: 'ARRAY', items: { type: 'OBJECT', required: ['scene', 'scene_ko'], properties: { scene: { type: 'STRING' }, scene_ko: { type: 'STRING' } } } } } },
@@ -229,6 +232,7 @@ async function ensureDesign(ownerId, productId, { effects = true } = {}) {
       out = {
         physical: j.physical ? { size: clip(j.physical.size, 200), scale: clip(j.physical.scale, 200), handling: clip(j.physical.handling, 300), avoid: clip(j.physical.avoid, 200) } : null,
         operation: j.operation ? { ...Object.fromEntries(['orientation', 'grip', 'hand_pose', 'actuation', 'output', 'output_point', 'direction', 'wrong', 'summary_ko', 'evidence'].map((k) => [k, clip(j.operation[k], 300)])),
+          process_steps: (j.operation.process_steps || []).map((x) => clip(x, 200)).filter(Boolean).slice(0, 5), tools: (j.operation.tools || []).map((x) => clip(x, 100)).filter(Boolean).slice(0, 3),
           confidence: Math.max(0, Math.min(1, Number(j.operation.confidence) || 0)) } : null,
         effect_scenes: (j.scenes || []).filter((x) => x.scene && x.scene_ko).slice(0, 2).map((x) => ({ scene: clip(x.scene, 600), scene_ko: clip(x.scene_ko, 60) })),
         effect_shared: clip(j.shared, 400) || null,

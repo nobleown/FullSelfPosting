@@ -236,6 +236,39 @@ async function runProbeImg(runId) {
   log('probeimg 끝');
 }
 
+/** 영상 모델 확인(무료): fal 공식 API에서 입력 형식(OpenAPI)과 단가를 읽어 로그로 남긴다. 생성 요청은 보내지 않는다. */
+async function runProbeVid(runId) {
+  const creds = require('./credentials');
+  const owner = db.one("SELECT id FROM users WHERE role = 'admin' ORDER BY id LIMIT 1")?.id;
+  const c = creds.resolve(owner, 'fal');
+  const ids = ['fal-ai/veo3.1/lite/first-last-frame-to-video', 'fal-ai/veo3.1/lite/image-to-video', 'fal-ai/veo3.1/fast/first-last-frame-to-video',
+    'fal-ai/longcat-video/distilled/image-to-video/720p', 'fal-ai/gpt-image-1.5/edit', 'fal-ai/flux-pro/kontext', 'fal-ai/flux-2-pro/edit'];
+  log(`probevid ${runId} 시작`);
+  for (const id of ids) {
+    try {
+      const r = await fetch(`https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(30000) });
+      const j = await r.json();
+      const schemas = j?.components?.schemas || {};
+      const inName = Object.keys(schemas).find((k) => /Input$/.test(k) && !/Queue|Status/.test(k));
+      const inp = schemas[inName] || {};
+      const props = Object.entries(inp.properties || {}).map(([k, v]) => `${k}${(inp.required || []).includes(k) ? '*' : ''}:${v.type || (v.anyOf ? 'any' : '')}${v.enum ? `[${v.enum.join('|')}]` : ''}${v.default !== undefined ? `=${JSON.stringify(v.default)}` : ''}`);
+      const outName = Object.keys(schemas).find((k) => /Output$/.test(k));
+      log(`probevid schema ${id} ${r.status} in=${inName} {${props.join(', ')}} out=${outName} {${Object.keys(schemas[outName]?.properties || {}).join(',')}}`);
+    } catch (e) { log(`probevid schema ${id} ERR ${e.message}`); }
+    try {
+      const r = await fetch(`https://api.fal.ai/v1/models/pricing?endpoint_id=${encodeURIComponent(id)}`, { headers: { Authorization: `Key ${c.api_key}` }, signal: AbortSignal.timeout(30000) });
+      log(`probevid price ${id} ${r.status} ${short(await r.text(), 500)}`);
+    } catch (e) { log(`probevid price ${id} ERR ${e.message}`); }
+  }
+  // 방금 점검(probeimg)에서 5번 모두 공급자 오류였던 모델은 상태에 반영 (6시간 뒤 자동으로 다시 시도)
+  const im = require('./services/imageModel');
+  const bad = db.one("SELECT COUNT(*) AS n FROM api_usage WHERE provider = 'fal' AND endpoint LIKE 'queue.fal.run/fal-ai/gpt-image-1.5/%' AND status_code >= 500 AND created_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 day')").n;
+  const good = db.one("SELECT COUNT(*) AS n FROM api_usage WHERE provider = 'fal' AND endpoint LIKE 'queue.fal.run/fal-ai/gpt-image-1.5/%' AND ok = 1 AND endpoint NOT LIKE '%/status' AND created_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 day')").n;
+  if (bad >= 5 && !good) { im.recordFailure('fal-ai/gpt-image-1.5/edit', 'downstream_service_error (점검)'); im.recordFailure('fal-ai/gpt-image-1.5/edit', 'downstream_service_error (점검)'); }
+  log(`probevid gpt-image 5xx=${bad} ok=${good} down=${JSON.stringify(im.isDown('fal-ai/gpt-image-1.5/edit'))}`);
+  log(`probevid ${runId} 끝`);
+}
+
 /** 보완: retry = 실패 장면만 다시, fresh = 이미지 2장 새로, 이후 지정 상품 전체 결과 출력 */
 async function runFix(runId, spec) {
   const done = db.one("SELECT value FROM settings WHERE key = 'demo_run'");
@@ -594,4 +627,4 @@ async function runProbeDisc2(runId) {
   log(`probedisc2 ${runId} 끝`);
 }
 
-module.exports = { runProbeImg, run, run3, runImages, runFix, runProbe, runProbeIg, runProbeIg2, runProbeNaver, runProbeDisc, runProbeDisc2 };
+module.exports = { runProbeImg, runProbeVid, run, run3, runImages, runFix, runProbe, runProbeIg, runProbeIg2, runProbeNaver, runProbeDisc, runProbeDisc2 };

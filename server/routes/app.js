@@ -411,6 +411,13 @@ r.post('/products/:id/source-scene/upload', auth.requireFeature('produce'), expr
   const creative = await require('../services/creative').ensure(uid(req), pid).catch(() => null);
   res.json({ scene: srcView(pid), creative });
 }));
+// 판매자 확인: AI가 "원문 속 상품과 다르다"고 잘못 판단했을 때 같은 상품으로 확정 (콘셉트도 원문 기준으로 다시)
+r.post('/products/:id/source-scene/confirm', auth.requireFeature('produce'), a(async (req, res) => {
+  const pid = int(req.params.id);
+  sourcescene.confirmMatch(uid(req), pid, req.body?.same !== false);
+  const creative = await require('../services/creative').ensure(uid(req), pid).catch(() => null);
+  res.json({ scene: srcView(pid), creative });
+}));
 r.get('/products/:id/source-scene/frames/:n', (req, res) => {
   const pid = int(req.params.id);
   products.getOwned(pid, uid(req));

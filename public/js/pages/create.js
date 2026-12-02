@@ -525,7 +525,7 @@ async function stepMedia(env) {
     if (!box) return;
     const ss = src;
     const ok = ss?.status === 'ok';
-    const mism = ok && ss.function_matches_product === false;
+    const mism = ok && ss.function_matches_product === false && !ss.user_confirmed_match;
     const pm = ss?.permissions || {};
     const badges = ok && !mism ? Object.entries(SRC_BADGE).filter(([k]) => pm[k]).map(([, l]) => `<span class="badge ok">${l}</span>`).join('') : '';
     box.innerHTML = `<div class="src-card">
@@ -540,9 +540,13 @@ async function stepMedia(env) {
         <div class="hint" style="margin-top:6px;line-height:1.6">
           ${ss.selling_point_ko ? `💡 사람들이 반응한 이유: <b>${esc(ss.selling_point_ko)}</b><br>` : ''}
           ${ss.key_moment_ko ? `✨ 핵심 순간: ${esc(ss.key_moment_ko)}<br>` : ''}
+          ${ss.process_ko ? `🧭 사용 과정: ${esc(ss.process_ko)}<br>` : ''}
+          ${!mism && ss.must_show_ko ? `🖼 첫 장에 꼭 보일 것: ${esc(ss.must_show_ko)}<br>` : ''}
           ${ss.summary_ko ? `📍 ${esc(ss.summary_ko)}` : ''}</div>
         ${badges ? `<div class="chips" style="margin-top:6px">${badges}</div>` : ''}
-        ${mism ? `<div class="alert warn" style="margin-top:8px"><b>원문 속 상품과 선택한 쿠팡 상품이 달라 보여요.</b><br>${esc(ss.mismatch_ko || '작동 방식이 달라요.')}<br>원문의 작동 장면은 이미지에 쓰지 않아요(실제와 다른 시연이 되기 때문이에요). <a href="#/create/${id}/match">쿠팡 매칭</a>에서 같은 상품을 다시 골라 보세요.</div>` : ''}
+        ${mism ? `<div class="alert warn" style="margin-top:8px"><b>원문 속 상품과 선택한 쿠팡 상품이 달라 보여요.</b><br>${esc(ss.mismatch_ko || '작동 방식이 달라요.')}<br>원문의 작동 장면은 이미지에 쓰지 않아요(실제와 다른 시연이 되기 때문이에요). 같은 상품이 맞다면 아래 버튼을 눌러 주세요. 다른 상품이면 <a href="#/create/${id}/match">쿠팡 매칭</a>에서 다시 골라 보세요.
+          <div class="row" style="margin-top:8px"><button type="button" class="btn sm" id="srcSame" data-busy="반영 중…">같은 상품이 맞아요</button></div></div>` : ''}
+        ${ok && ss.user_confirmed_match && ss.function_matches_product === false ? '<div class="hint" style="margin-top:6px">✅ 판매자 확인: 원문 속 상품과 같은 상품으로 보고 원문 장면을 써요.</div>' : ''}
         ${!mism && !ss.has_usage_scene ? '<div class="hint" style="margin-top:6px">원문에 실제로 쓰는 장면이 없어 상품 특징으로 장면을 정해요.</div>' : ''}
         ${!mism && ss.video_recommended ? `<div class="hint" style="margin-top:6px">🎥 영상 추천: ${esc(ss.video_reason_ko || '움직임이 매력인 상품이에요.')}<br>만든 이미지 중 마음에 드는 것에서 “🎬 5초 영상”을 누르면 돼요.</div>` : ''}
         <div class="faint" style="margin-top:6px">원문은 분석에만 쓰고 게시하지 않아요. 장면은 새 장소·새 인물·새 구도로 AI가 새로 만들어요.</div>`
@@ -550,6 +554,10 @@ async function stepMedia(env) {
       : '<div class="hint" style="margin-top:6px">원문 SNS 영상에서 장면을 뽑아, 사람들이 “와” 한 핵심 순간을 찾고 첫 이미지를 그 순간으로 새로 만들어요.</div>'}
       ${err ? errorBox(err) : ''}</div>`;
     box.querySelector('#srcRe').onclick = () => runSrc({ force: !!src });
+    const same = box.querySelector('#srcSame');
+    if (same) same.onclick = (e) => busy(e.currentTarget, async () => {
+      try { const r = await api.post(`/products/${id}/source-scene/confirm`, { same: true }); src = r.scene; if (r.creative) concept = r.creative; drawSrc(); drawConcept(); toast('같은 상품으로 확인했어요. 원문의 핵심 순간으로 이미지를 만들어요.'); } catch (x) { drawSrc(x); }
+    });
     box.querySelector('#srcFile').onchange = (ev) => {
       const f = ev.target.files?.[0];
       if (!f) return;
@@ -934,7 +942,7 @@ async function stepMedia(env) {
     srcLoaded = true; drawSrc();
     if (gem?.status !== 'connected') return;
     // 원문 장면이 먼저 있어야 첫 장(핵심 순간)과 콘셉트가 맞게 정해져요
-    if (!src || (src.version || 0) < 2) { await runSrc(); if (concept) return; }
+    if (!src || (src.version || 0) < 3) { await runSrc(); if (concept) return; }
     if (!concept) {
       conceptBusy = true; drawConcept();
       try { concept = (await api.post(`/products/${id}/creative`, {})).creative; } catch { /* 버튼으로 다시 */ }

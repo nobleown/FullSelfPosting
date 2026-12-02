@@ -13,7 +13,7 @@ const ffmpeg = require('./ffmpeg');
 const REVIEW_VERSION = 'review-v1';
 const WEIGHTS = { identity: 35, realism: 25, consistency: 15, interaction: 10, camera: 10, clarity: 5 };
 const CRITICAL = ['다른 상품 등장', '상품 형태 심각한 변형', '버튼·주요 구조 변경', '브랜드·로고 왜곡', '판매 옵션과 다른 색상', '존재하지 않는 기능 표현', '실제와 다른 설치 방법', '허위 작동·시연', '심각한 손가락·인체 왜곡', '동일 상품 확인 불가',
-  '잘못된 사용 방법(잡는 위치·작동 부위·나오는 위치나 방향)', '크기·비율 비현실적', 'AI 생성 티가 뚜렷함'];
+  '잘못된 사용 방법(잡는 위치·작동 부위·나오는 위치나 방향)', '크기·비율 비현실적', 'AI 생성 티가 뚜렷함', '첫 장 핵심 장면 누락'];
 
 const SCORE = { type: 'INTEGER' };
 const REVIEW_SCHEMA = {
@@ -27,6 +27,8 @@ const REVIEW_SCHEMA = {
     // 작동 방식: 사용 장면이면 잡는 위치·누르는 부위·나오는 위치와 방향이 실제와 같은지 (사용 장면이 아니면 true)
     operation_correct: { type: 'BOOLEAN' },
     operation_issue: { type: 'STRING' },
+    // 첫 장: 상품의 핵심 순간(예: 드라이기 바람에 그림이 부풀어 오름)이 분명히 보이는지 (첫 장이 아니면 true)
+    key_moment_visible: { type: 'BOOLEAN' },
   },
   required: ['identity', 'realism', 'consistency', 'interaction', 'camera', 'clarity', 'hands_present', 'critical_failures', 'failure_reasons', 'uncertain_items'],
 };
@@ -77,7 +79,7 @@ realism 에는 실제 크기·비율·원근이 현실과 맞는지, 상품을 �
 상품의 크기·비율이 현실과 크게 다르거나(예: 긴 로프가 짧은 막대처럼, 큰 가구가 손바닥만 하게), 실제와 다른 방식으로 쓰이거나, 사람 손·몸이 부자연스러우면 critical_failures 에 기록하세요.
 즉시 탈락 조건에 해당하면 critical_failures 에 기록하세요.`;
 
-async function reviewImage(ownerId, asset, refs, { physical, operation, usageRefs = [], sceneNote = '' } = {}) {
+async function reviewImage(ownerId, asset, refs, { physical, operation, usageRefs = [], sceneNote = '', mustShow = '' } = {}) {
   const passScore = settings.getSection('production').qa_pass_score;
   const sizeNote = physical && (physical.size || physical.handling) ? `\n상품의 실제 크기·사용 방법: ${[physical.size, physical.scale, physical.handling].filter(Boolean).join(' / ')}` : '';
   const opNote = operation && (operation.grip || operation.output) ? [
@@ -89,8 +91,10 @@ async function reviewImage(ownerId, asset, refs, { physical, operation, usageRef
     '이미지에 상품을 쓰는 장면이 있으면 위와 비교해 operation_correct 를 판정하세요. 다른 곳을 잡거나, 다른 부위를 누르거나, 다른 곳·다른 방향으로 나오면 false 이고 operation_issue 에 무엇이 틀렸는지 한 줄로 쓰세요. 사용 장면이 없으면 true.',
   ].join('\n') : '';
   const useNote = usageRefs.length ? `\n기준 이미지 중 마지막 ${usageRefs.length}장은 이 상품을 실제로 사용하는 사진입니다. 검수 대상의 잡는 법·누르는 부위·나오는 지점과 방향이 이 사진과 같은지 비교하세요(동일성 점수는 상품 사진 기준).` : '';
-  const r = await gem(ownerId, INTRO('AI 생성 이미지') + sizeNote + opNote + useNote + (sceneNote || ''), [...refs, ...usageRefs], [{ buffer: assets.readFile(asset), mime: asset.mime }]);
+  const momentNote = mustShow ? `\n이 이미지는 글의 첫 장입니다. 이 상품의 핵심 순간이 한눈에 분명히 보여야 합니다: ${mustShow}\n분명히 보이면 key_moment_visible=true, 빠졌거나(예: 결과물만 있고 그 변화를 일으키는 도구·동작이 없음) 알아보기 어려우면 false 로 하고 failure_reasons 에 무엇이 빠졌는지 쓰세요.` : '';
+  const r = await gem(ownerId, INTRO('AI 생성 이미지') + sizeNote + opNote + useNote + (sceneNote || '') + momentNote, [...refs, ...usageRefs], [{ buffer: assets.readFile(asset), mime: asset.mime }]);
   const s = r.json;
+  if (s && mustShow && s.key_moment_visible === false) s.critical_failures = [...new Set([...(s.critical_failures || []), '첫 장 핵심 장면 누락'])];
   // 작동 방식이 틀리면 점수와 관계없이 탈락 (예: 하향 분사 제품이 위로 분사, 레버가 아닌 용기를 잡음)
   if (s && s.operation_correct === false) {
     s.critical_failures = [...new Set([...(s.critical_failures || []), '잘못된 사용 방법(잡는 위치·작동 부위·나오는 위치나 방향)'])];

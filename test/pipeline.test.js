@@ -1443,7 +1443,7 @@ test('작동 방식 오류 방지: 잡는 곳·작동 부위·나오는 곳과 �
   mk.restore();
   assert.ok(sawImg, '상품 실제 사진을 보고 설계');
   assert.equal(d.operation.output, 'a nozzle on the bottom of the base');
-  assert.equal(creativeSvc.get(OWNER, pid).design_version, 4);
+  assert.equal(creativeSvc.get(OWNER, pid).design_version, 5);
   // 생성 → 검수에서 작동 방식 오류 → 실패 이유를 넣어 다시 생성 → 통과
   const jid = Number(db.run("INSERT INTO generation_jobs (owner_id, product_id, generation_options, idempotency_key, budget_cap_krw, job_status, plan) VALUES (?, ?, '{}', 'op-1', 250, 'generating_ai_image', ?)",
     OWNER, pid, JSON.stringify({ options: { ai_image: true }, reference_asset_id: ref.id, finals: [], ai_images: [] })).lastInsertRowid);
@@ -1869,35 +1869,49 @@ test('AI 이미지 생성 취소: 바로 멈추고(만드는 중인 이미지는
   assert.equal(db.one('SELECT job_status FROM generation_jobs WHERE id = ?', jid2).job_status, 'cancelled');
 });
 
-test('AI 이미지 서버 내부 오류(downstream 500): 같은 모델로 1회 → 다른 모델로 1회 다시 만들고, 그래도 실패면 짧은 안내만 (원문 오류·지시문 노출 없음)', async () => {
+test('AI 이미지 서버 내부 오류(downstream 500): 미과금이라 예약을 바로 풀고 다른 모델로 다시 만들기, 연속 실패 모델은 잠시 제외, 실패 안내는 짧게', async () => {
+  const imageModel = require('../server/services/imageModel');
   const pid = Number(db.run("INSERT INTO products (owner_id, title, stage) VALUES (?, '내부 오류 테스트', 'produce')", OWNER).lastInsertRowid);
   const ref = await assets.saveBuffer({ ownerId: OWNER, productId: pid, buffer: makeImage(dir, 'ds-ref.jpg', 'gray'), kind: 'original_image', sourceType: 'upload', rights: 'owned' });
   const jid = Number(db.run("INSERT INTO generation_jobs (owner_id, product_id, generation_options, idempotency_key, budget_cap_krw, job_status, plan) VALUES (?, ?, '{}', 'ds-1', 250, 'generating_ai_image', ?)",
     OWNER, pid, JSON.stringify({ options: { ai_image: true }, reference_asset_id: ref.id, finals: [], ai_images: [] })).lastInsertRowid);
   const sid = Number(db.run(`INSERT INTO generation_scenes (job_id, scene_order, scene_type, duration, model_id, scene_status, submit_state, provider_request_id, started_at, extra)
-    VALUES (?, 1, 'ai_image', 0, 'fal-ai/gpt-image-1.5/edit', 'running', 'submitted', 'ds-0', ?, ?)`, jid, db.now(), JSON.stringify({ status_url: 'https://queue.fal.run/x/requests/ds-0/status', response_url: 'https://queue.fal.run/x/requests/ds-0' })).lastInsertRowid);
+    VALUES (?, 3, 'ai_image', 0, 'fal-ai/gpt-image-1.5/edit', 'running', 'submitted', 'ds-0', ?, ?)`, jid, db.now(), JSON.stringify({ status_url: 'https://queue.fal.run/x/requests/ds-0/status', response_url: 'https://queue.fal.run/x/requests/ds-0' })).lastInsertRowid);
+  const rid0 = require('../server/services/budget').reserve({ ownerId: OWNER, jobId: jid, sceneId: sid, item: require('../server/services/budget').estimate({ aiImages: [{ model_id: 'fal-ai/gpt-image-1.5/edit' }] }).items[0], capKrw: 250 });
+  db.run("UPDATE generation_scenes SET extra = json_set(extra, '$.reserve_id', ?) WHERE id = ?", rid0, sid);
   const submits = [];
   const mk = apiMock([
     [(u, o) => o.method === 'POST' && /queue\.fal\.run\/fal-ai\//.test(u), (u) => { submits.push(u); const n = submits.length; return json(200, { request_id: `ds-${n}`, status_url: `https://queue.fal.run/x/requests/ds-${n}/status`, response_url: `https://queue.fal.run/x/requests/ds-${n}` }); }],
     [/requests\/ds-\d\/status/, () => json(200, { status: 'COMPLETED' })],
     [/requests\/ds-\d$/, () => json(500, { detail: [{ loc: ['body'], msg: 'Downstream service error', type: 'downstream_service_error', url: 'https://docs.fal.ai/errors' }] })],
   ]);
-  await production.advance(jid); // 결과 조회 500 → 같은 결과를 10번 다시 조회하지 않고 바로 다시 만들기
-  let sc = db.one('SELECT * FROM generation_scenes WHERE id = ?', sid);
-  assert.equal(sc.scene_status, 'pending');
-  assert.equal(sc.model_id, 'fal-ai/gpt-image-1.5/edit', '1번째: 같은 모델');
-  assert.equal(db.J(sc.extra).provider_retries, 1);
-  for (let i = 0; i < 12 && db.one('SELECT scene_status FROM generation_scenes WHERE id = ?', sid).scene_status !== 'failed'; i++) await production.advance(jid);
-  mk.restore();
-  sc = db.one('SELECT * FROM generation_scenes WHERE id = ?', sid);
-  assert.equal(submits.length, 2, `같은 모델 1회 + 다른 모델 1회: ${submits.join(', ')}`);
-  assert.ok(/gpt-image-1\.5/.test(submits[0]) && !/gpt-image-1\.5/.test(submits[1]), '2번째는 다른 모델');
-  assert.equal(sc.scene_status, 'failed');
-  assert.equal(sc.error_code, 'PROVIDER_ERROR');
-  assert.ok(!/[{[]|HTTP|downstream|prompt/i.test(sc.error_message), `짧은 안내만: ${sc.error_message}`);
-  assert.match(sc.error_message, /다시 만들기/);
-  const pend = db.one("SELECT COUNT(*) AS n FROM budget_ledger WHERE job_id = ? AND transaction_type = 'reserve' AND reconciliation_status = 'pending'", jid).n;
-  assert.ok(pend >= 2, '실패한 요청의 과금 여부는 정산 대기');
+  try {
+    await production.advance(jid); // 결과 조회 500 → 같은 결과를 10번 다시 조회하지 않고 바로 다시 만들기
+    let sc = db.one('SELECT * FROM generation_scenes WHERE id = ?', sid);
+    assert.equal(sc.scene_status, 'pending');
+    assert.notEqual(sc.model_id, 'fal-ai/gpt-image-1.5/edit', '1번째 재시도: 다른 모델');
+    assert.equal(db.J(sc.extra).provider_retries, 1);
+    assert.equal(db.one('SELECT reconciliation_status AS st FROM budget_ledger WHERE id = ?', rid0).st, 'closed', '5xx 실패는 fal 미과금 → 예약 해제(정산 대기로 묶지 않음)');
+    for (let i = 0; i < 12 && db.one('SELECT scene_status FROM generation_scenes WHERE id = ?', sid).scene_status !== 'failed'; i++) await production.advance(jid);
+    sc = db.one('SELECT * FROM generation_scenes WHERE id = ?', sid);
+    assert.equal(submits.length, 2, `다시 만들기 최대 2번: ${submits.join(', ')}`);
+    assert.ok(submits.every((u) => !/gpt-image-1\.5/.test(u)), '실패한 모델로 바로 다시 보내지 않음');
+    assert.equal(sc.scene_status, 'failed');
+    assert.equal(sc.error_code, 'PROVIDER_ERROR');
+    assert.ok(!/[{]|"loc"|HTTP|downstream|prompt/i.test(sc.error_message), `짧은 안내만: ${sc.error_message}`);
+    assert.match(sc.error_message, /요금은 나가지 않았어요/);
+    assert.equal(db.one("SELECT COUNT(*) AS n FROM budget_ledger WHERE job_id = ? AND transaction_type = 'reserve' AND reconciliation_status IN ('open', 'pending')", jid).n, 0, '실패한 요청 예약은 모두 해제');
+    // 같은 모델이 연속 2번 공급자 오류 → 6시간 동안 계획·재시도에서 제외, 성공하면 바로 복구
+    assert.equal(imageModel.isDown('fal-ai/gpt-image-1.5/edit'), null);
+    imageModel.recordFailure('fal-ai/gpt-image-1.5/edit', 'downstream_service_error');
+    assert.ok(imageModel.isDown('fal-ai/gpt-image-1.5/edit'));
+    assert.equal(imageModel.usableModel('fal-ai/gpt-image-1.5/edit'), false);
+    imageModel.recordSuccess('fal-ai/gpt-image-1.5/edit');
+    assert.equal(imageModel.usableModel('fal-ai/gpt-image-1.5/edit'), true);
+  } finally {
+    mk.restore();
+    db.run("DELETE FROM settings WHERE key = 'image_model_health'");
+  }
 });
 
 test('원문 장면 분석: 영상 장면 5장 → 사람들이 반응한 핵심 순간·눈에 보이는 변화를 첫 장(신기한 순간)으로, 쿠팡 상품과 작동이 다르면 원문 작동 장면은 안 씀', async () => {
@@ -1918,6 +1932,8 @@ test('원문 장면 분석: 영상 장면 5장 → 사람들이 반응한 핵심
     process_scene: 'A child draws a unicorn with the puffy pen on white paper.', process_scene_ko: '발포펜으로 그림 그리기',
     usage_scenes: [{ scene: 'drawing with the pen', scene_ko: '그리기' }, { scene: 'touching the puffed lines', scene_ko: '만져 보기' }], shared: 'same kids table',
     video_recommended: true, video_reason_ko: '부풀어 오르는 움직임이 핵심', video_motion: 'the lines slowly rise as warm air passes over',
+    process_steps: ['paint the sketch with the water brush', 'blow warm air with a hair dryer', 'the lines puff up into soft 3D'], process_ko: '워터브러시로 칠하고 → 드라이기 바람 → 폭신하게 부풀어 올라요',
+    required_props: ['a hair dryer blowing warm air'], must_show: 'a hair dryer blowing onto the drawing AND the lines visibly puffing up', must_show_ko: '드라이기 바람과 부풀어 오르는 선', video_motion_ko: '칠하고 드라이기로 부풀리기',
   };
   let reply = SCENE;
   const asked = [];
@@ -1935,6 +1951,8 @@ test('원문 장면 분석: 영상 장면 5장 → 사람들이 반응한 핵심
     assert.ok(hook.includes('TRANSFORMATION PERMISSION') && hook.includes('HOOK RULE') && hook.includes('puff up'), '첫 장 = 변화가 일어나는 순간');
     assert.ok(hook.includes('NO ADDED TEXT') && hook.includes('"After"'), '이미지 속 설명 글자·라벨 금지');
     assert.ok(hook.includes('PEOPLE PERMISSION'), '아이 등장은 원문이 그렇고 상품에 맞을 때만');
+    assert.ok(hook.includes('MUST BE CLEARLY VISIBLE IN THIS IMAGE: a hair dryer') && hook.includes('REQUIRED PROPS') && hook.includes('-> blow warm air with a hair dryer ->'), '여러 단계 사용 과정·필요한 도구(드라이기)·첫 장 필수 요소');
+    assert.match(sourcescene.reviewNote(ss), /드라이기/);
     const usage = analysis.buildImagePrompt({ product_name: '발포펜' }, null, null, 'usage', null, 0, { source: ss });
     assert.ok(usage.includes('A child draws a unicorn') && !usage.includes('HOOK RULE'), '② 사용 장면 = 원문의 사용 과정');
     assert.ok(!analysis.buildImagePrompt({ product_name: '발포펜' }, null, null, 'plain', null, 0, { source: ss }).includes('SOURCE SITUATION'), '안전 재시도는 기본 지시만');
@@ -1957,7 +1975,36 @@ test('원문 장면 분석: 영상 장면 5장 → 사람들이 반응한 핵심
     const c2 = await creative.ensure(OWNER, pid); // 예전(원문 기반) 콘셉트를 그대로 두지 않음
     assert.notEqual(c2.angle_id, 'wow_moment');
     assert.ok(!c2.from_source && c2.scene !== SCENE.hook_scene);
+    // AI 판단이 틀렸을 때 판매자가 "같은 상품이 맞아요" → 원문 장면 사용, 다시 분석해도 유지
+    const ok2 = sourcescene.confirmMatch(OWNER, pid, true);
+    assert.equal(sourcescene.usable(ok2), true);
+    assert.ok(sourcescene.promptLines(ok2).length > 0);
+    const c3 = await creative.ensure(OWNER, pid);
+    assert.equal(c3.angle_id, 'wow_moment', '확인 후 원문 핵심 순간으로 콘셉트 다시');
+    const again = await sourcescene.analyze(OWNER, pid, { force: true, videoBuffer: makeVideo(dir, 'ss-src3.mp4', { size: '360x480', seconds: 3 }) });
+    assert.equal(sourcescene.usable(again), true, '판매자 확인은 다시 분석해도 유지');
   } finally { mk.restore(); }
+});
+
+test('첫 장 검수: 상품의 핵심 순간(예: 드라이기 바람에 부풀어 오름)이 안 보이면 불합격', async () => {
+  const review = require('../server/services/review');
+  const pid = Number(db.run("INSERT INTO products (owner_id, title, stage) VALUES (?, '핵심 순간 검수', 'produce')", OWNER).lastInsertRowid);
+  const ref = await assets.saveBuffer({ ownerId: OWNER, productId: pid, buffer: makeImage(dir, 'km-ref.jpg', 'gray'), kind: 'original_image', sourceType: 'upload', rights: 'owned' });
+  const img = await assets.saveBuffer({ ownerId: OWNER, productId: pid, buffer: makeImage(dir, 'km-ai.jpg', 'blue'), kind: 'ai_image', sourceType: 'ai_generation', rights: 'ai_from_verified', aiGenerated: true, model: 'x' });
+  let seen = '';
+  const mk = apiMock([[(u, o) => /generativelanguage/.test(u) && /첫 장입니다/.test(o.body), (u, o) => { seen = o.body; return geminiReply({ ...PASS_REVIEW, key_moment_visible: false, failure_reasons: ['결과물만 있고 드라이기가 없음'] }); }]]);
+  try {
+    const r = await review.reviewImage(OWNER, img, [ref], { mustShow: '드라이기 바람과 부풀어 오르는 선' });
+    assert.ok(seen.includes('드라이기 바람과 부풀어 오르는 선'));
+    assert.equal(r.status, 'FAIL');
+    assert.ok(r.critical.includes('첫 장 핵심 장면 누락'));
+  } finally { mk.restore(); }
+});
+
+test('원문 분석 지시문: 구성품·단계 차이는 같은 상품으로 (드라이기/물 예시로 다른 상품이라 단정하지 않음)', () => {
+  const src = fs.readFileSync(require.resolve('../server/services/sourcescene'), 'utf8');
+  assert.ok(!src.includes('드라이기 열로 부푸는 펜과 물로 부푸는 종이는 다른 상품'));
+  assert.ok(src.includes('상품 종류 자체가 다를 때만 false') && src.includes('애매하면 true'));
 });
 
 test('고른 AI 이미지 → 5초 영상: 만들기 전에 예상 비용·남은 금액·추천을 보여주고, 검수 미통과·기능 꺼짐·250원 한도 초과면 막음', async () => {

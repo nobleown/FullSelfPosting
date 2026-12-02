@@ -197,6 +197,7 @@ function buildImagePrompt(analysis, template, creative, role = 'hook', variety =
       ex.operation.hand_pose && `hand pose: ${ex.operation.hand_pose}`, ex.operation.output_point && `exact output point (visible landmark): ${ex.operation.output_point}`,
       ex.operation.actuation && `it is operated by: ${ex.operation.actuation}`, ex.operation.output && `the output comes out of: ${ex.operation.output}`,
       ex.operation.direction && `output direction: ${ex.operation.direction}`].filter(Boolean).join('; ')}.`,
+      ...(ex.operation.process_steps?.length > 1 && !(ex.source?.process_steps?.length && require('./sourcescene').usable(ex.source)) ? [`FULL PROCESS (in order): ${ex.operation.process_steps.join(' -> ')}${ex.operation.tools?.length ? `; everyday tools that are not part of the product: ${ex.operation.tools.join(', ')}` : ''}`] : []),
       ...(ex.operation.user_note ? [`SELLER'S CORRECTION OF HOW IT WORKS (overrides anything above): ${ex.operation.user_note}`] : []),
       ...(ex.usageRefIndex ? [`REFERENCE IMAGE ${ex.usageRefIndex} is a real photo of this product being used: copy exactly how the hand holds it, which part is pressed, and where and in which direction the output comes out. Create a new scene with a different background, person and framing; do not copy that photo.`] : []),
       ...(ex.operation.wrong ? [`DO NOT depict the common wrong version: ${ex.operation.wrong}. If you cannot show the operation exactly right, show the product resting in place or the result instead of a wrong operation.`] : [])] : []),

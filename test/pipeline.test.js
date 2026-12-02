@@ -1934,6 +1934,7 @@ test('원문 장면 분석: 영상 장면 5장 → 사람들이 반응한 핵심
     video_recommended: true, video_reason_ko: '부풀어 오르는 움직임이 핵심', video_motion: 'the lines slowly rise as warm air passes over',
     process_steps: ['paint the sketch with the water brush', 'blow warm air with a hair dryer', 'the lines puff up into soft 3D'], process_ko: '워터브러시로 칠하고 → 드라이기 바람 → 폭신하게 부풀어 올라요',
     required_props: ['a hair dryer blowing warm air'], must_show: 'a hair dryer blowing onto the drawing AND the lines visibly puffing up', must_show_ko: '드라이기 바람과 부풀어 오르는 선', video_motion_ko: '칠하고 드라이기로 부풀리기',
+    before_state: 'flat glossy marker lines, dryer in position', before_state_ko: '납작한 그림', result_look: 'matte bumpy foam texture like popcorn icing, raised about 3-5 mm',
   };
   let reply = SCENE;
   const asked = [];
@@ -1963,6 +1964,18 @@ test('원문 장면 분석: 영상 장면 5장 → 사람들이 반응한 핵심
     assert.equal(c.source_key, ss.key);
     const mp = analysis.buildMotionPrompt({}, ss, ss.video_motion, false).prompt;
     assert.ok(mp.includes('REAL CHANGE') && mp.includes('Never add new people'));
+    // 참고 영상처럼 "변화 중인 순간": 도구가 닿은 곳은 이미 변하고 나머지는 그대로 + 변한 뒤 실제 질감
+    assert.ok(hook.includes('SHOW IT MID-CHANGE') && hook.includes('popcorn icing'), '첫 장 = 반은 변하고 반은 그대로인 순간, 실제 질감');
+    assert.ok(!usage.includes('SHOW IT MID-CHANGE'), '변화 중 연출은 첫 장에만');
+    const dp = analysis.buildDemoMotionPrompt({}, ss, null, 4, false).prompt;
+    assert.ok(dp.includes('spreads progressively') && dp.includes('popcorn icing'), '시연 영상: 도구가 닿는 곳부터 차례로 변함');
+    // 참고 사진(캡처) 올리기: 지금까지 분석한 장면에 더해서 다시 분석
+    const before = ss.frame_files.length;
+    asked.length = 0;
+    const withPhoto = await sourcescene.analyze(OWNER, pid, { imageBuffers: [makeImage(dir, 'ss-cap.png', 'orange', '900x1200')] });
+    assert.equal(withPhoto.frame_files.length, before + 1, '기존 장면 + 참고 사진');
+    assert.equal(withPhoto.source.images, 1);
+    assert.equal(asked[0], before + 2, '상품 사진 + 기존 장면 + 참고 사진을 함께 분석');
 
     // 원문은 드라이기(열)로 부푸는 펜인데 쿠팡 상품은 물로 부푸는 종이 → 원문 작동 장면은 쓰지 않음(허위 시연 방지)
     reply = { ...SCENE, function_matches_product: false, mismatch_ko: '원문은 열로 부푸는 펜, 쿠팡 상품은 물로 부푸는 종이예요' };
@@ -2063,9 +2076,14 @@ test('시연 영상(변화 과정): 변화 전 시작 장면을 먼저 만들고
   let v = await production.videoFromImage(OWNER, img.id, { preview: true });
   assert.equal(v.mode, 'demo');
   assert.equal(v.suggested_mode, 'demo');
-  assert.equal(v.label, 'Veo 3.1 Lite · 처음→끝 장면');
-  assert.equal(v.seconds, 4, '3~5초 요청 → 지원 길이 중 4초');
-  assert.deepEqual(v.second_choices, [4, 6]);
+  assert.equal(v.label, 'Seedance 1.0 Lite · 처음→끝 장면', '같은 해상도면 저렴한 모델 먼저');
+  assert.equal(v.seconds, 4, '3~5초 중 기본 4초');
+  assert.deepEqual(v.second_choices, [3, 4, 5]);
+  assert.deepEqual(v.model_choices.map((c) => c.id).sort(), ['fal-ai/bytedance/seedance/v1/lite/image-to-video', 'fal-ai/veo3.1/lite/first-last-frame-to-video']);
+  const veo = await production.videoFromImage(OWNER, img.id, { preview: true, model_id: 'fal-ai/veo3.1/lite/first-last-frame-to-video' });
+  assert.equal(veo.model_id, 'fal-ai/veo3.1/lite/first-last-frame-to-video', '직접 고른 모델');
+  assert.deepEqual(veo.second_choices, [4, 6]);
+  assert.ok(veo.estimated_krw > v.estimated_krw, `고품질 ${veo.estimated_krw}원 > 가성비 ${v.estimated_krw}원`);
   assert.equal(v.start_model.id, 'fal-ai/flux-pro/kontext', '시작 장면은 사진 편집에 강한 모델');
   assert.equal(v.start_ko, '아직 납작한 공룡 그림, 드라이기를 대기 직전');
   assert.equal(v.motion_ko, '드라이기 바람에 공룡 그림이 입체로 부풀어 올라요');
@@ -2081,12 +2099,12 @@ test('시연 영상(변화 과정): 변화 전 시작 장면을 먼저 만들고
     v = await production.videoFromImage(OWNER, img.id, { preview: true });
     assert.equal(v.scope, 'clip');
     assert.equal(v.ok, true, JSON.stringify(v.blockers));
-    assert.ok(v.estimated_krw > 250 && v.estimated_krw <= 600, `예상 ${v.estimated_krw}원`);
+    assert.ok(v.estimated_krw > 0 && v.estimated_krw <= 600, `예상 ${v.estimated_krw}원`);
     const before = budget.productSpent(pid).committed;
     const subs = {};
     const mk = apiMock([
       [(u, o) => /queue\.fal\.run\/fal-ai\/flux-pro\/kontext$/.test(u) && o.method === 'POST', (u, o) => { subs.start = JSON.parse(o.body); return json(200, { request_id: 'start-req-1', status_url: 'https://queue.fal.run/fal-ai/flux-pro/requests/start-req-1/status', response_url: 'https://queue.fal.run/fal-ai/flux-pro/requests/start-req-1' }); }],
-      [(u, o) => /queue\.fal\.run\/fal-ai\/veo3\.1\/lite\/first-last-frame-to-video$/.test(u) && o.method === 'POST', (u, o) => { subs.video = JSON.parse(o.body); return json(200, { request_id: 'flf-req-1', status_url: 'https://queue.fal.run/fal-ai/veo3.1/requests/flf-req-1/status', response_url: 'https://queue.fal.run/fal-ai/veo3.1/requests/flf-req-1' }); }],
+      [(u, o) => /queue\.fal\.run\/fal-ai\/bytedance\/seedance\/v1\/lite\/image-to-video$/.test(u) && o.method === 'POST', (u, o) => { subs.video = JSON.parse(o.body); return json(200, { request_id: 'flf-req-1', status_url: 'https://queue.fal.run/fal-ai/bytedance/requests/flf-req-1/status', response_url: 'https://queue.fal.run/fal-ai/bytedance/requests/flf-req-1' }); }],
       [/requests\/(start|flf)-req-1\/status/, () => json(200, { status: 'COMPLETED' })],
       [/requests\/start-req-1$/, () => json(200, { images: [{ url: 'https://fal.media/out/start.jpg' }] })],
       [/fal\.media\/out\/start\.jpg/, () => bin(makeImage(dir, 'clip-start.jpg', 'red', '768x1024'), 'image/jpeg')],
@@ -2096,11 +2114,7 @@ test('시연 영상(변화 과정): 변화 전 시작 장면을 먼저 만들고
     try {
       const r = await production.videoFromImage(OWNER, img.id, { start_ko: '아직 납작한 공룡 그림, 드라이기를 대기 직전', motion_ko: '드라이기 바람에 공룡 그림이 입체로 부풀어 올라요' });
       job = r.job;
-      for (let i = 0; i < 12; i++) {
-        await production.advance(job.id);
-        const vs = db.one("SELECT scene_status FROM generation_scenes WHERE job_id = ? AND scene_type = 'ai_video'", job.id);
-        if (vs.scene_status === 'done' || production.getJob(job.id, OWNER).terminal) break;
-      }
+      for (let i = 0; i < 20; i++) { await production.advance(job.id); if (production.getJob(job.id, OWNER).terminal) break; }
     } finally { mk.restore(); }
     // 시작 장면: 고른 이미지를 고쳐서(같은 사진의 몇 초 전) 만들고, 게시에는 넣지 않음
     assert.ok(subs.start, '시작 장면 요청');
@@ -2113,17 +2127,23 @@ test('시연 영상(변화 과정): 변화 전 시작 장면을 먼저 만들고
     const startAsset = db.one('SELECT * FROM media_assets WHERE id = ?', startScene.generated_asset_id);
     assert.equal(startAsset.include_in_post, 0, '시작 장면은 게시하지 않음');
     assert.equal(assets.listForProduct(pid, OWNER).find((x) => x.id === startAsset.id).clip_start, true, '화면에서는 시연 영상 재료로 표시(목록에서 숨김)');
-    // 영상: 처음 = 시작 장면, 끝 = 고른 이미지, 4초·세로·소리 없음
+    // 영상: 처음 = 시작 장면, 끝 = 고른 이미지, 4초·3:4 세로·카메라 고정 (모델마다 입력 이름이 다름)
     assert.ok(subs.video, '처음·끝 지정 영상 요청');
-    assert.equal(subs.video.duration, '4s');
-    assert.equal(subs.video.aspect_ratio, '9:16');
-    assert.equal(subs.video.generate_audio, false);
-    assert.ok(subs.video.first_frame_url && subs.video.last_frame_url && subs.video.first_frame_url !== subs.video.last_frame_url);
-    assert.equal(subs.video.image_url, undefined);
+    assert.equal(subs.video.duration, '4');
+    assert.equal(subs.video.aspect_ratio, '3:4');
+    assert.equal(subs.video.camera_fixed, true);
+    assert.ok(subs.video.image_url && subs.video.end_image_url && subs.video.image_url !== subs.video.end_image_url);
+    assert.equal(subs.video.first_frame_url, undefined);
     assert.match(subs.video.prompt, /starts exactly on the first frame and ends exactly on the last frame/);
     assert.match(subs.video.prompt, /puff up/);
+    assert.match(subs.video.prompt, /AVOID:/, '부정 프롬프트를 받지 않는 모델은 지시문 안에');
     assert.ok(subs.video.prompt.includes('Preserve the exact product'));
     assert.equal(db.one("SELECT scene_status FROM generation_scenes WHERE job_id = ? AND scene_type = 'ai_video'", job.id).scene_status, 'done');
+    // 4초 완성 영상 (5초 미만이어도 시연 영상은 규격 통과)
+    const fin = db.one("SELECT * FROM media_assets WHERE job_id = ? AND kind = 'final_video'", job.id);
+    assert.ok(fin, `완성 영상 ${JSON.stringify(db.J(production.getJob(job.id, OWNER).outcomes || '{}'))}`);
+    assert.ok(fin.duration >= 3.9 && fin.duration <= 4.2, `길이 ${fin.duration}`);
+    assert.ok(fin.width * 4 === fin.height * 3, '3:4');
     // 영상 비용은 스레드 한도와 따로 (영상 한도 안에서 예약·정산)
     assert.equal(budget.productSpent(pid).committed, before, '스레드 사용액에 영상 비용이 더해지지 않음');
     assert.ok(budget.jobTotals(job.id).committed > 0 && budget.jobTotals(job.id).committed <= 600);

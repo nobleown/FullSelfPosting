@@ -532,9 +532,9 @@ async function stepMedia(env) {
       <div class="row between" style="gap:8px;flex-wrap:wrap"><b>🎬 원문 장면 · 핵심 순간</b>
         <div class="row" style="gap:6px;flex-wrap:wrap">
           <button type="button" class="btn sm" id="srcRe" ${srcBusy || !srcLoaded ? 'disabled' : ''}>${srcBusy ? '분석 중…' : ss ? '다시 분석' : '원문 분석하기'}</button>
-          <label class="btn sm ${srcBusy ? 'disabled' : ''}" for="srcFile" title="원문 영상 주소가 만료됐거나 다른 영상을 쓰고 싶을 때">원문 영상 올리기</label>
-          <input type="file" id="srcFile" accept="video/mp4,video/quicktime,video/webm" hidden ${srcBusy ? 'disabled' : ''}></div></div>
-      ${srcBusy ? '<div class="hint" style="margin-top:6px">원문 영상에서 장면을 뽑아 분석하는 중이에요… (30초~1분)</div>' : ''}
+          <label class="btn sm ${srcBusy ? 'disabled' : ''}" for="srcFile" title="원문 주소가 만료됐거나, 더 잘 보여주는 참고 영상·캡처가 있을 때 (여러 개 선택 가능)">참고 영상·사진 올리기</label>
+          <input type="file" id="srcFile" accept="video/mp4,video/quicktime,video/webm,image/jpeg,image/png,image/webp" multiple hidden ${srcBusy ? 'disabled' : ''}></div></div>
+      ${srcBusy ? `<div class="hint" style="margin-top:6px">${srcBusy === true ? '원문 영상에서 장면을 뽑아 분석하는 중이에요… (30초~1분)' : esc(srcBusy)}</div>` : ''}
       ${ok ? `
         ${ss.frame_urls?.length ? `<div class="src-frames">${ss.frame_urls.map((u, i) => `<img src="${esc(u)}" alt="원문 장면 ${i + 1}" loading="lazy">`).join('')}</div>` : ''}
         <div class="hint" style="margin-top:6px;line-height:1.6">
@@ -548,9 +548,9 @@ async function stepMedia(env) {
           <div class="row" style="margin-top:8px"><button type="button" class="btn sm" id="srcSame" data-busy="반영 중…">같은 상품이 맞아요</button></div></div>` : ''}
         ${ok && ss.user_confirmed_match && ss.function_matches_product === false ? '<div class="hint" style="margin-top:6px">✅ 판매자 확인: 원문 속 상품과 같은 상품으로 보고 원문 장면을 써요.</div>' : ''}
         ${!mism && !ss.has_usage_scene ? '<div class="hint" style="margin-top:6px">원문에 실제로 쓰는 장면이 없어 상품 특징으로 장면을 정해요.</div>' : ''}
-        ${!mism && ss.video_recommended ? `<div class="hint" style="margin-top:6px">🎥 영상 추천: ${esc(ss.video_reason_ko || '움직임이 매력인 상품이에요.')}<br>만든 이미지 중 마음에 드는 것에서 “🎬 5초 영상”을 누르면 돼요.</div>` : ''}
-        <div class="faint" style="margin-top:6px">원문은 분석에만 쓰고 게시하지 않아요. 장면은 새 장소·새 인물·새 구도로 AI가 새로 만들어요.</div>`
-    : ss?.status === 'none' ? `<div class="hint" style="margin-top:6px">${esc(ss.reason || '원문 장면을 찾지 못했어요.')} 원문 영상 파일이 있으면 “원문 영상 올리기”로 올려 주세요.</div>`
+        ${!mism && (ss.video_recommended || ss.has_transformation) ? `<div class="hint" style="margin-top:6px">🎥 영상 추천: ${esc(ss.video_reason_ko || '움직임이 매력인 상품이에요.')}<br>만든 이미지 중 마음에 드는 것에서 “🎬 시연 영상”을 누르면 돼요.</div>` : ''}
+        <div class="faint" style="margin-top:6px">원문·참고 자료는 분석에만 쓰고 게시하지 않아요. 장면은 새 장소·새 인물·새 구도로 AI가 새로 만들어요.</div>`
+    : ss?.status === 'none' ? `<div class="hint" style="margin-top:6px">${esc(ss.reason || '원문 장면을 찾지 못했어요.')} 원문 영상이나 캡처가 있으면 “참고 영상·사진 올리기”로 올려 주세요.</div>`
       : '<div class="hint" style="margin-top:6px">원문 SNS 영상에서 장면을 뽑아, 사람들이 “와” 한 핵심 순간을 찾고 첫 이미지를 그 순간으로 새로 만들어요.</div>'}
       ${err ? errorBox(err) : ''}</div>`;
     box.querySelector('#srcRe').onclick = () => runSrc({ force: !!src });
@@ -559,18 +559,24 @@ async function stepMedia(env) {
       try { const r = await api.post(`/products/${id}/source-scene/confirm`, { same: true }); src = r.scene; if (r.creative) concept = r.creative; drawSrc(); drawConcept(); toast('같은 상품으로 확인했어요. 원문의 핵심 순간으로 이미지를 만들어요.'); } catch (x) { drawSrc(x); }
     });
     box.querySelector('#srcFile').onchange = (ev) => {
-      const f = ev.target.files?.[0];
-      if (!f) return;
-      if (f.size > 80 * 1024 * 1024) { drawSrc({ message: '영상이 너무 커요. 80MB 이하로 올려 주세요.' }); return; }
-      runSrc({ file: f });
+      // 영상 먼저(장면을 새로 뽑음) → 사진은 그 장면에 더해서 분석
+      const files = [...(ev.target.files || [])].sort((x, y) => (y.type.startsWith('video') ? 1 : 0) - (x.type.startsWith('video') ? 1 : 0));
+      if (!files.length) return;
+      if (files.some((f) => f.size > 80 * 1024 * 1024)) { drawSrc({ message: '파일이 너무 커요. 80MB 이하로 올려 주세요.' }); return; }
+      if (files.filter((f) => f.type.startsWith('video')).length > 1) { drawSrc({ message: '영상은 한 번에 하나만 올려 주세요. (사진은 여러 장 가능)' }); return; }
+      runSrc({ files });
     };
   }
-  async function runSrc({ force = false, file = null } = {}) {
+  async function runSrc({ force = false, files = null } = {}) {
     srcBusy = true; drawSrc();
     try {
-      const r = file
-        ? await api(`/products/${id}/source-scene/upload`, { method: 'POST', raw: file, headers: { 'content-type': 'application/octet-stream' } })
-        : await api.run(`/products/${id}/source-scene`, { force });
+      let r;
+      if (files?.length) {
+        for (const [i, f] of files.entries()) {
+          srcBusy = `${files.length > 1 ? `${i + 1}/${files.length} ` : ''}${f.type.startsWith('video') ? '참고 영상에서 장면을 뽑아 분석하는 중이에요… (30초~1분)' : '참고 사진을 더해 다시 분석하는 중이에요…'}`; drawSrc();
+          r = await api(`/products/${id}/source-scene/upload`, { method: 'POST', raw: f, headers: { 'content-type': 'application/octet-stream' } });
+        }
+      } else r = await api.run(`/products/${id}/source-scene`, { force });
       src = r.scene; if (r.creative) concept = r.creative;
       srcBusy = false; drawSrc(); drawConcept();
       if (src?.status === 'ok') toast(src.function_matches_product === false ? '원문 속 상품이 쿠팡 상품과 달라 보여요. 확인해 주세요.' : `핵심 순간: ${src.key_moment_ko || '분석 완료'}`, src.function_matches_product === false ? 'bad' : '');
@@ -859,9 +865,9 @@ async function stepMedia(env) {
   async function videoModal(assetId) {
     const a = env.assets.find((x) => x.id === assetId);
     const m = modal(`<h2 style="margin:0 0 4px">이 이미지로 시연 영상 만들기</h2><div id="vdBody"><p class="hint">예상 비용을 계산하는 중…</p></div>`);
-    const st = { mode: null, seconds: null, start_ko: null, motion_ko: null };
+    const st = { mode: null, seconds: null, model_id: null, start_ko: null, motion_ko: null };
     const load = async () => {
-      const q = new URLSearchParams(Object.entries({ mode: st.mode, seconds: st.seconds }).filter(([, v]) => v != null));
+      const q = new URLSearchParams(Object.entries({ mode: st.mode, seconds: st.seconds, model_id: st.model_id }).filter(([, v]) => v != null));
       return api.get(`/media/assets/${assetId}/video${q.toString() ? `?${q}` : ''}`);
     };
     let info;
@@ -882,6 +888,7 @@ async function stepMedia(env) {
           <button class="btn sm ${demo ? 'primary' : ''}" data-mode="demo">변화 과정 보여주기${info.suggested_mode === 'demo' ? ' · 추천' : ''}</button>
           <button class="btn sm ${demo ? '' : 'primary'}" data-mode="motion">이 장면 움직이기${info.suggested_mode === 'motion' ? ' · 추천' : ''}</button></div>
           <div class="hint">${demo ? '변화 전 시작 장면을 먼저 만들고, 이 이미지로 끝나는 영상이에요. 예) 납작한 그림 → 드라이기 바람 → 폭신하게 부풀어 오름' : '이 이미지에서 시작해 자연스럽게 움직여요. 예) 무드등 빛이 숨 쉬듯 밝아졌다 어두워짐'}</div></div>` : ''}
+        ${info.model_choices.length > 1 ? `<div class="field" style="margin-bottom:10px"><label>영상 모델</label><div class="row" style="gap:6px;flex-wrap:wrap">${info.model_choices.map((c) => `<button class="btn sm ${c.id === info.model_id ? 'primary' : ''}" data-model="${esc(c.id)}">${esc(c.label.split(' · ')[0])}${c.tier === 'value' ? ' (가성비)' : c.tier === 'quality' ? ' (고품질)' : ''} · 약 ${won(c.estimated_krw)}</button>`).join('')}</div></div>` : ''}
         ${info.second_choices.length > 1 ? `<div class="field" style="margin-bottom:10px"><label>길이</label><div class="row" style="gap:6px">${info.second_choices.map((sec) => `<button class="btn sm ${sec === info.seconds ? 'primary' : ''}" data-sec="${sec}">${sec}초</button>`).join('')}</div></div>` : ''}
         ${demo ? `<div class="field"><label>시작 장면 (변화 전)</label><textarea class="input" id="vdStart" rows="2" maxlength="300" placeholder="예: 공룡 스케치 위에 매직펜으로 색을 칠하는 중, 그림은 아직 납작함">${esc(st.start_ko)}</textarea></div>` : ''}
         <div class="field"><label>영상 속 움직임</label><textarea class="input" id="vdMotion" rows="2" maxlength="300" placeholder="예: 드라이기로 따뜻한 바람을 쐬자 그림이 입체적으로 부풀어 오름">${esc(st.motion_ko)}</textarea>
@@ -898,12 +905,13 @@ async function stepMedia(env) {
         keep(); Object.assign(st, patch);
         try { info = await load(); paint(); } catch (x) { m.el.querySelector('#vdOut').innerHTML = errorBox(x); }
       };
-      m.el.querySelectorAll('[data-mode]').forEach((b) => { b.onclick = () => reload({ mode: b.dataset.mode, seconds: null }); });
-      m.el.querySelectorAll('[data-sec]').forEach((b) => { b.onclick = () => reload({ mode: info.mode, seconds: Number(b.dataset.sec) }); });
+      m.el.querySelectorAll('[data-mode]').forEach((b) => { b.onclick = () => reload({ mode: b.dataset.mode, seconds: null, model_id: null }); });
+      m.el.querySelectorAll('[data-model]').forEach((b) => { b.onclick = () => reload({ mode: info.mode, model_id: b.dataset.model }); });
+      m.el.querySelectorAll('[data-sec]').forEach((b) => { b.onclick = () => reload({ mode: info.mode, model_id: info.model_id, seconds: Number(b.dataset.sec) }); });
       m.el.querySelector('#vdGo').onclick = (e) => busy(e.currentTarget, async () => {
         keep();
         try {
-          const r = await api.post(`/media/assets/${assetId}/video`, { mode: info.mode, seconds: info.seconds, start_ko: info.mode === 'demo' ? st.start_ko : undefined, motion_ko: st.motion_ko });
+          const r = await api.post(`/media/assets/${assetId}/video`, { mode: info.mode, model_id: info.model_id, seconds: info.seconds, start_ko: info.mode === 'demo' ? st.start_ko : undefined, motion_ko: st.motion_ko });
           m.close();
           job = r.job; drawJob(); drawPlan(); startPoll();
           window.dispatchEvent(new Event('ta:jobs'));
@@ -973,7 +981,7 @@ async function stepMedia(env) {
     srcLoaded = true; drawSrc();
     if (gem?.status !== 'connected') return;
     // 원문 장면이 먼저 있어야 첫 장(핵심 순간)과 콘셉트가 맞게 정해져요
-    if (!src || (src.version || 0) < 4) { await runSrc(); if (concept) return; }
+    if (!src || (src.version || 0) < 5) { await runSrc(); if (concept) return; }
     if (!concept) {
       conceptBusy = true; drawConcept();
       try { concept = (await api.post(`/products/${id}/creative`, {})).creative; } catch { /* 버튼으로 다시 */ }

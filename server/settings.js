@@ -43,6 +43,13 @@ const DEFAULTS = {
         out_width: 720, out_height: 960, pricing_verified: false, pricing_version: '2026-11 문서 기준',
       },
       // 상품 특징 시연 클립: 시작 장면(변화 전)과 끝 장면(고른 이미지)을 정해 주면 그 사이의 변화 과정을 만든다
+      'fal-ai/bytedance/seedance/v1/lite/image-to-video': {
+        label: 'Seedance 1.0 Lite · 처음→끝 장면', provider: 'fal', family: 'seedance', resolution: '720p', tier: 'value',
+        enabled: true, role: 'demo', input_style: 'first_last', frame_keys: ['image_url', 'end_image_url'], billing_unit: 'second', usd_per_unit_micros: 22000,
+        duration_choices: [3, 4, 5], supports_negative_prompt: false, orientation: 'portrait',
+        extra_input: { aspect_ratio: '3:4', resolution: '720p', camera_fixed: true },
+        out_width: 720, out_height: 960, pricing_verified: false, pricing_version: 'fal 가격 API: 100만 토큰당 $1, 토큰=가로×세로×24fps×초÷1024 → 720p 약 $0.022/초',
+      },
       'fal-ai/veo3.1/lite/first-last-frame-to-video': {
         label: 'Veo 3.1 Lite · 처음→끝 장면', provider: 'fal', family: 'veo', resolution: '720p', tier: 'quality',
         enabled: true, role: 'demo', input_style: 'first_last', billing_unit: 'second', usd_per_unit_micros: 50000,

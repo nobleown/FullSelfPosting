@@ -373,7 +373,7 @@ r.get('/media/jobs/active', (req, res) => {
 });
 r.get('/media/jobs/:id', (req, res) => res.json({ job: production.getJob(int(req.params.id), uid(req)) }));
 // 고른 AI 이미지로 3~6초 시연 영상: 미리 예상 비용·남은 금액·추천 방식·기본 문구 확인 → 만들기
-const clipOpts = (q) => ({ mode: ['demo', 'motion'].includes(q?.mode) ? q.mode : undefined, seconds: Number(q?.seconds) || undefined,
+const clipOpts = (q) => ({ mode: ['demo', 'motion'].includes(q?.mode) ? q.mode : undefined, seconds: Number(q?.seconds) || undefined, model_id: typeof q?.model_id === 'string' ? q.model_id.slice(0, 120) : undefined,
   start_ko: typeof q?.start_ko === 'string' ? q.start_ko : undefined, motion_ko: typeof q?.motion_ko === 'string' ? q.motion_ko : undefined });
 r.get('/media/assets/:id/video', a(async (req, res) => res.json(await production.videoFromImage(uid(req), int(req.params.id), { ...clipOpts(req.query), preview: true }))));
 r.post('/media/assets/:id/video', auth.requireFeature('produce'), a(async (req, res) => res.json(await production.videoFromImage(uid(req), int(req.params.id), clipOpts(req.body)))));
@@ -408,8 +408,9 @@ r.post('/products/:id/source-scene/upload', auth.requireFeature('produce'), expr
   const pid = int(req.params.id);
   products.getOwned(pid, uid(req));
   const t = req.body?.length ? assets.sniff(req.body) : null;
-  if (!t || t.type !== 'video') throw new AppError('ASSET_UNSUPPORTED', { message: '원문 영상은 MP4·MOV·WEBM 영상 파일만 올릴 수 있어요.' });
-  await sourcescene.analyze(uid(req), pid, { videoBuffer: req.body });
+  if (!t || !['video', 'image'].includes(t.type)) throw new AppError('ASSET_UNSUPPORTED', { message: '참고 자료는 MP4·MOV·WEBM 영상이나 JPG·PNG·WEBP 사진만 올릴 수 있어요.' });
+  // 영상: 새로 장면을 뽑아 분석 / 사진(캡처): 지금까지 분석한 장면에 더해서 다시 분석
+  await sourcescene.analyze(uid(req), pid, t.type === 'video' ? { videoBuffer: req.body } : { imageBuffers: [req.body] });
   const creative = await require('../services/creative').ensure(uid(req), pid).catch(() => null);
   res.json({ scene: srcView(pid), creative });
 }));

@@ -198,20 +198,21 @@ async function videoFromImage(ownerId, assetId, opts = {}) {
   const scope = clipCap > 0 ? 'clip' : 'thread';
   const room = scope === 'clip' ? clipCap : threadRoom;
   const fam = [m.primary_video_family, m.fallback_video_family].filter(Boolean);
-  const byQuality = (x, y) => parseInt(y[1].resolution, 10) - parseInt(x[1].resolution, 10);
-  const flf = Object.entries(m.video).filter(([, c]) => c.enabled && c.input_style === 'first_last').sort(byQuality);
-  const i2v = Object.entries(m.video).filter(([, c]) => c.enabled && c.input_style !== 'first_last' && (!fam.length || fam.includes(c.family))).sort(byQuality);
+  const flf = Object.entries(m.video).filter(([, c]) => c.enabled && c.input_style === 'first_last');
+  const i2v = Object.entries(m.video).filter(([, c]) => c.enabled && c.input_style !== 'first_last' && (!fam.length || fam.includes(c.family)));
   const changeProduct = srcOk && (ss.has_transformation || (ss.process_steps || []).length > 1);
   const suggested = flf.length && (changeProduct || !i2v.length) ? 'demo' : 'motion';
   const mode = opts.mode === 'demo' && flf.length ? 'demo' : opts.mode === 'motion' && i2v.length ? 'motion' : suggested;
   const want = Math.max(3, Math.min(8, Number(opts.seconds) || 4)); // 3~5초 짧은 시연이 기본
   const startModel = mode === 'demo' ? START_FRAME_MODELS.find((id) => m.image[id] && imageModel.usableModel(id)) || null : null;
+  // 해상도 높은 순 → 같은 해상도면 저렴한 순. 사용자가 모델을 고르면 그 모델
   const tries = (mode === 'demo' ? flf : i2v).map(([id, cfg]) => {
     const opt = budget.pickVideoOption(cfg, want);
     const est = opt ? budget.estimate({ aiImages: startModel ? [{ model_id: startModel }] : [], aiVideos: [{ model_id: id, option: opt }], geminiCalls: mode === 'demo' ? 2 : 1, needsFfmpeg: true, capKrw: room }) : null;
     return { id, cfg, opt, est };
-  }).filter((t) => t.opt);
-  const pick = tries.find((t) => t.est.within_cap) || null;
+  }).filter((t) => t.opt).sort((x, y) => (parseInt(y.cfg.resolution, 10) - parseInt(x.cfg.resolution, 10)) || (x.est.total_krw - y.est.total_krw));
+  const wanted = opts.model_id ? tries.find((t) => t.id === opts.model_id) : null;
+  const pick = wanted ? (wanted.est.within_cap ? wanted : null) : tries.find((t) => t.est.within_cap) || null;
   const cheapest = tries.length ? tries.reduce((x, c) => (c.est.total_krw < x.est.total_krw ? c : x)) : null;
   const blockers = [];
   if (!okImage) blockers.push({ code: 'QA_FAILED', message: '검수를 통과했거나 직접 승인한 이미지로 만들 수 있어요.' });
@@ -220,10 +221,10 @@ async function videoFromImage(ownerId, assetId, opts = {}) {
   else if (mode === 'demo' && !startModel) blockers.push({ code: 'MODEL_DISABLED', message: '시작 장면(변화 전)을 만들 이미지 모델을 지금 쓸 수 없어요.', hint: '운영자 설정에서 이미지 편집 모델(FLUX Kontext 등)의 단가를 확인·저장하세요.' });
   else if (!pick) {
     blockers.push(scope === 'clip'
-      ? { code: 'BUDGET_EXCEEDED', message: `시연 영상 1개 상한(${room}원)보다 비싸요. 가장 저렴한 구성도 약 ${cheapest.est.total_krw}원이 필요해요.`, hint: '운영자 설정 → 예산 정책에서 "시연 영상 1개 상한"을 조정하세요.' }
-      : { code: 'BUDGET_EXCEEDED', message: `이 스레드의 남은 금액(${room}원)으로는 영상을 만들 수 없어요. 가장 저렴한 구성도 약 ${cheapest.est.total_krw}원이 필요해요.`, hint: '운영자 설정 → 예산 정책에서 "시연 영상 1개 상한"을 정하면 스레드 한도와 따로 만들 수 있어요.' });
+      ? { code: 'BUDGET_EXCEEDED', message: `시연 영상 1개 상한(${room}원)보다 비싸요. ${wanted ? `이 모델은 약 ${wanted.est.total_krw}원` : `가장 저렴한 구성도 약 ${cheapest.est.total_krw}원`}이 필요해요.`, hint: '다른 모델·짧은 길이를 고르거나, 운영자 설정 → 예산 정책에서 "시연 영상 1개 상한"을 조정하세요.' }
+      : { code: 'BUDGET_EXCEEDED', message: `이 스레드의 남은 금액(${room}원)으로는 영상을 만들 수 없어요. ${wanted ? `이 모델은 약 ${wanted.est.total_krw}원` : `가장 저렴한 구성도 약 ${cheapest.est.total_krw}원`}이 필요해요.`, hint: '운영자 설정 → 예산 정책에서 "시연 영상 1개 상한"을 정하면 스레드 한도와 따로 만들 수 있어요.' });
   }
-  const chosen = pick || cheapest;
+  const chosen = pick || wanted || cheapest;
   if (chosen && !chosen.cfg.pricing_verified) blockers.push({ code: 'PRICING_UNVERIFIED', message: `영상 모델(${chosen.cfg.label}) 단가가 아직 확인되지 않았어요.`, hint: '운영자 설정 → 모델에서 현재 공식 단가를 확인하고 저장하면 만들 수 있어요.' });
   const running = db.one(`SELECT id FROM generation_jobs WHERE product_id = ? AND job_status NOT IN (${TERMINAL.map(() => '?').join(',')})`, asset.product_id, ...TERMINAL);
   if (running) blockers.push({ code: 'CONFLICT', message: '진행 중인 제작이 끝난 뒤에 영상을 만들 수 있어요.' });
@@ -235,6 +236,7 @@ async function videoFromImage(ownerId, assetId, opts = {}) {
     model_id: chosen?.id || null, label: chosen?.cfg.label || null, resolution: chosen?.cfg.resolution || null,
     seconds: chosen ? Math.round(chosen.opt.gen_seconds * 10) / 10 : null, estimated_krw: chosen?.est.total_krw ?? null,
     second_choices: chosen ? budget.videoOptions(chosen.cfg).map((o) => Math.round(o.gen_seconds * 10) / 10) : [],
+    model_choices: tries.map((t) => ({ id: t.id, label: t.cfg.label, tier: t.cfg.tier || null, seconds: Math.round(t.opt.gen_seconds * 10) / 10, estimated_krw: t.est.total_krw, fits: t.est.within_cap, verified: !!t.cfg.pricing_verified })),
     start_model: startModel ? { id: startModel, label: m.image[startModel].label } : null,
     start_ko: defaultStartKo, motion_ko: defaultMotionKo,
     recommended: srcOk ? !!ss.video_recommended || !!ss.has_transformation : null, reason: srcOk ? ss.video_reason_ko || ss.selling_point_ko || null : null,
@@ -895,8 +897,9 @@ async function stepAiVideo(job) {
       : s.extra.from_asset_id
         ? analysisSvc.buildMotionPrompt(analysis, ssNow, s.extra.motion, vcfg.supports_negative_prompt)
         : analysisSvc.buildVideoPrompt(analysis, tpl, { purpose: s.purpose, action: s.action, camera: s.camera, duration: s.duration }, vcfg.supports_negative_prompt);
+    const [firstKey, lastKey] = vcfg.frame_keys || ['first_frame_url', 'last_frame_url']; // 모델마다 처음·끝 장면 입력 이름이 다름
     const input = firstLast
-      ? { prompt: pr.prompt, first_frame_url: imageUrlFor(firstAsset), last_frame_url: imageUrlFor(refAsset), ...(s.extra.input || {}), ...(vcfg.extra_input || {}) }
+      ? { prompt: pr.prompt, [firstKey]: imageUrlFor(firstAsset), [lastKey]: imageUrlFor(refAsset), ...(s.extra.input || {}), ...(vcfg.extra_input || {}) }
       : { image_url: imageUrlFor(refAsset), prompt: pr.prompt, ...(s.extra.input || {}), ...(vcfg.extra_input || {}) };
     if (pr.negative_prompt) input.negative_prompt = pr.negative_prompt;
     if (vcfg.family === 'longcat') { input.fps = vcfg.fps; input.enable_prompt_expansion = false; }
@@ -993,7 +996,7 @@ async function stepEdit(job) {
       const final = path.join(tmp, 'final.mp4');
       await ffmpeg.concat(clips, final, { maxDuration: Math.min(10, f.target_seconds + 0.05) });
       const info = await ffmpeg.probe(final);
-      const v = ffmpeg.validateOutputSpec(info);
+      const v = ffmpeg.validateOutputSpec(info, { minSeconds: plan.clip_mode ? 2.9 : 4.9 }); // 시연 영상은 3~6초
       if (!v.ok) throw new AppError('FILE_CORRUPT', { detail: v.issues.join(', ') });
       const srcMeta = needsAi && aiAsset ? { width: Math.min(aiAsset.width, info.width), height: Math.min(aiAsset.height, info.height), fps: aiAsset.fps } : null;
       const realRights = f.scenes.filter((s) => s.type !== 'ai_video').map((s) => db.one('SELECT rights_status FROM media_assets WHERE id = ?', s.source_asset_id)?.rights_status);

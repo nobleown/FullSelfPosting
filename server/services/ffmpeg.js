@@ -181,14 +181,14 @@ async function extractFrames(video, duration, points = [0, 0.25, 0.5, 0.75, 1]) 
 }
 
 /** 최종 출력 규격 검증 */
-function validateOutputSpec(info, { minW = 540, minH = 720 } = {}) {
+function validateOutputSpec(info, { minW = 540, minH = 720, minSeconds = 4.9 } = {}) {
   const issues = [];
   if (!info.width || !info.height) issues.push('영상 스트림 없음');
   else {
     if (info.width * 4 !== info.height * 3) issues.push(`화면 비율 3:4 아님 (${info.width}×${info.height})`);
     if (info.width < minW || info.height < minH) issues.push(`최소 해상도 미달 (${info.width}×${info.height})`);
   }
-  if (!(info.duration >= 4.9 && info.duration <= 10.1)) issues.push(`영상 길이 5~10초 아님 (${info.duration?.toFixed?.(2)}초)`);
+  if (!(info.duration >= minSeconds && info.duration <= 10.1)) issues.push(`영상 길이 ${Math.round(minSeconds)}~10초 아님 (${info.duration?.toFixed?.(2)}초)`);
   if (info.codec !== 'h264') issues.push(`코덱 H.264 아님 (${info.codec})`);
   if (info.pix_fmt !== 'yuv420p') issues.push(`픽셀 형식 yuv420p 아님 (${info.pix_fmt})`);
   if (info.has_audio) issues.push('음성 트랙 포함');

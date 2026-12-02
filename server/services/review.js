@@ -109,7 +109,8 @@ async function reviewVideo(ownerId, asset, refs, { sceneNote = '' } = {}) {
   const passScore = settings.getSection('production').qa_pass_score;
   const file = assets.absPath(asset.storage_key);
   const info = await ffmpeg.probe(file);
-  const tech = ffmpeg.validateOutputSpec(info);
+  const clipJob = asset.job_id ? db.J(db.one('SELECT plan FROM generation_jobs WHERE id = ?', asset.job_id)?.plan, {}) : {};
+  const tech = ffmpeg.validateOutputSpec(info, { minSeconds: clipJob.clip_mode ? 2.9 : 4.9 }); // 시연 영상은 3~6초
   if (!tech.ok) {
     const s = { identity: 0, realism: 0, consistency: 0, interaction: 0, camera: 0, clarity: 0, hands_present: false, critical_failures: [], failure_reasons: tech.issues.map((i) => `[규격] ${i}`), uncertain_items: [] };
     return store(asset.id, 'ffprobe', s, 0, 'FAIL', { ...tech, info });

@@ -295,7 +295,8 @@ function buildDemoMotionPrompt(analysis, ss, motionEn, seconds, supportsNegative
   const lines = [
     `A realistic vertical smartphone demo video of about ${seconds || 4} seconds, one continuous shot. It starts exactly on the first frame and ends exactly on the last frame.`,
     `ACTION (in order, at natural real-world speed): ${motion}`,
-    ...(usable && ss.has_transformation && ss.transformation ? [`REAL CHANGE (the product's verified function, seen in a real video): it happens gradually and physically plausibly between the first and last frame: ${ss.transformation}`] : []),
+    ...(usable && ss.has_transformation && ss.transformation ? [`REAL CHANGE (the product's verified function, seen in a real video): it happens gradually and physically plausibly between the first and last frame: ${ss.transformation}. The change spreads progressively from exactly where the tool or action is working, following it as it moves slowly, the way it looks in a real-time demo.`] : []),
+    ...(usable && ss.has_transformation && ss.result_look ? [`THE CHANGED PARTS LOOK LIKE: ${ss.result_look}`] : []),
     ...(usable && ss.required_props?.length ? [`Ordinary tools in the action (not part of the product): ${ss.required_props.join('; ')}`] : []),
     'PRODUCT IDENTITY: Preserve the exact product in the frames. Its geometry, color, materials, branding and all visible parts stay identical in every frame.',
     'CAMERA: handheld phone, nearly static, no cuts, no zoom jumps. Keep the lighting and background of the frames consistent.',

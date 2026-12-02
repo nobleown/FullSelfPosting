@@ -71,6 +71,7 @@ export async function render(ctx) {
     gate: { ok: () => true, msg: '', reason: null }, preview,
     reload: async () => { data = await api.get(`/products/${id}`); return data; },
     drawPreview: () => drawPreview(el.querySelector('#preview'), el.querySelector('#pvCount'), preview),
+    drawHead: (opts) => { const h = el.querySelector('#productHead'); if (h && data) h.outerHTML = productHead(data.product, data.thread_cost, opts); },
     /** 작성 계정 전환: 이 글의 계정으로 저장 → 말투·미리보기·발행 계정이 함께 바뀐다 */
     setAccount: async (accId, { rerender = true } = {}) => {
       const a = accounts.find((x) => x.id === Number(accId));
@@ -85,6 +86,11 @@ export async function render(ctx) {
     },
   };
   el.querySelectorAll('[name=accsw]').forEach((r) => { r.onchange = () => env.setAccount(r.value); });
+  el.addEventListener('click', (e) => {
+    const c = e.target.closest('[data-copy]');
+    if (!c) return;
+    navigator.clipboard.writeText(c.dataset.copy).then(() => toast('파트너스 링크를 복사했어요.'), () => toast('복사하지 못했어요. 링크를 길게 눌러 복사하세요.', 'bad'));
+  });
   const next = el.querySelector('#nextBtn');
   const why = () => (env.gate.reason ? env.gate.reason() : '') || env.gate.msg || '이 단계를 먼저 완료하세요.';
   // 다음 버튼: 이 단계의 작업이 끝나야 활성화 (0.4초마다 상태 확인)
@@ -170,15 +176,21 @@ function mountAutopilot(el, env, step) {
   return () => clearTimeout(timer);
 }
 
-function productHead(p, cost) {
-  return `<div class="product-head card" style="padding:12px 14px">
+/** 맨 위 상품 카드: 선택한 쿠팡 상품과 파트너스 링크를 한 곳에서 보여준다 (매칭 단계에서 따로 반복하지 않음) */
+function productHead(p, cost, { linkBusy = false } = {}) {
+  const link = p.affiliate?.shorten_url;
+  const matched = p.match_status && p.match_status !== 'none';
+  const linkHtml = link
+    ? `<a class="badge ok ph-link" href="${esc(link)}" target="_blank" rel="noopener" title="쿠팡파트너스 링크 · 상품 ID 검증 완료">🔗 ${esc(link.replace(/^https?:\/\//, ''))}</a><button type="button" class="ph-copy" data-copy="${esc(link)}" title="링크 복사">복사</button>`
+    : matched ? `<span class="badge ${linkBusy ? '' : 'warn'}">${linkBusy ? '<span class="spin" style="width:10px;height:10px"></span>파트너스 링크 만드는 중…' : '파트너스 링크 없음'}</span>` : '';
+  return `<div class="product-head card" id="productHead" style="padding:12px 14px">
     ${p.matched?.image ? `<img src="${esc(p.matched.image)}" alt="" referrerpolicy="no-referrer" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'ph'}))">` : '<div class="ph"></div>'}
     <div style="min-width:0"><div class="t">${esc(p.matched?.name || p.title)}</div>
       <div class="row" style="gap:6px;font-size:12px">
-        ${p.match_status !== 'none' ? '<span class="badge ok">쿠팡 매칭 완료</span>' : '<span class="badge">매칭 전</span>'}
-        ${p.affiliate?.shorten_url ? '<span class="badge ok">파트너스 링크</span>' : ''}
+        ${matched ? '<span class="badge ok">쿠팡 매칭 완료</span>' : '<span class="badge">매칭 전</span>'}
+        ${linkHtml}
         ${cost ? `<span class="badge ${cost.committed > cost.cap * 0.9 ? 'warn' : ''}" title="분석·이미지·재시도·글 작성 모두 포함">이 스레드 비용 ${cost.committed}원 / ${cost.cap}원</span>` : ''}
-        ${p.matched?.price ? `<span class="faint num">${won(p.matched.price)}</span>` : ''}
+        ${p.matched?.price ? `<span class="faint num">${won(p.matched.price)}${p.matched.is_rocket ? ' · 로켓' : ''}</span>` : ''}
         ${p.source_post?.url ? `<a href="${esc(p.source_post.url)}" target="_blank" rel="noopener" class="faint">원본 게시물 ↗</a>` : ''}
       </div></div></div>`;
 }
@@ -288,29 +300,44 @@ async function stepMatch(env) {
   gate.ok = () => !!env.p().affiliate?.shorten_url && !boxed(env.p().matched);
   gate.reason = () => (boxed(env.p().matched) ? '선택한 쿠팡 상품 사진이 상자 모습이라 진행할 수 없어요. 실물 사진이 있는 다른 후보를 고르세요.' : '');
   gate.msg = '쿠팡 상품을 선택하면 파트너스 링크가 만들어지고 다음으로 넘어갈 수 있어요.';
+  let linkErr = null;
+  let linkTried = false;
+  /** 쿠팡 상품을 골랐는데 파트너스 링크가 없으면 자동으로 만든다 (실패하면 한 번만 알리고 '다시 만들기' 버튼) */
+  const ensureLink = async () => {
+    if (!p().matched || p().affiliate?.shorten_url || boxed(p().matched) || ensureLink.busy || linkTried) return;
+    ensureLink.busy = true; linkTried = true; linkErr = null;
+    env.drawHead({ linkBusy: true });
+    try { await api.post(`/products/${id}/affiliate`); await env.reload(); } catch (x) { linkErr = x; }
+    ensureLink.busy = false;
+    if (!body.isConnected) return;
+    env.drawHead(); draw();
+    if (!linkErr) toast('쿠팡파트너스 링크를 만들었어요.');
+  };
   const draw = (searchErr) => {
     const a = p().attributes || {};
-    const cands = env.data().candidates;
     const sel = p().matched;
+    // 이미 고른 상품은 맨 위 상품 카드에 있으니 후보 목록에서는 뺀다
+    const cands = env.data().candidates.filter((c) => c.id !== p().matched_candidate_id);
     abInfo.innerHTML = p().affiliate?.shorten_url ? '✓ 링크 생성 완료' : '';
     body.innerHTML = `
       ${sel && boxed(sel) ? `<div class="alert bad"><b>선택한 쿠팡 상품 사진이 상자 모습이에요.</b>상품의 실제 모습을 알 수 없어 다음 단계로 진행할 수 없어요. 아래에서 실물 사진이 있는 다른 후보를 고르세요.</div>` : ''}
-      ${sel ? `<div class="card" style="border-color:var(--ok)"><div class="card-head"><h2>선택한 쿠팡 상품</h2><span class="badge ok">동일 상품 확인</span></div>
-        <dl class="kv"><dt>상품</dt><dd>${esc(sel.name)}</dd><dt>가격</dt><dd>${won(sel.price)}${sel.is_rocket ? ' · 로켓배송' : ''}</dd>
-        <dt>파트너스 링크</dt><dd>${p().affiliate?.shorten_url ? `<a class="mono" href="${esc(p().affiliate.shorten_url)}" target="_blank" rel="noopener">${esc(p().affiliate.shorten_url)}</a> <span class="badge ok">상품 ID 검증</span>` : '<button class="btn sm primary" id="affBtn" data-busy="생성 중…">링크 생성</button>'}</dd></dl>
-        <div id="affOut"></div></div>` : ''}
+      ${linkErr ? `<div class="alert bad"><b>파트너스 링크를 만들지 못했어요.</b> ${esc(linkErr.message)}${linkErr.hint ? `<div>${esc(linkErr.hint)}</div>` : ''}
+        <div style="margin-top:6px"><button class="btn sm" id="affRetry" data-busy="만드는 중…">링크 다시 만들기</button></div></div>` : ''}
       <div class="card">
-        <div class="card-head"><div><h2>쿠팡에서 동일 상품 찾기</h2><div class="hint">일치도와 판정 근거를 참고해 고르세요. 규격·색상이 명확히 다른 상품과 사진이 상자 모습인 상품은 선택할 수 없어요.</div></div></div>
+        <div class="card-head"><div><h2>${sel ? '다른 쿠팡 상품 찾기' : '쿠팡에서 동일 상품 찾기'}</h2><div class="hint">${sel
+          ? '선택한 상품은 맨 위에 있어요. 다른 상품으로 바꾸고 싶을 때만 검색하세요. 검색하면 선택한 상품을 뺀 다른 상품만 보여줘요.'
+          : '일치도와 판정 근거를 참고해 고르세요. 규격·색상이 명확히 다른 상품과 사진이 상자 모습인 상품은 선택할 수 없어요.'}</div></div></div>
         <form class="row" id="search"><input class="input" id="kw" value="${esc(a.search_queries?.[0] || [a.brand, a.model, a.product_name].filter(Boolean).join(' ') || (p().source_post ? '' : p().title))}" placeholder="${p().source_post && !a.extracted_at ? '원본 게시물에서 상품명을 찾는 중…' : '쿠팡 검색어'}" style="flex:1;min-width:200px"><button class="btn primary" data-busy="검색 중…">쿠팡 검색</button></form>
         <details style="margin-top:10px"><summary>상품 식별 정보 (판정 기준)</summary>
           <form class="grid grid-3" id="attrs" style="margin-top:10px">${[['product_name', '품목명'], ['brand', '브랜드'], ['model', '모델명'], ['spec', '규격'], ['color', '색상'], ['shape', '핵심 단어']].map(([k, l]) => `<div class="field"><label>${l}</label><input class="input" name="${k}" value="${esc(a[k] || '')}"></div>`).join('')}</form>
           <div class="row" style="margin-top:8px"><button class="btn sm" id="saveAttrs">저장 후 재판정</button>${p().source_post ? '<button class="btn sm" id="extract" data-busy="분석 중…">원본 게시물에서 AI 추출</button>' : ''}</div></details>
         <div id="searchOut" style="margin-top:10px">${searchErr ? errorBox(searchErr) : ''}</div>
-        ${cands.length && cands.every(boxed) ? '<div class="alert warn" style="margin-top:12px"><b>모든 후보의 쿠팡 사진이 상자 모습이에요.</b>상품의 실제 모습을 알 수 없어 진행할 수 없어요. 다른 검색어로 찾아보거나 다른 상품으로 시작하세요.</div>' : ''}
-        <div class="stack" style="margin-top:12px">${cands.length ? cands.map((c) => candCard(c, p().matched_candidate_id)).join('') : ''}</div>
+        ${!sel && cands.length && cands.every(boxed) ? '<div class="alert warn" style="margin-top:12px"><b>모든 후보의 쿠팡 사진이 상자 모습이에요.</b>상품의 실제 모습을 알 수 없어 진행할 수 없어요. 다른 검색어로 찾아보거나 다른 상품으로 시작하세요.</div>' : ''}
+        <div class="stack" style="margin-top:12px">${cands.length ? cands.map((c) => candCard(c, p().matched_candidate_id)).join('')
+          : sel ? '<div class="hint">다른 후보가 아직 없어요. 다른 상품으로 바꾸려면 쿠팡 검색을 누르세요.</div>' : ''}</div>
       </div>`;
     const doSearch = async (kw) => {
-      try { await api.run(`/products/${id}/coupang/search`, { keyword: kw }); await env.reload(); draw(); } catch (x) { draw(x); }
+      try { await api.run(`/products/${id}/coupang/search`, { keyword: kw }); await env.reload(); draw(); } catch (x) { await env.reload().catch(() => {}); draw(x); }
     };
     body.querySelector('#search').onsubmit = (e) => { e.preventDefault(); busy(e.submitter, () => doSearch(body.querySelector('#kw').value)); };
     body.querySelector('#saveAttrs').onclick = (e) => busy(e.currentTarget, async () => {
@@ -325,9 +352,12 @@ async function stepMatch(env) {
         const cid = b.dataset.pick;
         try {
           const r = await api.post(`/products/${id}/coupang/${cid}/confirm`, {});
-          await env.reload(); draw();
-          if (r.steps.affiliate?.ok === false) body.querySelector('#affOut').innerHTML = errorBox(r.steps.affiliate.error, { title: '파트너스 링크 생성 실패' });
-          else toast(`동일 상품 연결 완료 · 링크 생성${r.steps.images?.imported ? ' · 원문 이미지 확보' : ''}`);
+          await env.reload();
+          linkErr = r.steps.affiliate?.ok === false ? (r.steps.affiliate.error || { message: '알 수 없는 오류' }) : null;
+          linkTried = true;
+          env.drawHead(); draw();
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+          if (!linkErr) toast(`동일 상품 연결 완료 · 파트너스 링크 생성${r.steps.images?.imported ? ' · 원문 이미지 확보' : ''}`);
         } catch (x) { body.querySelector(`#co-${cid}`).innerHTML = errorBox(x); }
       });
     });
@@ -342,12 +372,13 @@ async function stepMatch(env) {
         } catch (x) { if (w) w.close(); body.querySelector(`#co-${cid}`).innerHTML = errorBox(x, { title: '파트너스 링크를 만들지 못했어요' }); }
       };
     });
-    const aff = body.querySelector('#affBtn');
-    if (aff) aff.onclick = () => busy(aff, async () => { try { await api.post(`/products/${id}/affiliate`); await env.reload(); draw(); } catch (x) { body.querySelector('#affOut').innerHTML = errorBox(x); } });
+    const retry = body.querySelector('#affRetry');
+    if (retry) retry.onclick = () => busy(retry, async () => { linkTried = false; await ensureLink(); });
     // 처음 들어오거나 아직 상품 식별 전이면 자동으로 식별 → 검색 (검색어는 서버가 본문·사진에서 뽑은 상품명 사용)
     if ((!cands.length || (!a.extracted_at && p().source_post)) && !searchErr && !draw.auto && !p().matched_candidate_id) { draw.auto = true; const btn = body.querySelector('#search button'); busy(btn, () => doSearch(a.extracted_at ? body.querySelector('#kw').value : '')); }
   };
   draw();
+  ensureLink();
 }
 
 function candCard(c, selectedId) {

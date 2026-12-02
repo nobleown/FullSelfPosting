@@ -1012,6 +1012,23 @@ test('쿠팡 검색어: 본문 첫 줄(후킹 문장)이 아니라 본문·사�
   assert.equal(r.candidates[0].verdict, 'same');
   assert.equal(products.getOwned(p.id, U).title, '루메나 H3X 무선 가습기', '제목도 실제 상품명으로');
   assert.deepEqual(matching.cleanQueries(['✅루메나 H3X!', '자다가 코 건조해서 코피 난 적 있지 정말 너무 힘들었어', '루메나 h3x']), ['루메나 H3X']);
+
+  // 이미 고른 쿠팡 상품은 다시 검색해도 후보로 또 나오지 않음 (선택 상품 1건 + 다른 상품만)
+  db.run('UPDATE products SET matched_candidate_id = ? WHERE id = ?', r.candidates[0].id, p.id);
+  let only = true;
+  const mk2 = mockFetch([
+    [/products\/search/, () => json(200, { rCode: '0', data: { productData: [
+      { productId: 12, productName: '루메나 무선 가습기 H3X 그레이', productPrice: 39900, productImage: 'https://img/hm.jpg', productUrl: 'https://link.coupang.com/re/b' },
+      ...(only ? [] : [{ productId: 13, productName: '루메나 무선 가습기 H3X 화이트', productPrice: 41900, productImage: 'https://img/hw.jpg', productUrl: 'https://link.coupang.com/re/c' }]),
+    ] } })],
+    [/generateContent/, (u, o) => geminiReply({ items: JSON.parse(o.body).contents[0].parts.map((x) => x.text?.match(/\[상품 (\d+)\]/)?.[1]).filter(Boolean).map((id) => ({ id: Number(id), view: 'visible' })) })],
+  ]);
+  await assert.rejects(() => matching.searchCandidates(U, p.id, '루메나 가습기'), (e) => e.code === 'COUPANG_NO_RESULT' && /선택한 상품 말고는/.test(e.message));
+  only = false;
+  const r2 = await matching.searchCandidates(U, p.id, '루메나 가습기');
+  mk2.restore();
+  assert.deepEqual(r2.candidates.map((c) => c.coupang_product_id).sort(), ['12', '13'], '선택한 상품은 한 번만');
+  assert.equal(products.getOwned(p.id, U).matched_candidate_id, r.candidates[0].id, '선택은 그대로 유지');
   creds.remove(U, 'gemini'); creds.remove(U, 'coupang');
 });
 

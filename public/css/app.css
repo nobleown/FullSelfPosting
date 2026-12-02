@@ -443,3 +443,8 @@ details summary { cursor: pointer; font-weight: 600; color: var(--muted); font-s
 a.toast { display: block; text-decoration: none; cursor: pointer; }
 .job-cancel-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
 @media (max-width: 600px) { .bg-jobs { padding: 4px 8px; font-size: 12px; } }
+
+/* 상단 상품 카드의 파트너스 링크 */
+.product-head .ph-link { text-decoration: none; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 600; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.product-head .ph-copy { border: 1px solid var(--border); background: var(--surface); color: var(--muted); border-radius: 999px; padding: 1px 8px; font-size: 12px; font-weight: 600; cursor: pointer; }
+.product-head .ph-copy:hover { color: var(--text); }

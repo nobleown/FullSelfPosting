@@ -169,14 +169,19 @@ async function searchCandidates(ownerId, productId, keyword) {
   const queries = auto ? (attrs.search_queries?.length ? attrs.search_queries : [[attrs.brand, attrs.model, attrs.product_name].filter(Boolean).join(' ') || p.title]) : [keyword.trim()];
   const q0 = String(queries[0] || '').trim();
   if (!q0) throw new AppError('VALIDATION', { message: '검색어가 필요합니다.' });
+  // 이미 고른 쿠팡 상품은 빼고 다른 상품만 후보로 (선택한 상품은 화면 맨 위에 따로 보임)
+  const selPid = db.one('SELECT c.coupang_product_id FROM products p JOIN coupang_candidates c ON c.id = p.matched_candidate_id WHERE p.id = ?', productId)?.coupang_product_id || null;
+  const others = (list) => (selPid ? list.filter((it) => String(it.coupang_product_id) !== String(selPid)) : list);
   // 쿠팡 검색 API 는 시간당 호출 제한이 있어 최대 2번: 첫 검색 결과에 관련 상품이 없으면 다음 검색어로 한 번 더
   let used = q0;
-  let items = await coupang.search(ownerId, q0, 10);
+  let items = others(await coupang.search(ownerId, q0, 10));
   if (auto && queries[1] && !items.some((it) => relevant(attrs, it))) {
-    const more = await coupang.search(ownerId, queries[1], 10).catch(() => []);
+    const more = others(await coupang.search(ownerId, queries[1], 10).catch(() => []));
     if (more.some((it) => relevant(attrs, it)) || !items.length) { items = more; used = queries[1]; }
   }
-  if (!items.length) throw new AppError('COUPANG_NO_RESULT', { detail: used });
+  if (!items.length) {
+    throw new AppError('COUPANG_NO_RESULT', selPid ? { detail: used, message: '선택한 상품 말고는 다른 검색 결과가 없어요.', hint: '브랜드·품목 이름을 바꿔 다시 검색해 보세요.' } : { detail: used });
+  }
   // 새 검색이면 이전 검색의 후보는 지운다 (선택한 후보는 유지)
   db.run('DELETE FROM coupang_candidates WHERE product_id = ? AND id != COALESCE((SELECT matched_candidate_id FROM products WHERE id = ?), 0)', productId, productId);
   for (const it of items) {

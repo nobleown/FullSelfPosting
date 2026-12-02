@@ -453,4 +453,94 @@ async function runProbeDisc(runId) {
   log(`probedisc ${runId} 끝`);
 }
 
-module.exports = { run, run3, runImages, runFix, runProbe, runProbeIg, runProbeIg2, runProbeNaver, runProbeDisc };
+/** 발굴 2차 확인: 도우인·샤오홍슈 새 검색 경로, 댓글, 도우인 저팔로워 폭발 순위, 인스타 댓글 */
+async function runProbeDisc2(runId) {
+  const creds = require('./credentials');
+  const owner = db.one("SELECT id FROM users WHERE role = 'admin' ORDER BY id LIMIT 1")?.id;
+  const c = creds.resolve(owner, 'tikhub');
+  const base = settings.getSection('endpoints').tikhub_base;
+  const H = { Authorization: `Bearer ${c.api_key}` };
+  log(`probedisc2 ${runId} 시작`);
+  let spec = null;
+  try { spec = await (await fetch(`${base}/openapi.json`, { signal: AbortSignal.timeout(60000) })).json(); } catch (e) { log(`probedisc2 spec ERR ${e.message}`); }
+  const ops = [];
+  for (const [p, o] of Object.entries(spec?.paths || {})) {
+    const hit = (/\/douyin\/search\//.test(p)) || (/\/xiaohongshu\//.test(p) && /search|comment|note_info|hot|trend/i.test(p)) || (/\/tiktok\/shop\/web\//.test(p)) || (/\/douyin\/billboard\/fetch_hot_total_(low_fan|video|high_search)/.test(p));
+    if (!hit) continue;
+    for (const [method, op] of Object.entries(o)) {
+      if (op.deprecated) continue;
+      const params = (op.parameters || []).filter((x) => x.in === 'query').map((x) => ({ name: x.name, req: !!x.required, def: x.schema?.default }));
+      let bodyProps = '';
+      try {
+        const ref = op.requestBody?.content?.['application/json']?.schema;
+        const sch = ref?.$ref ? ref.$ref.split('/').reduce((a, k) => (k === '#' ? spec : a?.[k]), null) : ref;
+        if (sch?.properties) bodyProps = Object.entries(sch.properties).map(([k, v]) => `${k}${(sch.required || []).includes(k) ? '*' : ''}${v.default !== undefined ? `=${JSON.stringify(v.default)}` : ''}`).join(',');
+        const ex = op.requestBody?.content?.['application/json']?.example || sch?.example;
+        if (ex) bodyProps += ` ex=${JSON.stringify(ex).slice(0, 200)}`;
+      } catch { /* 무시 */ }
+      ops.push({ method: method.toUpperCase(), p, params, bodyProps });
+      log(`probedisc2 spec ${method.toUpperCase()} ${p} (${params.map((x) => `${x.name}${x.req ? '*' : ''}${x.def !== undefined ? `=${x.def}` : ''}`).join(',')})${bodyProps ? ` body{${bodyProps}}` : ''} :: ${String(op.summary || '').slice(0, 60)}`);
+    }
+  }
+  const keysOf = (o) => (o && typeof o === 'object' ? Object.keys(o).slice(0, 40).join(',') : typeof o);
+  const shape = (j) => {
+    const d = j?.data ?? j;
+    const arrs = [];
+    const walk = (n, path, depth) => { if (!n || typeof n !== 'object' || depth > 7) return; if (Array.isArray(n)) { if (n.length && typeof n[0] === 'object') arrs.push(`${path}[${n.length}]{${keysOf(n[0]).slice(0, 300)}}`); if (n.length) walk(n[0], `${path}[0]`, depth + 1); return; } for (const [k, v] of Object.entries(n)) walk(v, `${path}.${k}`, depth + 1); };
+    walk(d, 'data', 0);
+    const nums = JSON.stringify(d || {}).match(/"(follower_count|digg_count|comment_count|collect_count|share_count|liked_count|collected_count|comment_count|create_time|time|last_update_time|play_count|desc|title|text|display_title)":"?[^",}]{0,40}/g) || [];
+    return `dataKeys=${keysOf(d)} arrays=${arrs.slice(0, 7).join(' | ').slice(0, 1500)} vals=${[...new Set(nums)].slice(0, 16).join(' ')}`;
+  };
+  const call = async (label, method, path, q, body) => {
+    const t0 = Date.now();
+    try {
+      const r = await fetch(`${base}${path}${q ? `?${new URLSearchParams(q)}` : ''}`, { method, headers: { ...H, ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(60000) });
+      const txt = await r.text();
+      let info = '';
+      try { info = shape(JSON.parse(txt)); } catch { info = short(txt, 200); }
+      log(`probedisc2 call ${label} ${r.status} ${Date.now() - t0}ms ${path} ${r.ok ? info : short(txt, 300)}`);
+      try { return JSON.parse(txt); } catch { return null; }
+    } catch (e) { log(`probedisc2 call ${label} ERR ${e.message}`); return null; }
+  };
+  const findVal = (o, keys) => { let v = null; const w = (n, d = 0) => { if (v != null || !n || typeof n !== 'object' || d > 9) return; for (const [k, x] of Object.entries(n)) { if (keys.includes(k) && (typeof x === 'string' || typeof x === 'number')) { v = x; return; } } for (const x of Object.values(n)) w(x, d + 1); }; w(o); return v; };
+  const fill = (o, kw) => {
+    const q = {};
+    for (const prm of o.params) {
+      if (/keyword|query/.test(prm.name)) q[prm.name] = kw;
+      else if (prm.def !== undefined && prm.def !== null && prm.def !== '') q[prm.name] = prm.def;
+      else if (prm.req && /page/.test(prm.name)) q[prm.name] = 1;
+      else if (prm.req && /cursor|offset/.test(prm.name)) q[prm.name] = 0;
+    }
+    return q;
+  };
+  const kw = '好物推荐';
+  const dySearch = ops.filter((o) => /\/douyin\/search\//.test(o.p) && /video|general/i.test(o.p)).slice(0, 3);
+  let aid = null;
+  for (const o of dySearch) {
+    const body = o.method === 'POST' ? { keyword: kw, cursor: 0, sort_type: '1', publish_time: '7', filter_duration: '0', content_type: '0', search_id: '' } : undefined;
+    const j = await call(`dy_search ${o.p}`, o.method, o.p, o.method === 'GET' ? fill(o, kw) : null, body);
+    aid = aid || findVal(j?.data, ['aweme_id']);
+  }
+  const xhsSearch = ops.filter((o) => /\/xiaohongshu\//.test(o.p) && /search_notes|search_note|search/i.test(o.p) && !/user|suggest|image/i.test(o.p)).slice(0, 4);
+  let nid = null; let xsec = null;
+  for (const o of xhsSearch) {
+    const j = await call(`xhs_search ${o.p}`, o.method, o.p, o.method === 'GET' ? fill(o, kw) : null, o.method === 'POST' ? { keyword: kw, page: 1, sort: 'popularity_descending' } : undefined);
+    if (!nid) { nid = findVal(j?.data, ['note_id', 'id']); xsec = findVal(j?.data, ['xsec_token']); }
+  }
+  for (const o of ops.filter((x) => /\/xiaohongshu\//.test(x.p) && /comment/i.test(x.p) && !/sub|repl/i.test(x.p)).slice(0, 2)) {
+    if (!nid) break;
+    const q = {}; for (const prm of o.params) { if (/note_id|^id$/.test(prm.name)) q[prm.name] = nid; else if (/xsec/.test(prm.name) && xsec) q[prm.name] = xsec; }
+    await call(`xhs_comments ${o.p}`, o.method, o.p, q);
+  }
+  if (aid) await call('dy_comments', 'GET', '/api/v1/douyin/web/fetch_video_comments', { aweme_id: aid, cursor: 0, count: 20 });
+  for (const o of ops.filter((x) => /low_fan/.test(x.p))) await call(`dy_lowfan ${o.p}`, o.method, o.p, null, { page: 1, page_size: 10, date_window: 24, tags: [] });
+  // 인스타 댓글 (v2 code_or_url, v3 code)
+  const ig = db.one("SELECT shortcode FROM threads_posts WHERE platform = 'instagram' AND item_type = 'product' AND shortcode IS NOT NULL ORDER BY like_count DESC LIMIT 1");
+  if (ig) {
+    await call('ig_comments_v2', 'GET', '/api/v1/instagram/v2/fetch_post_comments', { code_or_url: ig.shortcode });
+    await call('ig_comments_v3', 'GET', '/api/v1/instagram/v3/get_post_comments', { code: ig.shortcode });
+  }
+  log(`probedisc2 ${runId} 끝`);
+}
+
+module.exports = { run, run3, runImages, runFix, runProbe, runProbeIg, runProbeIg2, runProbeNaver, runProbeDisc, runProbeDisc2 };

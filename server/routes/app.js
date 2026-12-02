@@ -145,6 +145,10 @@ r.post('/insights/refresh', heavy('insights', () => 'all', async (req) => {
   return m.summary(uid(req));
 }));
 r.get('/insights/best-hours', (req, res) => res.json(require('../services/metrics').bestHours(uid(req))));
+// 원클릭 자동 만들기
+r.post('/autopilot/start', auth.requireFeature('produce'), (req, res) => res.json(require('../services/autopilot').start(uid(req), { postId: int(req.body.post_id) || null, productId: int(req.body.product_id) || null })));
+r.post('/products/:id/autopilot/stop', (req, res) => res.json({ autopilot: require('../services/autopilot').stop(uid(req), int(req.params.id)) }));
+r.post('/products/:id/autopilot/retry', (req, res) => res.json({ autopilot: require('../services/autopilot').retry(uid(req), int(req.params.id)) }));
 r.get('/naver/popular', a(async (req, res) => {
   const naver = require('../services/naver');
   res.json({ ...(await naver.popular({ cid: req.query.cid, gender: req.query.gender, age: req.query.age })), categories: naver.CATEGORIES.map(([id, name]) => ({ id, name })) });

@@ -70,6 +70,8 @@ async function workTick() {
 workTick.extras = [];
 // 성과 수집 (Threads 인사이트·쿠팡 리포트)
 if (process.env.NODE_ENV !== 'test') workTick.extras.push(function metricsTick() { return require('./services/metrics').tick(); });
+// 원클릭 자동 만들기 (상품마다 한 단계씩)
+if (process.env.NODE_ENV !== 'test') workTick.extras.push(function autopilotTick() { return require('./services/autopilot').tick(); });
 
 async function tickAll() {
   await workTick();

@@ -1700,3 +1700,73 @@ test('이미지 구성: 기본 3장(①② 고품질 + ③ 효과 한 장), 한�
   const pr = analysisSvc.buildImagePrompt({}, null, { effect_scenes: [{ scene: 'start', scene_ko: 'a' }, { scene: 'spraying down onto the pan', scene_ko: 'b' }] }, 'effect', null, 1, { single: true });
   assert.ok(pr.includes('spraying down onto the pan') && pr.includes('single most convincing moment') && !pr.includes('frame 2 of 2'));
 });
+
+test('원클릭 자동 만들기: 식별→매칭(동일·실물만 자동 확정)→링크→정보→분석→제작→글 작성→검토 대기, 불확실하면 멈추고 넘김', async () => {
+  const autopilot = require('../server/services/autopilot');
+  const U = 798;
+  db.run("INSERT OR IGNORE INTO users (id, email, name, password_hash, role) VALUES (?, 'ap@x.co', 'a', 'x', 'member')", U);
+  assert.throws(() => autopilot.start(U, { postId: 1 }), (e) => e.code === 'PROVIDER_NOT_CONFIGURED');
+  creds.save(U, 'gemini', { api_key: 'g-test-key-0123456789' });
+  creds.save(U, 'coupang', { access_key: 'ak-test', secret_key: 'sk-test' });
+  const post = Number(db.run(`INSERT INTO threads_posts (owner_id, remote_id, username, text, media, posted_at, observed_at, like_count, is_shopping, status, provider, item_type, product_view)
+     VALUES (?, 'ap1', 'u', '스마트홈 SR-200 틈새 수납선반 정리 끝 쿠팡', '[]', ?, ?, 300, 1, 'accepted', 'tikhub', 'product', 'visible')`, U, db.now(), db.now()).lastInsertRowid);
+  const { product, autopilot: st } = autopilot.start(U, { postId: post });
+  assert.equal(st.status, 'running'); assert.equal(st.step, 'identify');
+  // 쿠팡 후보가 불확실(추가 확인 필요)하면 자동 확정하지 않고 사용자에게 넘김
+  let mk = mockFetch([
+    [/generateContent/, (u, o) => {
+      const t = JSON.parse(o.body).contents[0].parts.map((x) => x.text || '').join(' ');
+      if (t.includes('실제 상품을 식별')) return geminiReply({ product_name: '틈새 수납선반', brand: '스마트홈', model: 'SR-200', spec: '20cm', color: '화이트', shape: '선반', category: '수납선반', search_queries: ['스마트홈 SR-200 수납선반'] });
+      const ids = JSON.parse(o.body).contents[0].parts.map((x) => x.text?.match(/\[상품 (\d+)\]/)?.[1]).filter(Boolean).map(Number);
+      return geminiReply({ items: ids.map((id) => ({ id, view: 'visible' })) });
+    }],
+    [/products\/search/, () => json(200, { rCode: '0', data: { productData: [{ productId: 777, productName: '다른브랜드 수납선반', productPrice: 9900, productImage: 'https://img/u.jpg', productUrl: 'x' }] } })],
+    [/^https:\/\/img\//, () => bin(makeImage(dir, 'ap-u.jpg', 'gray'), 'image/jpeg')],
+  ]);
+  await autopilot.advance(U, product.id); // identify
+  const after = await autopilot.advance(U, product.id); // match → 불확실
+  mk.restore();
+  assert.equal(after.status, 'needs_user'); assert.equal(after.step, 'match');
+  assert.ok(/자동으로 확정하지 못했어요/.test(after.message));
+  // 사용자가 직접 고른 뒤 이어서: 매칭이 이미 되어 있으면 링크·이미지 확보부터
+  const cid = Number(db.run("INSERT INTO coupang_candidates (product_id, coupang_product_id, name, image, verdict, score, image_view) VALUES (?, '123', '스마트홈 SR-200 수납선반', 'https://img/c.jpg', 'same', 95, 'visible')", product.id).lastInsertRowid);
+  db.run('UPDATE products SET matched_candidate_id = ? WHERE id = ?', cid, product.id);
+  autopilot.retry(U, product.id);
+  mk = mockFetch([
+    [/deeplink/, () => json(200, { rCode: '0', data: [{ originalUrl: 'https://www.coupang.com/vp/products/123', shortenUrl: 'https://link.coupang.com/a/AP1', landingUrl: 'https://link.coupang.com/re/AFFSDP?pageKey=123' }] })],
+    [/^https:\/\/img\//, () => bin(makeImage(dir, 'ap-c.jpg', 'yellow'), 'image/jpeg')],
+    [/generateContent/, () => json(500, { error: { message: 'boom' } })],
+  ]);
+  let s = await autopilot.advance(U, product.id); // match: 링크 + 원문 이미지
+  assert.equal(s.step, 'info');
+  assert.equal(products.getOwned(product.id, U).affiliate.includes('AP1'), true);
+  s = await autopilot.advance(U, product.id); // info 실패해도 진행
+  assert.equal(s.step, 'analyze');
+  mk.restore();
+  // 분석 → 제작 시작(기본 옵션) → 제작 대기 → 글 작성 → 검토 대기
+  db.run(`INSERT INTO product_analysis (product_id, analysis_json, analysis_model, analysis_version, cost_krw) VALUES (?, ?, 'g', 'v', 0)`, product.id, JSON.stringify(ANALYSIS));
+  s = await autopilot.advance(U, product.id);
+  assert.equal(s.step, 'produce');
+  const prodMod = require('../server/services/production');
+  const orig = prodMod.createJob;
+  prodMod.createJob = () => ({ job: { id: 424242 } });
+  s = await autopilot.advance(U, product.id);
+  prodMod.createJob = orig;
+  assert.deepEqual([s.step, s.job_id], ['producing', 424242]);
+  db.run("INSERT INTO generation_jobs (id, owner_id, product_id, generation_options, idempotency_key, budget_cap_krw, job_status, plan) VALUES (424242, ?, ?, '{}', 'ap-job', 250, 'generating_ai_image', '{}')", U, product.id);
+  s = await autopilot.advance(U, product.id);
+  assert.equal(s.step, 'producing', '제작 중이면 기다림');
+  db.run("UPDATE generation_jobs SET job_status = 'completed' WHERE id = 424242");
+  db.run("UPDATE media_assets SET include_in_post = 1 WHERE product_id = ?", product.id);
+  s = await autopilot.advance(U, product.id);
+  assert.equal(s.step, 'write');
+  const writer = require('../server/services/writer');
+  const origW = writer.generate;
+  writer.generate = async () => { products.patch(U, product.id, { draft: { post_text: '글', validation: { ok: true } } }); return {}; };
+  s = await autopilot.advance(U, product.id);
+  writer.generate = origW;
+  assert.deepEqual([s.status, s.step], ['review', 'done']);
+  assert.ok(/발행하세요/.test(s.message));
+  assert.equal(autopilot.stop(U, product.id).status, 'review', '끝난 뒤에는 멈춤 무시');
+  creds.remove(U, 'gemini'); creds.remove(U, 'coupang');
+});

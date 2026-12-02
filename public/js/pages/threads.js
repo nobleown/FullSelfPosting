@@ -3,6 +3,17 @@ import { api, esc, dt, ago, n, errorBox, busy, toast, empty, icon, statusBadge, 
 const PLAT = { threads: ['Threads', '@'], instagram: ['Instagram', '@'] };
 const platBadge = (p) => `<span class="plat plat-${p.platform === 'instagram' ? 'ig' : 'th'}">${p.platform === 'instagram' ? 'Instagram' : 'Threads'}</span>`;
 
+/** 원클릭 자동 만들기 시작 → 진행 화면으로 이동 */
+export async function autoStart(b, postId) {
+  return busy(b, async () => {
+    try {
+      const r = await api.post('/autopilot/start', { post_id: Number(postId) });
+      toast('자동 만들기를 시작했어요. 다른 화면으로 가도 계속 진행돼요.');
+      location.hash = `#/create/${r.product.id}/match`;
+    } catch (x) { toast(x.message, 'bad'); }
+  });
+}
+
 function postCard(p) {
   const thumb = p.media?.[0]?.thumb || (p.media?.[0]?.type === 'image' ? p.media[0].url : null);
   return `<div class="card post-card">
@@ -16,7 +27,7 @@ function postCard(p) {
         <div class="chips">${p.shopping_signals.slice(0, 4).map((s) => `<span class="badge">${esc(s)}</span>`).join('')}</div>
         <div class="row" style="margin-top:2px">
           ${p.url ? `<a class="btn sm" href="${esc(p.url)}" target="_blank" rel="noopener">${icon('ext')}원본</a>` : ''}
-          <button type="button" class="btn sm primary" data-pick="${p.id}">이 상품으로 시작</button>
+          <button type="button" class="btn sm" data-pick="${p.id}" data-busy="준비 중…">직접 만들기</button><button type="button" class="btn sm primary" data-auto="${p.id}" data-busy="시작 중…" title="상품 매칭·링크·이미지·글까지 자동으로 만들고, 발행 전 확인만 하면 돼요">⚡ 자동으로 만들기</button>
         </div>
       </div>
     </div></div>`;
@@ -54,11 +65,13 @@ export async function mountHot(el) {
         <div class="hot-text">${esc(p.text || '(본문 없음)')}</div>
         <div class="metrics">${platBadge(p)}<span>@${esc(p.username || '')}</span><span>♥ <b>${n(p.like_count)}</b></span><span>💬 <b>${n(p.reply_count)}</b></span>${p.platform === 'instagram' ? (p.view_count != null ? `<span>▶ <b>${n(p.view_count)}</b></span>` : '') : `<span>↻ <b>${n(p.repost_count)}</b></span>`}</div>
         <div class="chips" style="margin-top:4px">${p.hot_reasons.map((r) => `<span class="badge">${esc(r)}</span>`).join('')}</div>
-        <div class="row" style="margin-top:6px">${p.url ? `<a class="btn sm" href="${esc(p.url)}" target="_blank" rel="noopener">${icon('ext')}원본</a>` : ''}<button type="button" class="btn sm primary" data-pick="${p.id}" data-busy="준비 중…">이 상품으로 시작</button></div>
+        <div class="row" style="margin-top:6px">${p.url ? `<a class="btn sm" href="${esc(p.url)}" target="_blank" rel="noopener">${icon('ext')}원본</a>` : ''}<button type="button" class="btn sm" data-pick="${p.id}" data-busy="준비 중…">직접 만들기</button><button type="button" class="btn sm primary" data-auto="${p.id}" data-busy="시작 중…" title="상품 매칭·링크·이미지·글까지 자동으로 만들고, 발행 전 확인만 하면 돼요">⚡ 자동으로 만들기</button></div>
       </div></div>`;
   }).join('')}</div>`
     : empty('추천할 핫한 상품이 아직 없어요.', st?.provider ? '서버가 주기적으로 자동 수집해요. 인기 탭에서 "지금 수집"을 눌러도 돼요.' : 'API 연결에서 TikHub를 연결하면 자동으로 수집돼요.');
   list.addEventListener('click', (e) => {
+    const a = e.target.closest('[data-auto]');
+    if (a) { autoStart(a, a.dataset.auto); return; }
     const b = e.target.closest('[data-pick]');
     if (!b) return;
     busy(b, async () => {
@@ -200,6 +213,8 @@ export async function mountPopular(el) {
     await loadList();
   }));
   listEl.addEventListener('click', async (e) => {
+    const a = e.target.closest('[data-auto]');
+    if (a) { autoStart(a, a.dataset.auto); return; }
     const b = e.target.closest('[data-pick]');
     if (!b) return;
     busy(b, async () => {

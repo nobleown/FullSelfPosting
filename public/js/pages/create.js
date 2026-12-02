@@ -28,6 +28,7 @@ export async function render(ctx) {
   const curIdx = STEPS.findIndex((s) => s.id === step);
   const reachedIdx = id ? STEPS.findIndex((s) => s.id === (STAGE_TO_STEP[p().stage] || 'match')) : 0;
   document.body.classList.add('has-actionbar');
+  document.body.classList.toggle('in-product', !!id); // 모바일: 상품 작업 중에는 하단 탭 대신 단계 버튼만
 
   // 게시 계정: 마지막으로 고른 계정 → 기본 계정
   let savedAcc = null;
@@ -46,6 +47,7 @@ export async function render(ctx) {
       <section class="create-main">
         ${id ? productHead(p(), data.thread_cost) : ''}
         ${id && accounts.length ? `<div class="acc-switch" id="accSwitch"><span class="hint">작성 계정</span><div class="acc-pick">${accounts.map((a) => `<label><input type="radio" name="accsw" value="${a.id}" ${a.id === preview.account_id ? 'checked' : ''}>${esc(a.label || `@${a.username}`)}${a.status !== 'connected' ? ' <span class="badge warn">확인 필요</span>' : ''}</label>`).join('')}</div><a class="hint" href="#/connections">계정 관리</a></div>` : ''}
+        ${id ? '<div id="apBanner"></div>' : ''}
         <div id="stepBody"></div>
       </section>
       <aside class="create-side">
@@ -103,7 +105,64 @@ export async function render(ctx) {
   const fn = { discover: stepDiscover, match: stepMatch, media: stepMedia, write: stepWrite, publish: stepPublish }[step];
   const stepCleanup = await fn(env);
   syncNext();
-  return () => { if (gateTimer) clearInterval(gateTimer); if (typeof stepCleanup === 'function') stepCleanup(); };
+  const apCleanup = id ? mountAutopilot(el.querySelector('#apBanner'), env, step) : null;
+  return () => { if (gateTimer) clearInterval(gateTimer); if (typeof stepCleanup === 'function') stepCleanup(); if (apCleanup) apCleanup(); };
+}
+
+function apBadge(d) {
+  const ap = (typeof d.attributes === 'string' ? (() => { try { return JSON.parse(d.attributes); } catch { return {}; } })() : d.attributes || {}).autopilot;
+  if (!ap || ap.status === 'stopped') return '';
+  return { running: '<span class="badge">⚡ 자동 진행 중</span>', review: '<span class="badge ok">✅ 발행 전 확인</span>', needs_user: '<span class="badge warn">✋ 확인 필요</span>', failed: '<span class="badge bad">⚠️ 멈춤</span>' }[ap.status] || '';
+}
+// ================= 원클릭 자동 만들기 진행 배너 =================
+const AP_STEPS = [['identify', '상품 식별'], ['match', '쿠팡 매칭·링크'], ['info', '상품 정보'], ['analyze', '촬영 분석'], ['produce', 'AI 이미지'], ['write', '글 작성']];
+const apIdx = (s) => (s === 'producing' ? 4 : s === 'done' ? AP_STEPS.length : AP_STEPS.findIndex(([k]) => k === s));
+const AP_GO = { match: 'match', producing: 'media', produce: 'media', write: 'write' };
+function mountAutopilot(el, env, step) {
+  let timer = null;
+  let last = env.p().attributes?.autopilot || null;
+  const draw = () => {
+    const ap = env.p().attributes?.autopilot;
+    if (!ap || ap.status === 'stopped' || (ap.status === 'review' && step === 'publish')) { el.innerHTML = ''; return; }
+    const i = apIdx(ap.step);
+    const run = ap.status === 'running';
+    const tone = run ? '' : ap.status === 'review' ? 'ok' : 'warn';
+    el.innerHTML = `<div class="ap-banner ${tone}">
+      <div class="row between" style="gap:8px;flex-wrap:wrap"><b>${run ? '⚡ 자동으로 만드는 중' : ap.status === 'review' ? '✅ 자동 만들기 완료' : ap.status === 'failed' ? '⚠️ 자동 만들기가 멈췄어요' : '✋ 확인이 필요해요'}</b>
+        <span class="row" style="gap:6px">${run ? '<button class="btn sm" data-ap="stop">멈추기</button>'
+          : ap.status === 'review' ? (step !== 'write' ? `<a class="btn sm primary" href="#/create/${env.id}/write">글·이미지 확인하기</a>` : '')
+          : `${AP_GO[ap.step] && AP_GO[ap.step] !== step ? `<a class="btn sm" href="#/create/${env.id}/${AP_GO[ap.step]}">직접 확인하기</a>` : ''}<button class="btn sm primary" data-ap="retry" data-busy="다시 시작…">이어서 자동 진행</button><button class="btn sm" data-ap="stop">자동 끄기</button>`}</span></div>
+      <ol class="ap-steps">${AP_STEPS.map(([, l], k) => `<li class="${k < i ? 'done' : k === i ? (run ? 'now' : 'stuck') : ''}">${k < i ? '✓' : `${k + 1}/${AP_STEPS.length}`} ${l}</li>`).join('')}</ol>
+      ${ap.message || ap.error ? `<div class="hint" style="margin-top:6px">${esc(ap.error || ap.message)}</div>` : run ? '<div class="hint" style="margin-top:6px">다른 화면으로 가거나 창을 닫아도 서버에서 계속 진행돼요. 발행은 자동으로 하지 않아요.</div>' : ''}
+    </div>`;
+    el.querySelectorAll('[data-ap]').forEach((b) => {
+      b.onclick = () => busy(b, async () => {
+        try {
+          const action = b.dataset.ap;
+          await api.post(`/products/${env.id}/autopilot/${action}`);
+          await env.reload();
+          last = env.p().attributes?.autopilot || null;
+          if (action === 'stop') toast('자동 만들기를 껐어요. 이어서 직접 진행할 수 있어요.');
+          draw(); poll();
+        } catch (x) { toast(x.message, 'bad'); }
+      });
+    });
+  };
+  const poll = () => {
+    clearTimeout(timer);
+    if (env.p().attributes?.autopilot?.status !== 'running') return;
+    timer = setTimeout(async () => {
+      if (!el.isConnected) return;
+      try { await env.reload(); } catch { /* 다음에 다시 */ }
+      const ap = env.p().attributes?.autopilot || {};
+      // 단계가 바뀌면 지금 화면을 새로 그려 진행 결과(매칭·이미지·글)를 바로 보여준다
+      if (ap.status === 'review') { toast('자동 만들기 완료! 글과 이미지를 확인하고 발행하세요.'); location.hash = `#/create/${env.id}/write`; if (step === 'write') window.dispatchEvent(new HashChangeEvent('hashchange')); return; }
+      if (last && (ap.step !== last.step || ap.status !== last.status)) { last = ap; window.dispatchEvent(new HashChangeEvent('hashchange')); return; }
+      last = ap; draw(); poll();
+    }, 4000);
+  };
+  draw(); poll();
+  return () => clearTimeout(timer);
 }
 
 function productHead(p, cost) {
@@ -161,7 +220,7 @@ async function stepDiscover(env) {
     </div>
     <div class="card" id="naverPop"><div class="hint">네이버쇼핑 인기검색어를 불러오는 중…</div></div>
     <div class="card" id="popular"><div class="hint">핫한 상품을 고르는 중…</div></div>
-    ${drafts.items.length ? `<div class="card"><div class="card-head"><h2>이어서 작업하기</h2><a class="btn sm" href="#/drafts">작업 목록</a></div><div class="stack">${drafts.items.slice(0, 5).map((d) => `<a class="row between" href="#/create/${d.id}" style="color:inherit;padding:6px 0"><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(d.title)}</span><span class="badge">${esc(STEPS.find((s) => s.id === (STAGE_TO_STEP[d.stage] || 'match'))?.label || '')}</span></a>`).join('')}</div></div>` : ''}`;
+    ${drafts.items.length ? `<div class="card"><div class="card-head"><h2>이어서 작업하기</h2><a class="btn sm" href="#/drafts">작업 목록</a></div><div class="stack">${drafts.items.slice(0, 5).map((d) => `<a class="row between" href="#/create/${d.id}" style="color:inherit;padding:6px 0"><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(d.title)}</span>${apBadge(d) || `<span class="badge">${esc(STEPS.find((s) => s.id === (STAGE_TO_STEP[d.stage] || 'match'))?.label || '')}</span>`}</a>`).join('')}</div></div>` : ''}`;
   body.querySelector('#disc').onsubmit = (e) => {
     e.preventDefault();
     busy(e.submitter, async () => {
@@ -205,7 +264,10 @@ async function mountNaver(el, onPick) {
         </div></div>
       <div class="nv-cats">${r.categories.map((c) => `<button type="button" data-cid="${c.id}" class="${c.id === r.category.id ? 'on' : ''}">${esc(c.name)}</button>`).join('')}</div>
       ${r.items.length ? `<ol class="nv-grid">${r.items.map((x) => `<li><button type="button" data-kw="${esc(x.keyword)}" title="${esc(x.keyword)} 으로 상품 찾기"><b class="nv-rank ${x.rank <= 3 ? 'top' : ''}">${x.rank}</b>${mark[x.change] || ''}<span class="nv-kw">${esc(x.keyword)}</span></button></li>`).join('')}</ol>`
-        : empty('이 조건의 인기검색어가 아직 없어요.')}`;
+        : empty('이 조건의 인기검색어가 아직 없어요.')}
+      ${r.items.length > 10 ? '<button type="button" class="btn sm only-mobile nv-more" id="nvMore" style="margin-top:6px;width:100%">11~20위 더 보기</button>' : ''}`;
+    const more = el.querySelector('#nvMore');
+    if (more) more.onclick = () => { el.querySelector('.nv-grid')?.classList.add('all'); more.remove(); };
     el.querySelectorAll('[data-kw]').forEach((b) => { b.onclick = () => onPick(b.dataset.kw); });
     el.querySelectorAll('[data-cid]').forEach((b) => { b.onclick = () => { st.cid = b.dataset.cid; save(); load(); }; });
     el.querySelector('#nvG').onchange = (e) => { st.gender = e.target.value; save(); load(); };

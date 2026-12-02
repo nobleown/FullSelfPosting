@@ -363,3 +363,31 @@ details summary { cursor: pointer; font-weight: 600; color: var(--muted); font-s
 .kpis { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 10px; margin-bottom: 14px; }
 .kpi { border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; background: var(--surface); }
 .kpi b { display: block; font-size: 20px; margin-top: 4px; font-variant-numeric: tabular-nums; }
+
+/* 원클릭 자동 만들기 진행 배너 */
+.ap-banner { border: 1px solid color-mix(in srgb, var(--brand) 40%, var(--border)); background: color-mix(in srgb, var(--brand) 7%, var(--surface)); border-radius: 14px; padding: 12px 14px; margin-bottom: 14px; }
+.ap-banner.ok { border-color: color-mix(in srgb, var(--ok) 45%, var(--border)); background: color-mix(in srgb, var(--ok) 8%, var(--surface)); }
+.ap-banner.warn { border-color: color-mix(in srgb, var(--warn) 50%, var(--border)); background: color-mix(in srgb, var(--warn) 9%, var(--surface)); }
+.ap-steps { list-style: none; margin: 10px 0 0; padding: 0; display: flex; gap: 4px; flex-wrap: wrap; }
+.ap-steps li { font-size: 12px; padding: 4px 9px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); background: var(--surface); }
+.ap-steps li.done { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, var(--border)); }
+.ap-steps li.now { color: var(--surface); background: var(--brand); border-color: var(--brand); font-weight: 700; animation: apPulse 1.6s ease-in-out infinite; }
+.ap-steps li.stuck { color: var(--warn); border-color: var(--warn); font-weight: 700; }
+@keyframes apPulse { 50% { opacity: .65; } }
+@media (prefers-reduced-motion: reduce) { .ap-steps li.now { animation: none; } }
+
+/* 모바일 단순화 */
+@media (max-width: 920px) {
+  /* 상품 작업 중에는 하단 탭을 숨기고 단계 버튼(이전/다음)만 화면 아래에 */
+  .in-product .bottombar { display: none; }
+  .in-product .actionbar { bottom: 0; padding-bottom: calc(10px + env(safe-area-inset-bottom)); }
+  .in-product.has-actionbar .content { padding-bottom: calc(96px + env(safe-area-inset-bottom)); }
+}
+@media (max-width: 600px) {
+  .card-head div.hint { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; cursor: pointer; }
+  .card-head div.hint.open { display: block; -webkit-line-clamp: unset; }
+  .nv-grid:not(.all) li:nth-child(n+11) { display: none; }
+  .ap-steps li { font-size: 11px; padding: 3px 7px; }
+  .ap-steps li:not(.now):not(.stuck) { display: none; }
+  .hot-item .row .btn { flex: 1; justify-content: center; }
+}

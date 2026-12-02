@@ -94,6 +94,11 @@ function markActive() {
 function bindShell() {
   const shell = $('#shell');
   $('#menuBtn').onclick = () => shell.classList.add('nav-open');
+  // 모바일: 긴 안내문은 두 줄로 접어 두고, 누르면 펼침
+  shell.addEventListener('click', (e) => {
+    const h = e.target.closest('.card-head div.hint');
+    if (h && window.matchMedia('(max-width: 600px)').matches && !e.target.closest('a,button,input,select,label')) h.classList.toggle('open');
+  });
   $('#scrim').onclick = () => shell.classList.remove('nav-open');
   shell.querySelectorAll('.nav a').forEach((a) => a.addEventListener('click', () => shell.classList.remove('nav-open')));
   $('#logoutBtn').onclick = async () => { await api.post('/auth/logout'); state.user = null; location.hash = '#/login'; };
@@ -125,7 +130,7 @@ async function route() {
   const query = Object.fromEntries(new URLSearchParams(h.split('?')[1] || ''));
   const found = ROUTES.find(([re]) => re.test(path));
   const view = $('#view');
-  document.body.classList.remove('has-actionbar');
+  document.body.classList.remove('has-actionbar', 'in-product');
   $('#topActions').innerHTML = '';
   if (!found) { view.innerHTML = '<div class="empty">페이지를 찾을 수 없습니다.</div>'; return; }
   const [re, loader, names = []] = found;

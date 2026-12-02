@@ -113,7 +113,7 @@ export function modal(html, { wide = false, cls = '' } = {}) {
 
 export function confirmBox(message, { ok = '확인', cancel = '취소', danger = false } = {}) {
   return new Promise((resolve) => {
-    const m = modal(`<p style="margin:0 0 16px">${esc(message)}</p><div class="row" style="justify-content:flex-end"><button class="btn" data-close>${esc(cancel)}</button><button class="btn ${danger ? 'danger' : 'primary'}" data-ok>${esc(ok)}</button></div>`);
+    const m = modal(`<p style="margin:0 0 16px;white-space:pre-line">${esc(message)}</p><div class="row" style="justify-content:flex-end"><button class="btn" data-close>${esc(cancel)}</button><button class="btn ${danger ? 'danger' : 'primary'}" data-ok>${esc(ok)}</button></div>`);
     m.el.querySelector('[data-ok]').onclick = () => { m.close(); resolve(true); };
     m.el.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', () => resolve(false)));
   });

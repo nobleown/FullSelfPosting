@@ -1,4 +1,4 @@
-import { api, esc, dt, ago, n, won, errorBox, busy, toast, empty, icon, modal } from '../core.js';
+import { api, esc, dt, ago, n, won, errorBox, busy, toast, empty, icon, modal, confirmBox } from '../core.js';
 
 /**
  * 상품 발굴: 검색어 없이 실제 반응 신호(추적 계정·해외 선행·구매 문의 댓글)로 찾은 상품.
@@ -46,20 +46,27 @@ function evidenceBlock(d) {
       </div></div>`).join('')}</div></details>`;
 }
 function actions(d) {
-  if (d.status === 'picked' && d.product_id) return `<div class="row"><a class="btn sm primary" href="#/create/${d.product_id}/match">만드는 중인 상품 열기</a></div>`;
+  if (d.status === 'picked' && d.product_id) {
+    return `<div class="row disc-actions"><a class="btn sm primary" href="#/create/${d.product_id}/match">만드는 중인 상품 열기</a>
+      <button type="button" class="btn sm" data-reset="${d.id}" data-busy="초기화 중…" title="만들던 작업을 지우고 처음 상태(관심 없음·직접 만들기·자동으로 만들기)로 돌아가요">↺ 초기화</button></div>`;
+  }
   const ok = d.coupang_status === 'found';
   return `<div class="row disc-actions">
     <button type="button" class="btn sm ghost" data-dismiss="${d.id}" title="이 상품은 추천에서 빼요">관심 없음</button>
     <button type="button" class="btn sm" data-start="${d.id}" data-busy="준비 중…" ${ok ? '' : 'disabled'}>직접 만들기</button>
     <button type="button" class="btn sm primary" data-auto="${d.id}" data-busy="시작 중…" ${ok ? '' : 'disabled'} title="쿠팡 링크·이미지·글까지 자동으로 만들고, 발행 전 확인만 하면 돼요">⚡ 자동으로 만들기</button></div>`;
 }
+/** 사진·제목을 누르면 원문 게시물을 새 창으로 연다 */
+const srcLink = (d, inner, cls = '') => (d.source_url
+  ? `<a class="${cls}" href="${esc(d.source_url)}" target="_blank" rel="noopener" title="원문 게시물 보기">${inner}</a>` : inner);
 function card(d, th) {
   const passN = SCORE.filter(([k]) => (d.scores?.[k] ?? 0) >= (th?.[k] ?? 0)).length;
+  const img = d.image_url ? `<img class="disc-img" src="${esc(d.image_url)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.style.visibility='hidden'">` : '<div class="disc-img"></div>';
   return `<div class="card disc-card" data-id="${d.id}">
     <div class="disc">
-      ${d.image_url ? `<img class="disc-img" src="${esc(d.image_url)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.style.visibility='hidden'">` : '<div class="disc-img"></div>'}
+      ${srcLink(d, img, 'disc-src')}
       <div class="disc-body">
-        <div class="row" style="gap:6px;flex-wrap:wrap"><b class="disc-name">${esc(d.name)}</b>${stageBadge(d)}
+        <div class="row" style="gap:6px;flex-wrap:wrap">${srcLink(d, `<b class="disc-name">${esc(d.name)}</b>${d.source_url ? '<span class="disc-ext">↗</span>' : ''}`, 'disc-title')}${stageBadge(d)}
           ${d.qualified ? '<span class="badge ok" title="관심·니즈·트렌드·유니크 모두 기준 이상">4가지 조건 충족</span>' : `<span class="badge" title="기준을 넘은 점수 개수">조건 ${passN}/4</span>`}</div>
         ${d.category || d.feature ? `<div class="faint disc-sub">${esc([d.category, d.feature].filter(Boolean).join(' · '))}</div>` : ''}
         ${scoreBars(d, th)}
@@ -78,6 +85,20 @@ function bindActions(root, onChange) {
     const dis = e.target.closest('[data-dismiss]');
     if (dis) {
       try { await api.post(`/discovery/${dis.dataset.dismiss}/dismiss`); toast('추천에서 뺐어요.'); onChange?.(); } catch (x) { toast(x.message, 'bad'); }
+      return;
+    }
+    const rs = e.target.closest('[data-reset]');
+    if (rs) {
+      const yes = await confirmBox('초기화할까요?\n만들던 작업(자동 만들기·AI 이미지 생성 포함)을 멈추고 작업 목록에서 지워요. 이미 발행했거나 예약한 글은 작업 목록에 남겨 둬요.', { ok: '초기화', cancel: '그대로 두기', danger: true });
+      if (!yes) return;
+      busy(rs, async () => {
+        try {
+          const r = await api.post(`/discovery/${rs.dataset.reset}/reset`);
+          toast(r.kept ? '초기화했어요. 발행·예약한 작업은 작업 목록에 남겨 뒀어요.' : '초기화했어요. 다시 고를 수 있어요.');
+          window.dispatchEvent(new Event('ta:jobs'));
+          onChange?.();
+        } catch (x) { toast(x.message, 'bad'); }
+      });
       return;
     }
     const b = e.target.closest('[data-start],[data-auto]');
@@ -102,9 +123,9 @@ export async function mountTop(el) {
   const list = el.querySelector('#topList');
   list.innerHTML = r.items.length ? `<div class="stack" style="gap:10px">${r.items.map((d, i) => `<div class="hot-item">
       <div class="hot-rank">${i + 1}</div>
-      ${d.image_url ? `<img class="hot-thumb" src="${esc(d.image_url)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.style.visibility='hidden'">` : '<div class="hot-thumb"></div>'}
+      ${srcLink(d, d.image_url ? `<img class="hot-thumb" src="${esc(d.image_url)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.style.visibility='hidden'">` : '<div class="hot-thumb"></div>', 'disc-src')}
       <div style="min-width:0;flex:1">
-        <div class="row" style="gap:6px;flex-wrap:wrap"><b>${esc(d.name)}</b>${stageBadge(d)}${d.qualified ? '<span class="badge ok">4가지 조건 충족</span>' : ''}</div>
+        <div class="row" style="gap:6px;flex-wrap:wrap">${srcLink(d, `<b>${esc(d.name)}</b>${d.source_url ? '<span class="disc-ext">↗</span>' : ''}`, 'disc-title')}${stageBadge(d)}${d.qualified ? '<span class="badge ok">4가지 조건 충족</span>' : ''}</div>
         <div class="disc-mini">${SCORE.map(([k, l]) => `<span class="${(d.scores?.[k] ?? 0) >= (th?.[k] ?? 0) ? 'pass' : ''}">${l} <b>${d.scores?.[k] ?? 0}</b></span>`).join('')}</div>
         ${d.reasons?.length ? `<div class="chips" style="margin-top:4px">${d.reasons.slice(0, 3).map((x) => `<span class="badge">${esc(x)}</span>`).join('')}</div>` : ''}
         ${actions(d).replace(/<button type="button" class="btn sm ghost"[^>]*>관심 없음<\/button>/, '')}

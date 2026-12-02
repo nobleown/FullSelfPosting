@@ -184,6 +184,7 @@ r.post('/discovery/run', auth.requireFeature('collect'), heavy('discovery', () =
   return { ...out, view: discovery.view(uid(req)) };
 }));
 r.post('/discovery/:id(\\d+)/dismiss', (req, res) => res.json(discovery.dismiss(uid(req), int(req.params.id))));
+r.post('/discovery/:id(\\d+)/reset', (req, res) => res.json(discovery.reset(uid(req), int(req.params.id))));
 r.post('/discovery/:id(\\d+)/start', auth.requireFeature('match'), a(async (req, res) => res.json(await discovery.start(uid(req), int(req.params.id), { auto: !!req.body?.auto }))));
 r.get('/discovery/settings', (req, res) => res.json({ settings: discovery.getOwnerSettings(uid(req)), watch: discovery.listWatch(uid(req)) }));
 r.put('/discovery/settings', (req, res) => res.json({ settings: discovery.saveOwnerSettings(uid(req), req.body || {}) }));

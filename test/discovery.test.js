@@ -173,6 +173,35 @@ test('발굴 상품으로 만들기: 상품·식별 정보·쿠팡 동일 상품
   autopilot.stop(U, p.id);
 });
 
+test('발굴 카드: 사진·제목은 원문 게시물로 연결, 초기화하면 만들던 작업을 지우고 다시 고를 수 있음 (발행한 작업은 남김)', async () => {
+  const d = db.one('SELECT * FROM discovery_products WHERE owner_id = ?', U);
+  const item = discovery.view(U).items.find((x) => x.id === d.id);
+  const src = db.one('SELECT url, media FROM threads_posts WHERE discovery_id = ? AND url = ?', d.id, item.source_url);
+  assert.ok(src, `원문 주소: ${item.source_url}`);
+  assert.ok(JSON.parse(src.media).some((m) => m.url === d.image_url || m.thumb === d.image_url), '카드 사진을 가져온 글');
+  // 자동 만들기 중인 상품 → 초기화
+  const pid = d.product_id;
+  assert.equal(require('../server/services/autopilot').start(U, { productId: pid }).autopilot.status, 'running');
+  const r = discovery.reset(U, d.id);
+  assert.ok(r.removed && !r.kept);
+  assert.equal(r.item.status, 'new');
+  assert.equal(r.item.product_id, null);
+  const old = db.one('SELECT archived, attributes FROM products WHERE id = ?', pid);
+  assert.equal(old.archived, 1, '작업 목록에서 지움');
+  assert.equal(JSON.parse(old.attributes).autopilot.status, 'stopped', '자동 만들기 멈춤');
+  // 다시 만들면 새 상품 (지운 상품 재사용 안 함)
+  const mkS = mockFetch([]); // 외부 호출 없이 (링크 생성 실패는 매칭 화면에서 다시 시도)
+  const again = await discovery.start(U, d.id);
+  mkS.restore();
+  assert.notEqual(again.product.id, pid);
+  // 발행 기록이 있으면 작업 목록에 남기고 연결만 풂
+  db.run("INSERT INTO publication_jobs (product_id, owner_id, post_text, scheduled_at, dedupe_key, publication_status) VALUES (?, ?, 't', ?, ?, 'published')", again.product.id, U, db.now(), `reset-${again.product.id}`);
+  const r2 = discovery.reset(U, d.id);
+  assert.ok(r2.kept && !r2.removed);
+  assert.equal(db.one('SELECT archived FROM products WHERE id = ?', again.product.id).archived, 0);
+  assert.equal(r2.item.status, 'new');
+});
+
 test('오늘의 추천: 쿠팡 확인된 상품 중 조건 충족 우선으로 하루 목표 이상 채우고, 관심 없음은 빼고 빈자리를 채움', () => {
   const O = 2;
   db.run("INSERT INTO users (id, email, name, password_hash, role) VALUES (2, 'e@x.co', 'b', 'x', 'member')");

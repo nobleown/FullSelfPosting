@@ -657,12 +657,19 @@ function evidence(ownerId, id, limit = 4) {
     FROM threads_posts WHERE owner_id = ? AND discovery_id = ? ORDER BY (like_count + 3 * COALESCE(reply_count, 0) + 4 * COALESCE(repost_count, 0)) DESC LIMIT ?`, ownerId, id, limit)
     .map((p) => ({ ...p, text: String(p.text || '').replace(/\s+/g, ' ').slice(0, 140), image: imageUrls(p)[0] || null, media: undefined, intent_samples: db.J(p.intent_samples, []), platform_label: PLATFORM_LABEL[p.platform] || p.platform }));
 }
+/** 카드 사진·제목을 눌렀을 때 열 원문 게시물: 카드 사진을 가져온 글 → 없으면 반응이 가장 큰 글 */
+function sourceUrl(ownerId, d) {
+  const posts = db.all(`SELECT url, media FROM threads_posts WHERE owner_id = ? AND discovery_id = ? AND url IS NOT NULL AND url != ''
+    ORDER BY (like_count + 3 * COALESCE(reply_count, 0) + 4 * COALESCE(repost_count, 0)) DESC LIMIT 40`, ownerId, d.id);
+  const withImg = d.image_url ? posts.find((p) => imageUrls(p).includes(d.image_url)) : null;
+  return (withImg || posts[0])?.url || null;
+}
 function decorate(ownerId, d) {
   return {
     id: d.id, name: d.name, category: d.category, brand: d.brand, model: d.model, feature: d.feature, novelty: d.novelty, novelty_reason: d.novelty_reason,
     image_url: d.image_url, stage: d.stage, qualified: !!d.qualified, total_score: d.total_score, scores: db.J(d.scores, {}), reasons: db.J(d.reasons, []),
     metrics: db.J(d.metrics, {}), coupang_status: d.coupang_status, coupang: db.J(d.coupang, null), status: d.status, product_id: d.product_id,
-    recommended_on: d.recommended_on, first_seen_at: d.first_seen_at, last_seen_at: d.last_seen_at, evidence: evidence(ownerId, d.id),
+    recommended_on: d.recommended_on, first_seen_at: d.first_seen_at, last_seen_at: d.last_seen_at, evidence: evidence(ownerId, d.id), source_url: sourceUrl(ownerId, d),
   };
 }
 function view(ownerId, { tab = 'today' } = {}) {
@@ -706,6 +713,25 @@ function dismiss(ownerId, id) {
   db.run("UPDATE discovery_products SET status = 'dismissed', updated_at = ? WHERE id = ?", db.now(), id);
   refreshToday(ownerId, settings.getSection('discovery')); // 빈자리 채우기
   return { ok: true };
+}
+
+/**
+ * 초기화: '만드는 중' 상태를 풀어 다시 관심 없음·직접 만들기·자동으로 만들기를 고를 수 있게 한다.
+ * 만들던 작업은 멈추고(자동 만들기·AI 제작 취소) 작업 목록에서 지운다.
+ * 단, 이미 발행했거나 발행 예약이 있는 작업은 기록이 남아야 하므로 작업 목록에 그대로 두고 연결만 푼다.
+ */
+function reset(ownerId, id) {
+  const d = getOwned(ownerId, id);
+  let removed = false; let kept = false;
+  const p = d.product_id ? db.one('SELECT id FROM products WHERE id = ? AND owner_id = ? AND archived = 0', d.product_id, ownerId) : null;
+  if (p) {
+    const products = require('./products');
+    try { require('./autopilot').stop(ownerId, p.id); } catch (e) { logError(ownerId, 'discovery', e, { step: 'reset_autopilot', product_id: p.id }); }
+    kept = !!db.one("SELECT 1 FROM publication_jobs WHERE product_id = ? AND publication_status NOT IN ('cancelled', 'failed') LIMIT 1", p.id);
+    if (!kept) { products.archive(ownerId, p.id); removed = true; }
+  }
+  db.run("UPDATE discovery_products SET status = 'new', product_id = NULL, updated_at = ? WHERE id = ?", db.now(), d.id);
+  return { ok: true, removed, kept, item: decorate(ownerId, getOwned(ownerId, id)) };
 }
 
 /**
@@ -780,7 +806,7 @@ function removeWatch(ownerId, id) {
 }
 
 module.exports = {
-  cycle, tick, view, top, dismiss, start, getOwnerSettings, saveOwnerSettings, listWatch, addWatch, removeWatch, parseHandle,
+  cycle, tick, view, top, dismiss, reset, start, getOwnerSettings, saveOwnerSettings, listWatch, addWatch, removeWatch, parseHandle,
   computeScores, isIntent, nameKey, eng, kstDate, seedWatchlist, fetchWatch, fetchOverseas, identify, applyIdentity, checkComments, scoreAll,
   coupangMatch, coupangBudget, refreshToday, refreshBest, IDENTIFY_SCHEMA, timing,
 };

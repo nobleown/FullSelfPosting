@@ -2007,33 +2007,128 @@ test('원문 분석 지시문: 구성품·단계 차이는 같은 상품으로 (
   assert.ok(src.includes('상품 종류 자체가 다를 때만 false') && src.includes('애매하면 true'));
 });
 
-test('고른 AI 이미지 → 5초 영상: 만들기 전에 예상 비용·남은 금액·추천을 보여주고, 검수 미통과·기능 꺼짐·250원 한도 초과면 막음', async () => {
+test('고른 AI 이미지 → 짧은 영상: 만들기 전에 예상 비용·남은 금액·추천을 보여주고, 검수 미통과·기능 꺼짐·250원 한도 초과면 막음', async () => {
+  assert.equal(settings.DEFAULTS.production.feature_ai_clip, false, '서비스 기본값은 시연 영상 끔 (운영자가 켜야 함)');
+  assert.equal(settings.DEFAULTS.budget.clip_cap_krw, 0, '기본은 스레드 한도 안에서만');
+  settings.saveSection('production', { feature_ai_clip: true });
   const pid = Number(db.run("INSERT INTO products (owner_id, title, stage) VALUES (?, '영상 테스트', 'produce')", OWNER).lastInsertRowid);
   const img = await assets.saveBuffer({ ownerId: OWNER, productId: pid, buffer: aiImageFile, kind: 'ai_image', sourceType: 'ai_generation', rights: 'ai_from_verified', aiGenerated: true, model: 'fal-ai/flux-2-pro/edit' });
   db.run("UPDATE media_assets SET validation_status = 'fail' WHERE id = ?", img.id);
-  let v = production.videoFromImage(OWNER, img.id, { preview: true });
+  let v = await production.videoFromImage(OWNER, img.id, { preview: true });
   assert.ok(v.blockers.some((b) => b.code === 'QA_FAILED'));
   db.run("UPDATE media_assets SET validation_status = 'pass' WHERE id = ?", img.id);
-  v = production.videoFromImage(OWNER, img.id, { preview: true });
+  v = await production.videoFromImage(OWNER, img.id, { preview: true });
+  assert.equal(v.mode, 'motion', '원문 분석(변화)이 없으면 고른 장면을 움직이는 방식');
   assert.equal(v.ok, true, JSON.stringify(v.blockers));
   assert.ok(v.estimated_krw > 0 && v.estimated_krw <= v.room_krw, `예상 ${v.estimated_krw}원 / 남은 ${v.room_krw}원`);
   assert.equal(db.one('SELECT COUNT(*) AS n FROM generation_jobs WHERE product_id = ?', pid).n, 0, '미리보기는 작업·비용 없음');
-  // 운영자 설정에서 AI 영상이 꺼져 있으면 막음
-  settings.saveSection('production', { feature_ai_video: false });
+  // 운영자 설정에서 시연 영상이 꺼져 있으면 막음
+  settings.saveSection('production', { feature_ai_clip: false });
   try {
-    v = production.videoFromImage(OWNER, img.id, { preview: true });
+    v = await production.videoFromImage(OWNER, img.id, { preview: true });
     assert.ok(v.blockers.some((b) => b.code === 'FEATURE_DISABLED'));
-    assert.throws(() => production.videoFromImage(OWNER, img.id), (e) => e.code === 'FEATURE_DISABLED');
-  } finally { settings.saveSection('production', { feature_ai_video: true }); }
+    await assert.rejects(production.videoFromImage(OWNER, img.id), (e) => e.code === 'FEATURE_DISABLED');
+  } finally { settings.saveSection('production', { feature_ai_clip: true }); }
   // 만들기: 고른 이미지를 첫 장면으로 하는 영상 작업
-  const r = production.videoFromImage(OWNER, img.id);
+  const r = await production.videoFromImage(OWNER, img.id);
   const sc = db.one("SELECT * FROM generation_scenes WHERE job_id = ? AND scene_type = 'ai_video'", r.job.id);
   assert.equal(db.J(sc.extra).from_asset_id, img.id);
-  assert.ok(production.videoFromImage(OWNER, img.id, { preview: true }).blockers.some((b) => b.code === 'CONFLICT'), '진행 중이면 중복 생성 막음');
+  assert.equal(db.one("SELECT COUNT(*) AS n FROM generation_scenes WHERE job_id = ? AND scene_type = 'ai_image'", r.job.id).n, 0, '움직이기 방식은 시작 장면을 따로 만들지 않음');
+  assert.ok((await production.videoFromImage(OWNER, img.id, { preview: true })).blockers.some((b) => b.code === 'CONFLICT'), '진행 중이면 중복 생성 막음');
   db.run("UPDATE generation_jobs SET job_status = 'cancelled' WHERE id = ?", r.job.id);
   // 이 스레드에서 이미 많이 썼으면 남은 금액 안에서만
   require('../server/services/budget').recordSpent({ ownerId: OWNER, productId: pid, provider: 'fal', modelId: 'x', krw: 230, note: '테스트 사용분' });
-  v = production.videoFromImage(OWNER, img.id, { preview: true });
+  v = await production.videoFromImage(OWNER, img.id, { preview: true });
   assert.ok(v.blockers.some((b) => b.code === 'BUDGET_EXCEEDED' && /남은 금액/.test(b.message)), JSON.stringify(v.blockers));
-  assert.throws(() => production.videoFromImage(OWNER, img.id), (e) => e.code === 'BUDGET_EXCEEDED');
+  await assert.rejects(production.videoFromImage(OWNER, img.id), (e) => e.code === 'BUDGET_EXCEEDED');
+  settings.saveSection('production', { feature_ai_clip: false });
+});
+
+test('시연 영상(변화 과정): 변화 전 시작 장면을 먼저 만들고 → 고른 이미지로 끝나는 처음·끝 지정 영상, 비용은 운영자가 정한 영상 한도로 따로', async () => {
+  const sourcescene = require('../server/services/sourcescene');
+  const budget = require('../server/services/budget');
+  settings.saveSection('production', { feature_ai_clip: true });
+  const pid = Number(db.run("INSERT INTO products (owner_id, title, stage) VALUES (?, '매직 발포펜 영상', 'produce')", OWNER).lastInsertRowid);
+  const img = await assets.saveBuffer({ ownerId: OWNER, productId: pid, buffer: aiImageFile, kind: 'ai_image', sourceType: 'ai_generation', rights: 'ai_from_verified', aiGenerated: true, model: 'fal-ai/flux-2-pro/edit' });
+  db.run("UPDATE media_assets SET validation_status = 'pass' WHERE id = ?", img.id);
+  require('../server/services/products').patch(OWNER, pid, { attributes: { source_scene: {
+    version: sourcescene.SCENE_VERSION, status: 'ok', key: 'video:t1', has_usage_scene: true, summary_ko: '드라이기로 그림 부풀리기',
+    has_transformation: true, transformation: 'flat pen lines on paper -> warm air from a hair dryer -> lines puff up into raised soft 3D shapes',
+    function_matches_product: true, process_steps: ['color the dinosaur sketch with the magic pen', 'blow warm air with a hair dryer', 'the lines puff up into soft 3D'],
+    process_ko: '매직펜으로 칠하고 → 드라이기 바람 → 입체로 부풀어 올라요', required_props: ['a hair dryer blowing warm air'],
+    video_recommended: true, video_reason_ko: '부풀어 오르는 순간이 핵심', video_motion: 'a hair dryer blows warm air and the dinosaur lines slowly puff up into soft 3D',
+    video_motion_ko: '드라이기 바람에 공룡 그림이 입체로 부풀어 올라요', before_state: 'the dinosaur sketch is still flat colored pen lines on paper, a hair dryer in position', before_state_ko: '아직 납작한 공룡 그림, 드라이기를 대기 직전',
+  } } });
+  // 변화가 있는 상품 → 변화 과정 방식 추천. 스레드 250원 한도에는 안 들어가면 영상 한도를 안내
+  let v = await production.videoFromImage(OWNER, img.id, { preview: true });
+  assert.equal(v.mode, 'demo');
+  assert.equal(v.suggested_mode, 'demo');
+  assert.equal(v.label, 'Veo 3.1 Lite · 처음→끝 장면');
+  assert.equal(v.seconds, 4, '3~5초 요청 → 지원 길이 중 4초');
+  assert.deepEqual(v.second_choices, [4, 6]);
+  assert.equal(v.start_model.id, 'fal-ai/flux-pro/kontext', '시작 장면은 사진 편집에 강한 모델');
+  assert.equal(v.start_ko, '아직 납작한 공룡 그림, 드라이기를 대기 직전');
+  assert.equal(v.motion_ko, '드라이기 바람에 공룡 그림이 입체로 부풀어 올라요');
+  assert.equal(v.scope, 'thread');
+  assert.ok(v.blockers.some((b) => b.code === 'BUDGET_EXCEEDED' && /시연 영상 1개 상한/.test(b.hint)), JSON.stringify(v.blockers));
+  const motion = await production.videoFromImage(OWNER, img.id, { preview: true, mode: 'motion' });
+  assert.equal(motion.mode, 'motion', '직접 고르면 장면 움직이기 방식');
+  // 운영자가 영상 한도를 정하면 스레드 한도와 따로 계산
+  settings.saveSection('budget', { clip_cap_krw: 5000 });
+  assert.equal(settings.getSection('budget').clip_cap_krw, 1000, '영상 한도 최대 1000원');
+  settings.saveSection('budget', { clip_cap_krw: 600 });
+  try {
+    v = await production.videoFromImage(OWNER, img.id, { preview: true });
+    assert.equal(v.scope, 'clip');
+    assert.equal(v.ok, true, JSON.stringify(v.blockers));
+    assert.ok(v.estimated_krw > 250 && v.estimated_krw <= 600, `예상 ${v.estimated_krw}원`);
+    const before = budget.productSpent(pid).committed;
+    const subs = {};
+    const mk = apiMock([
+      [(u, o) => /queue\.fal\.run\/fal-ai\/flux-pro\/kontext$/.test(u) && o.method === 'POST', (u, o) => { subs.start = JSON.parse(o.body); return json(200, { request_id: 'start-req-1', status_url: 'https://queue.fal.run/fal-ai/flux-pro/requests/start-req-1/status', response_url: 'https://queue.fal.run/fal-ai/flux-pro/requests/start-req-1' }); }],
+      [(u, o) => /queue\.fal\.run\/fal-ai\/veo3\.1\/lite\/first-last-frame-to-video$/.test(u) && o.method === 'POST', (u, o) => { subs.video = JSON.parse(o.body); return json(200, { request_id: 'flf-req-1', status_url: 'https://queue.fal.run/fal-ai/veo3.1/requests/flf-req-1/status', response_url: 'https://queue.fal.run/fal-ai/veo3.1/requests/flf-req-1' }); }],
+      [/requests\/(start|flf)-req-1\/status/, () => json(200, { status: 'COMPLETED' })],
+      [/requests\/start-req-1$/, () => json(200, { images: [{ url: 'https://fal.media/out/start.jpg' }] })],
+      [/fal\.media\/out\/start\.jpg/, () => bin(makeImage(dir, 'clip-start.jpg', 'red', '768x1024'), 'image/jpeg')],
+      [/requests\/flf-req-1$/, () => json(200, { video: { url: 'https://fal.media/out/ai.mp4' } })],
+    ]);
+    let job;
+    try {
+      const r = await production.videoFromImage(OWNER, img.id, { start_ko: '아직 납작한 공룡 그림, 드라이기를 대기 직전', motion_ko: '드라이기 바람에 공룡 그림이 입체로 부풀어 올라요' });
+      job = r.job;
+      for (let i = 0; i < 12; i++) {
+        await production.advance(job.id);
+        const vs = db.one("SELECT scene_status FROM generation_scenes WHERE job_id = ? AND scene_type = 'ai_video'", job.id);
+        if (vs.scene_status === 'done' || production.getJob(job.id, OWNER).terminal) break;
+      }
+    } finally { mk.restore(); }
+    // 시작 장면: 고른 이미지를 고쳐서(같은 사진의 몇 초 전) 만들고, 게시에는 넣지 않음
+    assert.ok(subs.start, '시작 장면 요청');
+    assert.match(subs.start.image_url, /^https:\/\/autopilot\.example\.com\/m\//);
+    assert.match(subs.start.prompt, /a few seconds EARLIER/);
+    assert.match(subs.start.prompt, /still flat colored pen lines/);
+    assert.match(subs.start.prompt, /has NOT happened yet/);
+    const startScene = db.one("SELECT * FROM generation_scenes WHERE job_id = ? AND scene_type = 'ai_image'", job.id);
+    assert.equal(startScene.scene_status, 'done');
+    const startAsset = db.one('SELECT * FROM media_assets WHERE id = ?', startScene.generated_asset_id);
+    assert.equal(startAsset.include_in_post, 0, '시작 장면은 게시하지 않음');
+    assert.equal(assets.listForProduct(pid, OWNER).find((x) => x.id === startAsset.id).clip_start, true, '화면에서는 시연 영상 재료로 표시(목록에서 숨김)');
+    // 영상: 처음 = 시작 장면, 끝 = 고른 이미지, 4초·세로·소리 없음
+    assert.ok(subs.video, '처음·끝 지정 영상 요청');
+    assert.equal(subs.video.duration, '4s');
+    assert.equal(subs.video.aspect_ratio, '9:16');
+    assert.equal(subs.video.generate_audio, false);
+    assert.ok(subs.video.first_frame_url && subs.video.last_frame_url && subs.video.first_frame_url !== subs.video.last_frame_url);
+    assert.equal(subs.video.image_url, undefined);
+    assert.match(subs.video.prompt, /starts exactly on the first frame and ends exactly on the last frame/);
+    assert.match(subs.video.prompt, /puff up/);
+    assert.ok(subs.video.prompt.includes('Preserve the exact product'));
+    assert.equal(db.one("SELECT scene_status FROM generation_scenes WHERE job_id = ? AND scene_type = 'ai_video'", job.id).scene_status, 'done');
+    // 영상 비용은 스레드 한도와 따로 (영상 한도 안에서 예약·정산)
+    assert.equal(budget.productSpent(pid).committed, before, '스레드 사용액에 영상 비용이 더해지지 않음');
+    assert.ok(budget.jobTotals(job.id).committed > 0 && budget.jobTotals(job.id).committed <= 600);
+  } finally {
+    settings.saveSection('budget', { clip_cap_krw: 0 });
+    settings.saveSection('production', { feature_ai_clip: false });
+  }
 });

@@ -128,6 +128,7 @@ function decorate(a, review) {
     ...a,
     rights_label: RIGHTS[a.rights_status] || a.rights_status,
     usable: USABLE_RIGHTS.includes(a.rights_status),
+    clip_start: String(a.rights_note || '').startsWith('시연 영상 시작 장면'), // 시연 영상 재료(게시 안 함)
     url: `/api/assets/${a.id}/file`,
     thumb_url: a.thumb_key ? `/api/assets/${a.id}/thumb` : (a.asset_type === 'image' ? `/api/assets/${a.id}/file` : null),
     review: review ? { ...review, failure_reasons: db.J(review.failure_reasons, []), uncertain_items: db.J(review.uncertain_items, []), technical: db.J(review.technical, {}) } : null,

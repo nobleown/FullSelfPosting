@@ -372,9 +372,11 @@ r.get('/media/jobs/active', (req, res) => {
   res.json({ items, finished });
 });
 r.get('/media/jobs/:id', (req, res) => res.json({ job: production.getJob(int(req.params.id), uid(req)) }));
-// 고른 AI 이미지로 5초 영상: 미리 예상 비용·남은 금액·추천 여부 확인 → 만들기
-r.get('/media/assets/:id/video', (req, res) => res.json(production.videoFromImage(uid(req), int(req.params.id), { preview: true })));
-r.post('/media/assets/:id/video', auth.requireFeature('produce'), (req, res) => res.json(production.videoFromImage(uid(req), int(req.params.id))));
+// 고른 AI 이미지로 3~6초 시연 영상: 미리 예상 비용·남은 금액·추천 방식·기본 문구 확인 → 만들기
+const clipOpts = (q) => ({ mode: ['demo', 'motion'].includes(q?.mode) ? q.mode : undefined, seconds: Number(q?.seconds) || undefined,
+  start_ko: typeof q?.start_ko === 'string' ? q.start_ko : undefined, motion_ko: typeof q?.motion_ko === 'string' ? q.motion_ko : undefined });
+r.get('/media/assets/:id/video', a(async (req, res) => res.json(await production.videoFromImage(uid(req), int(req.params.id), { ...clipOpts(req.query), preview: true }))));
+r.post('/media/assets/:id/video', auth.requireFeature('produce'), a(async (req, res) => res.json(await production.videoFromImage(uid(req), int(req.params.id), clipOpts(req.body)))));
 r.post('/media/assets/:id/regenerate', auth.requireFeature('produce'), heavy('regenerate', (req) => req.params.id, (req) => production.createRegenJob(uid(req), int(req.params.id), { instruction: req.body?.instruction })));
 r.post('/media/jobs/:id/cancel', a(async (req, res) => {
   const id = int(req.params.id);

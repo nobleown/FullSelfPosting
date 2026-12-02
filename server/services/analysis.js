@@ -261,10 +261,60 @@ function buildMotionPrompt(analysis, ss, motion, supportsNegative) {
   return { prompt, negative_prompt: supportsNegative ? neg : null };
 }
 
+/**
+ * 시연 영상의 시작 장면: 고른 이미지(끝 장면)를 "변화가 일어나기 직전"으로 고친다.
+ * 같은 사진의 몇 초 전 모습이어야 영상이 자연스럽게 이어진다 (구도·빛·배경·손·상품 그대로, 바뀌는 것은 상태뿐).
+ */
+function buildBeforeFramePrompt(analysis, ss, startEn) {
+  const a = analysis || {};
+  const usable = ss && require('./sourcescene').usable(ss);
+  const start = startEn || (usable && ss.before_state) || 'the same moment a few seconds earlier, just before the product is used and before any visible change';
+  const lines = [
+    'Edit reference image 1: show the SAME photo a few seconds EARLIER, as the first frame of a short demo video that ends exactly on reference image 1.',
+    'KEEP IDENTICAL: camera position, angle, framing, lens, background, furniture, lighting, color grading, the hands and sleeves, and the position of every object. Only the state described below changes.',
+    `START STATE (the only change): ${start}`,
+    ...(usable && ss.has_transformation && ss.transformation ? [`The change that will happen later in the video (it has NOT happened yet in this frame): ${ss.transformation}`] : []),
+    ...(usable && ss.process_steps?.length ? [`HOW IT IS REALLY USED (full process, in order): ${ss.process_steps.join(' -> ')}`] : []),
+    ...(usable && ss.required_props?.length ? [`TOOLS THAT MAY APPEAR (ordinary, plain, unbranded, realistic size): ${ss.required_props.join('; ')}`] : []),
+    `PRODUCT IDENTITY: Preserve the exact product (${a.product_name || 'the product'}) as in the reference: same geometry, color, materials, branding and parts. Do not change its color or shape.`,
+    'Do not invent product functions, accessories or results. Natural hand anatomy (five fingers), no new people, faces hidden.',
+    NO_TEXT,
+  ];
+  const prompt = lines.join('\n');
+  assertPreserved(prompt);
+  return prompt;
+}
+
+/**
+ * 처음→끝 장면 지정 시연 영상: 시작 장면(변화 전)에서 끝 장면(고른 이미지)까지 상품의 실제 작동·변화를 한 번에 이어서 보여준다.
+ */
+function buildDemoMotionPrompt(analysis, ss, motionEn, seconds, supportsNegative) {
+  const a = analysis || {};
+  const usable = ss && require('./sourcescene').usable(ss);
+  const motion = motionEn || (usable && ss.video_motion) || 'the product is used naturally and its verified result appears';
+  const lines = [
+    `A realistic vertical smartphone demo video of about ${seconds || 4} seconds, one continuous shot. It starts exactly on the first frame and ends exactly on the last frame.`,
+    `ACTION (in order, at natural real-world speed): ${motion}`,
+    ...(usable && ss.has_transformation && ss.transformation ? [`REAL CHANGE (the product's verified function, seen in a real video): it happens gradually and physically plausibly between the first and last frame: ${ss.transformation}`] : []),
+    ...(usable && ss.required_props?.length ? [`Ordinary tools in the action (not part of the product): ${ss.required_props.join('; ')}`] : []),
+    'PRODUCT IDENTITY: Preserve the exact product in the frames. Its geometry, color, materials, branding and all visible parts stay identical in every frame.',
+    'CAMERA: handheld phone, nearly static, no cuts, no zoom jumps. Keep the lighting and background of the frames consistent.',
+    'PEOPLE: only the hands already in the frames; faces stay hidden; natural anatomy. Never add new people or animals.',
+    'Do not invent product functions, mechanisms, packaging, accessories or results. Do not change the product color or shape.',
+    'OUTPUT: no text, subtitles, logos, watermarks, music or voiceover.',
+    `VERIFIED FEATURES ONLY: ${(a.verified_features || []).join('; ')}`,
+  ];
+  const neg = NEGATIVE.replace('people or hands when not requested, ', 'new people or hands appearing, ').replace('invented product functionality, fake demonstrations, ', '');
+  if (!supportsNegative) lines.push(`AVOID: ${neg}`);
+  const prompt = lines.join('\n');
+  assertPreserved(prompt);
+  return { prompt, negative_prompt: supportsNegative ? neg : null };
+}
+
 /** 프롬프트 생성 이후 상품 보존 조건 누락 여부 확인 */
 function assertPreserved(prompt) {
   const missing = PRESERVATION_MARKERS.filter((m) => !prompt.includes(m));
   if (missing.length) throw new AppError('GEMINI_SCHEMA_INVALID', { message: '프롬프트에 상품 보존 조건이 누락되었습니다.', detail: missing.join(',') });
 }
 
-module.exports = { usageRefs, ANALYSIS_SCHEMA, ANALYSIS_VERSION, PROMPT_VERSION, validate, analyze, latest, referenceImages, buildImagePrompt, buildVideoPrompt, buildMotionPrompt, NEGATIVE, RISK };
+module.exports = { usageRefs, ANALYSIS_SCHEMA, ANALYSIS_VERSION, PROMPT_VERSION, validate, analyze, latest, referenceImages, buildImagePrompt, buildVideoPrompt, buildMotionPrompt, buildBeforeFramePrompt, buildDemoMotionPrompt, NEGATIVE, RISK };

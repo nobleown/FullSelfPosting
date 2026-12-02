@@ -241,8 +241,12 @@ async function runProbeVid(runId) {
   const creds = require('./credentials');
   const owner = db.one("SELECT id FROM users WHERE role = 'admin' ORDER BY id LIMIT 1")?.id;
   const c = creds.resolve(owner, 'fal');
-  const ids = ['fal-ai/veo3.1/lite/first-last-frame-to-video', 'fal-ai/veo3.1/lite/image-to-video', 'fal-ai/veo3.1/fast/first-last-frame-to-video',
-    'fal-ai/longcat-video/distilled/image-to-video/720p', 'fal-ai/gpt-image-1.5/edit', 'fal-ai/flux-pro/kontext', 'fal-ai/flux-2-pro/edit'];
+  // :2 = 시작·끝 장면을 받는 더 저렴한 영상 모델 후보 (스키마의 끝 장면 입력 이름과 공식 단가 확인용)
+  const ids = /:2$/.test(runId) ? ['fal-ai/wan-flf2v', 'fal-ai/wan/v2.2-a14b/image-to-video', 'fal-ai/wan/v2.2-5b/image-to-video', 'fal-ai/bytedance/seedance/v1/lite/image-to-video',
+    'fal-ai/bytedance/seedance/v1/pro/fast/image-to-video', 'fal-ai/minimax/hailuo-02/standard/image-to-video', 'fal-ai/pixverse/v5/transition', 'fal-ai/kling-video/o1/image-to-video',
+    'fal-ai/kling-video/v2.5-turbo/pro/image-to-video', 'fal-ai/vidu/q1/start-end-to-video', 'fal-ai/ltx-2/image-to-video/fast', 'fal-ai/wan-25-preview/image-to-video']
+    : ['fal-ai/veo3.1/lite/first-last-frame-to-video', 'fal-ai/veo3.1/lite/image-to-video', 'fal-ai/veo3.1/fast/first-last-frame-to-video',
+      'fal-ai/longcat-video/distilled/image-to-video/720p', 'fal-ai/gpt-image-1.5/edit', 'fal-ai/flux-pro/kontext', 'fal-ai/flux-2-pro/edit'];
   log(`probevid ${runId} 시작`);
   for (const id of ids) {
     try {

@@ -97,9 +97,9 @@ async function ai(pane) {
     <div id="falStatus"></div>
     <div class="card"><div class="card-head"><div><h2>모델 가격·활성화</h2><div class="hint">가성비·고품질 표시는 비용 대비 결과 기준의 추천이에요.</div></div></div>
       <div class="model-list">
-      ${Object.entries(models.image).map(([k, v]) => ['image', k, v]).map(([kind, k, v]) => `<div class="model-row" data-m="${esc(k)}" data-kind="${kind}">
+      ${[...Object.entries(models.image).map(([k, v]) => ['image', k, v]), ...Object.entries(models.video).map(([k, v]) => ['video', k, v])].map(([kind, k, v]) => `<div class="model-row" data-m="${esc(k)}" data-kind="${kind}">
         <div class="model-name"><b>${esc(v.label)}</b>${tierBadge(v.tier)}
-          <div class="mono faint" style="word-break:break-all">${esc(k)}</div>${v.fps ? `<div class="hint">${v.fps}fps · ${v.frame_choices ? `프레임 ${v.frame_choices.join('/')}` : `길이 ${(v.duration_choices || []).join('/')}초`} · ${v.orientation === 'landscape' ? '가로형' : '세로 지원'}</div>` : ''}</div>
+          <div class="mono faint" style="word-break:break-all">${esc(k)}</div>${kind === 'video' ? `<div class="hint">영상 · ${v.frame_choices ? `${v.fps}fps 프레임 ${v.frame_choices.join('/')}` : `길이 ${(v.duration_choices || []).join('/')}초`} · ${v.input_style === 'first_last' ? '처음·끝 장면 지정(변화 과정 시연)' : '이미지에서 시작'}</div>` : ''}</div>
         <div class="model-ctrl">
           <label class="model-price"><span class="hint">단가 USD / ${v.billing_unit === 'second' ? '초' : '장'}</span><input class="input" data-price type="number" step="0.0001" min="0" value="${usd(v.usd_per_unit_micros)}"></label>
           <div class="model-state">${v.pricing_verified ? '<span class="badge ok">가격 확인됨</span>' : '<span class="badge warn">미확인</span>'}<div class="hint">${esc(v.pricing_version || '')}</div></div>
@@ -110,6 +110,8 @@ async function ai(pane) {
     <div class="grid grid-2">
       <div class="card"><div class="card-head"><h2>예산 정책</h2></div><form class="stack" id="bf">
         <div class="field"><label>제작 1건당 최대 제작비 (원, 최대 300)</label><input class="input" name="video_cap_krw" type="number" min="1" max="300" value="${b.video_cap_krw}"></div>
+        <div class="field"><label>시연 영상 1개 상한 (원, 0 = 스레드 남은 한도 안에서만, 최대 1000)</label><input class="input" name="clip_cap_krw" type="number" min="0" max="1000" value="${b.clip_cap_krw || 0}">
+          <div class="hint">0보다 크게 정하면 시연 영상(시작 장면 포함)은 스레드 250원 한도와 따로 이 금액 안에서 만들어요.</div></div>
         <div class="grid grid-2"><div class="field"><label>기준 환율 (원/USD)</label><input class="input" name="usd_krw_rate" type="number" value="${b.usd_krw_rate}"></div>
           <div class="field"><label>실제 결제 예상 환율</label><input class="input" name="usd_krw_rate_actual" type="number" value="${b.usd_krw_rate_actual}"></div></div>
         <div class="grid grid-2"><div class="field"><label>가격 변동 예비비 (%)</label><input class="input" name="contingency_pct" type="number" step="0.1" value="${b.contingency_bps / 100}"></div>
@@ -131,6 +133,7 @@ async function ai(pane) {
           <div class="field"><label>Claude 사고 수준</label><select class="input" name="claude_effort">${[['low', '낮음 (권장·저렴)'], ['medium', '보통'], ['high', '높음 (비쌈)']].map(([k, l]) => `<option value="${k}" ${models.claude_effort === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
         </div>
         <label class="row hint"><input type="checkbox" name="feature_ai_image" ${pr.feature_ai_image ? 'checked' : ''}>AI 실사 이미지 기능 활성화</label>
+        <label class="row hint"><input type="checkbox" name="feature_ai_clip" ${pr.feature_ai_clip ? 'checked' : ''}>AI 시연 영상 (고른 이미지로 3~6초, 직접 눌러서 만들 때만)</label>
         <label class="row hint"><input type="checkbox" name="operator_review_required" ${pr.operator_review_required ? 'checked' : ''}>신규 모델 도입 초기: AI 결과물은 사람이 확인 후 사용</label>
         <button class="btn primary">저장</button></form></div>
     </div>
@@ -171,7 +174,7 @@ async function ai(pane) {
     const f = Object.fromEntries(new FormData(e.target));
     try {
       await api.post('/admin/media/settings', { budget: {
-        video_cap_krw: Number(f.video_cap_krw), usd_krw_rate: Number(f.usd_krw_rate), usd_krw_rate_actual: Number(f.usd_krw_rate_actual) || 0,
+        video_cap_krw: Number(f.video_cap_krw), clip_cap_krw: Number(f.clip_cap_krw) || 0, usd_krw_rate: Number(f.usd_krw_rate), usd_krw_rate_actual: Number(f.usd_krw_rate_actual) || 0,
         contingency_bps: Math.round(Number(f.contingency_pct) * 100), fees_bps: Math.round(Number(f.fees_pct) * 100), gemini_call_krw: Number(f.gemini_call_krw),
         ffmpeg_job_krw: Number(f.ffmpeg_job_krw), storage_job_krw: Number(f.storage_job_krw), gemini_cost_verified: !!f.gemini_cost_verified,
       } });
@@ -183,7 +186,7 @@ async function ai(pane) {
     e.preventDefault();
     const f = Object.fromEntries(new FormData(e.target));
     await api.post('/admin/media/settings', {
-      production: { default_image_count: Number(f.default_image_count), qa_pass_score: Number(f.qa_pass_score), feature_ai_image: !!f.feature_ai_image, feature_ai_video: false, default_ai_video: false, operator_review_required: !!f.operator_review_required },
+      production: { default_image_count: Number(f.default_image_count), qa_pass_score: Number(f.qa_pass_score), feature_ai_image: !!f.feature_ai_image, feature_ai_video: false, feature_ai_clip: !!f.feature_ai_clip, default_ai_video: false, operator_review_required: !!f.operator_review_required },
       models: { default_image_model: f.default_image_model, gemini_text_model: f.gemini_text_model, writer_provider: f.writer_provider, claude_writer_model: f.claude_writer_model, claude_effort: f.claude_effort },
     });
     toast('저장했습니다.');

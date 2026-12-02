@@ -17,7 +17,7 @@ const { AppError } = require('../errors');
  * - 결과(장소·조명·등장인물·행동·핵심 순간·분위기)로 후킹·사용 장면을 "새 장소·새 인물·새 구도"로 다시 연출한다.
  * - 어두운 조명·아이 등장 같은 예외는 원문이 그렇고 상품 기능·용도에 맞을 때만 허용한다.
  */
-const SCENE_VERSION = 3; // v2: 마케팅 핵심·눈에 보이는 변화 / v3: 여러 단계 사용 과정·필요한 도구(드라이기 등)·첫 장 필수 요소, 다른 상품 판정은 상품 종류가 다를 때만
+const SCENE_VERSION = 4; // v2: 마케팅 핵심·눈에 보이는 변화 / v3: 여러 단계 사용 과정·필요한 도구(드라이기 등)·첫 장 필수 요소, 다른 상품 판정은 상품 종류가 다를 때만 / v4: 시연 영상의 시작 장면(변화 전)
 const MAX_VIDEO_BYTES = 80 * 1024 * 1024;
 const FRAME_POINTS = [0.08, 0.3, 0.5, 0.7, 0.92];
 const SUBJECTS = ['hands', 'adult', 'child', 'pet'];
@@ -28,11 +28,11 @@ const SCHEMA = {
   required: ['has_usage_scene', 'summary_ko', 'selling_point_ko', 'setting', 'lighting', 'lighting_kind', 'subjects', 'action', 'key_moment', 'key_moment_ko', 'mood', 'camera',
     'has_transformation', 'transformation', 'function_shown', 'function_matches_product', 'mismatch_ko', 'light_is_function', 'child_fits',
     'hook_scene', 'hook_scene_ko', 'process_scene', 'process_scene_ko', 'usage_scenes', 'shared', 'video_recommended', 'video_reason_ko', 'video_motion',
-    'process_steps', 'process_ko', 'required_props', 'must_show', 'must_show_ko', 'video_motion_ko'],
+    'process_steps', 'process_ko', 'required_props', 'must_show', 'must_show_ko', 'video_motion_ko', 'before_state', 'before_state_ko'],
   properties: {
     has_usage_scene: { type: 'BOOLEAN' }, summary_ko: S, selling_point_ko: S, setting: S, lighting: S,
     has_transformation: { type: 'BOOLEAN' }, transformation: S, mismatch_ko: S, process_scene: S, process_scene_ko: S,
-    process_steps: { type: 'ARRAY', items: S }, process_ko: S, required_props: { type: 'ARRAY', items: S }, must_show: S, must_show_ko: S, video_motion_ko: S,
+    process_steps: { type: 'ARRAY', items: S }, process_ko: S, required_props: { type: 'ARRAY', items: S }, must_show: S, must_show_ko: S, video_motion_ko: S, before_state: S, before_state_ko: S,
     lighting_kind: { type: 'STRING', enum: ['bright', 'normal', 'dim', 'dark'] },
     subjects: { type: 'ARRAY', items: { type: 'STRING', enum: SUBJECTS } },
     action: S, key_moment: S, key_moment_ko: S, mood: S, camera: S,
@@ -229,6 +229,7 @@ async function analyze(ownerId, productId, { videoBuffer = null, force = false }
       '   process_scene: 상품을 쓰는 과정(첫 단계: 어떻게 쓰는지 한눈에 보이는 장면) 영어 2~3문장, process_scene_ko 한국어 한 줄.',
       '4) usage_scenes: 같은 사용 영상의 연속 두 장면(첫째 = 막 쓰기 시작하는 순간, 둘째 = 결과가 눈에 보이는 순간: 변화가 끝난 모습을 손으로 만져 보는 등) 각각 영어 2~3문장(scene)과 한국어 한 줄(scene_ko). shared: 두 장면 공통 장소·빛·인물(영어).',
       '5) video_recommended: 정지 사진보다 움직임(빛이 움직임·분사·회전·아이가 따라감 등)이 핵심 매력이면 true. video_reason_ko: 한국어 한 줄. video_motion: 4~6초 짧은 시연 영상의 움직임을 영어 1~2문장(카메라는 거의 고정, process_steps 의 핵심 동작과 변화가 이어지게, 예: the hand paints the sketch with the water brush, then a hair dryer blows warm air and the lines slowly puff up into soft 3D). video_motion_ko: 한국어 한 줄.',
+      '   before_state: 그 시연 영상의 시작 장면 = 변화가 일어나기 직전 모습(영어 1~2문장. 같은 장소·같은 손에서 아직 변하지 않은 상태 + 변화를 일으키는 도구가 막 작동하려는 순간. 예: the drawing is still flat colored lines on paper, the hand holds the pen just finishing the last stroke, a hair dryer is in position ready to blow). 변화가 없는 상품이면 상품을 막 쓰기 시작하는 순간. before_state_ko: 한국어 한 줄.',
       '영상에서 실제로 보인 변화는 상품의 기능이라 보여줘도 됩니다. 영상에 없는 효과·과장·비교 광고는 쓰지 마세요. 원문에 사용 장면이 없으면 has_usage_scene=false 로 두고 나머지는 상품에 맞는 평범한 사용 장면으로 채우세요.',
     ].join('\n') },
   ];
@@ -244,7 +245,7 @@ async function analyze(ownerId, productId, { videoBuffer = null, force = false }
     process_scene: clip(j.process_scene, 600), process_scene_ko: clip(j.process_scene_ko, 80),
     process_steps: (j.process_steps || []).map((x) => clip(x, 200)).filter(Boolean).slice(0, 5), process_ko: clip(j.process_ko, 160),
     required_props: (j.required_props || []).map((x) => clip(x, 100)).filter(Boolean).slice(0, 3), must_show: clip(j.must_show, 300), must_show_ko: clip(j.must_show_ko, 100),
-    video_motion_ko: clip(j.video_motion_ko, 120),
+    video_motion_ko: clip(j.video_motion_ko, 120), before_state: clip(j.before_state, 300), before_state_ko: clip(j.before_state_ko, 120),
     setting: clip(j.setting, 300), lighting: clip(j.lighting, 200), lighting_kind: ['bright', 'normal', 'dim', 'dark'].includes(j.lighting_kind) ? j.lighting_kind : 'normal',
     subjects: (j.subjects || []).filter((x) => SUBJECTS.includes(x)), action: clip(j.action, 300), key_moment: clip(j.key_moment, 300), key_moment_ko: clip(j.key_moment_ko, 80),
     mood: clip(j.mood, 150), camera: clip(j.camera, 150), function_shown: clip(j.function_shown, 200),

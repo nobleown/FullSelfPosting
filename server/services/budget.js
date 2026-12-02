@@ -26,7 +26,7 @@ function videoOptions(model) {
     }));
   }
   return (model.duration_choices || []).map((d) => ({
-    gen_seconds: d, billed_seconds: d, usd_micros: d * model.usd_per_unit_micros, input: { duration: String(d) },
+    gen_seconds: d, billed_seconds: d, usd_micros: d * model.usd_per_unit_micros, input: { duration: `${d}${model.duration_suffix || ''}` },
   }));
 }
 
@@ -117,12 +117,24 @@ function threadCap() {
   return Math.max(1, Math.min(250, v));
 }
 
-/** 상품(스레드) 1개에 쓴 총비용: 정산액 + 열려 있거나 정산 대기 중인 예약 */
+/** 시연 영상 1개 상한 (0 = 따로 두지 않음) */
+function clipCap() {
+  return Math.max(0, Math.min(settings.MAX_CLIP_CAP_KRW, Math.floor(Number(settings.getSection('budget').clip_cap_krw) || 0)));
+}
+
+/** 영상 전용 한도로 만든 작업인지 (그 비용은 스레드 한도와 따로 계산) */
+const CLIP_SCOPE = "(CASE WHEN json_valid(plan) THEN json_extract(plan, '$.budget_scope') END) = 'clip'";
+const CLIP_JOBS = `SELECT id FROM generation_jobs WHERE ${CLIP_SCOPE}`;
+function isClipJob(jobId) {
+  return !!(jobId && db.one(`SELECT 1 AS x FROM generation_jobs WHERE id = ? AND ${CLIP_SCOPE}`, jobId));
+}
+
+/** 상품(스레드) 1개에 쓴 총비용: 정산액 + 열려 있거나 정산 대기 중인 예약 (영상 전용 한도로 만든 영상은 제외) */
 function productSpent(productId) {
   const r = db.one(`SELECT
       COALESCE(SUM(CASE WHEN transaction_type='settle' THEN actual_krw ELSE 0 END),0) AS spent,
       COALESCE(SUM(CASE WHEN transaction_type='reserve' AND reconciliation_status IN ('open','pending') THEN reserved_krw ELSE 0 END),0) AS held
-    FROM budget_ledger WHERE product_id = ?`, productId);
+    FROM budget_ledger WHERE product_id = ? AND (job_id IS NULL OR job_id NOT IN (${CLIP_JOBS}))`, productId);
   return { spent: r.spent, held: r.held, committed: r.spent + r.held, cap: threadCap(), remaining: threadCap() - r.spent - r.held };
 }
 
@@ -135,7 +147,7 @@ function reserve({ ownerId, jobId, sceneId = null, item, capKrw }) {
     }
     const b = settings.getSection('budget');
     const productId = jobId ? db.one('SELECT product_id FROM generation_jobs WHERE id = ?', jobId)?.product_id ?? null : null;
-    if (productId) {
+    if (productId && !isClipJob(jobId)) {
       const ps = productSpent(productId);
       if (ps.committed + amount > ps.cap) throw new AppError('BUDGET_EXCEEDED', { message: `스레드 1개 비용 상한(${ps.cap}원)을 넘어요.`, detail: `이미 ${ps.committed}원 + 신규 ${amount}원 > ${ps.cap}원` });
     }
@@ -183,4 +195,4 @@ function recordSpent({ ownerId, jobId = null, productId = null, provider, modelI
           VALUES (?,?,'settle',?,?,'call',1,?, ?, ?, ?)`, ownerId, jobId, provider, modelId, krw, status, note, pid);
 }
 
-module.exports = { threadCap, productSpent, estimate, videoOptions, pickVideoOption, reserve, settle, release, markPending, recordSpent, jobTotals, itemMaxKrw, effectiveRate };
+module.exports = { threadCap, clipCap, isClipJob, productSpent, estimate, videoOptions, pickVideoOption, reserve, settle, release, markPending, recordSpent, jobTotals, itemMaxKrw, effectiveRate };

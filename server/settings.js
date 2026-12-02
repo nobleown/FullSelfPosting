@@ -8,6 +8,7 @@ const db = require('./db');
  * - 엔드포인트 경로는 공급자 API 변경에 대응할 수 있도록 설정으로 관리한다.
  */
 const MAX_CAP_KRW = 300;
+const MAX_CLIP_CAP_KRW = 1000;
 
 const DEFAULTS = {
   budget: {
@@ -22,6 +23,7 @@ const DEFAULTS = {
     gemini_search_krw: 2,        // Gemini 웹 검색(그라운딩) 1회 추정 비용 — 무료 한도 초과 시 약 53원/회로 조정
     ffmpeg_job_krw: 1,           // 편집 변동 연산비
     storage_job_krw: 1,          // 저장/전송 변동비
+    clip_cap_krw: 0,             // 시연 영상 1개 상한 (0 = 따로 두지 않음: 스레드 남은 한도 안에서만). 0보다 크면 영상은 스레드 한도와 따로 계산 (최대 1000)
     auto_paid_retry: false,      // 자동 유료 재시도 (기본 비활성)
     allow_auto_cost_optimize: false,
     gemini_cost_verified: false,
@@ -39,6 +41,21 @@ const DEFAULTS = {
         enabled: true, role: 'primary', billing_unit: 'second', usd_per_unit_micros: 10000,
         fps: 30, frame_choices: [162], supports_negative_prompt: true, orientation: 'any',
         out_width: 720, out_height: 960, pricing_verified: false, pricing_version: '2026-11 문서 기준',
+      },
+      // 상품 특징 시연 클립: 시작 장면(변화 전)과 끝 장면(고른 이미지)을 정해 주면 그 사이의 변화 과정을 만든다
+      'fal-ai/veo3.1/lite/first-last-frame-to-video': {
+        label: 'Veo 3.1 Lite · 처음→끝 장면', provider: 'fal', family: 'veo', resolution: '720p', tier: 'quality',
+        enabled: true, role: 'demo', input_style: 'first_last', billing_unit: 'second', usd_per_unit_micros: 50000,
+        duration_choices: [4, 6], duration_suffix: 's', supports_negative_prompt: true, orientation: 'portrait',
+        extra_input: { aspect_ratio: '9:16', resolution: '720p', generate_audio: false },
+        out_width: 720, out_height: 1280, pricing_verified: false, pricing_version: 'fal 가격 API $0.05/초 (2026-12 확인)',
+      },
+      'fal-ai/veo3.1/lite/image-to-video': {
+        label: 'Veo 3.1 Lite · 이미지→영상', provider: 'fal', family: 'veo', resolution: '720p', tier: 'quality',
+        enabled: true, role: 'primary', billing_unit: 'second', usd_per_unit_micros: 50000,
+        duration_choices: [4, 6], duration_suffix: 's', supports_negative_prompt: true, orientation: 'portrait',
+        extra_input: { aspect_ratio: '9:16', resolution: '720p', generate_audio: false },
+        out_width: 720, out_height: 1280, pricing_verified: false, pricing_version: 'fal 가격 API $0.05/초 (2026-12 확인)',
       },
     },
     // 이미지 편집 모델 (원문 상품 이미지 → 생활 공간 실사 이미지). tier: value=가성비, quality=고품질
@@ -106,7 +123,8 @@ const DEFAULTS = {
     qa_pass_score: 85,
     operator_review_required: true,  // 신규 모델 도입 초기 운영자 직접 검수
     feature_ai_image: true,
-    feature_ai_video: false,      // 영상 기능 끔: AI 영상·보유 영상 편집 모두 사용 안 함
+    feature_ai_video: false,      // 영상 기능 끔: 자동 제작에서 AI 영상·보유 영상 편집 모두 사용 안 함
+    feature_ai_clip: false,       // 고른 AI 이미지로 3~6초 시연 영상 (사용자가 직접 눌러서 만들 때만, 운영자가 켜야 함)
   },
   collection: {
     keywords: ['쿠팡 추천템', '살림템', '자취템', '꿀템 추천', '내돈내산', '주방용품 추천', '생활용품 추천', '육아템', '캠핑용품', '정리템'],
@@ -197,6 +215,7 @@ function saveSection(name, value, userId) {
   if (name === 'budget') {
     // 제작비 상한은 운영자도 MAX_CAP_KRW(300원)를 초과 설정 불가
     merged.video_cap_krw = Math.max(1, Math.min(MAX_CAP_KRW, Math.floor(Number(merged.video_cap_krw) || MAX_CAP_KRW)));
+    merged.clip_cap_krw = Math.max(0, Math.min(MAX_CLIP_CAP_KRW, Math.floor(Number(merged.clip_cap_krw) || 0)));
     merged.usd_krw_rate = Math.max(1000, Math.floor(Number(merged.usd_krw_rate) || 1500));
     merged.contingency_bps = Math.max(0, Math.floor(Number(merged.contingency_bps) || 0));
     merged.fees_bps = Math.max(0, Math.floor(Number(merged.fees_bps) || 0));
@@ -209,4 +228,4 @@ function saveSection(name, value, userId) {
   return merged;
 }
 
-module.exports = { MAX_CAP_KRW, DEFAULTS, getSection, saveSection, all, deepMerge };
+module.exports = { MAX_CAP_KRW, MAX_CLIP_CAP_KRW, DEFAULTS, getSection, saveSection, all, deepMerge };

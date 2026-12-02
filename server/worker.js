@@ -45,7 +45,7 @@ function scheduledCollect() {
   for (const o of owners) collector.maybeScheduledCollect(o);
   // 아직 상품 분류가 안 된 수집 글을 백그라운드로 분류 (Gemini 연결 시)
   // 이어서 상품 글 사진에 실물이 보이는지 확인 (상자만 보이는 글은 추천 제외)
-  const owners2 = db.all(`SELECT DISTINCT owner_id FROM threads_posts WHERE is_shopping = 1 AND (item_type IS NULL OR item_type = 'service_hint'
+  const owners2 = db.all(`SELECT DISTINCT owner_id FROM threads_posts WHERE is_shopping = 1 AND platform IN ('threads', 'instagram') AND (item_type IS NULL OR item_type = 'service_hint'
       OR (item_type = 'product' AND (product_view IS NULL OR keywords IS NULL) AND posted_at >= ?))`, new Date(Date.now() - 90 * 86400000).toISOString());
   for (const { owner_id: o } of owners2) collector.classifyPending(o).then(() => collector.checkVisuals(o)).catch(() => {});
 }
@@ -77,6 +77,8 @@ workTick.extras = [];
 if (process.env.NODE_ENV !== 'test') workTick.extras.push(function metricsTick() { return require('./services/metrics').tick(); });
 // 원클릭 자동 만들기 (상품마다 한 단계씩)
 if (process.env.NODE_ENV !== 'test') workTick.extras.push(function autopilotTick() { return require('./services/autopilot').tick(); });
+// 상품 발굴: 주기마다 백그라운드로 한 바퀴 (기다리지 않음)
+if (process.env.NODE_ENV !== 'test') workTick.extras.push(function discoveryTick() { return require('./services/discovery').tick(); });
 
 async function tickAll() {
   await workTick();

@@ -175,6 +175,21 @@ r.post('/threads/posts/:id/hide', (req, res) => {
   res.json({ ok: true });
 });
 
+// ---------------- 상품 발굴 ----------------
+const discovery = require('../services/discovery');
+r.get('/discovery', (req, res) => res.json(discovery.view(uid(req), { tab: ['today', 'recent', 'all'].includes(req.query.tab) ? req.query.tab : 'today' })));
+r.get('/discovery/top', (req, res) => res.json(discovery.top(uid(req), Math.min(10, int(req.query.limit) || 5))));
+r.post('/discovery/run', auth.requireFeature('collect'), heavy('discovery', () => 'all', async (req) => {
+  const out = await discovery.cycle(uid(req), 'manual', { forceOverseas: !!req.body?.overseas });
+  return { ...out, view: discovery.view(uid(req)) };
+}));
+r.post('/discovery/:id(\\d+)/dismiss', (req, res) => res.json(discovery.dismiss(uid(req), int(req.params.id))));
+r.post('/discovery/:id(\\d+)/start', auth.requireFeature('match'), a(async (req, res) => res.json(await discovery.start(uid(req), int(req.params.id), { auto: !!req.body?.auto }))));
+r.get('/discovery/settings', (req, res) => res.json({ settings: discovery.getOwnerSettings(uid(req)), watch: discovery.listWatch(uid(req)) }));
+r.put('/discovery/settings', (req, res) => res.json({ settings: discovery.saveOwnerSettings(uid(req), req.body || {}) }));
+r.post('/discovery/watch', (req, res) => res.json({ watch: discovery.addWatch(uid(req), req.body || {}) }));
+r.delete('/discovery/watch/:id', (req, res) => res.json({ watch: discovery.removeWatch(uid(req), int(req.params.id)) }));
+
 // ---------------- 상품 ----------------
 r.get('/products', (req, res) => res.json({ items: products.list(uid(req), { stage: req.query.stage }) }));
 r.post('/products', (req, res) => {

@@ -148,6 +148,22 @@ const DEFAULTS = {
     ai_label_text: 'AI로 연출한 이미지가 포함되어 있어요.',
     auto_publish_requires_pass: true,
   },
+  // 상품 발굴: 검색어 없이 반응 신호(계정 추적·해외 선행·댓글)로 유니크·트렌드·니즈·관심이 높은 상품을 매일 고른다
+  discovery: {
+    daily_target: 10,                // 하루 추천 개수 (최소)
+    watch_max: 120,                  // 자동 추적 계정 최대 수
+    watch_interval_hours: 12,        // 계정마다 새 글 확인 간격
+    watch_per_cycle: 15,             // 한 번 돌 때 확인하는 계정 수
+    overseas_interval_hours: 12,
+    cycle_minutes: 15,
+    douyin_keywords: ['好物推荐', '生活好物', '家居神器', '厨房神器', '收纳神器', '宝藏好物', '实用好物', '黑科技'],
+    douyin_lowfan_keywords: ['好物', '神器'],
+    xhs_keywords: ['好物分享', '神器推荐', '居家好物'],
+    min_likes_kr: 20, min_likes_douyin: 2000, min_likes_xhs: 500,
+    coupang_per_hour: 4,             // 쿠팡 검색 API 시간당 제한을 사용자 검색과 나눠 쓰기 위해 발굴은 시간당 4번까지만
+    best_categories: [1010, 1011, 1013, 1014, 1015, 1016, 1017, 1018, 1020, 1021, 1024, 1029],
+    thresholds: { interest: 35, needs: 25, trend: 25, unique: 40 },
+  },
   member_defaults: {
     shared_credentials: true, // 회원이 운영자 공용 API 키를 사용할 수 있는지
     features: { collect: true, match: true, produce: true, publish: true },

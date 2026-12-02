@@ -6,7 +6,7 @@ const NAV = [
   { group: '작업' },
   { href: '#/', icon: 'home', label: '대시보드', match: /^#\/?$/ },
   { href: '#/create', icon: 'spark', label: '쇼핑 스레드 만들기', match: /^#\/(create|work)/ },
-  { href: '#/threads', icon: 'fire', label: '인기 쇼핑 게시물' },
+  { href: '#/discover', icon: 'fire', label: '상품 발굴', match: /^#\/(discover|threads)$/ },
   { href: '#/drafts', icon: 'pen', label: '작업 목록' },
   { href: '#/schedule', icon: 'calendar', label: '예약 관리' },
   { href: '#/daily', icon: 'pen', label: '자동 일상글' },
@@ -19,14 +19,14 @@ const NAV = [
 const BOTTOM = [
   { href: '#/', icon: 'home', label: '홈', match: /^#\/?$/ },
   { href: '#/create', icon: 'spark', label: '만들기', match: /^#\/(create|work)/ },
-  { href: '#/threads', icon: 'fire', label: '인기' },
+  { href: '#/discover', icon: 'fire', label: '발굴', match: /^#\/(discover|threads)$/ },
   { href: '#/schedule', icon: 'calendar', label: '예약', match: /^#\/(schedule|daily)/ },
   { href: '#/connections', icon: 'plug', label: '설정', match: /^#\/(connections|me|admin)/ },
 ];
 
 const ROUTES = [
   [/^#\/?$/, () => import('./pages/dashboard.js')],
-  [/^#\/threads$/, () => import('./pages/threads.js')],
+  [/^#\/(?:discover|threads)$/, () => import('./pages/discover.js')],
   [/^#\/create(?:\/(\d+)(?:\/(\w+))?)?$/, () => import('./pages/create.js'), ['id', 'step']],
   [/^#\/drafts$/, () => import('./pages/stage.js')],
   [/^#\/(?:work\/(\d+)(?:\/\w+)?|stage\/\w+)$/, () => import('./pages/redirect.js'), ['id']],

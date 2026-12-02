@@ -1,0 +1,225 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { setupEnv, makeImage, mockFetch, json, bin, geminiReply } = require('./helpers');
+
+const dir = setupEnv('discovery');
+const db = require('../server/db');
+db.open();
+const creds = require('../server/credentials');
+const settings = require('../server/settings');
+const tikhub = require('../server/providers/tikhub');
+const discovery = require('../server/services/discovery');
+discovery.timing.retryMs = 1;
+
+const U = 1;
+db.run("INSERT INTO users (id, email, name, password_hash, role) VALUES (1, 'd@x.co', '발굴', 'x', 'admin')");
+for (const [p, s] of [['gemini', { api_key: 'g-key-123456789' }], ['tikhub', { api_key: 't-key-123456789' }], ['coupang', { access_key: 'ak-123456789', secret_key: 'sk-123456789' }]]) creds.save(U, p, s);
+settings.saveSection('budget', { gemini_cost_verified: true });
+const DAY = 86400000;
+const ago = (d) => new Date(Date.now() - d * DAY).toISOString();
+const IMG = makeImage(dir, 'p.jpg', 'green');
+
+test('해외 지표 숫자 변환·도우인 글 정규화·구매 의도 댓글·상품명 키', () => {
+  assert.equal(tikhub.cnNum('1.2万'), 12000);
+  assert.equal(tikhub.cnNum('10万+'), 100000);
+  assert.equal(tikhub.cnNum('3.4w'), 34000);
+  assert.equal(tikhub.cnNum('1,234'), 1234);
+  assert.equal(tikhub.cnNum('abc'), null);
+  const a = tikhub.normalizeAweme({ aweme_id: '99', desc: '厨房神器', create_time: Math.floor(Date.now() / 1000), statistics: { digg_count: 5000, comment_count: 300, share_count: 40, collect_count: 900 }, author: { unique_id: 'cook', follower_count: 1200 }, video: { cover: { url_list: ['https://img/c.jpg'] } } });
+  assert.deepEqual([a.platform, a.remote_id, a.like_count, a.save_count, a.follower_count, a.media[0].url], ['douyin', 'dy_99', 5000, 900, 1200, 'https://img/c.jpg']);
+  assert.ok(discovery.isIntent('이거 어디서 사요?'));
+  assert.ok(discovery.isIntent('링크 좀 주세요'));
+  assert.ok(discovery.isIntent('求链接'));
+  assert.ok(!discovery.isIntent('예쁘네요'));
+  assert.equal(discovery.nameKey('루메나 H3X, 무선-가습기!'), '루메나h3x무선가습기');
+});
+
+test('점수: 평소보다 터지고 구매 문의가 많고 국내에 덜 알려진 새 상품은 조건 충족, 많이 소개됐거나 쿠팡 베스트면 포화', () => {
+  const now = Date.now();
+  const posts = [
+    { platform: 'threads', username: 'a', posted_at: ago(1), like_count: 900, reply_count: 80, repost_count: 20, comments_checked: 40, intent_count: 14 },
+    { platform: 'threads', username: 'b', posted_at: ago(2), like_count: 300, reply_count: 30, repost_count: 5 },
+    { platform: 'douyin', username: 'c', posted_at: ago(9), like_count: 20000, reply_count: 900, save_count: 6000, follower_count: 3000 },
+  ];
+  const r = discovery.computeScores({ posts, baseOf: (p) => (p.username === 'a' ? 100 : null), novelty: 80, now });
+  assert.ok(r.qualified, JSON.stringify(r));
+  assert.equal(r.stage, 'early');
+  assert.ok(r.reasons.some((x) => /평소보다/.test(x)));
+  assert.ok(r.reasons.some((x) => /구매 문의 댓글 35%/.test(x)));
+  assert.ok(r.reasons.some((x) => /도우인에서 먼저 유행/.test(x)));
+  assert.equal(r.metrics.kr7, 2);
+  // 같은 반응이어도 쿠팡 베스트 상품이면 포화(추천 제외 대상)
+  const best = discovery.computeScores({ posts, baseOf: () => 100, novelty: 80, best: 3, now });
+  assert.equal(best.stage, 'saturated');
+  assert.equal(best.qualified, false);
+  // 국내 소개 계정이 8개 이상이면 포화, 흔한 소모품은 유니크 감점
+  const many = Array.from({ length: 9 }, (_, i) => ({ platform: 'threads', username: `u${i}`, posted_at: ago(i + 1), like_count: 200, reply_count: 10 }));
+  const sat = discovery.computeScores({ posts: many, novelty: 30, commodity: true, now });
+  assert.equal(sat.stage, 'saturated');
+  assert.ok(sat.scores.unique < 20);
+});
+
+/** 발굴 한 바퀴를 위한 외부 API 모의 응답 */
+function cycleMock({ coupangFound = true } = {}) {
+  const geminiCalls = [];
+  const mk = mockFetch([
+    [/fetch_user_info/, () => json(200, { code: 200, data: { user: { pk: '5551', follower_count: 20000 } } })],
+    [/threads\/web\/fetch_user_posts/, () => json(200, { code: 200, data: { posts: [
+      { pk: '9001', code: 'C9001', user: { username: 'curator' }, caption: { text: '이 접이식 전기주전자 진짜 신세계 쿠팡' }, taken_at: Math.floor((Date.now() - DAY) / 1000), like_count: 1500, text_post_app_info: { direct_reply_count: 60, repost_count: 30 }, image_versions2: { candidates: [{ url: 'https://img/k1.jpg' }] } },
+      { pk: '9002', code: 'C9002', user: { username: 'curator' }, caption: { text: '오늘 점심' }, taken_at: Math.floor((Date.now() - 3 * DAY) / 1000), like_count: 40, text_post_app_info: { direct_reply_count: 2, repost_count: 0 }, image_versions2: { candidates: [{ url: 'https://img/k2.jpg' }] } },
+      { pk: '9003', code: 'C9003', user: { username: 'curator' }, caption: { text: '수건 정리' }, taken_at: Math.floor((Date.now() - 5 * DAY) / 1000), like_count: 60, text_post_app_info: { direct_reply_count: 1, repost_count: 0 }, image_versions2: { candidates: [{ url: 'https://img/k3.jpg' }] } },
+    ] } })],
+    [/fetch_post_comments/, () => json(200, { code: 200, data: { comments: [
+      { pk: 'r1', caption: { text: '어디서 사요?' }, taken_at: 1, user: { username: 'x' } },
+      { pk: 'r2', caption: { text: '링크 주세요' }, taken_at: 1, user: { username: 'y' } },
+      { pk: 'r3', caption: { text: '예쁘다' }, taken_at: 1, user: { username: 'z' } },
+    ] } })],
+    [/fetch_general_search_v1/, () => json(200, { code: 200, data: { data: [{ aweme_info: { aweme_id: '777', desc: '折叠电热水壶 神器', create_time: Math.floor((Date.now() - 6 * DAY) / 1000), statistics: { digg_count: 30000, comment_count: 2000, share_count: 500, collect_count: 9000 }, author: { unique_id: 'cn1', follower_count: 5000 }, video: { cover: { url_list: ['https://img/d1.jpg'] } } } }] } })],
+    [/fetch_hot_total_low_fan_list/, () => json(200, { code: 200, data: { objs: [] } })],
+    [/xiaohongshu/, () => json(400, { code: 400, message: 'bad' })],
+    [/generateContent/, (u, o) => {
+      const body = JSON.parse(o.body);
+      const t = body.contents[0].parts.map((x) => x.text || '').join(' ');
+      geminiCalls.push(t.slice(0, 40));
+      if (t.includes('쇼핑 콘텐츠 분류기') || body.systemInstruction?.parts?.[0]?.text?.includes('쇼핑 콘텐츠 분류기') || t.includes('각 게시물을 분류하고')) {
+        const ids = [...t.matchAll(/\[(\d+)\]/g)].map((m) => Number(m[1]));
+        return geminiReply({ items: ids.map((id) => ({ id, type: 'product', keywords: ['전기주전자'] })) });
+      }
+      if (t.includes('[게시물 ') && t.includes('판매·추천하는 상품의 "실제 모습"')) {
+        const ids = [...t.matchAll(/\[게시물 (\d+)\]/g)].map((m) => Number(m[1]));
+        return geminiReply({ items: ids.map((id) => ({ id, view: 'visible' })) });
+      }
+      if (t.includes('소개하는 상품을 식별')) {
+        const ids = [...t.matchAll(/\[게시물 (\d+)\]/g)].map((m) => Number(m[1]));
+        const existing = t.match(/#(\d+) [^\n]*전기주전자/);
+        const isKettle = (id) => new RegExp(`\\[게시물 ${id}\\][^\\[]*(주전자|热水壶)`).test(t);
+        return geminiReply({ items: ids.map((id) => (!isKettle(id) ? { id, kind: 'not_product', view: 'unclear', match_id: 0, name: '', category: '', brand: '', model: '', feature: '', novelty: 0, novelty_reason: '', commodity: false, search_query: '' } : { id, kind: 'single', view: 'visible', match_id: existing ? Number(existing[1]) : 0, name: '접이식 실리콘 전기주전자', category: '전기주전자', brand: '', model: '', feature: '실리콘이라 납작하게 접혀요', novelty: 85, novelty_reason: '접어서 보관하는 주전자는 드물어요', commodity: false, search_query: '접이식 전기주전자' })) });
+      }
+      if (t.includes('쿠팡 검색 결과에서 고르세요')) return geminiReply(coupangFound ? { match: 1, confidence: 0.9, view: 'visible', reason: '같은 형태' } : { match: 0, confidence: 0.2, view: 'unclear' });
+      return geminiReply({ items: [] });
+    }],
+    [/bestcategories/, () => json(200, { rCode: '0', data: [{ productId: 1, productName: '생수', rank: 1 }] })],
+    [/products\/search/, () => json(200, { rCode: '0', data: { productData: [{ productId: 4242, productName: '접이식 실리콘 전기포트 0.6L', productPrice: 23900, productImage: 'https://img/cp.jpg', productUrl: 'https://link.coupang.com/re/x', isRocket: true }] } })],
+    [/^https:\/\/img\//, () => bin(IMG, 'image/jpeg')],
+  ]);
+  return { ...mk, geminiCalls };
+}
+
+test('발굴 한 바퀴: 계정 자동 추적 → 새 글 → 상품 식별·묶기(국내+도우인) → 댓글 구매 의도 → 점수 → 쿠팡 동일 상품 → 오늘의 추천', async () => {
+  // 이미 모은 국내 상품 글: 반응이 컸던 계정이 추적 목록에 자동으로 들어감
+  for (const [i, user, likes] of [[1, 'curator', 900], [2, 'curator', 400], [3, 'small', 30]]) {
+    db.run(`INSERT INTO threads_posts (owner_id, remote_id, username, text, media, posted_at, observed_at, like_count, reply_count, repost_count, is_shopping, status, provider, item_type, product_view, platform)
+      VALUES (?, ?, ?, '상품 소개 쿠팡', '[]', ?, ?, ?, 5, 1, 1, 'accepted', 'tikhub', 'product', 'no_image', 'threads')`, U, `seed${i}`, user, ago(10), db.now(), likes);
+  }
+  discovery.saveOwnerSettings(U, { sources: { instagram: false } });
+  const mk = cycleMock();
+  const r = await discovery.cycle(U, 'manual');
+  mk.restore();
+  const watch = discovery.listWatch(U);
+  assert.deepEqual(watch.map((w) => w.username), ['curator'], '반응이 작은 계정은 추가하지 않음');
+  assert.equal(watch[0].follower_count, 20000);
+  assert.ok(watch[0].median_eng > 0);
+  assert.equal(watch[0].hits, 1);
+  assert.equal(r.stats.watch_posts, 3);
+  assert.ok(r.errors.every((e) => e.step !== 'watch'), JSON.stringify(r.errors));
+  // 국내 글과 도우인 글이 같은 상품 하나로 묶임
+  const list = db.all('SELECT * FROM discovery_products WHERE owner_id = ?', U);
+  assert.equal(list.length, 1, JSON.stringify(list.map((x) => x.name)));
+  const d = list[0];
+  const evPlats = db.all('SELECT platform FROM threads_posts WHERE discovery_id = ?', d.id).map((x) => x.platform).sort();
+  assert.deepEqual(evPlats, ['douyin', 'threads']);
+  // 댓글 3개 중 2개가 구매 문의
+  const kr = db.one("SELECT * FROM threads_posts WHERE discovery_id = ? AND platform = 'threads'", d.id);
+  assert.deepEqual([kr.comments_checked, kr.intent_count], [3, 2]);
+  assert.equal(d.coupang_status, 'found');
+  assert.equal(JSON.parse(d.coupang).coupang_product_id, '4242');
+  assert.equal(d.recommended_on, discovery.kstDate());
+  const scores = JSON.parse(d.scores);
+  assert.ok(scores.needs >= 25 && scores.unique >= 40, JSON.stringify(scores));
+  assert.ok(JSON.parse(d.reasons).some((x) => /도우인에서 먼저 유행/.test(x)), d.reasons);
+  // 화면
+  const v = discovery.view(U);
+  assert.equal(v.items.length, 1);
+  assert.equal(v.today_count, 1);
+  assert.ok(v.items[0].evidence.length >= 2);
+  assert.ok(v.overseas.errors.some((e) => /샤오홍슈/.test(e)), '샤오홍슈 실패는 기록하고 계속 진행');
+  assert.equal(db.one('SELECT COUNT(*) AS c FROM discovery_runs WHERE owner_id = ?', U).c, 1);
+  // 바로 다시 돌면 이미 식별한 글은 다시 묻지 않음 (추적 간격 전이라 새 글 조회도 없음)
+  const mk2 = cycleMock();
+  await discovery.cycle(U, 'manual');
+  mk2.restore();
+  assert.equal(mk2.geminiCalls.filter((x) => /식별/.test(x)).length, 0);
+  assert.equal(mk2.calls.filter((c) => /fetch_user_posts/.test(c.url)).length, 0);
+});
+
+test('발굴 상품으로 만들기: 상품·식별 정보·쿠팡 동일 상품이 미리 채워지고, 자동 만들기는 식별을 건너뜀', async () => {
+  const d = db.one('SELECT * FROM discovery_products WHERE owner_id = ?', U);
+  const r = await discovery.start(U, d.id, { auto: true });
+  assert.equal(r.autopilot.status, 'running');
+  const p = db.one('SELECT * FROM products WHERE id = ?', r.product.id);
+  const attrs = JSON.parse(p.attributes);
+  assert.equal(attrs.extracted_by, 'discovery');
+  assert.equal(p.title, '접이식 실리콘 전기주전자');
+  const c = db.one('SELECT * FROM coupang_candidates WHERE product_id = ?', p.id);
+  assert.deepEqual([c.coupang_product_id, c.verdict, c.image_view], ['4242', 'same', 'visible']);
+  assert.equal(db.one('SELECT status FROM discovery_products WHERE id = ?', d.id).status, 'picked');
+  const autopilot = require('../server/services/autopilot');
+  const mk = mockFetch([]); // 식별 단계에서 외부 호출이 있으면 실패
+  const st = await autopilot.advance(U, p.id);
+  mk.restore();
+  assert.equal(st.step, 'match');
+  assert.equal(mk.calls.length, 0);
+  autopilot.stop(U, p.id);
+});
+
+test('오늘의 추천: 쿠팡 확인된 상품 중 조건 충족 우선으로 하루 목표 이상 채우고, 관심 없음은 빼고 빈자리를 채움', () => {
+  const O = 2;
+  db.run("INSERT INTO users (id, email, name, password_hash, role) VALUES (2, 'e@x.co', 'b', 'x', 'member')");
+  const add = (i, q, score, cp = 'found', stage = 'early') => db.run(`INSERT INTO discovery_products (owner_id, name, name_key, last_seen_at, scored_at, total_score, qualified, stage, coupang_status, coupang)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '{}')`, O, `상품${i}`, `k${i}`, db.now(), db.now(), score, q, stage, cp);
+  for (let i = 0; i < 4; i++) add(i, 1, 70 + i);
+  for (let i = 4; i < 14; i++) add(i, 0, 40 + i);
+  add(20, 1, 99, 'not_found');
+  add(21, 1, 98, 'found', 'saturated');
+  const cfg = settings.getSection('discovery');
+  assert.equal(discovery.refreshToday(O, cfg), 10);
+  const today = db.all('SELECT name, qualified FROM discovery_products WHERE owner_id = ? AND recommended_on IS NOT NULL ORDER BY total_score DESC', O);
+  assert.equal(today.filter((x) => x.qualified).length, 4, '조건 충족 4개 모두 포함');
+  assert.ok(!today.some((x) => ['상품20', '상품21'].includes(x.name)), '쿠팡 미확인·포화 상품 제외');
+  const first = db.one('SELECT id FROM discovery_products WHERE owner_id = ? AND recommended_on IS NOT NULL ORDER BY total_score LIMIT 1', O);
+  discovery.dismiss(O, first.id);
+  assert.equal(db.one("SELECT COUNT(*) AS c FROM discovery_products WHERE owner_id = ? AND recommended_on = ? AND status != 'dismissed'", O, discovery.kstDate()).c, 10);
+  assert.equal(discovery.top(O, 5).items.length, 5);
+});
+
+test('쿠팡 검색은 시간당 한도 안에서만 (사용자 검색 몫을 남김)', async () => {
+  const O = 3;
+  db.run("INSERT INTO users (id, email, name, password_hash, role) VALUES (3, 'f@x.co', 'c', 'x', 'member')");
+  creds.save(O, 'coupang', { access_key: 'ak-1', secret_key: 'sk-1' });
+  creds.save(O, 'gemini', { api_key: 'g-key-1' });
+  for (let i = 0; i < 3; i++) db.run("INSERT INTO discovery_products (owner_id, name, name_key, last_seen_at, scored_at, total_score, qualified, stage) VALUES (?, ?, ?, ?, ?, 60, 1, 'early')", O, `p${i}`, `p${i}`, db.now(), db.now());
+  for (let i = 0; i < 8; i++) db.run("INSERT INTO api_usage (owner_id, provider, endpoint, ok) VALUES (?, 'coupang', 'api-gateway.coupang.com/v2/providers/affiliate_open_api/apis/openapi/products/search', 1)", O);
+  const cfg = settings.getSection('discovery');
+  assert.equal(discovery.coupangBudget(O, cfg).left, 0);
+  const mk = mockFetch([]);
+  await discovery.coupangMatch(O, cfg, { coupang: 0, gemini: 0, coupang_found: 0 });
+  mk.restore();
+  assert.equal(mk.calls.length, 0);
+  db.run('DELETE FROM api_usage WHERE owner_id = ?', O);
+  assert.equal(discovery.coupangBudget(O, cfg).left, cfg.coupang_per_hour);
+});
+
+test('추적 계정: 프로필 주소·@아이디로 추가, 삭제한 계정은 자동으로 다시 넣지 않음', () => {
+  assert.deepEqual(discovery.parseHandle('https://www.threads.com/@abc.def'), { platform: 'threads', username: 'abc.def' });
+  assert.deepEqual(discovery.parseHandle('https://instagram.com/xyz/'), { platform: 'instagram', username: 'xyz' });
+  assert.deepEqual(discovery.parseHandle('@hello'), { platform: null, username: 'hello' });
+  assert.throws(() => discovery.addWatch(U, { platform: 'threads', username: '한글 아이디' }), (e) => e.code === 'VALIDATION');
+  let w = discovery.addWatch(U, { platform: 'instagram', username: '@pick_shop' });
+  assert.ok(w.some((x) => x.username === 'pick_shop' && x.source === 'manual'));
+  const cur = w.find((x) => x.username === 'curator');
+  w = discovery.removeWatch(U, cur.id);
+  assert.ok(!w.some((x) => x.username === 'curator'));
+  discovery.seedWatchlist(U, settings.getSection('discovery'), { threads: true, instagram: true });
+  assert.ok(!discovery.listWatch(U).some((x) => x.username === 'curator'), '삭제한 계정은 다시 추가 안 됨');
+});

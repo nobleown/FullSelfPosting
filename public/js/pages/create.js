@@ -239,8 +239,8 @@ async function stepDiscover(env) {
     q.focus();
     q.classList.add('flash'); setTimeout(() => q.classList.remove('flash'), 1200);
   });
-  const { mountHot } = await import('./threads.js');
-  try { await mountHot(body.querySelector('#popular')); } catch (x) { body.querySelector('#popular').innerHTML = errorBox(x); }
+  const { mountTop } = await import('./discover.js');
+  try { await mountTop(body.querySelector('#popular')); } catch (x) { body.querySelector('#popular').innerHTML = errorBox(x); }
   return undefined;
 }
 

@@ -102,7 +102,7 @@ function upsertPost(ownerId, p, ev, provider, runId, metricsSource) {
     p.like_count, p.reply_count, p.repost_count, p.quote_count, metricsSource, provider, runId, ev.is_shopping ? 1 : 0, db.S(ev.signals), ev.status, db.S(ev.reasons),
     ev.is_shopping && looksNonProduct(p.text) ? 'service_hint' : null,
     visualUrls(p.media).length ? null : 'no_image',
-    p.platform === 'instagram' ? 'instagram' : 'threads', p.view_count ?? null,
+    ['instagram', 'douyin', 'xiaohongshu'].includes(p.platform) ? p.platform : 'threads', p.view_count ?? null,
   );
   return db.one('SELECT * FROM threads_posts WHERE owner_id = ? AND remote_id = ?', ownerId, p.remote_id);
 }
@@ -591,7 +591,7 @@ async function classifyPending(ownerId, { max = 200 } = {}) {
   let done = 0;
   try {
     while (done < max) {
-      const rows = db.all(`SELECT id, text FROM threads_posts WHERE owner_id = ? AND is_shopping = 1
+      const rows = db.all(`SELECT id, text FROM threads_posts WHERE owner_id = ? AND is_shopping = 1 AND platform IN ('threads', 'instagram')
           AND (item_type IS NULL OR item_type = 'service_hint' OR (item_type = 'product' AND keywords IS NULL AND posted_at >= ?))
           ORDER BY posted_at DESC LIMIT 25`, ownerId, new Date(Date.now() - 90 * 86400000).toISOString());
       if (!rows.length) break;
@@ -652,7 +652,7 @@ async function checkVisuals(ownerId, { ids = null, max = 300 } = {}) {
     const since = new Date(Date.now() - MAX_AGE_DAYS * 86400000).toISOString();
     const queue = ids
       ? db.all(`SELECT id, text, media FROM threads_posts WHERE owner_id = ? AND product_view IS NULL AND id IN (${ids.map(() => '?').join(',') || 'NULL'})`, ownerId, ...ids)
-      : db.all(`SELECT id, text, media FROM threads_posts WHERE owner_id = ? AND hidden = 0 AND is_shopping = 1 AND item_type = 'product' AND product_view IS NULL
+      : db.all(`SELECT id, text, media FROM threads_posts WHERE owner_id = ? AND hidden = 0 AND is_shopping = 1 AND item_type = 'product' AND product_view IS NULL AND platform IN ('threads', 'instagram')
           AND posted_at >= ? ORDER BY (COALESCE(like_count, 0) + COALESCE(reply_count, 0) * 3 + COALESCE(repost_count, 0) * 4) DESC LIMIT ?`, ownerId, since, max);
     rows = queue.filter((r) => !visualInFlight.has(r.id));
     rows.forEach((r) => visualInFlight.add(r.id));
@@ -677,7 +677,7 @@ async function checkVisuals(ownerId, { ids = null, max = 300 } = {}) {
 /** 미디어 형식별 반응 비교 (수집한 상품 쇼핑 글 기준, 집계만) */
 function mediaStats(ownerId) {
   const rows = db.all(`SELECT media, text, like_count, reply_count, repost_count, posted_at FROM threads_posts
-    WHERE owner_id = ? AND is_shopping = 1 AND (item_type IS NULL OR item_type = 'product') AND like_count IS NOT NULL`, ownerId);
+    WHERE owner_id = ? AND is_shopping = 1 AND (item_type IS NULL OR item_type = 'product') AND like_count IS NOT NULL AND platform IN ('threads', 'instagram')`, ownerId);
   const kind = (m) => {
     const arr = db.J(m, []);
     if (!arr.length) return 'text';
@@ -703,4 +703,4 @@ function mediaStats(ownerId) {
   return { total: rows.length, by_media: out, by_hour_kst: byHour };
 }
 
-module.exports = { hotPicksNow, PLATFORMS, MIN_AGE_DAYS, MAX_AGE_DAYS, FILTER_DAYS, VIEW_LABEL, checkVisuals, visualUrls, mediaStats, classifyPending, looksNonProduct, hotPicks, hotScore, trends, maybeScheduledCollect, diagnostics, search, searchSaved, getFilter, saveFilter, DEFAULT_FILTER, parseThreadsUrl, evaluatePost, shoppingSignals, run, inspectUrl, status, maybeAutoCollect, list, decoratePost, REASONS };
+module.exports = { upsertPost, hotPicksNow, PLATFORMS, MIN_AGE_DAYS, MAX_AGE_DAYS, FILTER_DAYS, VIEW_LABEL, checkVisuals, visualUrls, mediaStats, classifyPending, looksNonProduct, hotPicks, hotScore, trends, maybeScheduledCollect, diagnostics, search, searchSaved, getFilter, saveFilter, DEFAULT_FILTER, parseThreadsUrl, evaluatePost, shoppingSignals, run, inspectUrl, status, maybeAutoCollect, list, decoratePost, REASONS };

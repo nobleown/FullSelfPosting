@@ -61,7 +61,8 @@ async function advance(ownerId, productId) {
   const matching = require('./matching');
   switch (st.step) {
     case 'identify': {
-      await matching.extractAttributes(ownerId, productId);
+      // 상품 발굴에서 온 상품처럼 이미 식별된 상품은 건너뜀
+      if (!db.J(p.attributes, {}).extracted_at) await matching.extractAttributes(ownerId, productId);
       return save(ownerId, productId, { step: 'match' });
     }
     case 'match': {

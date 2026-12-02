@@ -401,24 +401,25 @@ function stepRealVideo(job) {
   setStatus(job.id, nextAfter(job, 'real'));
 }
 
+const slow = async (label, jobId, fn) => { const t = Date.now(); try { return await fn(); } finally { const ms = Date.now() - t; if (ms > 10000) console.log(`[production] job=${jobId} ${label} ${Math.round(ms / 1000)}s`); } };
 async function stepAiImages(job) {
   const plan = db.J(job.plan, {});
   const analysis = analysisSvc.latest(job.product_id)?.analysis;
   const ref = db.one('SELECT * FROM media_assets WHERE id = ?', plan.reference_asset_id);
   // 상품만 나온 참고 이미지(웹 검색 출처, 같은 상품 확인) — 상품마다 처음 한 번, 생성 기준 전용
-  if (process.env.NODE_ENV !== 'test') { try { await require('./refimages').collectWebRefs(job.owner_id, job.product_id); } catch (e) { logError(job.owner_id, 'refimages', e, { job_id: job.id }); } }
+  if (process.env.NODE_ENV !== 'test') { try { await slow('webrefs', job.id, () => require('./refimages').collectWebRefs(job.owner_id, job.product_id)); } catch (e) { logError(job.owner_id, 'refimages', e, { job_id: job.id }); } }
   // 같은 모델명으로 구글 검색 → 실제 사용 사진 자동 확보 (작동 방식 분석·생성·검수 근거) — 상품마다 처음 한 번
-  if (process.env.NODE_ENV !== 'test') { try { await require('./refimages').collectUsageRefs(job.owner_id, job.product_id); } catch (e) { logError(job.owner_id, 'refimages', e, { job_id: job.id, step: 'usage' }); } }
+  if (process.env.NODE_ENV !== 'test') { try { await slow('usagerefs', job.id, () => require('./refimages').collectUsageRefs(job.owner_id, job.product_id)); } catch (e) { logError(job.owner_id, 'refimages', e, { job_id: job.id, step: 'usage' }); } }
   const refs = analysisSvc.referenceImages(job.product_id, job.owner_id).slice(0, 3);
   const usage = analysisSvc.usageRefs(job.product_id, job.owner_id).slice(0, 1); // 실제 사용 방법 사진 (사용 장면 이미지에만 추가 기준)
   const mcfg = settings.getSection('models');
   let creative = null;
-  try { creative = await creativeSvc.ensure(job.owner_id, job.product_id); } catch { creative = null; }
+  try { creative = await slow('creative', job.id, () => creativeSvc.ensure(job.owner_id, job.product_id)); } catch { creative = null; }
   // 실제 크기·사용법(원근·비율 왜곡 방지) + ③④ 효과 장면 — 상품마다 처음 한 번만 설계
   const roleOf = (sc, i) => sc.extra.role || (i === 0 ? 'hook' : i === 1 ? 'usage' : 'effect');
   const needFx = scenesOf(job.id, 'ai_image').some((sc, i) => roleOf(sc, i) === 'effect');
   try {
-    const d = await creativeSvc.ensureDesign(job.owner_id, job.product_id, { effects: needFx });
+    const d = await slow('design', job.id, () => creativeSvc.ensureDesign(job.owner_id, job.product_id, { effects: needFx }));
     creative = { ...(creative || {}), physical: d.physical, operation: d.operation, effect_scenes: d.effect_scenes || creative?.effect_scenes, effect_shared: d.effect_shared || creative?.effect_shared };
   } catch { /* 설계 없이 진행 */ }
   // 제작 옵션: 인물 성별·연령, 이미지 요청사항(영문 변환은 작업당 1번)

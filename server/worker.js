@@ -60,12 +60,17 @@ async function publishTick() {
   try { await require('./services/daily').publishDue(); } catch (e) { logError(null, 'worker', e, { part: 'daily_publish' }); }
 }
 
+/** 오래 걸린 구간은 서버 로그에 남긴다 (제작 지연 원인 추적) */
+async function timed(part, fn) {
+  const t = Date.now();
+  try { return await fn(); } finally { const ms = Date.now() - t; if (ms > 15000) console.log(`[worker] ${part} ${Math.round(ms / 1000)}s`); }
+}
 async function workTick() {
-  try { await production.tick(); } catch (e) { logError(null, 'worker', e, { part: 'production' }); }
-  try { await require('./services/daily').generateDue(); } catch (e) { logError(null, 'worker', e, { part: 'daily_generate' }); }
-  try { await refreshTokens(); } catch (e) { logError(null, 'worker', e, { part: 'token' }); }
+  try { await timed('production', () => production.tick()); } catch (e) { logError(null, 'worker', e, { part: 'production' }); }
+  try { await timed('daily', () => require('./services/daily').generateDue()); } catch (e) { logError(null, 'worker', e, { part: 'daily_generate' }); }
+  try { await timed('token', () => refreshTokens()); } catch (e) { logError(null, 'worker', e, { part: 'token' }); }
   try { scheduledCollect(); } catch (e) { logError(null, 'worker', e, { part: 'collect' }); }
-  for (const extra of workTick.extras) { try { await extra(); } catch (e) { logError(null, 'worker', e, { part: extra.name || 'extra' }); } }
+  for (const extra of workTick.extras) { try { await timed(extra.name || 'extra', () => extra()); } catch (e) { logError(null, 'worker', e, { part: extra.name || 'extra' }); } }
 }
 workTick.extras = [];
 // 성과 수집 (Threads 인사이트·쿠팡 리포트)

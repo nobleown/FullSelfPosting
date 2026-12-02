@@ -59,9 +59,17 @@ async function report(ownerId, kind, startDate, endDate, page = 0) {
   return Array.isArray(b.data) ? b.data : Array.isArray(b.data?.content) ? b.data.content : [];
 }
 
+/** 카테고리별 베스트 상품 (쿠팡이 정한 인기 순위). 발굴에서는 "흔한 상품" 감점용으로만 쓴다 */
+const BEST_PATH = '/v2/providers/affiliate_open_api/apis/openapi/products/bestcategories';
+async function bestCategory(ownerId, categoryId, limit = 100) {
+  const query = new URLSearchParams({ limit: String(Math.min(100, limit)) }).toString();
+  const b = await call(ownerId, 'GET', `${BEST_PATH}/${categoryId}`, query);
+  return (Array.isArray(b.data) ? b.data : []).map((p) => ({ coupang_product_id: String(p.productId), productName: p.productName, rank: p.rank ?? null }));
+}
+
 async function test(ownerId) {
   const items = await search(ownerId, '수납선반', 1);
   return { ok: true, detail: `상품 검색 응답 정상 (${items.length}건). 검색 API는 시간당 호출 제한이 있습니다.` };
 }
 
-module.exports = { authorization, search, deeplink, report, test };
+module.exports = { authorization, search, deeplink, report, bestCategory, test };

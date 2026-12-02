@@ -352,4 +352,105 @@ async function runProbeNaver(runId) {
   log(`probenv ${runId} 끝`);
 }
 
-module.exports = { run, run3, runImages, runFix, runProbe, runProbeIg, runProbeIg2, runProbeNaver };
+
+/** 발굴 기능 사전 확인: 계정별 글·팔로워·댓글·도우인·샤오홍슈·쿠팡 베스트 조회가 되는지, 응답 구조(키·숫자만)를 로그로 남긴다 */
+async function runProbeDisc(runId) {
+  const creds = require('./credentials');
+  const owner = db.one("SELECT id FROM users WHERE role = 'admin' ORDER BY id LIMIT 1")?.id;
+  const c = creds.resolve(owner, 'tikhub');
+  const base = settings.getSection('endpoints').tikhub_base;
+  const H = { Authorization: `Bearer ${c.api_key}` };
+  log(`probedisc ${runId} 시작`);
+  try {
+    const u = await (await fetch(`${base}/api/v1/tikhub/user/get_user_info`, { headers: H })).json();
+    const sc = (u.api_key_data?.api_key_scopes || u.data?.api_key_data?.api_key_scopes || []).filter((x) => /douyin|xiaohongshu|threads|instagram|tiktok/.test(x));
+    log(`probedisc scopes ${JSON.stringify(sc).slice(0, 1500)}`);
+  } catch (e) { log(`probedisc scopes ERR ${e.message}`); }
+  let spec = null;
+  try { spec = await (await fetch(`${base}/openapi.json`, { signal: AbortSignal.timeout(60000) })).json(); } catch (e) { log(`probedisc spec ERR ${e.message}`); }
+  const want = [
+    [/\/threads\//, /user_posts|user_info|repl|comment|post_detail|profile/i],
+    [/\/instagram\/v[123]\//, /user_posts|user_info|profile|comment|reels_by|posts_by/i],
+    [/\/douyin\/(web|app\/v3|billboard)\//, /hot|billboard|search|comment|user_profile|video_comments|general_search/i],
+    [/\/xiaohongshu\/(web|app|web_v2)\//, /search|comment|hot|user_info|note_info|feed/i],
+  ];
+  const ops = [];
+  if (spec) {
+    for (const [p, o] of Object.entries(spec.paths || {})) {
+      const w = want.find(([a, b]) => a.test(p) && b.test(p));
+      if (!w) continue;
+      for (const [method, op] of Object.entries(o)) {
+        if (op.deprecated) continue;
+        const params = (op.parameters || []).filter((x) => x.in === 'query').map((x) => ({ name: x.name, req: !!x.required, def: x.schema?.default }));
+        ops.push({ method: method.toUpperCase(), p, params, summary: String(op.summary || '').slice(0, 70) });
+      }
+    }
+    for (const o of ops) log(`probedisc spec ${o.method} ${o.p} (${o.params.map((x) => `${x.name}${x.req ? '*' : ''}${x.def !== undefined ? `=${x.def}` : ''}`).join(',')}) :: ${o.summary}`);
+  }
+  // 실제 호출: 수집된 상품 글에서 반응이 큰 Threads·Instagram 글 하나씩
+  const th = db.one("SELECT username, remote_id, shortcode, url FROM threads_posts WHERE platform = 'threads' AND item_type = 'product' AND username IS NOT NULL ORDER BY like_count DESC LIMIT 1");
+  const ig = db.one("SELECT username, remote_id, shortcode, url FROM threads_posts WHERE platform = 'instagram' AND item_type = 'product' AND username IS NOT NULL ORDER BY like_count DESC LIMIT 1");
+  const keysOf = (o) => (o && typeof o === 'object' ? Object.keys(o).slice(0, 40).join(',') : typeof o);
+  const shape = (j) => {
+    const d = j?.data ?? j;
+    let arrs = [];
+    const walk = (n, path, depth) => { if (!n || typeof n !== 'object' || depth > 6) return; if (Array.isArray(n)) { if (n.length && typeof n[0] === 'object') arrs.push(`${path}[${n.length}]{${keysOf(n[0]).slice(0, 400)}}`); if (n.length) walk(n[0], `${path}[0]`, depth + 1); return; } for (const [k, v] of Object.entries(n)) walk(v, `${path}.${k}`, depth + 1); };
+    walk(d, 'data', 0);
+    const nums = JSON.stringify(d || {}).match(/"(follower_count|followers_count|digg_count|comment_count|collect_count|share_count|liked_count|collected_count|like_count|direct_reply_count|reply_count|play_count|create_time|time|taken_at)":"?[0-9.万wk]+/g) || [];
+    return `dataKeys=${keysOf(d)} arrays=${arrs.slice(0, 6).join(' | ').slice(0, 1400)} nums=${[...new Set(nums)].slice(0, 14).join(' ')}`;
+  };
+  const call = async (label, path, q) => {
+    const t0 = Date.now();
+    try {
+      const r = await fetch(`${base}${path}?${new URLSearchParams(q)}`, { headers: H, signal: AbortSignal.timeout(60000) });
+      const txt = await r.text();
+      let info = '';
+      try { info = shape(JSON.parse(txt)); } catch { info = short(txt, 200); }
+      log(`probedisc call ${label} ${r.status} ${Date.now() - t0}ms ${path} ${r.ok ? info : short(txt, 300)}`);
+      try { return JSON.parse(txt); } catch { return null; }
+    } catch (e) { log(`probedisc call ${label} ERR ${e.message}`); return null; }
+  };
+  const findVal = (o, keys) => { let v = null; const w = (n, d = 0) => { if (v != null || !n || typeof n !== 'object' || d > 8) return; for (const [k, x] of Object.entries(n)) { if (keys.includes(k) && (typeof x === 'string' || typeof x === 'number')) { v = x; return; } } for (const x of Object.values(n)) w(x, d + 1); }; w(o); return v; };
+  if (th) {
+    const info = await call('th_user_info', '/api/v1/threads/web/fetch_user_info', { username: th.username });
+    const uid = findVal(info?.data, ['pk', 'id', 'user_id', 'pk_id']);
+    log(`probedisc th uid=${uid ? 'ok' : 'none'} follower=${findVal(info?.data, ['follower_count', 'followers_count'])}`);
+    if (uid) await call('th_user_posts', '/api/v1/threads/web/fetch_user_posts', { user_id: uid });
+    for (const o of ops.filter((x) => /\/threads\//.test(x.p) && /repl|comment/i.test(x.p))) {
+      const q = {}; for (const prm of o.params) { if (/post_id|thread_id|media_id/.test(prm.name)) q[prm.name] = th.remote_id; else if (/code/.test(prm.name)) q[prm.name] = th.shortcode; else if (/url/.test(prm.name)) q[prm.name] = th.url; }
+      await call(`th_replies ${o.params.map((x) => x.name).join('|')}`, o.p, q);
+    }
+    await call('th_post_detail', '/api/v1/threads/web/fetch_post_detail', { post_id: th.remote_id });
+  }
+  if (ig) {
+    for (const o of ops.filter((x) => /\/instagram\//.test(x.p) && /user_info|profile/i.test(x.p) && x.params.some((y) => /username/.test(y.name))).slice(0, 2)) {
+      const j = await call(`ig_user ${o.p}`, o.p, { [o.params.find((y) => /username/.test(y.name)).name]: ig.username });
+      log(`probedisc ig follower=${findVal(j?.data, ['follower_count', 'followers_count', 'count'])}`);
+    }
+    for (const o of ops.filter((x) => /\/instagram\//.test(x.p) && /user_posts|posts_by|reels_by/i.test(x.p) && x.params.some((y) => /username/.test(y.name))).slice(0, 2)) {
+      await call(`ig_posts ${o.p}`, o.p, { [o.params.find((y) => /username/.test(y.name)).name]: ig.username });
+    }
+    for (const o of ops.filter((x) => /\/instagram\//.test(x.p) && /comment/i.test(x.p) && x.params.some((y) => /code|shortcode|media_id|post_id/.test(y.name))).slice(0, 2)) {
+      const prm = o.params.find((y) => /code|shortcode|media_id|post_id/.test(y.name)).name;
+      await call(`ig_comments ${o.p}`, o.p, { [prm]: /code/.test(prm) ? ig.shortcode : String(ig.remote_id).replace(/^ig_/, '') });
+    }
+  }
+  for (const kw of ['好物推荐', '生活神器']) {
+    const x = await call(`xhs ${kw}`, '/api/v1/xiaohongshu/web/search_notes', { keyword: kw, page: 1, sort: 'popularity_descending' });
+    const d = await call(`douyin ${kw}`, '/api/v1/douyin/web/fetch_video_search_result', { keyword: kw, offset: 0, count: 20, sort_type: 1, publish_time: 7 });
+    if (kw === '好物推荐') {
+      const nid = findVal(x?.data, ['note_id', 'id']); const aid = findVal(d?.data, ['aweme_id']);
+      for (const o of ops.filter((y) => /\/xiaohongshu\//.test(y.p) && /comment/i.test(y.p)).slice(0, 2)) if (nid) await call(`xhs_comments ${o.p}`, o.p, { [o.params.find((y) => /note_id|id/.test(y.name))?.name || 'note_id']: nid });
+      for (const o of ops.filter((y) => /\/douyin\//.test(y.p) && /comment/i.test(y.p) && !/repl/i.test(y.p)).slice(0, 2)) if (aid) await call(`dy_comments ${o.p}`, o.p, { [o.params.find((y) => /aweme_id/.test(y.name))?.name || 'aweme_id']: aid, cursor: 0, count: 20 });
+    }
+  }
+  for (const o of ops.filter((y) => /\/douyin\//.test(y.p) && /hot|billboard/i.test(y.p) && !y.params.some((z) => z.req)).slice(0, 4)) await call(`dy_hot ${o.p}`, o.p, {});
+  // 쿠팡 카테고리 베스트 (생활용품 1013·주방용품 1014·홈인테리어 1015)
+  try {
+    const coupang = require('./providers/coupang');
+    if (coupang.bestCategory) { const b = await coupang.bestCategory(owner, 1014, 5); log(`probedisc coupang best 1014 n=${b.length} first=${short(b[0]?.productName, 40)}`); }
+  } catch (e) { log(`probedisc coupang best ERR ${e.code || ''} ${e.message} ${short(e.detail, 200)}`); }
+  log(`probedisc ${runId} 끝`);
+}
+
+module.exports = { run, run3, runImages, runFix, runProbe, runProbeIg, runProbeIg2, runProbeNaver, runProbeDisc };

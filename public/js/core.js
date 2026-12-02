@@ -86,14 +86,16 @@ export function toKstInput(iso) {
 }
 export const fromKstInput = (v) => new Date(`${v}:00+09:00`).toISOString();
 
-export function toast(msg, kind = '') {
+/** 알림. href 를 주면 눌러서 그 화면으로 이동 */
+export function toast(msg, kind = '', { href, ms = 3800 } = {}) {
   let box = $('.toasts');
   if (!box) { box = document.createElement('div'); box.className = 'toasts'; document.body.append(box); }
-  const t = document.createElement('div');
+  const t = document.createElement(href ? 'a' : 'div');
   t.className = `toast ${kind}`;
   t.textContent = msg;
+  if (href) { t.href = href; t.addEventListener('click', () => t.remove()); }
   box.append(t);
-  setTimeout(() => t.remove(), 3800);
+  setTimeout(() => t.remove(), ms);
 }
 
 export function modal(html, { wide = false, cls = '' } = {}) {
@@ -109,9 +111,9 @@ export function modal(html, { wide = false, cls = '' } = {}) {
   return { el: bg.querySelector('.modal'), close };
 }
 
-export function confirmBox(message, { ok = '확인', danger = false } = {}) {
+export function confirmBox(message, { ok = '확인', cancel = '취소', danger = false } = {}) {
   return new Promise((resolve) => {
-    const m = modal(`<p style="margin:0 0 16px">${esc(message)}</p><div class="row" style="justify-content:flex-end"><button class="btn" data-close>취소</button><button class="btn ${danger ? 'danger' : 'primary'}" data-ok>${esc(ok)}</button></div>`);
+    const m = modal(`<p style="margin:0 0 16px">${esc(message)}</p><div class="row" style="justify-content:flex-end"><button class="btn" data-close>${esc(cancel)}</button><button class="btn ${danger ? 'danger' : 'primary'}" data-ok>${esc(ok)}</button></div>`);
     m.el.querySelector('[data-ok]').onclick = () => { m.close(); resolve(true); };
     m.el.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', () => resolve(false)));
   });

@@ -70,6 +70,7 @@ function shellHtml() {
       <header class="topbar">
         <button class="icon-btn menu-btn" id="menuBtn" aria-label="메뉴">${icon('menu')}</button>
         <div class="title" id="pageTitle"></div>
+        <a id="bgJobs" class="bg-jobs" hidden></a>
         <div id="topActions" class="row"></div>
       </header>
       <main class="content" id="view"></main>
@@ -110,8 +111,38 @@ function bindShell() {
   };
 }
 
+// ---------- 백그라운드 AI 이미지 생성 ----------
+// 다른 화면·다른 상품으로 가도 제작은 서버에서 계속된다. 상단에 진행 상황을 보여주고, 끝나면 알려준다.
+const bg = { timer: null, known: new Map(), busy: false };
+async function checkJobs() {
+  const pill = $('#bgJobs');
+  if (!state.user || !pill || bg.busy) return;
+  bg.busy = true;
+  clearTimeout(bg.timer);
+  let r = null;
+  try { r = await api.get('/media/jobs/active'); } catch { r = null; } finally { bg.busy = false; }
+  if (!r) { bg.timer = setTimeout(checkJobs, 20000); return; }
+  for (const f of r.finished) {
+    if (!bg.known.has(f.id)) continue;
+    // 그 상품의 이미지 화면을 보고 있으면 화면에서 알려줌
+    if (document.querySelector(`#jobPanel[data-job="${f.id}"]`)) continue;
+    toast(`‘${f.title}’ AI 이미지 ${f.status_label} · 눌러서 보기`, ['failed', 'budget_blocked'].includes(f.job_status) ? 'bad' : '', { href: `#/create/${f.product_id}/media`, ms: 9000 });
+  }
+  bg.known = new Map(r.items.map((j) => [j.id, j]));
+  if (!r.items.length) { pill.hidden = true; return; }
+  const one = r.items.length === 1 ? r.items[0] : null;
+  pill.hidden = false;
+  pill.href = one ? `#/create/${one.product_id}/media` : '#/drafts';
+  pill.title = r.items.map((j) => `${j.title} · ${j.cancel_requested ? '취소 중' : `${j.percent ?? 0}%`}`).join('\n');
+  pill.innerHTML = `<span class="spin"></span><span>${one ? `이미지 생성 중 ${one.cancel_requested ? '(취소 중)' : `${one.percent ?? 0}%`}` : `이미지 생성 ${r.items.length}개 진행 중`}</span>`;
+  bg.timer = setTimeout(checkJobs, 5000);
+}
+
+let renderSeq = 0;
 async function route() {
   if (state.cleanup) { try { state.cleanup(); } catch { /* noop */ } state.cleanup = null; }
+  // 화면 번호: 이전 화면이 늦게 끝나도 새 화면을 덮어쓰거나 정리 함수를 바꾸지 못하게
+  const seq = ++renderSeq;
   const h = location.hash || '#/';
   const pub = PUBLIC.find(([re]) => re.test(h.split('?')[0]));
   if (pub) {
@@ -126,6 +157,7 @@ async function route() {
   if (!state.user) { location.hash = '#/login'; return; }
   if (!$('#shell')) { $('#app').innerHTML = shellHtml(); bindShell(); }
   markActive();
+  checkJobs();
   const path = h.split('?')[0];
   const query = Object.fromEntries(new URLSearchParams(h.split('?')[1] || ''));
   const found = ROUTES.find(([re]) => re.test(path));
@@ -139,16 +171,20 @@ async function route() {
   view.innerHTML = '<div class="card"><div class="skeleton" style="width:40%"></div><div class="skeleton" style="margin-top:10px"></div></div>';
   try {
     const mod = await loader();
+    if (seq !== renderSeq) return;
     const ctx = {
-      el: view, params, query, user: state.user,
+      el: view, params, query, user: state.user, alive: () => seq === renderSeq,
       setTitle: (t) => { $('#pageTitle').textContent = t; document.title = `${t} · 스레드 오토파일럿`; },
       setActions: (html) => { $('#topActions').innerHTML = html; return $('#topActions'); },
       refreshUser: async () => { state.user = (await api.get('/auth/me')).user; },
     };
     const cleanup = await mod.render(ctx);
+    // 그사이 다른 화면으로 넘어갔으면 이 화면의 타이머·폴링을 바로 정리 (작업 자체는 서버에서 계속)
+    if (seq !== renderSeq) { if (typeof cleanup === 'function') { try { cleanup(); } catch { /* noop */ } } return; }
     if (typeof cleanup === 'function') state.cleanup = cleanup;
     window.scrollTo(0, 0);
   } catch (e) {
+    if (seq !== renderSeq) return;
     view.innerHTML = `<div class="alert bad"><b>${esc(e.message)}</b>${e.hint ? `<div>${esc(e.hint)}</div>` : ''}</div>`;
   }
 }
@@ -157,6 +193,8 @@ async function boot() {
   applyTheme();
   try { state.user = (await api.get('/auth/me')).user; } catch { state.user = null; }
   window.addEventListener('hashchange', route);
+  window.addEventListener('ta:jobs', () => checkJobs());
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) checkJobs(); });
   window.addEventListener('ta:unauth', () => {
     if (state.user) { state.user = null; toast('세션이 만료되었습니다. 다시 로그인하세요.', 'bad'); location.hash = '#/login'; }
   });

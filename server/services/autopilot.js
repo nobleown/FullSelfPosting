@@ -103,6 +103,7 @@ async function advance(ownerId, productId) {
       const job = st.job_id ? db.one('SELECT job_status FROM generation_jobs WHERE id = ?', st.job_id) : null;
       const prod = require('./production');
       if (job && !prod.TERMINAL.includes(job.job_status)) return st; // 기다림
+      if (job?.job_status === 'cancelled') return save(ownerId, productId, { status: 'stopped', message: 'AI 이미지 제작을 취소해서 자동 만들기를 멈췄어요. 이어서 직접 진행할 수 있어요.' });
       const imgs = db.one("SELECT COUNT(*) AS c FROM media_assets WHERE product_id = ? AND include_in_post = 1 AND deleted_at IS NULL AND asset_type = 'image'", productId).c;
       if (!imgs) return needsUser(ownerId, productId, 'producing', 'AI 이미지가 검수를 통과하지 못했어요. 이미지 생성 단계에서 다시 만들거나 이미지를 골라 주세요.');
       return save(ownerId, productId, { step: 'write' });

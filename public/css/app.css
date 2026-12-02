@@ -435,3 +435,11 @@ details summary { cursor: pointer; font-weight: 600; color: var(--muted); font-s
   .disc-scores { grid-template-columns: 1fr; }
   .disc-actions .btn { flex: 1; justify-content: center; }
 }
+
+/* 백그라운드 AI 이미지 생성 표시 (상단) */
+.bg-jobs { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 999px; background: var(--brand-soft); color: var(--brand); font-size: 13px; font-weight: 600; white-space: nowrap; text-decoration: none; flex-shrink: 0; }
+.bg-jobs[hidden] { display: none; }
+.bg-jobs .spin { width: 12px; height: 12px; }
+a.toast { display: block; text-decoration: none; cursor: pointer; }
+.job-cancel-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+@media (max-width: 600px) { .bg-jobs { padding: 4px 8px; font-size: 12px; } }

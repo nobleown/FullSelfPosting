@@ -356,9 +356,28 @@ r.get('/media/jobs', (req, res) => {
     : db.all('SELECT id FROM generation_jobs WHERE owner_id = ? ORDER BY id DESC LIMIT 50', uid(req));
   res.json({ items: rows.map((x) => production.getJob(x.id, uid(req))) });
 });
+/** 백그라운드에서 진행 중인 AI 제작 (화면 상단 표시·완료 알림용) + 최근 10분 안에 끝난 작업 */
+r.get('/media/jobs/active', (req, res) => {
+  const T = production.TERMINAL;
+  const q = T.map(() => '?').join(',');
+  const items = db.all(`SELECT j.id, j.product_id, j.cancel_requested, p.title FROM generation_jobs j JOIN products p ON p.id = j.product_id
+      WHERE j.owner_id = ? AND j.job_status NOT IN (${q}) ORDER BY j.id`, uid(req), ...T).map((r) => {
+    const g = production.getJob(r.id, uid(req));
+    return { id: r.id, product_id: r.product_id, title: r.title, status_label: g.status_label, percent: g.progress?.percent ?? null, eta_seconds: g.progress?.eta_seconds ?? null, cancel_requested: !!r.cancel_requested };
+  });
+  const finished = db.all(`SELECT j.id, j.product_id, j.job_status, p.title FROM generation_jobs j JOIN products p ON p.id = j.product_id
+      WHERE j.owner_id = ? AND j.job_status IN (${q}) AND j.updated_at >= ? ORDER BY j.id DESC LIMIT 20`, uid(req), ...T, new Date(Date.now() - 10 * 60000).toISOString())
+    .map((r) => ({ ...r, status_label: production.STATUS_LABEL[r.job_status] || r.job_status }));
+  res.json({ items, finished });
+});
 r.get('/media/jobs/:id', (req, res) => res.json({ job: production.getJob(int(req.params.id), uid(req)) }));
 r.post('/media/assets/:id/regenerate', auth.requireFeature('produce'), heavy('regenerate', (req) => req.params.id, (req) => production.createRegenJob(uid(req), int(req.params.id), { instruction: req.body?.instruction })));
-r.post('/media/jobs/:id/cancel', (req, res) => res.json({ job: production.requestCancel(int(req.params.id), uid(req)) }));
+r.post('/media/jobs/:id/cancel', a(async (req, res) => {
+  const id = int(req.params.id);
+  production.requestCancel(id, uid(req));
+  try { await production.cancelNow(id); } catch (e) { logError(uid(req), 'production', e, { step: 'cancel', job_id: id }); } // 실패해도 다음 순서에 취소됨
+  res.json({ job: production.getJob(id, uid(req)) });
+}));
 r.post('/media/jobs/:id/retry', (req, res) => res.json({ job: production.retry(int(req.params.id), uid(req), req.body.scene_ids) }));
 r.post('/media/jobs/:id/validate', (req, res) => res.json({ job: production.revalidate(int(req.params.id), uid(req)) }));
 r.post('/media/compose', (req, res) => res.json({ job: production.recompose(int(req.body.job_id), uid(req)) }));

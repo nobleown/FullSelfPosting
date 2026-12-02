@@ -14,7 +14,14 @@ function decorate(p) {
       SUM(CASE WHEN ai_generated=1 THEN 1 ELSE 0 END) AS ai,
       SUM(CASE WHEN kind='final_video' THEN 1 ELSE 0 END) AS finals
     FROM media_assets WHERE product_id = ? AND deleted_at IS NULL`, p.id);
-  const lastJob = db.one('SELECT id, job_status, actual_cost, estimated_cost FROM generation_jobs WHERE product_id = ? ORDER BY id DESC LIMIT 1', p.id);
+  const lastJob = db.one('SELECT id, job_status, actual_cost, estimated_cost, cancel_requested FROM generation_jobs WHERE product_id = ? ORDER BY id DESC LIMIT 1', p.id);
+  // 진행 중인 제작은 진행률을 함께 (작업 목록에서 백그라운드 진행 상황 표시)
+  if (lastJob) {
+    const prod = require('./production');
+    lastJob.terminal = prod.TERMINAL.includes(lastJob.job_status);
+    lastJob.status_label = prod.STATUS_LABEL[lastJob.job_status] || lastJob.job_status;
+    if (!lastJob.terminal) { try { lastJob.percent = prod.getJob(lastJob.id).progress?.percent ?? null; } catch { lastJob.percent = null; } }
+  }
   const pub = db.one('SELECT id, publication_status, scheduled_at, permalink FROM publication_jobs WHERE product_id = ? ORDER BY id DESC LIMIT 1', p.id);
   return {
     ...p,
@@ -83,6 +90,9 @@ function list(ownerId, { stage } = {}) {
 function archive(ownerId, id) {
   getOwned(id, ownerId);
   db.run('UPDATE products SET archived = 1, updated_at = ? WHERE id = ?', db.now(), id);
+  // 삭제한 작업의 AI 제작이 남아 비용을 쓰지 않도록 취소 요청 (다음 처리 순서에 멈춤)
+  const T = require('./production').TERMINAL;
+  db.run(`UPDATE generation_jobs SET cancel_requested = 1 WHERE product_id = ? AND job_status NOT IN (${T.map(() => '?').join(',')})`, id, ...T);
 }
 
 module.exports = { STAGES, decorate, getOwned, createFromPost, createManual, patch, list, archive };

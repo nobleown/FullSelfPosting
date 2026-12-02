@@ -905,7 +905,23 @@ function requestCancel(jobId, ownerId) {
   return getJob(jobId, ownerId);
 }
 
+/**
+ * 취소 요청을 기다리지 않고 바로 처리 (다른 처리가 이 작업을 잡고 있지 않을 때만).
+ * 처리 중이면 그 처리가 끝난 뒤 다음 순서(약 5초 안)에 취소된다.
+ */
+async function cancelNow(jobId) {
+  const r = db.run('UPDATE generation_jobs SET lock_until = ? WHERE id = ? AND (lock_until IS NULL OR lock_until < ?)', new Date(Date.now() + 60000).toISOString(), jobId, db.now());
+  if (!r.changes) return false;
+  try {
+    const job = db.one('SELECT * FROM generation_jobs WHERE id = ?', jobId);
+    if (job?.cancel_requested && !TERMINAL.includes(job.job_status)) await handleCancel(job);
+  } finally { db.run('UPDATE generation_jobs SET lock_until = NULL WHERE id = ?', jobId); }
+  return true;
+}
+
 async function handleCancel(job) {
+  const cur = db.one('SELECT job_status FROM generation_jobs WHERE id = ?', job.id);
+  if (!cur || TERMINAL.includes(cur.job_status)) return; // 이미 끝났거나 취소됨
   for (const s of scenesOf(job.id, 'ai_image').concat(scenesOf(job.id, 'ai_video'))) {
     if (s.scene_status === 'running' && s.provider_request_id) {
       const vcfg = settings.getSection('models').video[s.model_id];
@@ -1005,7 +1021,9 @@ async function tick() {
   try {
     const jobs = db.all(`SELECT id FROM generation_jobs WHERE job_status NOT IN (${TERMINAL.map(() => '?').join(',')}) AND (lock_until IS NULL OR lock_until < ?) ORDER BY id LIMIT 10`, ...TERMINAL, db.now());
     for (const { id } of jobs) {
-      db.run('UPDATE generation_jobs SET lock_until = ? WHERE id = ?', new Date(Date.now() + 5 * 60000).toISOString(), id);
+      // 앞 작업을 처리하는 동안 다른 곳(즉시 취소)이 잡았으면 건너뜀
+      const got = db.run('UPDATE generation_jobs SET lock_until = ? WHERE id = ? AND (lock_until IS NULL OR lock_until < ?)', new Date(Date.now() + 5 * 60000).toISOString(), id, db.now());
+      if (!got.changes) continue;
       try { await advance(id); } finally { db.run('UPDATE generation_jobs SET lock_until = NULL WHERE id = ?', id); }
     }
   } finally {
@@ -1013,4 +1031,4 @@ async function tick() {
   }
 }
 
-module.exports = { createRegenJob, STATUS_LABEL, TERMINAL, previewPlan, createJob, getJob, advance, tick, requestCancel, retry, recompose, revalidate, finalize };
+module.exports = { createRegenJob, STATUS_LABEL, TERMINAL, previewPlan, createJob, getJob, advance, tick, requestCancel, cancelNow, retry, recompose, revalidate, finalize };

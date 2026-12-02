@@ -1808,3 +1808,46 @@ test('AI 이미지 서버가 상태 조회에 계속 5xx를 주면 무한 대기
   const js = db.one('SELECT job_status FROM generation_jobs WHERE id = ?', jid).job_status;
   assert.ok(production.TERMINAL.includes(js), `제작이 멈추지 않고 종료: ${js}`);
 });
+
+test('AI 이미지 생성 취소: 바로 멈추고(만드는 중인 이미지는 AI 서버에 취소 요청, 완성된 것은 유지), 처리 중이면 다음 순서에 취소 · 작업 목록 진행률 · 상품 삭제·자동 만들기 연동', async () => {
+  const pid = Number(db.run("INSERT INTO products (owner_id, title, stage) VALUES (?, '취소 테스트', 'produce')", OWNER).lastInsertRowid);
+  const jid = Number(db.run("INSERT INTO generation_jobs (owner_id, product_id, generation_options, idempotency_key, budget_cap_krw, job_status, plan) VALUES (?, ?, '{}', 'cx-1', 250, 'generating_ai_image', ?)",
+    OWNER, pid, JSON.stringify({ options: { ai_image: true }, finals: [], ai_images: [] })).lastInsertRowid);
+  const scene = (order, status, extra = {}) => Number(db.run(`INSERT INTO generation_scenes (job_id, scene_order, scene_type, duration, model_id, scene_status, submit_state, provider_request_id, started_at, extra)
+    VALUES (?, ?, 'ai_image', 0, 'fal-ai/gpt-image-1.5/edit', ?, ?, ?, ?, ?)`, jid, order, status, status === 'pending' ? 'none' : 'submitted', status === 'pending' ? null : `cx${order}`, db.now(), JSON.stringify(extra)).lastInsertRowid);
+  const s1 = scene(1, 'done');
+  const s2 = scene(2, 'running', { cancel_url: 'https://queue.fal.run/fal-ai/gpt-image-1.5/requests/cx2/cancel' });
+  const s3 = scene(3, 'pending');
+  // 작업 목록: 생성 중인 작업은 진행률과 함께
+  const dec = products.decorate(db.one('SELECT * FROM products WHERE id = ?', pid));
+  assert.equal(dec.last_job.terminal, false);
+  assert.equal(typeof dec.last_job.percent, 'number');
+  // 다른 처리가 이 작업을 잡고 있으면 취소 요청만 남기고, 처리가 끝난 뒤 멈춘다
+  db.run('UPDATE generation_jobs SET lock_until = ? WHERE id = ?', new Date(Date.now() + 60000).toISOString(), jid);
+  production.requestCancel(jid, OWNER);
+  assert.equal(await production.cancelNow(jid), false);
+  assert.equal(db.one('SELECT job_status FROM generation_jobs WHERE id = ?', jid).job_status, 'generating_ai_image');
+  // 잠금이 풀려 있으면 바로 취소
+  db.run('UPDATE generation_jobs SET lock_until = NULL WHERE id = ?', jid);
+  const mk = mockFetch([[/requests\/cx2\/cancel/, () => json(200, { status: 'CANCELLATION_REQUESTED' })]]);
+  assert.equal(await production.cancelNow(jid), true);
+  assert.equal(await production.cancelNow(jid), true, '두 번 눌러도 안전');
+  mk.restore();
+  assert.equal(mk.calls.filter((c) => /cx2\/cancel/.test(c.url)).length, 1, 'AI 서버에는 한 번만 취소 요청');
+  assert.equal(db.one('SELECT job_status FROM generation_jobs WHERE id = ?', jid).job_status, 'cancelled');
+  const st = (id) => db.one('SELECT scene_status FROM generation_scenes WHERE id = ?', id).scene_status;
+  assert.deepEqual([st(s1), st(s2), st(s3)], ['done', 'cancelled', 'cancelled']);
+  assert.equal(db.one('SELECT lock_until FROM generation_jobs WHERE id = ?', jid).lock_until, null);
+  // 자동 만들기가 이 제작을 기다리고 있었다면 멈춤 (이어서 직접 진행 가능)
+  const autopilot = require('../server/services/autopilot');
+  products.patch(OWNER, pid, { attributes: { autopilot: { status: 'running', step: 'producing', job_id: jid } } });
+  const ap = await autopilot.advance(OWNER, pid);
+  assert.equal(ap.status, 'stopped');
+  assert.ok(/취소/.test(ap.message));
+  // 상품(작업)을 삭제하면 남은 제작은 취소되어 비용을 쓰지 않음
+  const jid2 = Number(db.run("INSERT INTO generation_jobs (owner_id, product_id, generation_options, idempotency_key, budget_cap_krw, job_status, plan) VALUES (?, ?, '{}', 'cx-2', 250, 'queued', '{}')", OWNER, pid).lastInsertRowid);
+  products.archive(OWNER, pid);
+  assert.equal(db.one('SELECT cancel_requested FROM generation_jobs WHERE id = ?', jid2).cancel_requested, 1);
+  await production.advance(jid2);
+  assert.equal(db.one('SELECT job_status FROM generation_jobs WHERE id = ?', jid2).job_status, 'cancelled');
+});

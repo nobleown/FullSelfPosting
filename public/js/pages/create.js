@@ -16,11 +16,15 @@ const VERDICT = { same: ['ok', '동일 상품'], review: ['warn', '추가 확인
 const VIEW_BADGE = { visible: ['ok', '실물 사진'], packaging: ['bad', '상자 사진 · 선택 불가'], unclear: ['bad', '상품 모습 불명 · 선택 불가'], no_image: ['bad', '사진 없음 · 선택 불가'], unavailable: ['', '사진 확인 필요'] };
 
 export async function render(ctx) {
-  const { el, params, setTitle } = ctx;
+  const { params, setTitle } = ctx;
   setTitle('쇼핑 스레드 만들기');
+  // 이 화면 전용 영역: 다른 상품·화면으로 넘어간 뒤 이 화면의 늦은 처리가 새 화면을 건드리지 않게 한다
+  ctx.el.innerHTML = '<div class="page-root"><div class="card"><div class="skeleton" style="width:40%"></div><div class="skeleton" style="margin-top:10px"></div></div></div>';
+  const el = ctx.el.firstElementChild;
   const id = params.id ? Number(params.id) : null;
   let data = id ? await api.get(`/products/${id}`) : null;
   const [conn, accRes] = await Promise.all([api.get('/connections'), api.get('/threads-accounts').catch(() => ({ items: [] }))]);
+  if (!el.isConnected) return undefined; // 불러오는 사이 다른 화면으로 이동함
   const accounts = accRes.items || [];
   const p = () => data?.product;
   let step = params.step && STEPS.some((s) => s.id === params.step) ? params.step : (id ? STAGE_TO_STEP[p().stage] || 'match' : 'discover');
@@ -92,7 +96,7 @@ export async function render(ctx) {
     const w = el.querySelector('#nextWhy');
     if (w) w.textContent = ok ? '' : why();
   };
-  const gateTimer = next ? setInterval(syncNext, 400) : null;
+  const gateTimer = next ? setInterval(() => { if (el.isConnected) syncNext(); else clearInterval(gateTimer); }, 400) : null;
   if (next) next.onclick = async () => {
     if (!env.gate.ok()) { toast(why(), 'bad'); return; }
     const ns = STEPS[curIdx + 1].id;
@@ -101,11 +105,12 @@ export async function render(ctx) {
     location.hash = `#/create/${id}/${ns}`;
   };
   if (id) await loadPreviewMedia(env);
+  if (!el.isConnected) { if (gateTimer) clearInterval(gateTimer); return undefined; }
   env.drawPreview();
   const fn = { discover: stepDiscover, match: stepMatch, media: stepMedia, write: stepWrite, publish: stepPublish }[step];
   const stepCleanup = await fn(env);
   syncNext();
-  const apCleanup = id ? mountAutopilot(el.querySelector('#apBanner'), env, step) : null;
+  const apCleanup = id && el.isConnected ? mountAutopilot(el.querySelector('#apBanner'), env, step) : null;
   return () => { if (gateTimer) clearInterval(gateTimer); if (typeof stepCleanup === 'function') stepCleanup(); if (apCleanup) apCleanup(); };
 }
 
@@ -616,13 +621,19 @@ async function stepMedia(env) {
     const box = body.querySelector('#planBox');
     if (!box) return;
     const noAi = !o.ai_image;
-    if (noAi) { box.innerHTML = '<div class="alert info">AI 이미지 없이 원문 이미지로 진행해요. 비용이 들지 않아요.</div>'; abInfo.textContent = 'AI 제작 없음'; return; }
-    if (planErr) { box.innerHTML = errorBox(planErr); return; }
-    if (!plan) { box.innerHTML = '<div class="skeleton"></div>'; return; }
+    const busyJob = job && !job.terminal;
+    // 생성 중이면 견적 상태와 관계없이 '생성 취소' 버튼을 항상 보여준다
+    const runningRow = busyJob ? `<div class="job-cancel-row"><button class="btn" disabled><span class="spin"></span>AI 이미지 생성 중…</button>
+        <button class="btn danger" id="runCancel" data-busy="취소 중…" ${job.cancel_requested ? 'disabled' : ''}>${job.cancel_requested ? '취소 중…' : '■ 생성 취소'}</button></div>` : '';
+    const bindCancel = () => box.querySelector('#runCancel')?.addEventListener('click', (ev) => cancelJob(ev.currentTarget));
+    const simple = (html) => { box.innerHTML = `${busyJob ? `<div style="margin-bottom:10px">${runningRow}</div>` : ''}${html}`; bindCancel(); };
+    if (noAi) { simple('<div class="alert info">AI 이미지 없이 원문 이미지로 진행해요. 비용이 들지 않아요.</div>'); abInfo.textContent = 'AI 제작 없음'; return; }
+    if (planErr && busyJob) { simple(''); return; } // 생성 중에는 새 견적 오류(예산 예약 등)를 보여주지 않음
+    if (planErr) { simple(errorBox(planErr)); return; }
+    if (!plan) { simple('<div class="skeleton"></div>'); return; }
     const e = plan.estimate;
     const pct = Math.min(100, Math.round((e.total_krw / e.cap_krw) * 100));
     abInfo.innerHTML = `예상 <b class="num">${won(e.total_krw)}</b> / 최대 ${won(e.cap_krw)}`;
-    const busyJob = job && !job.terminal;
     box.innerHTML = `
       ${plan.finals.map((f) => `<div style="margin-bottom:8px"><div class="row between" style="font-size:13px;margin-bottom:4px"><b>${esc(f.label)}</b><span class="faint">${f.target_seconds}초 · 3:4</span></div>
         <div class="timeline">${f.scenes.map((s) => `<div class="${s.type === 'real_video' ? 'tl-real' : s.type === 'ai_video' ? 'tl-ai' : 'tl-motion'}" style="flex:${s.duration}">${s.type === 'real_video' ? '실제' : s.type === 'ai_video' ? 'AI' : '모션'} ${s.duration}초</div>`).join('')}</div></div>`).join('')}
@@ -630,31 +641,56 @@ async function stepMedia(env) {
         <div style="flex:1;min-width:200px"><div class="hint">예상 제작비 (세금·예비비·검수 포함)${plan.ai_video ? ` · AI 영상 ${esc(plan.ai_video.resolution)}` : ''}${plan.ai_images.length ? ` · AI 이미지 ${plan.ai_images.length}장` : ''}</div>
           <div class="cost-big">${won(e.total_krw)}</div><div class="meter ${pct > 100 ? 'bad' : pct > 85 ? 'warn' : ''}"><i style="width:${pct}%"></i></div>
           <div class="row between hint"><span>0원</span><span>최대 ${won(e.cap_krw)}</span></div></div>
-        <button class="btn primary" id="runBtn" data-busy="제출 중…" ${plan.blockers.length || busyJob ? 'disabled' : ''}>${icon('spark')}AI 이미지 생성</button>
+        ${busyJob ? runningRow
+          : `<button class="btn primary" id="runBtn" data-busy="제출 중…" ${plan.blockers.length ? 'disabled' : ''}>${icon('spark')}AI 이미지 생성</button>`}
       </div>
       <details style="margin-top:8px"><summary>비용 상세 (환율 ${n(e.exchange_rate)}원/USD)</summary><table class="table"><tbody>${e.items.map((i) => `<tr><td>${esc(i.label)}</td><td class="num" style="text-align:right">${won(i.krw)}</td></tr>`).join('')}<tr><td>세금·수수료</td><td class="num" style="text-align:right">${won(e.fees_krw)}</td></tr><tr><td>가격 변동 예비비</td><td class="num" style="text-align:right">${won(e.contingency_krw)}</td></tr>${e.already_spent_krw ? `<tr><td>원문 분석</td><td class="num" style="text-align:right">${won(e.already_spent_krw)}</td></tr>` : ''}</tbody></table></details>
       ${plan.warnings.map((w) => `<div class="alert warn" style="margin-top:8px">${esc(w.message)}</div>`).join('')}
-      ${plan.blockers.map((b) => `<div class="alert bad" style="margin-top:8px"><b>${esc(b.message)}</b>${(b.alternatives || []).map((alt) => (typeof alt === 'string' ? `<div>• ${esc(alt)}</div>` : `<button class="btn sm" style="margin:4px 4px 0 0" data-alt='${esc(JSON.stringify(alt.patch))}' ${alt.feasible ? '' : 'disabled'}>${esc(alt.label)} · ${won(alt.total_krw)}</button>`)).join('')}</div>`).join('')}
+      ${(busyJob ? [] : plan.blockers).map((b) => `<div class="alert bad" style="margin-top:8px"><b>${esc(b.message)}</b>${(b.alternatives || []).map((alt) => (typeof alt === 'string' ? `<div>• ${esc(alt)}</div>` : `<button class="btn sm" style="margin:4px 4px 0 0" data-alt='${esc(JSON.stringify(alt.patch))}' ${alt.feasible ? '' : 'disabled'}>${esc(alt.label)} · ${won(alt.total_krw)}</button>`)).join('')}</div>`).join('')}
       <div id="runOut"></div>`;
     box.querySelectorAll('[data-alt]').forEach((b) => { b.onclick = () => { Object.assign(o, JSON.parse(b.dataset.alt)); draw(); refreshPlan(); }; });
-    box.querySelector('#runBtn').onclick = (ev) => busy(ev.currentTarget, async () => {
+    bindCancel();
+    const run = box.querySelector('#runBtn');
+    if (run) run.onclick = (ev) => busy(ev.currentTarget, async () => {
       try {
         const r = await api.post('/media/jobs', { product_id: id, options: o });
         if (!r.job) { toast(r.message); return; }
         job = r.job; drawJob(); drawPlan(); startPoll();
+        window.dispatchEvent(new Event('ta:jobs'));
         body.querySelector('#jobPanel').scrollIntoView({ behavior: 'smooth', block: 'center' });
       } catch (x) { box.querySelector('#runOut').innerHTML = errorBox(x); }
     });
   }
 
+  /** 진행 중인 AI 제작 취소: 이미 완성된 이미지는 남기고, 진행 중인 것은 중단 */
+  async function cancelJob(btn) {
+    if (!job || job.terminal || job.cancel_requested) return;
+    const ok = await confirmBox('AI 이미지 생성을 취소할까요? 이미 완성된 이미지는 남고, 만들고 있는 이미지는 중단돼요. AI 서버에 이미 보낸 이미지는 비용이 청구될 수 있어요.', { ok: '생성 취소', cancel: '계속 생성', danger: true });
+    if (!ok) return;
+    await busy(btn, async () => {
+      try {
+        job = (await api.post(`/media/jobs/${job.id}/cancel`)).job;
+        window.dispatchEvent(new Event('ta:jobs'));
+        if (job.terminal) { await onJobEnd(); toast('AI 이미지 생성을 취소했어요.'); } else { drawJob(); drawPlan(); startPoll(); toast('취소를 요청했어요. 진행 중인 처리가 끝나는 대로 멈춰요.'); }
+      } catch (x) { toast(x.message, 'bad'); }
+    });
+  }
+  async function onJobEnd() {
+    clearInterval(poll); poll = null; clearInterval(etaTimer); etaTimer = null; etaEnd = null;
+    drawJob();
+    await refreshAssets(); drawPick(); drawPlan();
+  }
+
   function drawJob() {
     const panel = body.querySelector('#jobPanel');
-    if (!panel || !job) { if (panel) panel.innerHTML = ''; return; }
+    if (!panel || !job) { if (panel) { panel.innerHTML = ''; delete panel.dataset.job; } return; }
+    panel.dataset.job = job.terminal ? '' : String(job.id);
     const sc = job.scenes.filter((s) => ['ai_image', 'ai_video'].includes(s.scene_type));
     const finals = Object.values(job.outcomes.finals || {});
     const canRetry = job.terminal && sc.some((s) => s.scene_status === 'failed' && s.submit_state !== 'unknown');
     panel.innerHTML = `<div class="card" style="border-color:var(--brand)">
-      <div class="card-head"><div><h2>AI 제작 #${job.id}</h2><div class="hint">${dt(job.created_at)} · 화면을 닫아도 서버에서 계속 진행돼요.</div></div>${statusBadge(job.job_status, job.status_label)}</div>
+      <div class="card-head"><div><h2>AI 제작 #${job.id}</h2><div class="hint">${dt(job.created_at)} · 다른 화면이나 다른 상품으로 가도 서버에서 계속 진행되고, 작업 목록에서 이어 볼 수 있어요.</div></div>
+        <div class="row" style="gap:6px">${job.cancel_requested && !job.terminal ? '<span class="badge warn">취소 중…</span>' : statusBadge(job.job_status, job.status_label)}${!job.terminal && !job.cancel_requested ? '<button class="btn sm danger" id="cancelJob" data-busy="취소 중…">■ 생성 취소</button>' : ''}</div></div>
       ${!job.terminal && job.progress ? `<div class="job-progress"><div class="row between" style="align-items:baseline"><b class="num" style="font-size:22px">${job.progress.percent}%</b><span class="hint">${esc(job.progress.stage)} · <b id="etaLive" class="num" style="color:var(--text)"></b></span></div>
         <div class="meter"><i style="width:${job.progress.percent}%;transition:width .6s ease"></i></div></div>` : ''}
       ${job.error_message ? errorBox({ message: job.error_message, code: job.error_code, hint: job.error_code === 'PROVIDER_PAYMENT_REQUIRED' || /balance|잔액/i.test(job.error_message) ? '공급자 대시보드에서 크레딧을 충전한 뒤 “실패한 것만 다시 생성”을 누르세요. 실패한 요청은 과금되지 않았어요. (fal.ai: fal.ai/dashboard/billing)' : undefined }) : ''}
@@ -662,11 +698,11 @@ async function stepMedia(env) {
         <div><b>${s.scene_type === 'ai_image' ? 'AI 실사 이미지' : 'AI 영상'}</b>${s.scene_status === 'running' ? ` <span class="hint">${esc(({ IN_QUEUE: `fal.ai 대기열에서 순서 기다리는 중${s.extra.queue_position != null ? ` (${s.extra.queue_position}번째)` : ''}`, IN_PROGRESS: '생성 중', COMPLETED: '마무리 중' })[s.extra.provider_status] || s.extra.provider_status || '생성 중')}</span>` : ''}${s.validation_status && s.validation_status !== 'unchecked' ? ` <span class="hint">· 검수 ${esc(s.validation_status)}</span>` : ''}${s.actual_cost ? ` <span class="hint">· ${won(s.actual_cost)}</span>` : ''}${s.error_message ? `<div class="hint" style="color:var(--bad)">${esc(s.error_message)}</div>` : ''}</div></li>`).join('')}
         ${finals.map((f) => `<li><span class="ic ${f.review === 'PASS' ? 'ok' : f.status === 'failed' || f.review === 'FAIL' ? 'bad' : 'run'}">${f.review === 'PASS' ? '✓' : f.status === 'failed' || f.review === 'FAIL' ? '!' : '…'}</span><div><b>${esc(f.label || '최종 영상')}</b> <span class="hint">${f.duration ? `${f.duration.toFixed(1)}초` : ''}${f.score != null ? ` · ${f.score}점` : ''}</span>${f.error ? `<div class="hint" style="color:var(--bad)">${esc(f.error)}</div>` : ''}</div></li>`).join('')}</ul>
       <div class="row between" style="margin-top:10px"><span class="hint">사용 ${won(job.totals.spent)}${job.totals.reserved ? ` · 예약 ${won(job.totals.reserved)}` : ''}${job.totals.pending ? ` · 정산 대기 ${won(job.totals.pending)}` : ''} / 최대 ${won(job.budget_cap_krw)}</span>
-        <div class="row">${!job.terminal ? '<button class="btn sm danger" id="cancelJob">취소</button>' : ''}${canRetry ? '<button class="btn sm" id="retryJob" data-busy="요청 중…">실패한 것만 다시 생성</button>' : ''}</div></div><div id="jobOut"></div></div>`;
+        <div class="row">${canRetry ? '<button class="btn sm" id="retryJob" data-busy="요청 중…">실패한 것만 다시 생성</button>' : ''}</div></div><div id="jobOut"></div></div>`;
     drawTasks();
     liveEta(panel);
-    panel.querySelector('#cancelJob')?.addEventListener('click', async () => { if (await confirmBox('제작을 취소할까요? 이미 제출된 AI 작업 비용은 정산돼요.', { ok: '취소', danger: true })) { job = (await api.post(`/media/jobs/${job.id}/cancel`)).job; drawJob(); } });
-    panel.querySelector('#retryJob')?.addEventListener('click', (e) => busy(e.currentTarget, async () => { try { job = (await api.post(`/media/jobs/${job.id}/retry`, {})).job; drawJob(); startPoll(); } catch (x) { panel.querySelector('#jobOut').innerHTML = errorBox(x); } }));
+    panel.querySelector('#cancelJob')?.addEventListener('click', (e) => cancelJob(e.currentTarget));
+    panel.querySelector('#retryJob')?.addEventListener('click', (e) => busy(e.currentTarget, async () => { try { job = (await api.post(`/media/jobs/${job.id}/retry`, {})).job; drawJob(); drawPlan(); startPoll(); window.dispatchEvent(new Event('ta:jobs')); } catch (x) { panel.querySelector('#jobOut').innerHTML = errorBox(x); } }));
   }
 
   function drawPick() {
@@ -718,7 +754,8 @@ async function stepMedia(env) {
       try {
         const r = await api.run(`/media/assets/${assetId}/regenerate`, { instruction: m.el.querySelector('#rgText').value });
         m.close();
-        job = r.job; drawJob(); startPoll();
+        job = r.job; drawJob(); drawPlan(); startPoll();
+        window.dispatchEvent(new Event('ta:jobs'));
         toast(`다시 만드는 중 · ${r.summary || ''}`);
       } catch (x) { m.el.querySelector('#rgOut').innerHTML = errorBox(x); }
     });
@@ -744,37 +781,53 @@ async function stepMedia(env) {
   function startPoll() {
     if (poll) return;
     poll = setInterval(async () => {
+      if (!body.isConnected) { clearInterval(poll); poll = null; return; } // 화면을 떠남: 제작은 서버에서 계속
       try {
-        job = (await api.get(`/media/jobs/${job.id}`)).job; drawJob();
-        if (job.terminal) { clearInterval(poll); poll = null; clearInterval(etaTimer); etaTimer = null; etaEnd = null; await refreshAssets(); drawPick(); drawPlan(); toast(`AI 제작 ${job.status_label}`); }
+        const wasCancel = job.cancel_requested;
+        job = (await api.get(`/media/jobs/${job.id}`)).job;
+        if (!body.isConnected) return;
+        drawJob();
+        if (job.terminal) { await onJobEnd(); toast(`AI 제작 ${job.status_label}`); } else if (wasCancel !== job.cancel_requested) drawPlan();
       } catch { /* 일시 오류 무시 */ }
     }, 3000);
   }
 
   // 원문 이미지가 없으면 자동 확보, 분석이 없고 Gemini 가 연결되어 있으면 자동 분석
+  // (몇십 초~몇 분 걸릴 수 있어 화면 준비를 막지 않는다 → 그사이 다른 상품으로 가도 이 화면이 새 화면에 섞이지 않음)
   draw();
-  if (!env.assets.some((x) => x.kind === 'original_image') && p().matched) {
-    prep.img = 'running'; drawPrep();
-    try { const r = await api.post(`/products/${id}/coupang/images`); prep.img = r.imported ? 'done' : 'error'; if (r.imported) { await refreshAssets(); draw(); } } catch { prep.img = 'error'; /* 수동 버튼으로 재시도 */ }
-    drawPrep();
-  }
-  const gem = env.conn.items.find((x) => x.provider === 'gemini');
-  if (gem?.status === 'connected' && !info) {
-    prep.info = 'running'; drawPrep();
-    const b = body.querySelector('#infoWeb');
-    await busy(b, async () => { try { info = (await api.run(`/products/${id}/info/web`)).info; prep.info = 'done'; } catch (x) { prep.info = 'error'; prep.infoErr = x; drawInfo(x); drawPrep(); return; } drawInfo(); drawPrep(); });
-  }
-  if (!analysis && gem?.status === 'connected' && env.assets.some((x) => x.kind === 'original_image' && x.usable)) {
-    prep.an = 'running'; drawPrep();
-    const b = body.querySelector('#anBtn');
-    busy(b, async () => { try { analysis = (await api.run('/media/analyze', { product_id: id })).analysis; prep.an = 'done'; draw(); } catch (x) { prep.an = 'error'; prep.anErr = x; body.querySelector('#anOut').innerHTML = errorBox(x); drawPrep(); } refreshPlan(); });
-  } else refreshPlan();
   if (job && !job.terminal) startPoll();
+  const gem = env.conn.items.find((x) => x.provider === 'gemini');
+  const prepare = async () => {
+    if (!env.assets.some((x) => x.kind === 'original_image') && p().matched) {
+      prep.img = 'running'; drawPrep();
+      try { const r = await api.post(`/products/${id}/coupang/images`); prep.img = r.imported ? 'done' : 'error'; if (r.imported) { await refreshAssets(); draw(); } } catch { prep.img = 'error'; /* 수동 버튼으로 재시도 */ }
+      drawPrep();
+    }
+    if (gem?.status === 'connected' && !info) {
+      prep.info = 'running'; drawPrep();
+      const b = body.querySelector('#infoWeb');
+      await busy(b, async () => { try { info = (await api.run(`/products/${id}/info/web`)).info; prep.info = 'done'; } catch (x) { prep.info = 'error'; prep.infoErr = x; drawInfo(x); drawPrep(); return; } drawInfo(); drawPrep(); });
+    }
+    if (!analysis && gem?.status === 'connected' && env.assets.some((x) => x.kind === 'original_image' && x.usable)) {
+      prep.an = 'running'; drawPrep();
+      const b = body.querySelector('#anBtn');
+      busy(b, async () => { try { analysis = (await api.run('/media/analyze', { product_id: id })).analysis; prep.an = 'done'; draw(); } catch (x) { prep.an = 'error'; prep.anErr = x; body.querySelector('#anOut').innerHTML = errorBox(x); drawPrep(); } refreshPlan(); });
+    } else refreshPlan();
+  };
+  prepare().catch(() => {});
   if (!concept && gem?.status === 'connected') {
     conceptBusy = true; drawConcept();
     api.post(`/products/${id}/creative`, {}).then((r) => { concept = r.creative; }).catch(() => {}).finally(() => { conceptBusy = false; drawConcept(); });
   }
-  return () => { if (poll) clearInterval(poll); if (etaTimer) clearInterval(etaTimer); };
+  return () => {
+    if (poll) clearInterval(poll);
+    if (etaTimer) clearInterval(etaTimer);
+    // 생성 중에 다른 화면·다른 상품으로 이동: 제작은 서버에서 계속되고 작업 목록에 남는다
+    if (jobRunning() && !(location.hash || '').startsWith(`#/create/${id}/media`)) {
+      toast('AI 이미지 생성은 백그라운드에서 계속돼요. 작업 목록이나 상단 표시에서 확인할 수 있어요.', '', { href: '#/drafts', ms: 6000 });
+      window.dispatchEvent(new Event('ta:jobs'));
+    }
+  };
 }
 
 function secText(sec) {

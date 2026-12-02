@@ -243,7 +243,7 @@ async function stepMatch(env) {
         <div class="stack" style="margin-top:12px">${cands.length ? cands.map((c) => candCard(c, p().matched_candidate_id)).join('') : ''}</div>
       </div>`;
     const doSearch = async (kw) => {
-      try { await api.post(`/products/${id}/coupang/search`, { keyword: kw }); await env.reload(); draw(); } catch (x) { draw(x); }
+      try { await api.run(`/products/${id}/coupang/search`, { keyword: kw }); await env.reload(); draw(); } catch (x) { draw(x); }
     };
     body.querySelector('#search').onsubmit = (e) => { e.preventDefault(); busy(e.submitter, () => doSearch(body.querySelector('#kw').value)); };
     body.querySelector('#saveAttrs').onclick = (e) => busy(e.currentTarget, async () => {
@@ -365,7 +365,7 @@ async function stepMedia(env) {
         </details>
       </div>
       <div class="card task-card" id="taskMake">
-        <div class="card-head"><div><h2><span class="task-no">1</span>AI 실사 이미지 만들기</h2><div class="hint">기본 4장: ① 후킹 콘셉트 장면 ② 상품을 실제로 쓰는 사진 ③④ 사용 영상을 캡처한 듯한 연속 두 장면(③ 쓰기 시작 → ④ 작동·효과가 보이는 순간, 같은 장소·같은 손). ②③④는 휴대폰으로 시연 영상을 찍다 멈춘 듯한 역동적인 사용기 느낌으로 만들고, AI 티(매끈한 피부·과한 보정·손가락 이상)가 나면 검수에서 걸러요. 상품 모양은 원문 그대로 유지하고, 사람이 나와도 얼굴은 보이지 않게 해요. 250원 한도에 맞춰 필요하면 ②를 가성비 모델로 바꾸거나 ③④를 줄여요. 끄면 원문 이미지만으로 진행해요(비용 없음).</div></div><span id="makeBadge"></span></div>
+        <div class="card-head"><div><h2><span class="task-no">1</span>AI 실사 이미지 만들기</h2><div class="hint">기본 3장: ① 후킹 콘셉트 장면 ② 상품을 실제로 쓰는 사진(고품질) ③ 작동·효과가 보이는 순간. 4장을 고르면 ③④가 사용 영상의 연속 두 장면(쓰기 시작 → 효과가 보이는 순간)이 돼요. ②③④는 휴대폰으로 시연 영상을 찍다 멈춘 듯한 역동적인 사용기 느낌으로 만들고, AI 티(매끈한 피부·과한 보정·손가락 이상)가 나면 검수에서 걸러요. 상품 모양은 원문 그대로 유지하고, 사람이 나와도 얼굴은 보이지 않게 해요. 250원 한도에 맞춰 필요하면 ④부터 줄이고, 그래도 넘으면 ②를 가성비 모델로 바꿔요. 끄면 원문 이미지만으로 진행해요(비용 없음).</div></div><span id="makeBadge"></span></div>
         <div id="conceptBox" style="margin-bottom:12px"></div>
         <div id="opBox" style="margin-bottom:12px"></div>
         ${checkCard('ai_image', 'AI 실사 이미지 만들기', '생활 공간에서 찍은 듯한 상품 사진', o.ai_image, !prod.feature_ai_image)}
@@ -403,7 +403,7 @@ async function stepMedia(env) {
     });
     body.querySelectorAll('[data-rights]').forEach((s) => { s.onchange = async () => { await api.patch(`/assets/${s.dataset.rights}`, { rights_status: s.value }); await refreshAssets(); draw(); refreshPlan(); }; });
     body.querySelector('#anBtn').onclick = (e) => busy(e.currentTarget, async () => {
-      try { analysis = (await api.post('/media/analyze', { product_id: id })).analysis; draw(); refreshPlan(); } catch (x) { body.querySelector('#anOut').innerHTML = errorBox(x); }
+      try { analysis = (await api.run('/media/analyze', { product_id: id })).analysis; draw(); refreshPlan(); } catch (x) { body.querySelector('#anOut').innerHTML = errorBox(x); }
     });
     body.querySelectorAll('[data-opt]').forEach((c) => { c.onchange = () => { o[c.dataset.opt] = c.checked; draw(); refreshPlan(); }; });
     const seg = (sel, key, cast = (v) => v) => body.querySelectorAll(`${sel} button`).forEach((b) => { b.onclick = () => { o[key] = cast(b.dataset.v); body.querySelectorAll(`${sel} button`).forEach((x) => x.classList.toggle('active', x === b)); refreshPlan(); }; });
@@ -454,7 +454,7 @@ async function stepMedia(env) {
     box.querySelectorAll('[data-view]').forEach((f) => { f.onclick = () => openMedia(f.dataset.view, 'image'); });
     box.querySelector('#opMake')?.addEventListener('click', async () => {
       opBusy = true; drawOp();
-      try { op = (await api.post(`/products/${id}/design`)).operation; opBusy = false; drawOp(); } catch (x) { opBusy = false; drawOp(x); }
+      try { op = (await api.run(`/products/${id}/design`)).operation; opBusy = false; drawOp(); } catch (x) { opBusy = false; drawOp(x); }
     });
     box.querySelector('#opEdit')?.addEventListener('click', () => {
       const m = modal(`<h2 style="margin:0 0 4px">작동 방식 바로잡기</h2><p class="hint" style="margin:0 0 10px">AI가 파악한 내용: ${esc(op.summary_ko || '')}</p>
@@ -470,7 +470,7 @@ async function stepMedia(env) {
   function autoOp() {
     if (opAutoStarted || op || opBusy || !analysis) return;
     opAutoStarted = true; opBusy = true; drawOp();
-    api.post(`/products/${id}/design`).then(async (r) => { op = r.operation; await refreshAssets(); }).catch(() => {}).finally(() => { opBusy = false; drawOp(); drawPick(); });
+    api.run(`/products/${id}/design`).then(async (r) => { op = r.operation; await refreshAssets(); }).catch(() => {}).finally(() => { opBusy = false; drawOp(); drawPick(); });
   }
   let conceptBusy = false;
   function drawConcept(err) {
@@ -541,7 +541,7 @@ async function stepMedia(env) {
           <textarea class="input" id="capText" placeholder="상세페이지 텍스트 붙여넣기 (선택)" style="min-height:90px"></textarea>
           <button class="btn" id="capBtn" data-busy="분석 중…">캡처·텍스트 분석</button></div></details>`;
     box.querySelector('#infoWeb').onclick = (e) => busy(e.currentTarget, async () => {
-      try { info = (await api.post(`/products/${id}/info/web`)).info; drawInfo(); drawPrep(); toast('상품 정보를 수집했어요. 촬영 분석도 다시 하면 반영돼요.'); } catch (x) { prep.info = 'error'; prep.infoErr = x; drawInfo(x); drawPrep(); }
+      try { info = (await api.run(`/products/${id}/info/web`)).info; drawInfo(); drawPrep(); toast('상품 정보를 수집했어요. 촬영 분석도 다시 하면 반영돼요.'); } catch (x) { prep.info = 'error'; prep.infoErr = x; drawInfo(x); drawPrep(); }
     });
     box.querySelector('#capBtn').onclick = (e) => busy(e.currentTarget, async () => {
       const files = [...box.querySelector('#capFiles').files].slice(0, 6);
@@ -653,7 +653,7 @@ async function stepMedia(env) {
       <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn" data-close>취소</button><button class="btn primary" id="rgGo" data-busy="콘셉트 다듬는 중…">↻ 다시 만들기</button></div>`);
     m.el.querySelector('#rgGo').onclick = (e) => busy(e.currentTarget, async () => {
       try {
-        const r = await api.post(`/media/assets/${assetId}/regenerate`, { instruction: m.el.querySelector('#rgText').value });
+        const r = await api.run(`/media/assets/${assetId}/regenerate`, { instruction: m.el.querySelector('#rgText').value });
         m.close();
         job = r.job; drawJob(); startPoll();
         toast(`다시 만드는 중 · ${r.summary || ''}`);
@@ -682,12 +682,12 @@ async function stepMedia(env) {
   if (gem?.status === 'connected' && !info) {
     prep.info = 'running'; drawPrep();
     const b = body.querySelector('#infoWeb');
-    await busy(b, async () => { try { info = (await api.post(`/products/${id}/info/web`)).info; prep.info = 'done'; } catch (x) { prep.info = 'error'; prep.infoErr = x; drawInfo(x); drawPrep(); return; } drawInfo(); drawPrep(); });
+    await busy(b, async () => { try { info = (await api.run(`/products/${id}/info/web`)).info; prep.info = 'done'; } catch (x) { prep.info = 'error'; prep.infoErr = x; drawInfo(x); drawPrep(); return; } drawInfo(); drawPrep(); });
   }
   if (!analysis && gem?.status === 'connected' && env.assets.some((x) => x.kind === 'original_image' && x.usable)) {
     prep.an = 'running'; drawPrep();
     const b = body.querySelector('#anBtn');
-    busy(b, async () => { try { analysis = (await api.post('/media/analyze', { product_id: id })).analysis; prep.an = 'done'; draw(); } catch (x) { prep.an = 'error'; prep.anErr = x; body.querySelector('#anOut').innerHTML = errorBox(x); drawPrep(); } refreshPlan(); });
+    busy(b, async () => { try { analysis = (await api.run('/media/analyze', { product_id: id })).analysis; prep.an = 'done'; draw(); } catch (x) { prep.an = 'error'; prep.anErr = x; body.querySelector('#anOut').innerHTML = errorBox(x); drawPrep(); } refreshPlan(); });
   } else refreshPlan();
   if (job && !job.terminal) startPoll();
   if (!concept && gem?.status === 'connected') {
@@ -800,7 +800,7 @@ async function stepWrite(env) {
   if (d.post_text && (d.benchmark || d.human_check)) showGen(d);
   body.querySelector('#gen').onclick = (e) => busy(e.currentTarget, async () => {
     try {
-      const r = await api.post(`/products/${id}/write`, { style: st.style, comment_template: st.tpl, persona: personaVal(), actually_used: used.checked, extra: body.querySelector('#extra').value, reference_ids: [...body.querySelectorAll('[data-ref]:checked')].map((x) => Number(x.dataset.ref)) });
+      const r = await api.run(`/products/${id}/write`, { style: st.style, comment_template: st.tpl, persona: personaVal(), actually_used: used.checked, extra: body.querySelector('#extra').value, reference_ids: [...body.querySelectorAll('[data-ref]:checked')].map((x) => Number(x.dataset.ref)) });
       post.value = r.draft.post_text; cmt.value = r.draft.comment_text; validation = r.draft.validation; sync(); drawVal();
       showGen(r.draft);
     } catch (x) { body.querySelector('#genOut').innerHTML = errorBox(x); }
@@ -828,6 +828,7 @@ async function stepPublish(env) {
     <div class="card"><div class="card-head"><h2>발행 예정 시각 (KST)</h2></div>
       <div class="grid grid-2"><div class="field"><label>날짜</label><input class="input" type="date" id="date" value="${toKstInput().slice(0, 10)}"></div>
         <div class="field"><label>시간</label><input class="input" type="time" id="time" value="${toKstInput().slice(11, 16)}" step="60"></div></div>
+      <div id="bestHours" style="margin-top:8px"></div>
       <div class="row" style="margin-top:14px"><button class="btn primary" id="sched" ${ready ? '' : 'disabled'}>${icon('calendar')}예약 발행</button><button class="btn" id="now" ${ready ? '' : 'disabled'}>지금 올리기</button></div>
       <div id="out" style="margin-top:10px"></div></div>
     ${pubs.length ? `<div class="card"><div class="card-head"><h2>이 상품의 발행 기록</h2><a class="btn sm" href="#/schedule">예약 관리</a></div><div class="stack">${pubs.map((x) => `<div class="row between"><span class="num">${dt(x.scheduled_at)}</span>${statusBadge(x.publication_status, x.status_label)}${x.permalink ? `<a href="${esc(x.permalink)}" target="_blank" rel="noopener">게시물 ↗</a>` : ''}</div>${x.last_error_message ? `<div class="hint" style="color:var(--bad)">${esc(x.last_error_message)}</div>` : ''}`).join('')}</div></div>` : ''}`;
@@ -849,6 +850,21 @@ async function stepPublish(env) {
     go(when, 'later');
   };
   body.querySelector('#now').onclick = () => go(new Date().toISOString(), 'now');
+  // 반응이 좋은 시간 추천: 누르면 가장 가까운 그 시각(오늘 또는 내일)으로
+  api.get('/insights/best-hours').then((bh) => {
+    const box = body.querySelector('#bestHours');
+    if (!box || !bh.hours?.length) return;
+    box.innerHTML = `<span class="hint">추천 시간 (${bh.source === 'mine' ? '내 글 반응 기준' : '인기 쇼핑 글 반응 기준'}):</span> ${bh.hours.map((h) => `<button type="button" class="btn sm" data-h="${h}">${h}시</button>`).join(' ')}`;
+    box.querySelectorAll('[data-h]').forEach((b) => {
+      b.onclick = () => {
+        const kst = new Date(Date.now() + 9 * 3600000);
+        const h = Number(b.dataset.h);
+        if (kst.getUTCHours() >= h) kst.setUTCDate(kst.getUTCDate() + 1);
+        body.querySelector('#date').value = kst.toISOString().slice(0, 10);
+        body.querySelector('#time').value = `${String(h).padStart(2, '0')}:${String(3 + Math.floor(Math.random() * 12)).padStart(2, '0')}`;
+      };
+    });
+  }).catch(() => {});
   body.querySelectorAll('[name=acc]').forEach((r) => {
     r.onchange = async () => {
       await env.setAccount(r.value, { rerender: false });

@@ -837,7 +837,7 @@ test('이미지 역할: 1장 후킹 장면 / 2장 실사용 느낌 지시, 작�
   assert.ok(hook.includes('hook image') && hook.includes('autumn leaves'));
   assert.ok(usage.includes('real-use review photo') && !usage.includes('autumn leaves'));
   assert.ok(usage.includes('Preserve') && hook.includes('Preserve'), '두 장 모두 상품 보존');
-  assert.equal(settings.DEFAULTS.production.default_image_count, 4, '서비스 기본 4장(후킹·실사용·효과 2)');
+  assert.equal(settings.DEFAULTS.production.default_image_count, 3, '서비스 기본 3장(후킹·실사용·효과 1)');
   const o = planner.normalizeOptions({ ai_image: true, image_count: 2, image_model: 'fal-ai/flux-pro/kontext' });
   assert.equal(o.image_model, 'fal-ai/flux-pro/kontext');
   const plan = production.previewPlan(OWNER, productId, { ai_image: true, image_count: 2, image_model: 'fal-ai/flux-pro/kontext' });
@@ -1625,4 +1625,78 @@ test('사용기 영상 캡처 같은 역동적 장면: ③④는 같은 영상�
   const v3 = JSON.parse(db.one('SELECT extra FROM generation_scenes WHERE id = ?', s3).extra).variety;
   const v4 = JSON.parse(db.one('SELECT extra FROM generation_scenes WHERE id = ?', s4).extra).variety;
   assert.deepEqual([v4.light, v4.look, v4.interior], [v3.light, v3.look, v3.interior], '같은 영상이라 빛·느낌·인테리어 동일');
+});
+
+test('성과 측정: Threads 인사이트(조회·반응) + 쿠팡 subId 클릭·주문 → 글·콘셉트·계정별 요약, 권한 없으면 표시', async () => {
+  const accounts = require('../server/services/accounts');
+  const metrics = require('../server/services/metrics');
+  const U = 797;
+  db.run("INSERT OR IGNORE INTO users (id, email, name, password_hash, role) VALUES (?, 'mt@x.co', 'm', 'x', 'member')", U);
+  assert.deepEqual(metrics.parseInsights({ data: [{ name: 'views', values: [{ value: 1200 }] }, { name: 'likes', total_value: { value: 34 } }, { name: 'bogus', values: [{ value: 1 }] }] }), { views: 1200, likes: 34 });
+  const TK = `TH${'m'.repeat(60)}`; const TK2 = `TH${'n'.repeat(60)}`;
+  let mk = mockFetch([[/graph\.threads\.net.*\/me/, (u) => json(200, new URL(u).searchParams.get('access_token') === TK ? { id: '901', username: 'perf.one' } : { id: '902', username: 'perf.two' })]]);
+  const a1 = await accounts.add(U, { access_token: TK }); const a2 = await accounts.add(U, { access_token: TK2 });
+  mk.restore();
+  const mkProduct = (title, angle) => Number(db.run("INSERT INTO products (owner_id, title, affiliate, attributes) VALUES (?, ?, ?, ?)", U, title, JSON.stringify({ sub_id: 'tax', shorten_url: 'x' }), JSON.stringify({ creative: { angle_id: angle, label: angle === 'price_shock' ? '가격 반전' : '일상 장면' } })).lastInsertRowid);
+  const p1 = mkProduct('가습기', 'price_shock'); const p2 = mkProduct('행거', 'daily_scene');
+  const pub = (pid, acc, post) => Number(db.run("INSERT INTO publication_jobs (product_id, owner_id, account_id, post_text, scheduled_at, dedupe_key, publication_status, platform_post_id, published_at) VALUES (?,?,?,?,?,?, 'published', ?, ?)",
+    pid, U, acc, '글', db.now(), `mt-${pid}-${acc}`, post, new Date(Date.now() - 2 * 3600000).toISOString()).lastInsertRowid);
+  pub(p1, a1.id, 'P1'); pub(p2, a2.id, 'P2');
+  creds.save(U, 'coupang', { access_key: 'ak-test', secret_key: 'sk-test' });
+  mk = mockFetch([
+    [/graph\.threads\.net\/v1\.0\/P1\/insights/, () => json(200, { data: [{ name: 'views', values: [{ value: 5000 }] }, { name: 'likes', values: [{ value: 120 }] }, { name: 'replies', values: [{ value: 30 }] }] })],
+    [/graph\.threads\.net\/v1\.0\/P2\/insights/, () => json(400, { error: { message: '(#10) Application does not have permission for this action', type: 'OAuthException', code: 10 } })],
+    [/reports\/clicks/, () => json(200, { rCode: '0', data: [{ date: '20261201', subId: `ta${p1}`, click: 150 }, { date: '20261201', subId: `ta${p2}`, click: 3 }, { date: '20261201', subId: null, click: 9 }] })],
+    [/reports\/orders/, () => json(200, { rCode: '0', data: [{ subId: `ta${p1}`, orderCount: 4, gmv: 120000 }] })],
+    [/reports\/commission/, () => json(200, { rCode: '0', data: [{ subId: `ta${p1}`, commission: 3600 }] })],
+  ]);
+  assert.ok(await metrics.syncThreads() >= 2);
+  assert.equal(db.one('SELECT COUNT(*) AS c FROM post_metrics WHERE owner_id = ?', U).c, 2);
+  assert.ok(await metrics.syncCoupang(U) >= 2);
+  mk.restore();
+  const s = metrics.summary(U);
+  assert.equal(s.totals.views, 5000); assert.equal(s.totals.clicks, 153); assert.equal(s.totals.orders, 4); assert.equal(s.totals.commission, 3600);
+  const row = s.posts.find((x) => x.product_id === p1);
+  assert.deepEqual([row.views, row.likes, row.clicks, row.angle_label], [5000, 120, 150, '가격 반전']);
+  assert.equal(s.by_angle[0].label, '가격 반전', '성과 좋은 콘셉트가 위로');
+  assert.equal(s.permissions.find((p) => p.id === a2.id).insights, 'missing_permission', '권한 없는 계정 표시');
+  assert.equal(s.permissions.find((p) => p.id === a1.id).insights, 'granted');
+  // 갱신 주기: 방금 가져온 글은 다시 가져오지 않음
+  const before = db.all('SELECT fetched_at FROM post_metrics WHERE owner_id = ? ORDER BY id', U).map((r) => r.fetched_at);
+  const mk2 = mockFetch([[/graph\.threads\.net/, () => { throw new Error('다시 호출하면 안 됨'); }]]);
+  await metrics.syncThreads();
+  mk2.restore();
+  assert.deepEqual(db.all('SELECT fetched_at FROM post_metrics WHERE owner_id = ? ORDER BY id', U).map((r) => r.fetched_at), before);
+  creds.remove(U, 'coupang');
+});
+
+test('쿠팡 파트너스 링크에 글(상품)별 subId 를 넣어 클릭·주문을 구분', async () => {
+  const pid = Number(db.run("INSERT INTO products (owner_id, title, matched_candidate_id) VALUES (?, 'subId 상품', NULL)", OWNER).lastInsertRowid);
+  const cid = Number(db.run("INSERT INTO coupang_candidates (product_id, coupang_product_id, name, verdict, score, image_view) VALUES (?, '555', '후보', 'same', 90, 'visible')", pid).lastInsertRowid);
+  db.run('UPDATE products SET matched_candidate_id = ? WHERE id = ?', cid, pid);
+  let sentBody = null;
+  creds.save(OWNER, 'coupang', { access_key: 'ak-test', secret_key: 'sk-test' });
+  const mk = mockFetch([[/deeplink/, (u, o) => { sentBody = JSON.parse(o.body); return json(200, { rCode: '0', data: [{ originalUrl: 'https://www.coupang.com/vp/products/555', shortenUrl: 'https://link.coupang.com/a/S555', landingUrl: 'https://link.coupang.com/re/AFFSDP?lptag=AF1&pageKey=555' }] }); }]]);
+  const p = await matching.createAffiliateLink(OWNER, pid);
+  mk.restore();
+  assert.equal(sentBody.subId, `ta${pid}`);
+  assert.equal(p.affiliate.sub_id, `ta${pid}`);
+});
+
+test('이미지 구성: 기본 3장(①② 고품질 + ③ 효과 한 장), 한도가 빠듯하면 ④부터 빼고 ②의 고품질은 마지막까지 유지', async () => {
+  const analysisSvc = require('../server/services/analysis');
+  const oldB = settings.getSection('budget');
+  // 4장 요청 + 상한 약 200원: ④만 빼면 들어감 → ②는 FLUX.2 유지
+  settings.saveSection('budget', { video_cap_krw: 200 });
+  const pid = Number(db.run("INSERT INTO products (owner_id, title) VALUES (?, '구성 상품')", OWNER).lastInsertRowid);
+  await assets.saveBuffer({ ownerId: OWNER, productId: pid, buffer: makeImage(dir, 'cmp-ref.jpg', 'teal'), kind: 'original_image', sourceType: 'upload', rights: 'owned' });
+  db.run(`INSERT INTO product_analysis (product_id, analysis_json, analysis_model, analysis_version, cost_krw) VALUES (?, ?, 'g', 'v', 0)`, pid, JSON.stringify(ANALYSIS));
+  const plan = production.previewPlan(OWNER, pid, { ai_image: true, image_count: 4, image_model: 'fal-ai/flux-2-pro/edit' });
+  assert.ok(plan.estimate.within_cap, `${plan.estimate.total_krw}/${plan.estimate.cap_krw}`);
+  assert.equal(plan.ai_images.length, 3, '④를 먼저 뺌');
+  assert.equal(plan.ai_images[1].model_id, 'fal-ai/flux-2-pro/edit', '②는 고품질 유지');
+  settings.saveSection('budget', { video_cap_krw: oldB.video_cap_krw });
+  // 효과 장면이 1장이면 작동·결과 한 장면 (연속 장면 문구 없음)
+  const pr = analysisSvc.buildImagePrompt({}, null, { effect_scenes: [{ scene: 'start', scene_ko: 'a' }, { scene: 'spraying down onto the pan', scene_ko: 'b' }] }, 'effect', null, 1, { single: true });
+  assert.ok(pr.includes('spraying down onto the pan') && pr.includes('single most convincing moment') && !pr.includes('frame 2 of 2'));
 });

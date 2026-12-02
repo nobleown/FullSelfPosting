@@ -253,13 +253,17 @@ async function publishPost(postId) {
 }
 
 // ---------------- 워커 ----------------
-let ticking = false;
-async function tick(now = Date.now()) {
-  if (ticking) return;
-  ticking = true;
+// 생성(느림: AI 호출)과 발행(빠름)을 나눠서, 글 생성이 오래 걸려도 예약 시각 발행이 밀리지 않게 한다
+let generating = false;
+let publishing = false;
+const iso = (ms) => new Date(ms).toISOString();
+
+/** 계획 + 글 생성 (느린 백그라운드 루프) */
+async function generateDue(now = Date.now()) {
+  if (generating) return;
+  generating = true;
   try {
     plan(now);
-    const iso = (ms) => new Date(ms).toISOString();
     // 생성: 자동 모드는 발행 20분 전, 승인 모드는 하루 전부터 미리 (승인할 시간 확보)
     const due = db.all(`SELECT dp.id FROM daily_posts dp JOIN daily_schedules ds ON ds.id = dp.schedule_id
         WHERE dp.status = 'pending' AND ds.enabled = 1 AND (dp.lock_until IS NULL OR dp.lock_until < ?)
@@ -278,14 +282,24 @@ async function tick(now = Date.now()) {
     }
     // 승인 대기인데 발행 시각이 6시간 넘게 지나면 건너뜀
     db.run("UPDATE daily_posts SET status = 'skipped', last_error_message = '승인되지 않아 건너뛰었어요.' WHERE status = 'review' AND scheduled_at < ?", iso(now - 6 * 3600000));
-    // 발행
+  } finally { generating = false; }
+}
+
+/** 예약 시각이 된 글 발행 (빠른 발행 루프) */
+async function publishDue(now = Date.now()) {
+  if (publishing) return;
+  publishing = true;
+  try {
     for (const { id } of db.all(`SELECT id FROM daily_posts WHERE status IN ('scheduled','publishing') AND scheduled_at <= ? AND (lock_until IS NULL OR lock_until < ?) ORDER BY scheduled_at LIMIT 5`, iso(now), iso(now))) {
       db.run('UPDATE daily_posts SET lock_until = ? WHERE id = ?', iso(now + 3 * 60000), id);
       try { await publishPost(id); } finally { db.run('UPDATE daily_posts SET lock_until = NULL WHERE id = ?', id); }
     }
-  } finally {
-    ticking = false;
-  }
+  } finally { publishing = false; }
+}
+
+async function tick(now = Date.now()) {
+  await generateDue(now);
+  await publishDue(now);
 }
 
 // ---------------- 화면용 ----------------
@@ -340,5 +354,5 @@ function nextRuns(ownerId, limit = 10) {
   return out.sort((a, b) => a.at.localeCompare(b.at)).slice(0, limit);
 }
 
-module.exports = { TONES, FORMATS, DEFAULT_TOPICS, BANNED_BAIT, listSchedules, createSchedule, updateSchedule, deleteSchedule, upcomingSlots, plan, generatePost, publishPost, tick,
+module.exports = { generateDue, publishDue, TONES, FORMATS, DEFAULT_TOPICS, BANNED_BAIT, listSchedules, createSchedule, updateSchedule, deleteSchedule, upcomingSlots, plan, generatePost, publishPost, tick,
   listPosts, approve, cancelPost, resolveVerify, previewNow, nextRuns, kstToUtc, jitterMs };

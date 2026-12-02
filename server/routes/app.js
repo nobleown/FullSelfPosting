@@ -31,6 +31,15 @@ const { logError } = require('../services/logs');
 
 const r = express.Router();
 const a = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+const tasks = require('../services/tasks');
+/** 오래 걸리는 요청: 화면이 x-async: 1 로 부르면 백그라운드 작업으로 돌리고 바로 작업 ID 를 돌려준다 (없으면 예전처럼 기다림) */
+const heavy = (kind, keyOf, fn) => a(async (req, res) => {
+  if (req.headers['x-async'] === '1') {
+    const t = tasks.start(uid(req), kind, keyOf(req), () => fn(req));
+    return res.status(202).json({ task: tasks.view(t) });
+  }
+  res.json(await fn(req));
+});
 const uid = (req) => req.user.id;
 const int = (v) => Number.parseInt(v, 10);
 
@@ -122,6 +131,20 @@ r.delete('/threads-accounts/:id', (req, res) => res.json({ items: accounts.remov
 
 // ---------------- 인기 쇼핑 스레드 ----------------
 // 네이버쇼핑 인기검색어 (화면을 열 때만 조회, 1시간 보관)
+r.get('/tasks/:id', (req, res) => {
+  const t = tasks.get(uid(req), req.params.id);
+  if (!t) throw new AppError('NOT_FOUND', { message: '작업을 찾을 수 없어요(서버가 다시 시작됐을 수 있어요). 다시 시도해 주세요.' });
+  res.json({ task: tasks.view(t) });
+});
+// 성과 대시보드 (내가 올린 글의 Threads 반응 + 쿠팡 클릭·주문)
+r.get('/insights', (req, res) => res.json(require('../services/metrics').summary(uid(req), { days: [7, 30, 90].includes(int(req.query.days)) ? int(req.query.days) : 30 })));
+r.post('/insights/refresh', heavy('insights', () => 'all', async (req) => {
+  const m = require('../services/metrics');
+  await m.syncThreads();
+  if (creds.resolve(uid(req), 'coupang', { required: false })) await m.syncCoupang(uid(req)).catch(() => 0);
+  return m.summary(uid(req));
+}));
+r.get('/insights/best-hours', (req, res) => res.json(require('../services/metrics').bestHours(uid(req))));
 r.get('/naver/popular', a(async (req, res) => {
   const naver = require('../services/naver');
   res.json({ ...(await naver.popular({ cid: req.query.cid, gender: req.query.gender, age: req.query.age })), categories: naver.CATEGORIES.map(([id, name]) => ({ id, name })) });
@@ -132,15 +155,15 @@ r.get('/threads/posts', (req, res) => res.json({ items: collector.list(uid(req),
 r.get('/threads/search', (req, res) => res.json(req.query.days
   ? collector.search(uid(req), { days: int(req.query.days), likes: req.query.likes, replies: req.query.replies, reposts: req.query.reposts, q: req.query.q, sort: req.query.sort, page: req.query.page })
   : collector.searchSaved(uid(req), { q: req.query.q, sort: req.query.sort, page: req.query.page, pageSize: req.query.page_size })));
-r.get('/threads/hot', a(async (req, res) => res.json({ items: await collector.hotPicks(uid(req), Math.min(10, int(req.query.limit) || 5)) })));
+r.get('/threads/hot', a(async (req, res) => res.json(req.query.wait === '0' ? collector.hotPicksNow(uid(req), Math.min(10, int(req.query.limit) || 5)) : { items: await collector.hotPicks(uid(req), Math.min(10, int(req.query.limit) || 5)) })));
 r.get('/threads/trends', (req, res) => res.json({ items: collector.trends(uid(req), { days: 14 }) }));
 r.get('/threads/filter', (req, res) => res.json({ filter: collector.getFilter(uid(req)) }));
 r.put('/threads/filter', (req, res) => res.json({ filter: collector.saveFilter(uid(req), req.body?.filter || req.body) }));
 r.get('/threads/runs', (req, res) => res.json({ items: db.all('SELECT * FROM collection_runs WHERE owner_id = ? ORDER BY id DESC LIMIT 20', uid(req)).map((x) => ({ ...x, keywords: db.J(x.keywords, []), rejection_summary: db.J(x.rejection_summary, {}) })) }));
-r.post('/threads/collect', auth.requireFeature('collect'), a(async (req, res) => {
+r.post('/threads/collect', auth.requireFeature('collect'), heavy('collect', () => 'all', async (req) => {
   const kws = Array.isArray(req.body.keywords) ? req.body.keywords.map(String).filter(Boolean) : undefined;
   const run = await collector.run(uid(req), 'manual', { keywords: kws });
-  res.json({ run, status: collector.status(uid(req)) });
+  return { run, status: collector.status(uid(req)) };
 }));
 r.post('/threads/inspect', auth.requireFeature('collect'), a(async (req, res) => res.json(await collector.inspectUrl(uid(req), req.body.url))));
 r.post('/threads/posts/:id/hide', (req, res) => {
@@ -166,7 +189,7 @@ r.delete('/products/:id', (req, res) => { products.archive(uid(req), int(req.par
 
 // 매칭
 r.post('/products/:id/attributes/extract', auth.requireFeature('match'), a(async (req, res) => res.json({ product: await matching.extractAttributes(uid(req), int(req.params.id)) })));
-r.post('/products/:id/coupang/search', auth.requireFeature('match'), a(async (req, res) => res.json(await matching.searchCandidates(uid(req), int(req.params.id), req.body.keyword))));
+r.post('/products/:id/coupang/search', auth.requireFeature('match'), heavy('coupang_search', (req) => req.params.id, (req) => matching.searchCandidates(uid(req), int(req.params.id), req.body.keyword)));
 r.post('/products/:id/coupang/rescore', (req, res) => res.json({ candidates: matching.rescore(uid(req), int(req.params.id)) }));
 r.post('/products/:id/coupang/:cid/visual', a(async (req, res) => res.json({ candidates: await matching.visualCompare(uid(req), int(req.params.id), int(req.params.cid)) })));
 r.post('/products/:id/coupang/:cid/confirm', a(async (req, res) => {
@@ -297,7 +320,7 @@ r.get('/media/capabilities', a(async (req, res) => {
   const imageModels = Object.entries(m.image).filter(([, v]) => v.enabled).map(([id, v]) => ({ id, label: v.label, tier: v.tier || null, usd: v.usd_per_unit_micros / 1e6, verified: !!v.pricing_verified, provider: v.provider }));
   res.json({ ffmpeg: await ffmpeg.available(), production: prod, budget: { cap_krw: settings.getSection('budget').video_cap_krw }, image_models: imageModels, default_image_model: im.effectiveImageModel() });
 }));
-r.post('/media/analyze', auth.requireFeature('produce'), a(async (req, res) => res.json({ analysis: await analysisSvc.analyze(uid(req), int(req.body.product_id)) })));
+r.post('/media/analyze', auth.requireFeature('produce'), heavy('analyze', (req) => String(req.body.product_id), async (req) => ({ analysis: await analysisSvc.analyze(uid(req), int(req.body.product_id)) })));
 r.post('/media/plan', auth.requireFeature('produce'), (req, res) => {
   const pid = int(req.body.product_id);
   products.patch(uid(req), pid, { options: req.body.options || {} }); // 선택값 자동저장
@@ -315,7 +338,7 @@ r.get('/media/jobs', (req, res) => {
   res.json({ items: rows.map((x) => production.getJob(x.id, uid(req))) });
 });
 r.get('/media/jobs/:id', (req, res) => res.json({ job: production.getJob(int(req.params.id), uid(req)) }));
-r.post('/media/assets/:id/regenerate', auth.requireFeature('produce'), a(async (req, res) => res.json(await production.createRegenJob(uid(req), int(req.params.id), { instruction: req.body?.instruction }))));
+r.post('/media/assets/:id/regenerate', auth.requireFeature('produce'), heavy('regenerate', (req) => req.params.id, (req) => production.createRegenJob(uid(req), int(req.params.id), { instruction: req.body?.instruction })));
 r.post('/media/jobs/:id/cancel', (req, res) => res.json({ job: production.requestCancel(int(req.params.id), uid(req)) }));
 r.post('/media/jobs/:id/retry', (req, res) => res.json({ job: production.retry(int(req.params.id), uid(req), req.body.scene_ids) }));
 r.post('/media/jobs/:id/validate', (req, res) => res.json({ job: production.revalidate(int(req.params.id), uid(req)) }));
@@ -334,12 +357,12 @@ r.post('/products/:id/creative', a(async (req, res) => {
   res.json({ creative: await c.generate(uid(req), int(req.params.id), { exclude: req.body?.change ? cur?.angle_id : undefined }) });
 }));
 // 실제 크기·작동 방식 설계 (AI 이미지 기준) + 판매자 수정
-r.post('/products/:id/design', a(async (req, res) => {
+r.post('/products/:id/design', heavy('design', (req) => req.params.id, async (req) => {
   const pid = int(req.params.id);
   products.getOwned(pid, uid(req));
   // 구글 검색으로 실제 사용 사진을 먼저 자동 확보 → 그 사진을 근거로 작동 방식 분석
   const usage = await require('../services/refimages').collectUsageRefs(uid(req), pid).catch(() => null);
-  res.json({ ...(await require('../services/creative').ensureDesign(uid(req), pid, { effects: true })), usage, usage_count: analysisSvc.usageRefs(pid, uid(req)).length });
+  return { ...(await require('../services/creative').ensureDesign(uid(req), pid, { effects: true })), usage, usage_count: analysisSvc.usageRefs(pid, uid(req)).length };
 }));
 // 실제 사용 방법 사진 올리기 (상세페이지 사용 장면 캡처 등) → 작동 방식 다시 분석. 생성·검수 참고 전용, 게시 안 함
 r.post('/products/:id/usage-refs', express.raw({ type: () => true, limit: 15 * 1024 * 1024 }), a(async (req, res) => {
@@ -356,7 +379,7 @@ r.post('/products/:id/usage-refs', express.raw({ type: () => true, limit: 15 * 1
 }));
 r.put('/products/:id/design/operation', a(async (req, res) => res.json({ operation: await require('../services/creative').setOperationNote(uid(req), int(req.params.id), req.body?.note) })));
 r.get('/products/:id/references', (req, res) => { products.getOwned(int(req.params.id), uid(req)); res.json({ items: writer.references(uid(req), int(req.params.id), 5) }); });
-r.post('/products/:id/write', auth.requireFeature('publish'), a(async (req, res) => res.json({ draft: await writer.generate(uid(req), int(req.params.id), req.body || {}) })));
+r.post('/products/:id/write', auth.requireFeature('publish'), heavy('write', (req) => req.params.id, async (req) => ({ draft: await writer.generate(uid(req), int(req.params.id), req.body || {}) })));
 r.post('/products/:id/draft/validate', (req, res) => {
   const p = products.getOwned(int(req.params.id), uid(req));
   const aff = db.J(p.affiliate, {});
@@ -375,7 +398,7 @@ r.post('/products/:id/draft/assemble', (req, res) => {
 });
 
 // ---------------- 상품 정보 수집 (특징·장점·사양) ----------------
-r.post('/products/:id/info/web', auth.requireFeature('produce'), a(async (req, res) => res.json({ info: await productinfo.collectWeb(uid(req), int(req.params.id)) })));
+r.post('/products/:id/info/web', auth.requireFeature('produce'), heavy('info_web', (req) => req.params.id, async (req) => ({ info: await productinfo.collectWeb(uid(req), int(req.params.id)) })));
 r.post('/products/:id/info/capture', auth.requireFeature('produce'), a(async (req, res) => res.json({ info: await productinfo.extractCapture(uid(req), int(req.params.id), req.body || {}) })));
 r.put('/products/:id/info', (req, res) => res.json({ info: productinfo.update(uid(req), int(req.params.id), req.body || {}) }));
 

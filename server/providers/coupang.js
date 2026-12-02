@@ -45,9 +45,18 @@ async function search(ownerId, keyword, limit = 10) {
   }));
 }
 
-async function deeplink(ownerId, urls) {
-  const b = await call(ownerId, 'POST', DEEPLINK_PATH, '', { coupangUrls: urls });
+/** 파트너스 링크. subId 를 넣으면 쿠팡 리포트에서 그 링크의 클릭·주문을 따로 볼 수 있다 (글·상품별 성과 측정) */
+async function deeplink(ownerId, urls, { subId } = {}) {
+  const b = await call(ownerId, 'POST', DEEPLINK_PATH, '', { coupangUrls: urls, ...(subId ? { subId } : {}) });
   return b.data || [];
+}
+
+const REPORT_PATH = '/v2/providers/affiliate_open_api/apis/openapi/v1/reports';
+/** 쿠팡파트너스 리포트 (clicks | orders | commission), 날짜 yyyyMMdd */
+async function report(ownerId, kind, startDate, endDate, page = 0) {
+  const query = new URLSearchParams({ startDate, endDate, page: String(page) }).toString();
+  const b = await call(ownerId, 'GET', `${REPORT_PATH}/${kind}`, query);
+  return Array.isArray(b.data) ? b.data : Array.isArray(b.data?.content) ? b.data.content : [];
 }
 
 async function test(ownerId) {
@@ -55,4 +64,4 @@ async function test(ownerId) {
   return { ok: true, detail: `상품 검색 응답 정상 (${items.length}건). 검색 API는 시간당 호출 제한이 있습니다.` };
 }
 
-module.exports = { authorization, search, deeplink, test };
+module.exports = { authorization, search, deeplink, report, test };

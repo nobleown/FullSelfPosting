@@ -279,12 +279,13 @@ function build({ ownerId, productId, rawOptions, analysisRow, alreadySpentKrw = 
     }
   } else {
     chosen = assemble(null);
-    // 스레드 1개 비용 상한(250원)은 필수: ② 실사용 사진을 가성비 모델로 → 효과 컨셉 1장으로 → 효과 컨셉 없이 (① 후킹은 고른 모델 유지)
+    // 스레드 1개 비용 상한(250원)은 필수. 사람 손이 나오는 ②의 사실감을 지키려고 먼저 장수를 줄인다:
+    // ④ 빼기(효과 장면 1장) → ② 가성비 모델로 → ③ 빼기 (① 후킹은 고른 모델 유지)
     if (!chosen.estimate.within_cap && o.ai_image) {
       const steps = [
+        () => (aiImages.length > 3 ? (aiImages.pop(), '효과 장면을 1장으로 줄였어요(②의 고품질 유지)') : null),
         () => (aiImages[1] && aiImages[1].model_id !== effModel ? ((aiImages[1] = { ...aiImages[1], model_id: effModel }), '② 실사용 사진을 가성비 모델로 바꿨어요') : null),
-        () => (aiImages.length > 3 ? (aiImages.pop(), '효과 컨셉 이미지를 1장으로 줄였어요') : null),
-        () => (aiImages.length > 2 ? (aiImages.pop(), '효과 컨셉 이미지를 뺐어요') : null),
+        () => (aiImages.length > 2 ? (aiImages.pop(), '효과 장면을 뺐어요') : null),
       ];
       for (const step of steps) {
         const label = step();

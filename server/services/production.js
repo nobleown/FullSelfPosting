@@ -438,7 +438,10 @@ async function stepAiImages(job) {
       const all = scenesOf(job.id, 'ai_image');
       const imgIdx = all.findIndex((x) => x.id === s.id);
       const role = roleOf(s, imgIdx);
-      const effIdx = s.extra.effect_index ?? Math.max(0, imgIdx - 2);
+      // 효과 장면이 1장뿐이면(3장 구성) 작동·결과가 보이는 장면(설계의 두 번째 장면) 한 장으로
+      const effCount = all.filter((x, i) => roleOf(x, i) === 'effect').length;
+      const single = role === 'effect' && effCount === 1 && !s.extra.regen_of;
+      const effIdx = single ? 1 : (s.extra.effect_index ?? Math.max(0, imgIdx - 2));
       // ④(효과 2번째 장면)는 같은 영상의 다음 장면: ③이 끝나길 기다렸다가 ③ 결과를 이전 프레임으로 쓴다
       let prevFrame = null;
       if (role === 'effect' && effIdx === 1) {
@@ -455,9 +458,9 @@ async function stepAiImages(job) {
       const sceneRefs = usage.length && ['usage', 'effect'].includes(role) && !s.extra.safe_retry ? [...refs, usage[0]] : [...refs];
       const usageIdx = sceneRefs.length > refs.length ? sceneRefs.length : 0;
       if (prevFrame && !s.extra.safe_retry) sceneRefs.push(prevFrame);
-      const extras = { prevFrameIndex: prevFrame && !s.extra.safe_retry ? sceneRefs.length : 0, physical: creative?.physical, operation: creative?.operation, usageRefIndex: usageIdx, sceneOverride: s.extra.scene_override, instruction: s.extra.instruction_en, person, request: oc.image_request_en, fixNotes: s.extra.fix_notes };
+      const extras = { single, prevFrameIndex: prevFrame && !s.extra.safe_retry ? sceneRefs.length : 0, physical: creative?.physical, operation: creative?.operation, usageRefIndex: usageIdx, sceneOverride: s.extra.scene_override, instruction: s.extra.instruction_en, person, request: oc.image_request_en, fixNotes: s.extra.fix_notes };
       const prompt = s.extra.safe_retry ? analysisSvc.buildImagePrompt(analysis, null, null, 'plain', null, 0, { physical: creative?.physical, operation: creative?.operation, fixNotes: s.extra.fix_notes })
-        : analysisSvc.buildImagePrompt(analysis, tpl, creative, role, s.extra.variety, s.extra.effect_index ?? Math.max(0, imgIdx - 2), extras);
+        : analysisSvc.buildImagePrompt(analysis, tpl, creative, role, s.extra.variety, effIdx, extras);
       sceneUpdate(s.id, { submit_state: 'submitting', generation_prompt: prompt, extra: s.extra });
       if (cfg.provider === 'gemini') {
         let out;

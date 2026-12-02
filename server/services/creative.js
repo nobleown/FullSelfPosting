@@ -84,6 +84,9 @@ async function generate(ownerId, productId, { exclude } = {}) {
   const info = attrs.product_info || null;
   const f = facts(p, a, info);
   const avoid = recentAngles(ownerId, productId);
+  // 학습: 내가 올린 글의 실제 성과(조회·반응·쿠팡 클릭)로 잘 된 콘셉트는 우선, 안 된 콘셉트는 피한다
+  let hints = null;
+  try { hints = require('./metrics').angleHints(ownerId); } catch { hints = null; }
   let trendWords = [];
   try { trendWords = require('./collector').trends(ownerId, { days: 14, limit: 8 }).map((t) => t.word); } catch { /* 트렌드 없음 */ }
   let brief;
@@ -100,6 +103,7 @@ async function generate(ownerId, productId, { exclude } = {}) {
           `추천 대상: ${f.targets.join(' / ') || '없음'}`, `사용 환경: ${f.environment || '일반 가정'}`,
           `지금 시즌: ${currentSeason()}`, `요즘 인기 쇼핑 글 트렌드 키워드: ${trendWords.join(', ') || '없음'}`,
           `이 계정이 최근에 쓴 콘셉트(가능하면 피하기): ${avoid.map((id) => BY_ID[id]?.label || id).join(', ') || '없음'}`,
+          ...(hints ? [`내 글 실제 성과(최근 60일): 반응이 좋았던 콘셉트 ${hints.best.map((x) => `${x.label}(평균 조회 ${x.avg_views}${x.ctr != null ? `, 클릭률 ${x.ctr}%` : ''})`).join(', ')} / 약했던 콘셉트 ${hints.worst.map((x) => x.label).join(', ')}. 상품에 맞으면 잘 된 콘셉트를 우선 고려하세요.`] : []),
           '', '아래 콘셉트 중 이 상품의 특성·장점·시즌·트렌드에 가장 잘 맞고 클릭을 부를 하나를 고르세요:',
           ...allowed.map((x) => `- ${x.id}: ${x.label} — ${x.text}`),
           '', 'scene: 이미지 생성 모델에 줄 영어 장면 설명(2~3문장). 장소·소품·빛·구도. 상품 자체는 바꾸지 말 것. 글자·로고·사람 얼굴 없이. 손은 꼭 필요할 때 한 손만.',

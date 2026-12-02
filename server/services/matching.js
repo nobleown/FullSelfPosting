@@ -288,18 +288,21 @@ async function confirmMatch(ownerId, productId, candidateId) {
   return products.decorate(db.one('SELECT * FROM products WHERE id = ?', productId));
 }
 
+/** 쿠팡 리포트에서 이 글(상품)의 클릭·주문을 구분하는 태그 (영문+숫자) */
+const subIdFor = (productId) => `ta${productId}`;
+
 /** 공식 파트너스 딥링크 생성 + 동일 상품 연결 검증 */
 async function createAffiliateLink(ownerId, productId) {
   const p = products.getOwned(productId, ownerId);
   if (!p.matched_candidate_id) throw new AppError('VALIDATION', { message: '먼저 동일 상품을 선택하세요.' });
   const c = db.one('SELECT * FROM coupang_candidates WHERE id = ?', p.matched_candidate_id);
   const productUrl = `https://www.coupang.com/vp/products/${c.coupang_product_id}`;
-  const data = await coupang.deeplink(ownerId, [productUrl]);
+  const data = await coupang.deeplink(ownerId, [productUrl], { subId: subIdFor(productId) });
   const d = data[0];
   if (!d?.shortenUrl) throw new AppError('PROVIDER_BAD_RESPONSE', { provider: 'coupang', detail: 'shortenUrl 없음' });
   const checks = verifyAffiliate(d, c.coupang_product_id);
   if (!checks.ok) throw new AppError('AFFILIATE_LINK_MISMATCH', { detail: checks.issues.join(', ') });
-  const affiliate = { shorten_url: d.shortenUrl, landing_url: d.landingUrl || null, original_url: d.originalUrl || productUrl, coupang_product_id: c.coupang_product_id, verified_at: db.now(), checks: checks.passed };
+  const affiliate = { sub_id: subIdFor(productId), shorten_url: d.shortenUrl, landing_url: d.landingUrl || null, original_url: d.originalUrl || productUrl, coupang_product_id: c.coupang_product_id, verified_at: db.now(), checks: checks.passed };
   db.run('UPDATE products SET affiliate = ?, stage = CASE WHEN stage = \'match\' THEN \'assets\' ELSE stage END, updated_at = ? WHERE id = ?', db.S(affiliate), db.now(), productId);
   return products.decorate(db.one('SELECT * FROM products WHERE id = ?', productId));
 }
@@ -313,7 +316,7 @@ async function candidatePartnerLink(ownerId, productId, candidateId) {
   if (p.matched_candidate_id === c.id && aff.shorten_url) return aff.shorten_url;
   if (c.partner_url) return c.partner_url;
   const productUrl = `https://www.coupang.com/vp/products/${c.coupang_product_id}`;
-  const d = (await coupang.deeplink(ownerId, [productUrl]))[0];
+  const d = (await coupang.deeplink(ownerId, [productUrl], { subId: subIdFor(productId) }))[0];
   if (!d?.shortenUrl) throw new AppError('PROVIDER_BAD_RESPONSE', { provider: 'coupang', detail: 'shortenUrl 없음' });
   const checks = verifyAffiliate(d, c.coupang_product_id);
   if (!checks.ok) throw new AppError('AFFILIATE_LINK_MISMATCH', { detail: checks.issues.join(', ') });
@@ -354,4 +357,4 @@ function verifyAffiliate(d, productId) {
   return { ok: issues.length === 0, issues, passed };
 }
 
-module.exports = { cleanQueries, relevant, checkCandidateViews, assertVisible, VIEW_BLOCK, candidatePartnerLink, importCoupangImages, scoreCandidate, specTokens, extractAttributes, searchCandidates, rescore, visualCompare, listCandidates, confirmMatch, createAffiliateLink, verifyAffiliate };
+module.exports = { subIdFor, cleanQueries, relevant, checkCandidateViews, assertVisible, VIEW_BLOCK, candidatePartnerLink, importCoupangImages, scoreCandidate, specTokens, extractAttributes, searchCandidates, rescore, visualCompare, listCandidates, confirmMatch, createAffiliateLink, verifyAffiliate };

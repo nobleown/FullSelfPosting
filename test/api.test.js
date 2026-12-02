@@ -124,3 +124,32 @@ test('API 미연결 시 가짜 데이터 대신 원인·해결 방법 반환', a
   const posts = await c.call('GET', '/api/threads/posts');
   assert.deepEqual(posts.body.items, []);
 });
+
+test('오래 걸리는 요청은 백그라운드 작업으로: x-async 요청 → 202 작업 ID → 상태 확인으로 결과, 다른 회원은 조회 불가', async () => {
+  const tasks = require('../server/services/tasks');
+  const u = client();
+  let r = await u.call('POST', '/api/auth/signup', { email: 'task@x.co', name: '작업', password: PW });
+  assert.equal(r.status, 200);
+  const me = (await u.call('GET', '/api/auth/me')).body.user;
+  // 서비스 단위: 같은 대상 중복 실행 방지·결과 보관·소유자 확인
+  let release;
+  const gate = new Promise((res) => { release = res; });
+  const t1 = tasks.start(me.id, 'demo', 'k1', async () => { await gate; return { ok: 1 }; });
+  const t2 = tasks.start(me.id, 'demo', 'k1', async () => ({ ok: 2 }));
+  assert.equal(t1.id, t2.id, '진행 중인 같은 작업은 재사용');
+  r = await u.call('GET', `/api/tasks/${t1.id}`);
+  assert.equal(r.body.task.status, 'running');
+  release();
+  await new Promise((res) => setTimeout(res, 10));
+  r = await u.call('GET', `/api/tasks/${t1.id}`);
+  assert.deepEqual([r.body.task.status, r.body.task.result], ['done', { ok: 1 }]);
+  const other = client();
+  await other.call('POST', '/api/auth/signup', { email: 'task2@x.co', name: '남', password: PW });
+  assert.equal((await other.call('GET', `/api/tasks/${t1.id}`)).status, 404, '다른 회원 작업은 안 보임');
+  // 라우트 단위: 실패도 작업 결과로 (존재하지 않는 상품 검색)
+  r = await u.call('POST', '/api/products/999999/coupang/search', { keyword: 'x' }, { headers: { 'x-async': '1' } });
+  assert.equal(r.status, 202);
+  for (let i = 0; i < 20 && r.body.task.status === 'running'; i++) { await new Promise((res) => setTimeout(res, 10)); r = await u.call('GET', `/api/tasks/${r.body.task.id}`); }
+  assert.equal(r.body.task.status, 'error');
+  assert.equal(r.body.task.error.code, 'NOT_FOUND');
+});

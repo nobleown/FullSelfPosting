@@ -491,6 +491,13 @@ async function hotPicks(ownerId, limit = 5) {
   return rankHot(ownerId, limit).out;
 }
 
+/** 기다리지 않는 핫 TOP: 지금 확인된 글만 바로 주고, 순위 안의 미확인 글은 백그라운드로 사진 확인 (화면은 잠시 뒤 다시 불러옴) */
+function hotPicksNow(ownerId, limit = 5) {
+  const { out, pending } = rankHot(ownerId, limit);
+  if (pending.length && creds.resolve(ownerId, 'gemini', { required: false }) && process.env.NODE_ENV !== 'test') checkVisuals(ownerId, { ids: pending }).catch(() => {});
+  return { items: out, checking: pending.length };
+}
+
 /** 핫 순위 계산: 실물 확인된 글만 결과에 넣고, 순위 안에 드는 미확인 글은 pending 으로 돌려준다 */
 function rankHot(ownerId, limit) {
   const now = Date.now();
@@ -696,4 +703,4 @@ function mediaStats(ownerId) {
   return { total: rows.length, by_media: out, by_hour_kst: byHour };
 }
 
-module.exports = { PLATFORMS, MIN_AGE_DAYS, MAX_AGE_DAYS, FILTER_DAYS, VIEW_LABEL, checkVisuals, visualUrls, mediaStats, classifyPending, looksNonProduct, hotPicks, hotScore, trends, maybeScheduledCollect, diagnostics, search, searchSaved, getFilter, saveFilter, DEFAULT_FILTER, parseThreadsUrl, evaluatePost, shoppingSignals, run, inspectUrl, status, maybeAutoCollect, list, decoratePost, REASONS };
+module.exports = { hotPicksNow, PLATFORMS, MIN_AGE_DAYS, MAX_AGE_DAYS, FILTER_DAYS, VIEW_LABEL, checkVisuals, visualUrls, mediaStats, classifyPending, looksNonProduct, hotPicks, hotScore, trends, maybeScheduledCollect, diagnostics, search, searchSaved, getFilter, saveFilter, DEFAULT_FILTER, parseThreadsUrl, evaluatePost, shoppingSignals, run, inspectUrl, status, maybeAutoCollect, list, decoratePost, REASONS };

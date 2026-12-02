@@ -50,26 +50,46 @@ function scheduledCollect() {
   for (const { owner_id: o } of owners2) collector.classifyPending(o).then(() => collector.checkVisuals(o)).catch(() => {});
 }
 
-async function tickAll() {
-  try { await production.tick(); } catch (e) { logError(null, 'worker', e, { part: 'production' }); }
+/**
+ * 두 루프로 나눈다.
+ *  - 발행 루프(3초): 예약 쇼핑글·일상글 발행만. 시간이 오래 걸리는 작업과 섞지 않아 예약 시각을 지킨다.
+ *  - 작업 루프(5초): AI 제작, 일상글 생성, 자동 수집, 토큰 갱신, 성과 수집, 자동 만들기.
+ */
+async function publishTick() {
   try { await publisher.tick(); } catch (e) { logError(null, 'worker', e, { part: 'publisher' }); }
-  try { await require('./services/daily').tick(); } catch (e) { logError(null, 'worker', e, { part: 'daily' }); }
-  try { await refreshTokens(); } catch (e) { logError(null, 'worker', e, { part: 'token' }); }
-  try { scheduledCollect(); } catch (e) { logError(null, 'worker', e, { part: 'collect' }); }
+  try { await require('./services/daily').publishDue(); } catch (e) { logError(null, 'worker', e, { part: 'daily_publish' }); }
 }
 
+async function workTick() {
+  try { await production.tick(); } catch (e) { logError(null, 'worker', e, { part: 'production' }); }
+  try { await require('./services/daily').generateDue(); } catch (e) { logError(null, 'worker', e, { part: 'daily_generate' }); }
+  try { await refreshTokens(); } catch (e) { logError(null, 'worker', e, { part: 'token' }); }
+  try { scheduledCollect(); } catch (e) { logError(null, 'worker', e, { part: 'collect' }); }
+  for (const extra of workTick.extras) { try { await extra(); } catch (e) { logError(null, 'worker', e, { part: extra.name || 'extra' }); } }
+}
+workTick.extras = [];
+// 성과 수집 (Threads 인사이트·쿠팡 리포트)
+if (process.env.NODE_ENV !== 'test') workTick.extras.push(function metricsTick() { return require('./services/metrics').tick(); });
+
+async function tickAll() {
+  await workTick();
+  await publishTick();
+}
+
+let pubTimer = null;
 function start() {
   if (timer) return;
-  const loop = async () => {
-    await tickAll();
-    timer = setTimeout(loop, config.workerIntervalMs);
-  };
+  const loop = async () => { await workTick(); timer = setTimeout(loop, config.workerIntervalMs); };
+  const pubLoop = async () => { await publishTick(); pubTimer = setTimeout(pubLoop, Math.min(3000, config.workerIntervalMs)); };
   timer = setTimeout(loop, 1000);
+  pubTimer = setTimeout(pubLoop, 1500);
 }
 
 function stop() {
   if (timer) clearTimeout(timer);
+  if (pubTimer) clearTimeout(pubTimer);
   timer = null;
+  pubTimer = null;
 }
 
-module.exports = { start, stop, tickAll };
+module.exports = { start, stop, tickAll, workTick, publishTick };

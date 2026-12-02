@@ -37,9 +37,13 @@ export async function mountHot(el) {
     <div class="card-head" style="gap:8px;flex-wrap:wrap"><div><h2>🔥 지금 가장 핫한 상품 TOP 5</h2><div class="hint" id="hotStatus">게시 7~90일 된 쇼핑 게시물(Threads·Instagram 중 필터에서 고른 곳) 중 반응이 빠르게 몰렸고 사진에 상품 실물이 보이는 글만 골랐어요.</div></div>
       <a class="btn sm" href="#/threads">인기 탭에서 더 보기</a></div>
     <div id="hotList"><div class="skeleton"></div></div>`;
-  const [hot, st] = await Promise.all([api.get('/threads/hot?limit=5'), api.get('/threads/status').catch(() => null)]);
+  // 기다리지 않고 지금 확인된 글부터 보여주고, 사진 확인 중인 글이 있으면 잠시 뒤 다시 불러온다
+  const [hot, st] = await Promise.all([api.get('/threads/hot?limit=5&wait=0'), api.get('/threads/status').catch(() => null)]);
+  mountHot._tries = (mountHot._tries || 0);
+  if (hot.checking && mountHot._tries < 3 && el.isConnected) { mountHot._tries += 1; setTimeout(() => { if (el.isConnected) mountHot(el); }, 8000); } else mountHot._tries = 0;
   const ls = st?.last_success;
   if (ls) el.querySelector('#hotStatus').textContent = `게시 7~90일 된 쇼핑 게시물(Threads·Instagram 중 필터에서 고른 곳) 중 반응이 빠르게 몰렸고 사진에 상품 실물이 보이는 글만 골랐어요 · 마지막 수집 ${dt(ls.finished_at)}${ls.trigger === 'schedule' ? ' (자동)' : ''}`;
+  if (hot.checking) el.querySelector('#hotStatus').textContent += ` · 사진 확인 중인 글 ${hot.checking}개는 곧 반영돼요`;
   const list = el.querySelector('#hotList');
   list.innerHTML = hot.items.length ? `<div class="stack" style="gap:10px">${hot.items.map((p, i) => {
     const thumb = p.media?.[0]?.thumb || (p.media?.[0]?.type === 'image' ? p.media[0].url : null);
@@ -188,7 +192,7 @@ export async function mountPopular(el) {
   el.querySelectorAll('[data-sort]').forEach((b) => { b.onclick = () => { sort = b.dataset.sort; setSort(sort); page = 1; el.querySelectorAll('[data-sort]').forEach((x) => x.classList.toggle('active', x === b)); loadList(); }; });
   el.querySelector('#collect')?.addEventListener('click', (e) => busy(e.currentTarget, async () => {
     try {
-      const r = await api.post('/threads/collect', {});
+      const r = await api.run('/threads/collect', {});
       toast(r.run.status === 'success' ? `수집 완료: 게시물 ${r.run.fetched_count}건` : `수집 ${r.run.status === 'partial' ? '일부 실패' : '실패'}: ${r.run.error_message || ''}`, r.run.status === 'success' ? '' : 'bad');
     } catch (x) { alertEl.innerHTML = errorBox(x); }
     await loadStatus();

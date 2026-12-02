@@ -42,6 +42,23 @@ api.post = (p, body = {}) => api(p, { method: 'POST', body });
 api.put = (p, body = {}) => api(p, { method: 'PUT', body });
 api.patch = (p, body = {}) => api(p, { method: 'PATCH', body });
 api.del = (p) => api(p, { method: 'DELETE' });
+/**
+ * 오래 걸리는 요청: 서버가 백그라운드 작업으로 돌리고, 여기서 결과가 나올 때까지 짧게 확인(폴링)한다.
+ * 화면이 멈추지 않고, 휴대폰에서 앱을 잠깐 전환해도 작업은 서버에서 계속된다.
+ */
+api.run = async (p, body = {}, { interval = 1500, timeoutMs = 10 * 60000 } = {}) => {
+  const first = await api(p, { method: 'POST', body, headers: { 'x-async': '1' } });
+  if (!first?.task) return first; // 예전 방식(바로 결과)
+  const started = Date.now();
+  let t = first.task;
+  while (t.status === 'running') {
+    if (Date.now() - started > timeoutMs) throw new ApiError(504, { error: { code: 'TASK_TIMEOUT', message: '작업이 너무 오래 걸려요.', hint: '잠시 뒤 새로고침해 결과를 확인하세요.' } });
+    await new Promise((r) => setTimeout(r, document.hidden ? interval * 3 : interval));
+    t = (await api(`/tasks/${t.id}`)).task;
+  }
+  if (t.status === 'error') throw new ApiError(400, { error: t.error });
+  return t.result;
+};
 
 const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ESC[c]);
@@ -131,6 +148,7 @@ export function debounce(fn, ms = 600) {
 }
 
 export const ICONS = {
+  chart: '<path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 5-6"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
   filter: '<path d="M3 5h18l-7 8v6l-4 2v-8z"/>',
   home: '<path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/>',

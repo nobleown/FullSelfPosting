@@ -359,3 +359,7 @@ details summary { cursor: pointer; font-weight: 600; color: var(--muted); font-s
 .nv-ch.up { color: #f04452; } .nv-ch.down { color: #3182f6; } .nv-ch.new { color: #f04452; font-size: 9.5px; } .nv-ch.same { color: var(--muted); }
 .nv-kw { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .input.flash { box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand) 45%, transparent); transition: box-shadow .3s; }
+/* 성과 */
+.kpis { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 10px; margin-bottom: 14px; }
+.kpi { border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; background: var(--surface); }
+.kpi b { display: block; font-size: 20px; margin-top: 4px; font-variant-numeric: tabular-nums; }

@@ -372,6 +372,9 @@ r.get('/media/jobs/active', (req, res) => {
   res.json({ items, finished });
 });
 r.get('/media/jobs/:id', (req, res) => res.json({ job: production.getJob(int(req.params.id), uid(req)) }));
+// 고른 AI 이미지로 5초 영상: 미리 예상 비용·남은 금액·추천 여부 확인 → 만들기
+r.get('/media/assets/:id/video', (req, res) => res.json(production.videoFromImage(uid(req), int(req.params.id), { preview: true })));
+r.post('/media/assets/:id/video', auth.requireFeature('produce'), (req, res) => res.json(production.videoFromImage(uid(req), int(req.params.id))));
 r.post('/media/assets/:id/regenerate', auth.requireFeature('produce'), heavy('regenerate', (req) => req.params.id, (req) => production.createRegenJob(uid(req), int(req.params.id), { instruction: req.body?.instruction })));
 r.post('/media/jobs/:id/cancel', a(async (req, res) => {
   const id = int(req.params.id);
@@ -389,6 +392,32 @@ r.get('/media/assets', (req, res) => {
 });
 
 // ---------------- 게시글 ----------------
+// 원문 장면 분석 (원문 영상에서 장면 4~6장 → 장소·조명·인물·행동·핵심 순간). 원문은 참고용, 게시 안 함
+const sourcescene = require('../services/sourcescene');
+const srcView = (pid) => { const ss = sourcescene.get(pid); return ss ? { ...ss, frame_urls: (ss.frame_files || []).map((n, i) => `/api/products/${pid}/source-scene/frames/${i + 1}`) } : null; };
+r.get('/products/:id/source-scene', (req, res) => { const pid = int(req.params.id); products.getOwned(pid, uid(req)); res.json({ scene: srcView(pid) }); });
+r.post('/products/:id/source-scene', auth.requireFeature('produce'), heavy('source_scene', (req) => req.params.id, async (req) => {
+  const pid = int(req.params.id);
+  await sourcescene.analyze(uid(req), pid, { force: !!req.body?.force });
+  const creative = await require('../services/creative').ensure(uid(req), pid).catch(() => null);
+  return { scene: srcView(pid), creative };
+}));
+r.post('/products/:id/source-scene/upload', auth.requireFeature('produce'), express.raw({ type: () => true, limit: sourcescene.MAX_VIDEO_BYTES }), a(async (req, res) => {
+  const pid = int(req.params.id);
+  products.getOwned(pid, uid(req));
+  const t = req.body?.length ? assets.sniff(req.body) : null;
+  if (!t || t.type !== 'video') throw new AppError('ASSET_UNSUPPORTED', { message: '원문 영상은 MP4·MOV·WEBM 영상 파일만 올릴 수 있어요.' });
+  await sourcescene.analyze(uid(req), pid, { videoBuffer: req.body });
+  const creative = await require('../services/creative').ensure(uid(req), pid).catch(() => null);
+  res.json({ scene: srcView(pid), creative });
+}));
+r.get('/products/:id/source-scene/frames/:n', (req, res) => {
+  const pid = int(req.params.id);
+  products.getOwned(pid, uid(req));
+  const f = sourcescene.frameFile(pid, int(req.params.n));
+  if (!f) throw new AppError('NOT_FOUND');
+  sendFile(res, f, 'image/jpeg', req);
+});
 r.get('/products/:id/creative', (req, res) => res.json({ creative: require('../services/creative').get(uid(req), int(req.params.id)), angles: require('../services/creative').ANGLES.map((a) => ({ id: a.id, label: a.label })) }));
 r.post('/products/:id/creative', a(async (req, res) => {
   const c = require('../services/creative');

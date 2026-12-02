@@ -323,6 +323,10 @@ details summary { cursor: pointer; font-weight: 600; color: var(--muted); font-s
 .job-progress { margin: 4px 0 12px; }
 .job-progress .meter { height: 10px; }
 
+.src-card { border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; background: var(--surface); }
+.src-frames { display: flex; gap: 6px; margin-top: 8px; overflow-x: auto; scrollbar-width: thin; }
+.src-frames img { width: 72px; height: 96px; object-fit: cover; border-radius: 8px; flex: none; background: #0001; }
+label.btn.disabled { opacity: .5; pointer-events: none; }
 .concept-card { border: 1px dashed #e2602b; border-radius: 12px; padding: 10px 12px; background: color-mix(in srgb, #e2602b 5%, var(--surface)); }
 /* Threads 다중 계정 */
 .acc-row { display: flex; gap: 12px; align-items: flex-start; padding: 12px; border: 1px solid var(--border); border-radius: 12px; }

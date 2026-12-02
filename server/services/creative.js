@@ -14,6 +14,7 @@ const { logError } = require('./logs');
  * - 상품 원래 모습은 그대로 두고, 장면·상황·소품·구도로만 후킹을 만든다(허위 기능·과장 금지).
  */
 const ANGLES = [
+  { id: 'wow_moment', label: '신기한 순간', image: 'The single most surprising moment of using the product, happening right now, large and centered: the visible change or result the product really causes, so a viewer gets it in one second.', text: '“이게 된다고?” 싶은 핵심 순간을 첫 줄에 던지고, 어떻게 되는지 짧게 풀기' },
   { id: 'problem_solution', label: '문제 해결', image: 'The product sits exactly where the everyday problem usually happens, and the scene shows that spot already tidy, clean or solved thanks to the product.', text: '누구나 겪는 불편을 첫 줄에 던지고, 이 상품이 그걸 어떻게 끝내는지 보여주기' },
   { id: 'price_shock', label: '가격 반전', image: 'The product looks premium and well-made in a nice but realistic home setting, emphasizing material quality and finish.', text: '보이는 것보다 가격이 놀랍다는 반전 (가격 정보가 있을 때만, 정확한 가격 단정 금지)', needsPrice: true },
   { id: 'after_state', label: '정리 후 변화', image: 'An "after" moment: the area around the product is neatly organized and calm, clearly showing the result of using it, with natural lived-in details.', text: '쓰기 전과 후의 차이를 짧게 대비하기' },
@@ -68,9 +69,10 @@ function facts(p, a, info) {
 }
 
 /** Gemini 없이도 동작하는 규칙 기반 선택 (최근 콘셉트·가격 유무 고려) */
-function ruleBased(f, avoid, exclude) {
-  const ok = ANGLES.filter((x) => !avoid.includes(x.id) && x.id !== exclude && (!x.needsPrice || f.price));
-  const pick = ok[Math.floor(Math.random() * ok.length)] || ANGLES[0];
+function ruleBased(f, avoid, exclude, src = null) {
+  // '신기한 순간'은 원문 영상에서 그 순간이 확인됐을 때만 (근거 없이 고르면 지어낸 장면이 됨)
+  const ok = ANGLES.filter((x) => !avoid.includes(x.id) && x.id !== exclude && (!x.needsPrice || f.price) && (x.id !== 'wow_moment' || src));
+  const pick = ok[Math.floor(Math.random() * ok.length)] || BY_ID.problem_solution;
   return { angle_id: pick.id, reason: '최근에 쓰지 않은 콘셉트 중에서 골랐어요.', scene: pick.image, scene_ko: pick.label, hook_idea: '', structure: pick.text, by: 'rule' };
 }
 
@@ -90,10 +92,15 @@ async function generate(ownerId, productId, { exclude } = {}) {
   let trendWords = [];
   try { trendWords = require('./collector').trends(ownerId, { days: 14, limit: 8 }).map((t) => t.word); } catch { /* 트렌드 없음 */ }
   let brief;
+  // 원문 영상의 실제 상황(장소·조명·인물·핵심 순간)이 있으면 그걸 첫 장의 장면으로 쓴다 (새 장소·인물·구도로 다시 연출)
+  const ss = require('./sourcescene').get(productId);
+  const src = require('./sourcescene').usable(ss) && ss.hook_scene ? ss : null;
+  // 원문에서 눈에 보이는 변화(그림이 부풀어 오름 등)가 확인됐으면 그 순간이 곧 후킹 → '신기한 순간'으로 고정
+  const forceWow = !!(src?.has_transformation && exclude !== 'wow_moment');
   if (creds.resolve(ownerId, 'gemini', { required: false })) {
     try {
       const gemini = require('../providers/gemini');
-      const allowed = ANGLES.filter((x) => x.id !== exclude && (!x.needsPrice || f.price));
+      const allowed = forceWow ? [BY_ID.wow_moment] : ANGLES.filter((x) => x.id !== exclude && (!x.needsPrice || f.price) && (x.id !== 'wow_moment' || src));
       const r = await gemini.generateJSON({
         ownerId, temperature: 0.9,
         system: '당신은 Threads 쇼핑 콘텐츠 크리에이티브 디렉터입니다. 상품의 원래 모습은 바꾸지 않고, 장면·상황·소품·구도로 스크롤을 멈추게 하는 후킹 콘셉트를 고릅니다. 허위 기능·과장·타 브랜드 비방은 하지 않습니다.',
@@ -104,6 +111,7 @@ async function generate(ownerId, productId, { exclude } = {}) {
           `지금 시즌: ${currentSeason()}`, `요즘 인기 쇼핑 글 트렌드 키워드: ${trendWords.join(', ') || '없음'}`,
           `이 계정이 최근에 쓴 콘셉트(가능하면 피하기): ${avoid.map((id) => BY_ID[id]?.label || id).join(', ') || '없음'}`,
           ...(hints ? [`내 글 실제 성과(최근 60일): 반응이 좋았던 콘셉트 ${hints.best.map((x) => `${x.label}(평균 조회 ${x.avg_views}${x.ctr != null ? `, 클릭률 ${x.ctr}%` : ''})`).join(', ')} / 약했던 콘셉트 ${hints.worst.map((x) => x.label).join(', ')}. 상품에 맞으면 잘 된 콘셉트를 우선 고려하세요.`] : []),
+          ...(src ? ['', `원문 영상 장면(가장 중요한 근거): ${src.summary_ko} / 사람들이 반응한 이유: ${src.selling_point_ko || src.key_moment_ko} / 핵심 순간: ${src.key_moment_ko}. 이 순간이 이 상품의 매력이에요. 콘셉트와 첫 줄은 이 순간과 한 이야기가 되게 고르세요.`] : []),
           '', '아래 콘셉트 중 이 상품의 특성·장점·시즌·트렌드에 가장 잘 맞고 클릭을 부를 하나를 고르세요:',
           ...allowed.map((x) => `- ${x.id}: ${x.label} — ${x.text}`),
           '', 'scene: 이미지 생성 모델에 줄 영어 장면 설명(2~3문장). 장소·소품·빛·구도. 상품 자체는 바꾸지 말 것. 글자·로고·사람 얼굴 없이. 손은 꼭 필요할 때 한 손만.',
@@ -119,10 +127,13 @@ async function generate(ownerId, productId, { exclude } = {}) {
       if (cost) require('./budget').recordSpent({ ownerId, productId, provider: 'gemini', modelId: r.model, krw: cost, note: `후킹 콘셉트 · 상품 #${productId}` });
     } catch (e) { logError(ownerId, 'creative', e, { product_id: productId }); }
   }
-  if (!brief) brief = ruleBased(f, avoid, exclude);
+  if (!brief) brief = forceWow ? { angle_id: 'wow_moment', reason: '원문 영상에서 사람들이 반응한 핵심 순간이 확인됐어요.', scene: '', scene_ko: '', hook_idea: '', structure: BY_ID.wow_moment.text, by: 'rule' } : ruleBased(f, avoid, exclude, src);
+  if (forceWow && brief.angle_id !== 'wow_moment') brief = { ...brief, angle_id: 'wow_moment' };
+  if (src) brief = { ...brief, scene: src.hook_scene, scene_ko: src.hook_scene_ko || src.key_moment_ko || brief.scene_ko, from_source: true };
   const angle = BY_ID[brief.angle_id];
   // 실제 크기·사용법은 상품 고유 정보라 콘셉트를 다시 골라도 유지 (효과 장면은 새 콘셉트에 맞게 다시)
-  const creative = { ...brief, physical: attrs.creative?.physical || null, effect_scenes: null, label: angle.label, text_guide: angle.text, image_guide: angle.image, season: currentSeason(), trend_words: trendWords.slice(0, 5), created_at: db.now() };
+  const creative = { ...brief, physical: attrs.creative?.physical || null, effect_scenes: null, label: angle.label, text_guide: angle.text,
+    image_guide: src ? 'Recreate the SOURCE SITUATION below as a fresh, real-life moment.' : angle.image, source_key: src?.key || null, season: currentSeason(), trend_words: trendWords.slice(0, 5), created_at: db.now() };
   products.patch(ownerId, productId, { attributes: { creative } });
   return creative;
 }
@@ -130,8 +141,12 @@ async function generate(ownerId, productId, { exclude } = {}) {
 /** 저장된 콘셉트가 있으면 사용, 없으면 생성 */
 async function ensure(ownerId, productId) {
   const p = products.getOwned(productId, ownerId);
-  const c = db.J(p.attributes, {}).creative;
-  if (c?.angle_id && BY_ID[c.angle_id]) return c;
+  const attrs = db.J(p.attributes, {});
+  const c = attrs.creative;
+  const ss = attrs.source_scene;
+  const srcKey = require('./sourcescene').usable(ss) && ss.hook_scene ? ss.key : null;
+  // 원문 장면이 새로 분석됐거나, 원문이 쿠팡 상품과 달라 더는 쓸 수 없으면 콘셉트를 다시 정함
+  if (c?.angle_id && BY_ID[c.angle_id] && (c.source_key || null) === (srcKey || null)) return c;
   return generate(ownerId, productId);
 }
 
@@ -154,7 +169,8 @@ async function ensureDesign(ownerId, productId, { effects = true } = {}) {
   const haveFx = Array.isArray(c.effect_scenes) && c.effect_scenes.length >= 2;
   // 사용 방법 사진이 새로 올라오면(또는 예전 설계면) 다시 분석한다
   const usage = analysisSvc.usageRefs(productId, ownerId).slice(0, 2);
-  const usageKey = usage.map((u) => u.id).join(',');
+  const ss = attrs.source_scene?.status === 'ok' ? attrs.source_scene : null;
+  const usageKey = usage.map((u) => u.id).join(',') + (ss?.key ? `|${ss.key}` : '');
   if (c.physical && c.operation && c.design_version >= DESIGN_VERSION && (c.usage_key || '') === usageKey && (!effects || haveFx)) return { physical: c.physical, operation: c.operation, effect_scenes: c.effect_scenes || null, effect_shared: c.effect_shared || null };
   const a = analysisSvc.latest(productId)?.analysis || null;
   const info = attrs.product_info || null;
@@ -162,9 +178,11 @@ async function ensureDesign(ownerId, productId, { effects = true } = {}) {
   const specs = (info?.specs || []).map((x) => `${x.name}: ${x.value}`).join(' / ');
   const refImgs = analysisSvc.referenceImages(productId, ownerId).slice(0, 2); // 쿠팡 대표 + 상품 참고 이미지 (부품 위치 확인)
   // 원본 게시물(스레드·인스타) 사진: 실제로 쓰는 장면이 담긴 경우가 많아 작동 방식의 근거로 (분석용, 저장·게시 안 함)
-  const post = p.source_post_id ? db.one('SELECT media FROM threads_posts WHERE id = ?', p.source_post_id) : null;
+  // 원문 영상에서 뽑아 둔 장면이 있으면 그걸(움직임이 보이는 여러 장면), 없으면 원본 게시물 사진·영상 표지
+  const srcFrames = require('./sourcescene').storedFrames(productId, 4).map((f) => ({ buf: f.buffer, mime: f.mime }));
+  const post = !srcFrames.length && p.source_post_id ? db.one('SELECT media FROM threads_posts WHERE id = ?', p.source_post_id) : null;
   const postUrls = post ? db.J(post.media, []).map((m) => (m?.type === 'video' ? m.thumb : m?.url)).filter(Boolean).slice(0, 2) : [];
-  const postImgs = (await Promise.all(postUrls.map((u) => require('./visual').fetchSmall(ownerId, u).catch(() => null)))).filter(Boolean);
+  const postImgs = srcFrames.length ? srcFrames : (await Promise.all(postUrls.map((u) => require('./visual').fetchSmall(ownerId, u).catch(() => null)))).filter(Boolean);
   let out = null;
   if (creds.resolve(ownerId, 'gemini', { required: false })) {
     try {
@@ -175,7 +193,7 @@ async function ensureDesign(ownerId, productId, { effects = true } = {}) {
         parts: [
           ...refImgs.flatMap((r, i) => [{ text: `[상품 사진 ${i + 1}]` }, require('../providers/gemini').imagePart(assets.readFile(r), r.mime)]),
           ...usage.flatMap((r, i) => [{ text: `[실제 사용 사진 ${i + 1} · 판매자 제공 · 가장 믿을 만한 근거]` }, require('../providers/gemini').imagePart(assets.readFile(r), r.mime)]),
-          ...postImgs.flatMap((im, i) => [{ text: `[원본 게시물 사진 ${i + 1} · 사용 장면이 있으면 근거로]` }, require('../providers/gemini').imagePart(im.buf, im.mime)]),
+          ...postImgs.flatMap((im, i) => [{ text: srcFrames.length ? `[원본 게시물 영상 장면 ${i + 1} · 실제로 쓰는 모습의 근거]` : `[원본 게시물 사진 ${i + 1} · 사용 장면이 있으면 근거로]` }, require('../providers/gemini').imagePart(im.buf, im.mime)]),
           { text: [
           '위 이미지는 판매 상품의 실제 사진입니다. 부품의 위치(손잡이·레버·버튼·노즐·뚜껑 등)를 사진에서 직접 확인하세요.',
           '작동 방식은 반드시 "실제 사용 사진" → "원본 게시물 사진" 순서로 근거를 찾으세요. 사용 장면 사진에서 손이 어디를 감싸고, 어느 부위를 누르고, 내용물이 정확히 어느 지점에서 어느 방향·모양으로 나오는지 그대로 옮기세요.',
@@ -222,8 +240,10 @@ async function ensureDesign(ownerId, productId, { effects = true } = {}) {
   const physical = out?.physical || c.physical || (specs ? { size: specs.slice(0, 200), scale: '', handling: '', avoid: '' } : null);
   const operation = out?.operation ? { ...out.operation, ...(c.operation?.user_note ? { user_note: c.operation.user_note, user_note_ko: c.operation.user_note_ko } : {}) } : (c.operation || null);
   // 작동 방식이 바뀌면 효과 장면도 새로 (예전 장면에 잘못된 사용법이 있을 수 있음)
-  const effectScenes = out?.effect_scenes?.length === 2 ? out.effect_scenes : haveFx ? c.effect_scenes : effects ? EFFECT_FALLBACK.map((x) => ({ ...x })) : null;
-  const effectShared = out?.effect_scenes?.length === 2 ? (out.effect_shared || null) : (c.effect_shared || null);
+  let effectScenes = out?.effect_scenes?.length === 2 ? out.effect_scenes : haveFx ? c.effect_scenes : effects ? EFFECT_FALLBACK.map((x) => ({ ...x })) : null;
+  let effectShared = out?.effect_scenes?.length === 2 ? (out.effect_shared || null) : (c.effect_shared || null);
+  // 원문 영상에 실제 사용 장면이 있으면 ③④는 그 상황을 새로 연출한 연속 두 장면
+  if (require('./sourcescene').usable(ss) && ss.usage_scenes?.length === 2) { effectScenes = ss.usage_scenes.map((x) => ({ ...x, from_source: true })); effectShared = ss.shared || effectShared; }
   products.patch(ownerId, productId, { attributes: { creative: { ...c, physical, operation, effect_scenes: effectScenes, effect_shared: effectShared, design_version: out ? DESIGN_VERSION : (c.design_version || 1), usage_key: out ? usageKey : (c.usage_key || '') } } });
   return { physical, operation, effect_scenes: effectScenes, effect_shared: effectShared };
 }
@@ -271,6 +291,7 @@ async function improveScene(ownerId, productId, { role, prevPrompt, issues = [],
         `이미지 역할: ${({ hook: '첫 장 후킹 이미지', usage: '실사용 느낌 사진', effect: '상품 효과 장면(사람 가능, 얼굴 비노출)' })[role] || role}`,
         physical ? `상품 실제 크기·사용법: ${[physical.size, physical.scale, physical.handling].filter(Boolean).join(' / ')}` : '',
         operation ? `실제 작동 방식(반드시 이대로): 잡는 곳 ${operation.grip} / 작동 ${operation.actuation} / 나오는 곳 ${operation.output} / 방향 ${operation.direction} / 금지: ${operation.wrong}` : '',
+        ...(() => { const ss = require('./sourcescene').get(productId); return require('./sourcescene').usable(ss) ? [`원문 영상의 실제 상황(이 상황과 분위기를 유지하되 새 장소·인물·구도로): ${ss.summary_ko} / 핵심 순간: ${ss.key_moment_ko}`] : []; })(),
         `이전 이미지 지시문(일부): ${String(prevPrompt || '').slice(0, 1500)}`,
         issues.length ? `이전 이미지의 문제(검수): ${issues.slice(0, 6).join(' / ')}` : '',
         instruction ? `판매자 요청(최우선): ${instruction}` : '판매자 요청 없음: 이전보다 더 사실적이고 실제 사용기다운, 상품 장점이 잘 드러나는 장면으로 개선하세요.',

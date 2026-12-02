@@ -77,7 +77,7 @@ realism 에는 실제 크기·비율·원근이 현실과 맞는지, 상품을 �
 상품의 크기·비율이 현실과 크게 다르거나(예: 긴 로프가 짧은 막대처럼, 큰 가구가 손바닥만 하게), 실제와 다른 방식으로 쓰이거나, 사람 손·몸이 부자연스러우면 critical_failures 에 기록하세요.
 즉시 탈락 조건에 해당하면 critical_failures 에 기록하세요.`;
 
-async function reviewImage(ownerId, asset, refs, { physical, operation, usageRefs = [] } = {}) {
+async function reviewImage(ownerId, asset, refs, { physical, operation, usageRefs = [], sceneNote = '' } = {}) {
   const passScore = settings.getSection('production').qa_pass_score;
   const sizeNote = physical && (physical.size || physical.handling) ? `\n상품의 실제 크기·사용 방법: ${[physical.size, physical.scale, physical.handling].filter(Boolean).join(' / ')}` : '';
   const opNote = operation && (operation.grip || operation.output) ? [
@@ -89,7 +89,7 @@ async function reviewImage(ownerId, asset, refs, { physical, operation, usageRef
     '이미지에 상품을 쓰는 장면이 있으면 위와 비교해 operation_correct 를 판정하세요. 다른 곳을 잡거나, 다른 부위를 누르거나, 다른 곳·다른 방향으로 나오면 false 이고 operation_issue 에 무엇이 틀렸는지 한 줄로 쓰세요. 사용 장면이 없으면 true.',
   ].join('\n') : '';
   const useNote = usageRefs.length ? `\n기준 이미지 중 마지막 ${usageRefs.length}장은 이 상품을 실제로 사용하는 사진입니다. 검수 대상의 잡는 법·누르는 부위·나오는 지점과 방향이 이 사진과 같은지 비교하세요(동일성 점수는 상품 사진 기준).` : '';
-  const r = await gem(ownerId, INTRO('AI 생성 이미지') + sizeNote + opNote + useNote, [...refs, ...usageRefs], [{ buffer: assets.readFile(asset), mime: asset.mime }]);
+  const r = await gem(ownerId, INTRO('AI 생성 이미지') + sizeNote + opNote + useNote + (sceneNote || ''), [...refs, ...usageRefs], [{ buffer: assets.readFile(asset), mime: asset.mime }]);
   const s = r.json;
   // 작동 방식이 틀리면 점수와 관계없이 탈락 (예: 하향 분사 제품이 위로 분사, 레버가 아닌 용기를 잡음)
   if (s && s.operation_correct === false) {
@@ -101,7 +101,7 @@ async function reviewImage(ownerId, asset, refs, { physical, operation, usageRef
   return store(asset.id, r.model, s, total, st);
 }
 
-async function reviewVideo(ownerId, asset, refs) {
+async function reviewVideo(ownerId, asset, refs, { sceneNote = '' } = {}) {
   const passScore = settings.getSection('production').qa_pass_score;
   const file = assets.absPath(asset.storage_key);
   const info = await ffmpeg.probe(file);
@@ -116,7 +116,7 @@ async function reviewVideo(ownerId, asset, refs) {
     return store(asset.id, 'ffprobe', s, 100, 'PASS', { ...tech, info, note: '실제 영상 편집본: 규격 검증만 수행' });
   }
   const frames = await ffmpeg.extractFrames(file, info.duration);
-  const r = await gem(ownerId, `${INTRO('영상의 시작·25%·50%·75%·마지막 프레임')}\n시간에 따라 상품 형태가 변하면 consistency 를 낮게 주세요. 이미지 모션 구간은 실제 작동처럼 보이면 안 됩니다.`, refs, frames);
+  const r = await gem(ownerId, `${INTRO('영상의 시작·25%·50%·75%·마지막 프레임')}\n시간에 따라 상품 형태가 변하면 consistency 를 낮게 주세요. 이미지 모션 구간은 실제 작동처럼 보이면 안 됩니다.${sceneNote || ''}`, refs, frames);
   const s = r.json;
   const total = computeScore(s);
   const st = classify(total, (s.critical_failures || []).length > 0, passScore);

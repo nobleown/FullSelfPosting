@@ -464,6 +464,7 @@ async function stepMedia(env) {
       </div>
       <div class="card task-card" id="taskMake">
         <div class="card-head"><div><h2><span class="task-no">1</span>AI 실사 이미지 만들기</h2><div class="hint">기본 3장: ① 후킹 콘셉트 장면 ② 상품을 실제로 쓰는 사진(고품질) ③ 작동·효과가 보이는 순간. 4장을 고르면 ③④가 사용 영상의 연속 두 장면(쓰기 시작 → 효과가 보이는 순간)이 돼요. ②③④는 휴대폰으로 시연 영상을 찍다 멈춘 듯한 역동적인 사용기 느낌으로 만들고, AI 티(매끈한 피부·과한 보정·손가락 이상)가 나면 검수에서 걸러요. 상품 모양은 원문 그대로 유지하고, 사람이 나와도 얼굴은 보이지 않게 해요. 250원 한도에 맞춰 필요하면 ④부터 줄이고, 그래도 넘으면 ②를 가성비 모델로 바꿔요. 끄면 원문 이미지만으로 진행해요(비용 없음).</div></div><span id="makeBadge"></span></div>
+        <div id="srcBox" style="margin-bottom:12px"></div>
         <div id="conceptBox" style="margin-bottom:12px"></div>
         <div id="opBox" style="margin-bottom:12px"></div>
         ${checkCard('ai_image', 'AI 실사 이미지 만들기', '생활 공간에서 찍은 듯한 상품 사진', o.ai_image, !prod.feature_ai_image)}
@@ -512,9 +513,61 @@ async function stepMedia(env) {
     const pa = body.querySelector('#pAge'); if (pa) pa.onchange = (ev) => { o.person_age = ev.target.value; refreshPlan(); };
     const ir = body.querySelector('#imgReq'); if (ir) ir.oninput = (ev) => { o.image_request = ev.target.value; refreshPlan(); };
     const opt = body.querySelector('#opt'); if (opt) opt.onchange = () => { o.auto_optimize = opt.checked; refreshPlan(); };
-    drawPlan(); drawJob(); drawPick(); drawInfo(); drawPrep(); drawTasks(); drawConcept(); drawOp();
+    drawPlan(); drawJob(); drawPick(); drawInfo(); drawPrep(); drawTasks(); drawSrc(); drawConcept(); drawOp();
     autoOp();
   };
+
+  // 원문 장면: 원문 SNS 영상에서 장면을 뽑아 "사람들이 '와' 한 핵심 순간"을 찾고, 첫 이미지를 그 순간으로 새로 연출 (원문은 참고만)
+  let src = null; let srcBusy = false; let srcLoaded = false;
+  const SRC_BADGE = { transform: '눈에 보이는 변화', child: '아이 등장', dark: '어두운 장면', pet: '반려동물' };
+  function drawSrc(err) {
+    const box = body.querySelector('#srcBox');
+    if (!box) return;
+    const ss = src;
+    const ok = ss?.status === 'ok';
+    const mism = ok && ss.function_matches_product === false;
+    const pm = ss?.permissions || {};
+    const badges = ok && !mism ? Object.entries(SRC_BADGE).filter(([k]) => pm[k]).map(([, l]) => `<span class="badge ok">${l}</span>`).join('') : '';
+    box.innerHTML = `<div class="src-card">
+      <div class="row between" style="gap:8px;flex-wrap:wrap"><b>🎬 원문 장면 · 핵심 순간</b>
+        <div class="row" style="gap:6px;flex-wrap:wrap">
+          <button type="button" class="btn sm" id="srcRe" ${srcBusy || !srcLoaded ? 'disabled' : ''}>${srcBusy ? '분석 중…' : ss ? '다시 분석' : '원문 분석하기'}</button>
+          <label class="btn sm ${srcBusy ? 'disabled' : ''}" for="srcFile" title="원문 영상 주소가 만료됐거나 다른 영상을 쓰고 싶을 때">원문 영상 올리기</label>
+          <input type="file" id="srcFile" accept="video/mp4,video/quicktime,video/webm" hidden ${srcBusy ? 'disabled' : ''}></div></div>
+      ${srcBusy ? '<div class="hint" style="margin-top:6px">원문 영상에서 장면을 뽑아 분석하는 중이에요… (30초~1분)</div>' : ''}
+      ${ok ? `
+        ${ss.frame_urls?.length ? `<div class="src-frames">${ss.frame_urls.map((u, i) => `<img src="${esc(u)}" alt="원문 장면 ${i + 1}" loading="lazy">`).join('')}</div>` : ''}
+        <div class="hint" style="margin-top:6px;line-height:1.6">
+          ${ss.selling_point_ko ? `💡 사람들이 반응한 이유: <b>${esc(ss.selling_point_ko)}</b><br>` : ''}
+          ${ss.key_moment_ko ? `✨ 핵심 순간: ${esc(ss.key_moment_ko)}<br>` : ''}
+          ${ss.summary_ko ? `📍 ${esc(ss.summary_ko)}` : ''}</div>
+        ${badges ? `<div class="chips" style="margin-top:6px">${badges}</div>` : ''}
+        ${mism ? `<div class="alert warn" style="margin-top:8px"><b>원문 속 상품과 선택한 쿠팡 상품이 달라 보여요.</b><br>${esc(ss.mismatch_ko || '작동 방식이 달라요.')}<br>원문의 작동 장면은 이미지에 쓰지 않아요(실제와 다른 시연이 되기 때문이에요). <a href="#/create/${id}/match">쿠팡 매칭</a>에서 같은 상품을 다시 골라 보세요.</div>` : ''}
+        ${!mism && !ss.has_usage_scene ? '<div class="hint" style="margin-top:6px">원문에 실제로 쓰는 장면이 없어 상품 특징으로 장면을 정해요.</div>' : ''}
+        ${!mism && ss.video_recommended ? `<div class="hint" style="margin-top:6px">🎥 영상 추천: ${esc(ss.video_reason_ko || '움직임이 매력인 상품이에요.')}<br>만든 이미지 중 마음에 드는 것에서 “🎬 5초 영상”을 누르면 돼요.</div>` : ''}
+        <div class="faint" style="margin-top:6px">원문은 분석에만 쓰고 게시하지 않아요. 장면은 새 장소·새 인물·새 구도로 AI가 새로 만들어요.</div>`
+    : ss?.status === 'none' ? `<div class="hint" style="margin-top:6px">${esc(ss.reason || '원문 장면을 찾지 못했어요.')} 원문 영상 파일이 있으면 “원문 영상 올리기”로 올려 주세요.</div>`
+      : '<div class="hint" style="margin-top:6px">원문 SNS 영상에서 장면을 뽑아, 사람들이 “와” 한 핵심 순간을 찾고 첫 이미지를 그 순간으로 새로 만들어요.</div>'}
+      ${err ? errorBox(err) : ''}</div>`;
+    box.querySelector('#srcRe').onclick = () => runSrc({ force: !!src });
+    box.querySelector('#srcFile').onchange = (ev) => {
+      const f = ev.target.files?.[0];
+      if (!f) return;
+      if (f.size > 80 * 1024 * 1024) { drawSrc({ message: '영상이 너무 커요. 80MB 이하로 올려 주세요.' }); return; }
+      runSrc({ file: f });
+    };
+  }
+  async function runSrc({ force = false, file = null } = {}) {
+    srcBusy = true; drawSrc();
+    try {
+      const r = file
+        ? await api(`/products/${id}/source-scene/upload`, { method: 'POST', raw: file, headers: { 'content-type': 'application/octet-stream' } })
+        : await api.run(`/products/${id}/source-scene`, { force });
+      src = r.scene; if (r.creative) concept = r.creative;
+      srcBusy = false; drawSrc(); drawConcept();
+      if (src?.status === 'ok') toast(src.function_matches_product === false ? '원문 속 상품이 쿠팡 상품과 달라 보여요. 확인해 주세요.' : `핵심 순간: ${src.key_moment_ko || '분석 완료'}`, src.function_matches_product === false ? 'bad' : '');
+    } catch (x) { srcBusy = false; drawSrc(x); }
+  }
 
   // 후킹 콘셉트: 이미지 장면과 본문이 같은 이야기가 되도록 상품마다 콘셉트를 정함 (계정 최근 콘셉트는 피함)
   let concept = p().attributes?.creative || null;
@@ -747,10 +800,11 @@ async function stepMedia(env) {
       const needsApprove = a.ai_generated && !['pass', 'approved', 'fail'].includes(a.validation_status);
       return `<div class="media ${a.include_in_post ? 'picked' : 'excluded'}">
         <div class="frame" data-view="${a.id}" data-type="${a.asset_type}">${a.thumb_url ? `<img src="${a.thumb_url}" alt="" loading="lazy">` : ''}${a.asset_type === 'video' ? '<div class="play"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z" fill="currentColor"/></svg></div>' : ''}${order ? `<span class="order">${order}</span>` : ''}${a.ai_generated ? '<span class="tag badge brand">AI</span>' : ''}</div>
-        <div class="meta"><div class="row"><span class="badge">${KIND[a.kind] || a.kind}</span>${a.validation_status !== 'unchecked' ? statusBadge(a.validation_status, ({ pass: '검수 통과', review: '확인 필요', fail: '불합격', approved: '승인', error: '검수 오류' })[a.validation_status]) : ''}</div>
+        <div class="meta"><div class="row"><span class="badge">${a.kind === 'final_video' && a.ai_generated ? '5초 AI 영상' : KIND[a.kind] || a.kind}</span>${a.validation_status !== 'unchecked' ? statusBadge(a.validation_status, ({ pass: '검수 통과', review: '확인 필요', fail: '불합격', approved: '승인', error: '검수 오류' })[a.validation_status]) : ''}</div>
           ${a.quality_score != null ? `<span class="faint">품질 ${a.quality_score}점${a.cost_krw ? ` · ${won(a.cost_krw)}` : ''}</span>` : ''}
           ${needsApprove ? `<button class="btn sm" data-approve="${a.id}">확인 후 사용 승인</button>` : ''}
           ${a.kind === 'ai_image' ? `<button class="btn sm" data-regen="${a.id}" title="마음에 들지 않으면 다시 만들기">↻ 다시 만들기</button>` : ''}
+          ${a.kind === 'ai_image' && ['pass', 'approved'].includes(a.validation_status) ? `<button class="btn sm" data-vid="${a.id}" title="이 이미지를 첫 장면으로 5초 영상 만들기 (비용 먼저 보여드려요)">🎬 5초 영상</button>` : ''}
           ${a.rights_status === 'reference_only' ? '<span class="hint">AI 생성 참고용 (게시 안 함)</span>' : ''}
           ${a.review?.failure_reasons?.length ? `<details><summary>검수 사유</summary><div class="hint">${a.review.failure_reasons.map(esc).join('<br>')}</div></details>` : ''}</div>
         <div class="acts">${order ? `<button data-move="-1" data-id="${a.id}" ${order === 1 ? 'disabled' : ''}>←</button><button data-move="1" data-id="${a.id}" ${order === included.length ? 'disabled' : ''}>→</button>` : ''}
@@ -759,6 +813,7 @@ async function stepMedia(env) {
     box.querySelectorAll('[data-view]').forEach((f) => { f.onclick = () => openMedia(f.dataset.view, f.dataset.type); });
     box.querySelectorAll('[data-include]').forEach((b) => { b.onclick = async () => { await api.patch(`/assets/${b.dataset.include}`, { include_in_post: b.dataset.on !== '1' }); await refreshAssets(); drawPick(); }; });
     box.querySelectorAll('[data-regen]').forEach((b) => { b.onclick = () => regen(Number(b.dataset.regen)); });
+    box.querySelectorAll('[data-vid]').forEach((b) => { b.onclick = () => videoModal(Number(b.dataset.vid)); });
     box.querySelectorAll('[data-approve]').forEach((b) => { b.onclick = async () => { try { await api.patch(`/assets/${b.dataset.approve}`, { approve: true }); await refreshAssets(); drawPick(); } catch (x) { toast(x.message, 'bad'); } }; });
     box.querySelectorAll('[data-del]').forEach((b) => { b.onclick = async () => { if (await confirmBox('삭제할까요?', { ok: '삭제', danger: true })) { await api.del(`/assets/${b.dataset.del}`); await refreshAssets(); draw(); } }; });
     box.querySelectorAll('[data-move]').forEach((b) => {
@@ -789,6 +844,34 @@ async function stepMedia(env) {
         window.dispatchEvent(new Event('ta:jobs'));
         toast(`다시 만드는 중 · ${r.summary || ''}`);
       } catch (x) { m.el.querySelector('#rgOut').innerHTML = errorBox(x); }
+    });
+  }
+
+  // 고른 AI 이미지 → 5초 영상: 만들기 전에 예상 비용·남은 금액·AI 추천 여부를 먼저 보여줌
+  async function videoModal(assetId) {
+    const a = env.assets.find((x) => x.id === assetId);
+    const m = modal(`<h2 style="margin:0 0 4px">이 이미지로 5초 영상 만들기</h2><div id="vdBody"><p class="hint">예상 비용을 계산하는 중…</p></div>`);
+    let info;
+    try { info = await api.get(`/media/assets/${assetId}/video`); } catch (x) { m.el.querySelector('#vdBody').innerHTML = `${errorBox(x)}<div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn" data-close>닫기</button></div>`; return; }
+    const cost = info.estimated_krw != null ? `약 ${won(info.estimated_krw)}` : '-';
+    m.el.querySelector('#vdBody').innerHTML = `
+      <div class="row" style="gap:12px;align-items:flex-start;margin:8px 0 12px">${a?.thumb_url ? `<img src="${a.thumb_url}" alt="" style="width:84px;height:112px;object-fit:cover;border-radius:10px;flex:none">` : ''}
+        <div class="stack" style="gap:6px;min-width:0">
+          ${info.recommended === true ? '<span class="badge ok">AI 추천: 움직임이 있어야 매력이 보여요</span>' : info.recommended === false ? '<span class="badge">AI 의견: 사진만으로도 충분해요</span>' : ''}
+          ${info.reason ? `<div class="hint">${esc(info.reason)}</div>` : ''}
+          <dl class="kv"><dt>예상 비용</dt><dd><b>${cost}</b></dd><dt>이 스레드 남은 금액</dt><dd>${won(info.room_krw)}</dd>${info.label ? `<dt>영상</dt><dd>${esc(info.label)}${info.seconds ? ` · ${info.seconds}초` : ''}</dd>` : ''}</dl></div></div>
+      ${info.blockers.map((b) => `<div class="alert warn" style="margin-bottom:8px">${esc(b.message)}${b.hint ? `<div class="hint">${esc(b.hint)}</div>` : ''}</div>`).join('')}
+      <p class="hint" style="margin:0">이 이미지를 첫 장면으로 그대로 움직여요(새 사람·손을 추가하지 않아요). 만든 영상은 검수 후 아래 목록에 추가되고, 게시할지는 직접 골라요.</p>
+      <div id="vdOut"></div>
+      <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn" data-close>닫기</button><button class="btn primary" id="vdGo" ${info.ok ? '' : 'disabled'} data-busy="요청 중…">🎬 만들기 (${cost})</button></div>`;
+    m.el.querySelector('#vdGo').onclick = (e) => busy(e.currentTarget, async () => {
+      try {
+        const r = await api.post(`/media/assets/${assetId}/video`, {});
+        m.close();
+        job = r.job; drawJob(); drawPlan(); startPoll();
+        window.dispatchEvent(new Event('ta:jobs'));
+        toast('5초 영상을 만드는 중이에요. 보통 1~3분 걸려요.');
+      } catch (x) { m.el.querySelector('#vdOut').innerHTML = errorBox(x); }
     });
   }
 
@@ -846,10 +929,18 @@ async function stepMedia(env) {
     } else refreshPlan();
   };
   prepare().catch(() => {});
-  if (!concept && gem?.status === 'connected') {
-    conceptBusy = true; drawConcept();
-    api.post(`/products/${id}/creative`, {}).then((r) => { concept = r.creative; }).catch(() => {}).finally(() => { conceptBusy = false; drawConcept(); });
-  }
+  (async () => {
+    try { src = (await api.get(`/products/${id}/source-scene`)).scene; } catch { src = null; }
+    srcLoaded = true; drawSrc();
+    if (gem?.status !== 'connected') return;
+    // 원문 장면이 먼저 있어야 첫 장(핵심 순간)과 콘셉트가 맞게 정해져요
+    if (!src || (src.version || 0) < 2) { await runSrc(); if (concept) return; }
+    if (!concept) {
+      conceptBusy = true; drawConcept();
+      try { concept = (await api.post(`/products/${id}/creative`, {})).creative; } catch { /* 버튼으로 다시 */ }
+      conceptBusy = false; drawConcept();
+    }
+  })();
   return () => {
     if (poll) clearInterval(poll);
     if (etaTimer) clearInterval(etaTimer);

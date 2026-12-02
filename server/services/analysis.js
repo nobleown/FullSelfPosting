@@ -162,12 +162,15 @@ const USAGE_SHOT = 'IMAGE ROLE: real-use review photo. Keep the exact silhouette
 const VIDEO_STILL = 'PHOTO STYLE: a still frame grabbed from a vertical smartphone video that a real user filmed while demonstrating the product (like a TikTok or Reels demo). First-person or over-the-hand view; the hand enters naturally from the edge of the frame and is caught mid-action using the product. Show the verified effect happening right now where it applies (water being wiped away, dust or debris blowing off, a flame lighting, steam, a press sinking in) with natural motion blur only on the moving parts. Video-frame look: slightly soft focus, mild compression, auto exposure, a little noise in shadows, imperfect slightly tilted framing, ordinary uncleaned real background (garage, sink, desk, car, floor). Never studio light, never a posed advertisement.';
 const ANTI_AI = 'MUST NOT LOOK AI-GENERATED: realistic skin with pores, small wrinkles, natural nails and uneven tone on hands; exactly five fingers with correct joints; physically correct reflections and shadows; real-world clutter and wear; no glossy plastic surfaces, no waxy skin, no perfect symmetry, no oversaturated or HDR colors, no dreamy bokeh, no floating objects, no warped background lines, no gibberish text.';
 
+/** 이미지 속 글자 금지 (모델이 "After (Puffed!)" 같은 설명 글자·라벨을 지어내는 문제) */
+const NO_TEXT = 'NO ADDED TEXT ANYWHERE: no captions, titles, labels, arrows, numbers, words like "Before" or "After", stickers, speech bubbles, price tags, phone-screen UI or watermarks drawn into the image; never split the image into panels. Text already printed on the product itself in the reference stays as it is; paper, cards and screens in the scene stay blank or show only drawings.';
+
 const EFFECT_SHOT = 'IMAGE ROLE: real-life benefit photo (shows what the product brings to daily life, like a genuine user\'s photo). For this image a real adult person MAY appear, overriding the no-people rule above: natural healthy body with realistic anatomy, at most two hands, the face out of frame, turned away or cropped below the chin (no identifiable face, no celebrity). The product must stay exactly as in the reference (shape, color, parts) and be clearly visible in the scene. No before/after comparison, no exaggerated or medical results, no text, no logos added.';
 
 /** role: 'hook' = 첫 장(후킹 콘셉트 장면) / 'usage' = 둘째 장(상품 실사용 느낌 사진) / 'effect' = 3·4장(효과 컨셉, effectIndex 0·1) */
 const PERSON_EN = { gender: { female: 'woman', male: 'man' }, age: { '20s': 'in their 20s', '30s': 'in their 30s', '40s': 'in their 40s', '50s': 'in their 50s or older' } };
 /**
- * extras: { prevFrameIndex(③→④ 연속 장면 기준 이미지 번호), physical, operation: {orientation, grip, hand_pose, actuation, output, output_point, direction, wrong, user_note}, usageRefIndex, sceneOverride, instruction, person: {gender, age}, request, fixNotes }
+ * extras: { source(원문 장면 분석), prevFrameIndex(③→④ 연속 장면 기준 이미지 번호), physical, operation: {orientation, grip, hand_pose, actuation, output, output_point, direction, wrong, user_note}, usageRefIndex, sceneOverride, instruction, person: {gender, age}, request, fixNotes }
  *  physical  = 실제 크기·비율·사용 방법 (원근·크기 왜곡 방지)
  *  sceneOverride = 다시 만들기에서 개선한 장면, instruction = 다시 만들 때 사용자가 쓴 의도(영문), request = 제작 옵션의 이미지 요청사항(영문)
  */
@@ -184,6 +187,10 @@ function buildImagePrompt(analysis, template, creative, role = 'hook', variety =
     ...(role === 'plain' ? [] : role === 'effect' ? [EFFECT_SHOT, `SCENE (benefit): ${eff.scene}`, ...(creative?.effect_shared ? [`SAME SCENE FOR BOTH SEQUENCE FRAMES: ${creative.effect_shared}`] : []), ...(ex.single ? ['MOMENT: the action in progress with its visible result, the single most convincing moment of the demo video.'] : [`SEQUENCE: this is frame ${effectIndex + 1} of 2 from the same short video (${effectIndex === 0 ? 'frame 1 = the moment just before or as the action starts' : 'frame 2 = the action in progress and its visible result'}).`])] : role === 'usage' ? [USAGE_SHOT]
       : creative?.scene ? ['IMAGE ROLE: scroll-stopping hook image (first image of the post).', `SCENE CONCEPT (hook): ${creative.scene}`, `CONCEPT GUIDE: ${creative.image_guide || ''}`, 'Keep the product exactly as in the reference; create the hook only with the scene, situation, props, light and composition. No text, no logos added, no faces.'] : []),
     ...(role === 'usage' && ex.sceneOverride ? [`SCENE: ${ex.sceneOverride}`] : []),
+    // ② 사용 장면: 원문 영상에서 실제로 쓰는 과정 (다시 만들기에서 고친 장면이 우선)
+    ...(role === 'usage' && !ex.sceneOverride && ex.source?.process_scene && require('./sourcescene').usable(ex.source) ? [`SCENE (how it is actually used, from the source video): ${ex.source.process_scene}`] : []),
+    // 원문 영상의 실제 상황 + 마케팅 핵심 순간 + 그 상황에 필요한 예외(아이 등장·상품 빛이 핵심인 어두운 장면·눈에 보이는 변화)
+    ...(role !== 'plain' && ex.source ? require('./sourcescene').promptLines(ex.source, role) : []),
     ...(ph && (ph.size || ph.handling) ? [`REAL SIZE & HANDLING (must be physically correct): ${[ph.size && `size: ${ph.size}`, ph.scale && `scale: ${ph.scale}`, ph.handling && `how it is held/used: ${ph.handling}`, ph.avoid && `never depict it as: ${ph.avoid}`].filter(Boolean).join('; ')}.`] : []),
     ...(ex.operation && (ex.operation.grip || ex.operation.output) ? [`HOW THIS PRODUCT IS ACTUALLY USED (any in-use scene must show exactly this, copied from the reference images): ${[
       ex.operation.orientation && `orientation while in use: ${ex.operation.orientation}`, ex.operation.grip && `the hand holds: ${ex.operation.grip}`,
@@ -198,7 +205,7 @@ function buildImagePrompt(analysis, template, creative, role = 'hook', variety =
     ...(role !== 'plain' && ex.request ? [`ADDITIONAL REQUEST (follow it as long as the product stays exactly the same): ${ex.request}`] : []),
     ...(role !== 'plain' && ex.instruction ? [`SELLER'S REGENERATION REQUEST (highest priority after product preservation): ${ex.instruction}`] : []),
     ...(['usage', 'effect'].includes(role) ? [VIDEO_STILL] : []),
-    ...(role !== 'plain' ? [ANTI_AI] : []),
+    ...(role !== 'plain' ? [ANTI_AI, NO_TEXT] : []),
     ...(ex.prevFrameIndex ? [`REFERENCE IMAGE ${ex.prevFrameIndex} is the previous frame of this same video: keep the exact same place, background, light, camera angle and the same hand/person; show the next moment of the action. Do not copy it unchanged.`] : []),
     ...(role === 'plain' ? [] : require('./variety').promptLines(variety)),
     `VERIFIED FEATURES: ${(a.verified_features || []).join('; ')}`,
@@ -227,10 +234,36 @@ function buildVideoPrompt(analysis, template, scene, supportsNegative) {
   return { prompt, negative_prompt: supportsNegative ? NEGATIVE : null };
 }
 
+/**
+ * 이미지 → 5초 영상: 고른 AI 이미지를 첫 프레임으로 그대로 움직인다 (원문 영상의 움직임을 참고, 새 사람·손 추가 금지)
+ */
+function buildMotionPrompt(analysis, ss, motion, supportsNegative) {
+  const a = analysis || {};
+  const pm = ss ? require('./sourcescene').permissions(ss) : {};
+  const lines = [
+    'Animate this exact photo into a short, realistic vertical smartphone video of about 5 seconds. The first frame must match the photo exactly.',
+    'PRODUCT IDENTITY: Preserve the exact product in the photo. Its geometry, color, materials, branding, buttons and all visible parts stay identical in every frame.',
+    `MOTION (one natural continuous action): ${motion || 'a subtle, natural everyday movement in the scene while the product stays in place and works only as in its verified use'}`,
+    'CAMERA: handheld phone, nearly static, at most a slow gentle push-in. No cuts.',
+    'PEOPLE: keep only the people or hands already in the photo; faces stay hidden or turned away; natural anatomy and natural speed. Never add new people, hands or animals.',
+    ...(pm.transform ? [`REAL CHANGE (the product's verified function, seen in a real video): it may continue naturally and physically plausibly during the clip: ${ss.transformation}`] : []),
+    pm.dark ? `LIGHT: keep the dim room lit by the product's own light (${ss.function_shown}); that light may change only the way the real product does. No extra beams, sparkles or effects.` : 'LIGHT: keep the lighting of the photo consistent.',
+    'Do not invent product functions, mechanisms, packaging, accessories or results. Do not change the product color or shape.',
+    'OUTPUT: no text, subtitles, logos, watermarks, music or voiceover.',
+    `VERIFIED FEATURES ONLY: ${(a.verified_features || []).join('; ')}`,
+    `FORBIDDEN: ${(a.prohibited_ai_actions || []).join('; ')}`,
+  ];
+  const neg = NEGATIVE.replace('people or hands when not requested, ', 'new people or hands appearing, ');
+  if (!supportsNegative) lines.push(`AVOID: ${neg}`);
+  const prompt = lines.join('\n');
+  assertPreserved(prompt);
+  return { prompt, negative_prompt: supportsNegative ? neg : null };
+}
+
 /** 프롬프트 생성 이후 상품 보존 조건 누락 여부 확인 */
 function assertPreserved(prompt) {
   const missing = PRESERVATION_MARKERS.filter((m) => !prompt.includes(m));
   if (missing.length) throw new AppError('GEMINI_SCHEMA_INVALID', { message: '프롬프트에 상품 보존 조건이 누락되었습니다.', detail: missing.join(',') });
 }
 
-module.exports = { usageRefs, ANALYSIS_SCHEMA, ANALYSIS_VERSION, PROMPT_VERSION, validate, analyze, latest, referenceImages, buildImagePrompt, buildVideoPrompt, NEGATIVE, RISK };
+module.exports = { usageRefs, ANALYSIS_SCHEMA, ANALYSIS_VERSION, PROMPT_VERSION, validate, analyze, latest, referenceImages, buildImagePrompt, buildVideoPrompt, buildMotionPrompt, NEGATIVE, RISK };

@@ -631,4 +631,36 @@ async function runProbeDisc2(runId) {
   log(`probedisc2 ${runId} 끝`);
 }
 
-module.exports = { runProbeImg, runProbeVid, run, run3, runImages, runFix, runProbe, runProbeIg, runProbeIg2, runProbeNaver, runProbeDisc, runProbeDisc2 };
+/** 쿠팡 파트너스 링크 400 원인 확인: 저장된 오류 내용 + 여러 방식으로 링크 만들기 시도 (링크 생성은 무료, 게시 없음) */
+async function runProbeCp(runId) {
+  const coupang = require('./providers/coupang');
+  log(`probecp ${runId} 시작`);
+  for (const r of db.all("SELECT created_at, area, code, message, detail FROM error_logs WHERE (detail LIKE '%coupang%' OR area LIKE '%match%' OR area LIKE '%affil%') AND created_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-2 day') ORDER BY id DESC LIMIT 8")) {
+    log(`probecp err ${r.created_at} ${r.area} ${r.code} ${short(r.message, 120)} ${short(r.detail, 400)}`);
+  }
+  for (const r of db.all("SELECT substr(created_at,1,10) AS d, status_code, ok, error_code, COUNT(*) AS n FROM api_usage WHERE provider = 'coupang' AND endpoint LIKE '%deeplink%' GROUP BY d, status_code, ok, error_code ORDER BY d DESC LIMIT 15")) {
+    log(`probecp usage ${r.d} HTTP ${r.status_code} ok=${r.ok} ${r.error_code || ''} x${r.n}`);
+  }
+  const ps = db.all("SELECT id, owner_id, title, matched_candidate_id, affiliate FROM products WHERE archived = 0 AND (title LIKE '%폼폼%' OR title LIKE '%매직 페이퍼%') ORDER BY id DESC LIMIT 2");
+  for (const p of ps) {
+    const c = p.matched_candidate_id ? db.one('SELECT * FROM coupang_candidates WHERE id = ?', p.matched_candidate_id) : null;
+    log(`probecp product #${p.id} ${short(p.title, 60)} cand=${c?.id} pid=${JSON.stringify(c?.coupang_product_id)} url=${short(c?.url, 200)} aff=${short(p.affiliate, 120)}`);
+    if (!c) continue;
+    const pu = `https://www.coupang.com/vp/products/${c.coupang_product_id}`;
+    const tries = [['상품주소+subId', [pu], `ta${p.id}`], ['상품주소', [pu], null], ['검색결과주소', [c.url], null]];
+    for (const [label, urls, subId] of tries) {
+      try {
+        const d = await coupang.deeplink(p.owner_id, urls, subId ? { subId } : {});
+        log(`probecp try ${label} OK ${short(JSON.stringify(d), 300)}`);
+      } catch (e) { log(`probecp try ${label} FAIL ${e.code} ${short(e.detail || e.message, 300)}`); }
+    }
+  }
+  // 다른 상품도 지금 링크가 만들어지는지 (subId 문제인지 상품 문제인지 구분)
+  const other = db.one("SELECT p.id, p.owner_id, c.coupang_product_id FROM products p JOIN coupang_candidates c ON c.id = p.matched_candidate_id WHERE p.archived = 0 AND p.title NOT LIKE '%폼폼%' ORDER BY p.id DESC LIMIT 1");
+  if (other) {
+    try { const d = await coupang.deeplink(other.owner_id, [`https://www.coupang.com/vp/products/${other.coupang_product_id}`], { subId: `ta${other.id}` }); log(`probecp other #${other.id} OK ${short(JSON.stringify(d), 200)}`); } catch (e) { log(`probecp other #${other.id} FAIL ${e.code} ${short(e.detail || e.message, 300)}`); }
+  }
+  log(`probecp ${runId} 끝`);
+}
+
+module.exports = { runProbeCp, runProbeImg, runProbeVid, run, run3, runImages, runFix, runProbe, runProbeIg, runProbeIg2, runProbeNaver, runProbeDisc, runProbeDisc2 };

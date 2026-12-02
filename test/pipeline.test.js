@@ -1770,3 +1770,41 @@ test('원클릭 자동 만들기: 식별→매칭(동일·실물만 자동 확�
   assert.equal(autopilot.stop(U, product.id).status, 'review', '끝난 뒤에는 멈춤 무시');
   creds.remove(U, 'gemini'); creds.remove(U, 'coupang');
 });
+
+test('AI 이미지 서버가 상태 조회에 계속 5xx를 주면 무한 대기하지 않고 다른 모델로 1회 재생성, 그래도 정체면 그 장면만 건너뛰고 제작 종료', async () => {
+  const pid = Number(db.run("INSERT INTO products (owner_id, title, stage) VALUES (?, '정체 테스트', 'produce')", OWNER).lastInsertRowid);
+  const ref = await assets.saveBuffer({ ownerId: OWNER, productId: pid, buffer: makeImage(dir, 'st-ref.jpg', 'gray'), kind: 'original_image', sourceType: 'upload', rights: 'owned' });
+  const jid = Number(db.run("INSERT INTO generation_jobs (owner_id, product_id, generation_options, idempotency_key, budget_cap_krw, job_status, plan) VALUES (?, ?, '{}', 'st-1', 250, 'generating_ai_image', ?)",
+    OWNER, pid, JSON.stringify({ options: { ai_image: true }, reference_asset_id: ref.id, finals: [], ai_images: [] })).lastInsertRowid);
+  const sid = Number(db.run(`INSERT INTO generation_scenes (job_id, scene_order, scene_type, duration, model_id, scene_status, submit_state, provider_request_id, started_at, extra)
+    VALUES (?, 1, 'ai_image', 0, 'fal-ai/gpt-image-1.5/edit', 'running', 'submitted', 'st-x', ?, ?)`, jid, db.now(), JSON.stringify({ status_url: 'https://queue.fal.run/fal-ai/gpt-image-1.5/requests/st-x/status', response_url: 'https://queue.fal.run/fal-ai/gpt-image-1.5/requests/st-x' })).lastInsertRowid);
+  let polls = 0;
+  const mk = apiMock([
+    [/requests\/st-x\/status/, () => { polls += 1; return json(500, { detail: 'Internal Server Error' }); }],
+    [/requests\/st-x\/cancel/, () => json(200, {})],
+    [(u, o) => o.method === 'POST' && /queue\.fal\.run/.test(u), () => json(200, { request_id: 'st-y', status_url: 'https://queue.fal.run/x/requests/st-y/status', response_url: 'https://queue.fal.run/x/requests/st-y' })],
+    [/requests\/st-y\/status/, () => json(200, { status: 'IN_QUEUE' })],
+    [/generateContent/, () => json(500, { error: { message: 'down' } })],
+  ]);
+  for (let i = 0; i < 9; i++) await production.advance(jid); // 일시 오류: 예외 없이 계속 확인
+  let sc = db.one('SELECT * FROM generation_scenes WHERE id = ?', sid);
+  assert.equal(sc.scene_status, 'running', '잠깐의 오류는 기다림');
+  assert.equal(db.J(sc.extra).poll_errors, 9);
+  await production.advance(jid); // 10번째 → 정체 판정
+  sc = db.one('SELECT * FROM generation_scenes WHERE id = ?', sid);
+  assert.ok(polls >= 10);
+  if (sc.scene_status === 'pending') {
+    assert.notEqual(sc.model_id, 'fal-ai/gpt-image-1.5/edit', '다른 모델로 다시 생성');
+    assert.equal(db.J(sc.extra).stuck_from, 'fal-ai/gpt-image-1.5/edit');
+    // 다른 모델도 오래 끝나지 않으면(6분 초과) 이 장면만 건너뜀 → 제작이 끝까지 진행
+    db.run("UPDATE generation_scenes SET scene_status = 'running', submit_state = 'submitted', provider_request_id = 'st-y', started_at = ?, extra = json_set(extra, '$.status_url', 'https://queue.fal.run/x/requests/st-y/status') WHERE id = ?", new Date(Date.now() - 7 * 60000).toISOString(), sid);
+    await production.advance(jid);
+    sc = db.one('SELECT * FROM generation_scenes WHERE id = ?', sid);
+  }
+  mk.restore();
+  assert.equal(sc.scene_status, 'failed');
+  assert.equal(sc.error_code, 'PROVIDER_STUCK');
+  for (let i = 0; i < 4; i++) await production.advance(jid);
+  const js = db.one('SELECT job_status FROM generation_jobs WHERE id = ?', jid).job_status;
+  assert.ok(production.TERMINAL.includes(js), `제작이 멈추지 않고 종료: ${js}`);
+});

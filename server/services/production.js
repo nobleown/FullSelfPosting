@@ -506,12 +506,25 @@ async function stepAiImages(job) {
     if (s.scene_status === 'running' || s.scene_status === 'download_failed') {
       const ref2 = { request_id: s.provider_request_id, status_url: s.extra.status_url, response_url: s.extra.response_url };
       if (s.scene_status === 'running') {
-        const st = await fal.status(job.owner_id, s.model_id, ref2);
-        if (st.status !== 'COMPLETED') { sceneUpdate(s.id, { extra: { ...s.extra, provider_status: st.status, queue_position: st.queue_position ?? null } }); return undefined; }
+        let st;
+        try { st = await fal.status(job.owner_id, s.model_id, ref2); } catch (e) {
+          if (!TRANSIENT.includes(e.code)) throw e;
+          return pollTrouble(job, s, e);
+        }
+        if (st.status !== 'COMPLETED') {
+          // 공급자가 너무 오래 끝내지 못하면(대기열 정체·내부 오류) 기다리지 않고 다른 모델로 한 번 다시 만든다
+          if (secsSince(s.started_at) > STUCK_SECONDS) return pollTrouble(job, s, new AppError('PROVIDER_UNAVAILABLE', { provider: 'fal', detail: `${Math.round(secsSince(s.started_at) / 60)}분째 ${st.status || '응답 없음'}` }), { force: true });
+          sceneUpdate(s.id, { extra: { ...s.extra, provider_status: st.status, queue_position: st.queue_position ?? null, poll_errors: 0 } });
+          return undefined;
+        }
       }
       let url;
       try {
-        const res = await fal.result(job.owner_id, s.model_id, ref2);
+        let res;
+        try { res = await fal.result(job.owner_id, s.model_id, ref2); } catch (e) {
+          if (!TRANSIENT.includes(e.code)) throw e;
+          return pollTrouble(job, s, e);
+        }
         url = res.images?.[0]?.url || res.image?.url;
         if (!url) throw new AppError('GENERATION_FAILED', { provider: 'fal', detail: res.detail ? JSON.stringify(res.detail).slice(0, 300) : '결과 이미지 없음' });
       } catch (e) {
@@ -605,6 +618,45 @@ function submitError(job, s, e) {
 function failUnknown(job, s, e) {
   if (s.extra.reserve_id) budget.markPending(s.extra.reserve_id, '제출 결과 불명확 — 정산 대기');
   sceneUpdate(s.id, { submit_state: 'unknown', scene_status: 'failed', error_code: 'SUBMIT_UNKNOWN', error_message: `유료 요청 제출 결과 확인 불가${e ? ` (${e.code})` : ''}. 중복 과금 방지를 위해 자동 재전송하지 않습니다.` });
+  return undefined;
+}
+
+// ---------------- 공급자 응답 이상(5xx·네트워크) 처리 ----------------
+const TRANSIENT = ['PROVIDER_UNAVAILABLE', 'PROVIDER_NETWORK', 'PROVIDER_TIMEOUT', 'PROVIDER_RATE_LIMITED', 'RATE_LIMITED'];
+const STUCK_SECONDS = 6 * 60; // 이미지 한 장이 6분 넘게 안 끝나면 정체로 본다 (평소 30~90초)
+const POLL_ERROR_LIMIT = 10; // 상태 조회 오류가 연속 10번(약 1분)이면 정체로 본다
+const secsSince = (t) => (t ? (Date.now() - new Date(t).getTime()) / 1000 : 0);
+/**
+ * 상태·결과 조회가 계속 실패하거나 너무 오래 걸리는 장면: 예전에는 예외를 던져 같은 조회만 무한 반복(제작이 멈춘 것처럼 보임).
+ * 잠깐의 오류는 조용히 다시 확인하고, 계속되면 이 요청은 포기(과금 여부는 정산 대기)하고 검증된 다른 이미지 모델로 1회 다시 만든다.
+ * 다른 모델도 없거나 이미 한 번 바꿨으면 이 장면만 실패로 끝내 나머지 이미지로 제작을 마친다.
+ */
+function pollTrouble(job, s, e, { force = false } = {}) {
+  const n = (s.extra.poll_errors || 0) + 1;
+  if (!force && n < POLL_ERROR_LIMIT && secsSince(s.started_at) < STUCK_SECONDS) {
+    sceneUpdate(s.id, { extra: { ...s.extra, poll_errors: n, provider_status: 'RETRYING' } });
+    return undefined;
+  }
+  logError(job.owner_id, 'production', e, { job_id: job.id, scene_id: s.id, model: s.model_id, note: '공급자 응답 정체 → 다른 모델로 다시 생성' });
+  try { if (s.provider_request_id) fal.cancel(job.owner_id, s.model_id, { request_id: s.provider_request_id, cancel_url: s.extra.cancel_url }).catch(() => {}); } catch { /* 취소 실패 무시 */ }
+  if (s.extra.reserve_id) budget.markPending(s.extra.reserve_id, '공급자 응답 정체 — 과금 여부 정산 확인');
+  const mm = settings.getSection('models').image;
+  const alt = !s.extra.stuck_from && ['fal-ai/flux-2-pro/edit', 'fal-ai/flux-pro/kontext', 'fal-ai/gpt-image-1.5/edit']
+    .find((id) => id !== s.model_id && mm[id]?.enabled && mm[id]?.pricing_verified)
+    || (() => { const fb = !s.extra.stuck_from && imageModel.fallbackModel(); return fb && fb !== s.model_id ? fb : null; })();
+  let rid = null;
+  if (alt) {
+    try {
+      const item = budget.estimate({ aiImages: [{ model_id: alt }], geminiCalls: 0, needsFfmpeg: false }).items.find((i) => i.model_id === alt);
+      if (item) rid = budget.reserve({ ownerId: job.owner_id, jobId: job.id, sceneId: s.id, item, capKrw: job.budget_cap_krw });
+    } catch { rid = null; }
+  }
+  if (alt && rid) {
+    sceneUpdate(s.id, { model_id: alt, scene_status: 'pending', submit_state: 'none', provider_request_id: null, error_code: null, error_message: null,
+      extra: { ...s.extra, reserve_id: rid, stuck_from: s.model_id, poll_errors: 0, provider_status: null, status_url: null, response_url: null, cancel_url: null } });
+    return undefined;
+  }
+  sceneUpdate(s.id, { scene_status: 'failed', error_code: 'PROVIDER_STUCK', error_message: `AI 이미지 서버가 응답하지 않아 이 이미지는 건너뛰었어요 (${e.detail || e.message}). 나중에 '다시 만들기'로 만들 수 있어요.` });
   return undefined;
 }
 

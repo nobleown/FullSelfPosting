@@ -381,7 +381,7 @@ async function stepMedia(env) {
     image_model: saved.image_model || caps.default_image_model,
     person_gender: saved.person_gender || 'auto', person_age: saved.person_age || 'auto', image_request: saved.image_request || '',
   };
-  let plan = null; let planErr = null; let poll = null;
+  let plan = null; let planErr = null; let poll = null; let etaTimer = null; let etaEnd = null;
   const prep = { img: 'idle', info: 'idle', an: 'idle', infoErr: null, anErr: null };
   const includedCount = () => env.assets.filter((a) => a.include_in_post && a.kind !== 'ai_video' && a.kind !== 'original_video').length;
   const jobRunning = () => !!(job && !job.terminal);
@@ -655,7 +655,7 @@ async function stepMedia(env) {
     const canRetry = job.terminal && sc.some((s) => s.scene_status === 'failed' && s.submit_state !== 'unknown');
     panel.innerHTML = `<div class="card" style="border-color:var(--brand)">
       <div class="card-head"><div><h2>AI 제작 #${job.id}</h2><div class="hint">${dt(job.created_at)} · 화면을 닫아도 서버에서 계속 진행돼요.</div></div>${statusBadge(job.job_status, job.status_label)}</div>
-      ${!job.terminal && job.progress ? `<div class="job-progress"><div class="row between" style="align-items:baseline"><b class="num" style="font-size:22px">${job.progress.percent}%</b><span class="hint">${esc(job.progress.stage)} · ${etaText(job.progress.eta_seconds)}</span></div>
+      ${!job.terminal && job.progress ? `<div class="job-progress"><div class="row between" style="align-items:baseline"><b class="num" style="font-size:22px">${job.progress.percent}%</b><span class="hint">${esc(job.progress.stage)} · <b id="etaLive" class="num" style="color:var(--text)"></b></span></div>
         <div class="meter"><i style="width:${job.progress.percent}%;transition:width .6s ease"></i></div></div>` : ''}
       ${job.error_message ? errorBox({ message: job.error_message, code: job.error_code, hint: job.error_code === 'PROVIDER_PAYMENT_REQUIRED' || /balance|잔액/i.test(job.error_message) ? '공급자 대시보드에서 크레딧을 충전한 뒤 “실패한 것만 다시 생성”을 누르세요. 실패한 요청은 과금되지 않았어요. (fal.ai: fal.ai/dashboard/billing)' : undefined }) : ''}
       <ul class="steps-list">${sc.map((s) => `<li><span class="ic ${s.scene_status === 'done' ? 'ok' : s.scene_status === 'failed' ? 'bad' : s.scene_status === 'running' ? 'run' : ''}">${s.scene_status === 'done' ? '✓' : s.scene_status === 'failed' ? '!' : '…'}</span>
@@ -664,6 +664,7 @@ async function stepMedia(env) {
       <div class="row between" style="margin-top:10px"><span class="hint">사용 ${won(job.totals.spent)}${job.totals.reserved ? ` · 예약 ${won(job.totals.reserved)}` : ''}${job.totals.pending ? ` · 정산 대기 ${won(job.totals.pending)}` : ''} / 최대 ${won(job.budget_cap_krw)}</span>
         <div class="row">${!job.terminal ? '<button class="btn sm danger" id="cancelJob">취소</button>' : ''}${canRetry ? '<button class="btn sm" id="retryJob" data-busy="요청 중…">실패한 것만 다시 생성</button>' : ''}</div></div><div id="jobOut"></div></div>`;
     drawTasks();
+    liveEta(panel);
     panel.querySelector('#cancelJob')?.addEventListener('click', async () => { if (await confirmBox('제작을 취소할까요? 이미 제출된 AI 작업 비용은 정산돼요.', { ok: '취소', danger: true })) { job = (await api.post(`/media/jobs/${job.id}/cancel`)).job; drawJob(); } });
     panel.querySelector('#retryJob')?.addEventListener('click', (e) => busy(e.currentTarget, async () => { try { job = (await api.post(`/media/jobs/${job.id}/retry`, {})).job; drawJob(); startPoll(); } catch (x) { panel.querySelector('#jobOut').innerHTML = errorBox(x); } }));
   }
@@ -723,12 +724,29 @@ async function stepMedia(env) {
     });
   }
 
+  /** 남은 시간을 1초마다 줄여서 보여줌 (서버 추정치가 조금씩 바뀌어도 숫자가 튀지 않게) */
+  function liveEta(panel) {
+    const el = panel.querySelector('#etaLive');
+    if (!el || !job?.progress) { clearInterval(etaTimer); etaTimer = null; etaEnd = null; return; }
+    const next = Date.now() + (job.progress.eta_seconds || 0) * 1000;
+    if (!etaEnd || Math.abs(next - etaEnd) > 20000 || next < etaEnd) etaEnd = next;
+    const started = new Date(job.created_at).getTime();
+    const paint = () => {
+      const node = body.querySelector('#etaLive');
+      if (!node) return;
+      const left = Math.ceil((etaEnd - Date.now()) / 1000);
+      const el2 = Math.max(0, Math.round((Date.now() - started) / 1000));
+      node.textContent = left > 0 ? `${secText(left)} 남음 · 경과 ${secText(el2)}` : `마무리 중… · 경과 ${secText(el2)}`;
+    };
+    paint();
+    if (!etaTimer) etaTimer = setInterval(paint, 1000);
+  }
   function startPoll() {
     if (poll) return;
     poll = setInterval(async () => {
       try {
         job = (await api.get(`/media/jobs/${job.id}`)).job; drawJob();
-        if (job.terminal) { clearInterval(poll); poll = null; await refreshAssets(); drawPick(); drawPlan(); toast(`AI 제작 ${job.status_label}`); }
+        if (job.terminal) { clearInterval(poll); poll = null; clearInterval(etaTimer); etaTimer = null; etaEnd = null; await refreshAssets(); drawPick(); drawPlan(); toast(`AI 제작 ${job.status_label}`); }
       } catch { /* 일시 오류 무시 */ }
     }, 3000);
   }
@@ -756,9 +774,13 @@ async function stepMedia(env) {
     conceptBusy = true; drawConcept();
     api.post(`/products/${id}/creative`, {}).then((r) => { concept = r.creative; }).catch(() => {}).finally(() => { conceptBusy = false; drawConcept(); });
   }
-  return () => poll && clearInterval(poll);
+  return () => { if (poll) clearInterval(poll); if (etaTimer) clearInterval(etaTimer); };
 }
 
+function secText(sec) {
+  const m = Math.floor(sec / 60); const s = sec % 60;
+  return m ? `${m}분 ${String(s).padStart(2, '0')}초` : `${s}초`;
+}
 function etaText(sec) {
   if (sec == null) return '';
   if (sec < 45) return '곧 완료돼요';

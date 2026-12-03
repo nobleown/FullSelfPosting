@@ -632,6 +632,23 @@ async function runProbeDisc2(runId) {
 }
 
 /** 쿠팡 파트너스 링크 400 원인 확인: 저장된 오류 내용 + 여러 방식으로 링크 만들기 시도 (링크 생성은 무료, 게시 없음) */
+/** probecost — 최근 상품(스레드)별 실제 비용 내역: 글·분석 / 이미지 / 영상 */
+async function runProbeCost(runId) {
+  log(`probecost ${runId} 시작`);
+  const ps = db.all('SELECT DISTINCT product_id AS id FROM budget_ledger WHERE product_id IS NOT NULL ORDER BY product_id DESC LIMIT 8');
+  for (const { id } of ps) {
+    const p = db.one('SELECT title, stage FROM products WHERE id = ?', id) || {};
+    const rows = db.all(`SELECT provider, model_id, note, job_id, SUM(CASE WHEN transaction_type='settle' THEN actual_krw ELSE 0 END) AS spent,
+        SUM(CASE WHEN transaction_type='reserve' AND reconciliation_status IN ('open','pending') THEN reserved_krw ELSE 0 END) AS held, COUNT(*) AS n
+      FROM budget_ledger WHERE product_id = ? GROUP BY provider, model_id, note, job_id ORDER BY MIN(id)`, id);
+    const tot = rows.reduce((a, r) => a + r.spent + r.held, 0);
+    const posted = db.one("SELECT COUNT(*) AS n FROM publication_jobs WHERE product_id = ? AND publication_status = 'published'", id)?.n;
+    log(`probecost #${id} ${short(p.title, 40)} stage=${p.stage} posted=${posted} total=${tot}원`);
+    for (const r of rows) if (r.spent + r.held) log(`probecost   #${id} ${r.provider} ${String(r.model_id || '').replace('fal-ai/', '')} job=${r.job_id || '-'} ${r.spent + r.held}원 ${short(String(r.note || '').replace(/ · 상품 #\d+/, ''), 50)}`);
+  }
+  log(`probecost ${runId} 끝`);
+}
+
 /** probejob:<검색어> — 최근 영상(시연 클립) 작업이 어떤 모델·지시문으로 만들어졌고 왜 불합격했는지 */
 async function runProbeJob(runId) {
   const kw = runId.split(':')[1] || '커튼';
@@ -727,4 +744,4 @@ async function runProbeCp(runId) {
   log(`probecp ${runId} 끝`);
 }
 
-module.exports = { runProbeJob, runProbeCp, runProbeImg, runProbeVid, run, run3, runImages, runFix, runProbe, runProbeIg, runProbeIg2, runProbeNaver, runProbeDisc, runProbeDisc2 };
+module.exports = { runProbeCost, runProbeJob, runProbeCp, runProbeImg, runProbeVid, run, run3, runImages, runFix, runProbe, runProbeIg, runProbeIg2, runProbeNaver, runProbeDisc, runProbeDisc2 };

@@ -632,6 +632,38 @@ async function runProbeDisc2(runId) {
 }
 
 /** 쿠팡 파트너스 링크 400 원인 확인: 저장된 오류 내용 + 여러 방식으로 링크 만들기 시도 (링크 생성은 무료, 게시 없음) */
+/** probejob:<검색어> — 최근 영상(시연 클립) 작업이 어떤 모델·지시문으로 만들어졌고 왜 불합격했는지 */
+async function runProbeJob(runId) {
+  const kw = runId.split(':')[1] || '커튼';
+  log(`probejob ${runId} 시작`);
+  const chunks = (tag, text, n = 1500) => { const t = String(text || '').replace(/\n/g, '⏎'); for (let i = 0; i < t.length; i += n) log(`probejob ${tag}[${i / n}] ${t.slice(i, i + n)}`); };
+  const ps = db.all(`SELECT p.id, p.title, p.attributes FROM products p LEFT JOIN coupang_candidates c ON c.id = p.matched_candidate_id
+    WHERE p.archived = 0 AND (p.title LIKE ? OR c.name LIKE ?) ORDER BY p.id DESC LIMIT 2`, `%${kw}%`, `%${kw}%`);
+  for (const p of ps) {
+    log(`probejob product #${p.id} ${short(p.title, 80)}`);
+    const ss = db.J(p.attributes, {}).source_scene;
+    if (ss) chunks(`ss#${p.id}`, JSON.stringify({ v: ss.version, status: ss.status, transform: ss.transform, before: ss.before_state, result_look: ss.result_look, must_show: ss.must_show, hook: ss.hook, steps: ss.steps, motion: ss.motion, frames: (ss.frames || []).length }));
+    const an = db.one('SELECT analysis_json FROM product_analysis WHERE product_id = ? ORDER BY id DESC LIMIT 1', p.id);
+    if (an) { const a = db.J(an.analysis_json, {}); chunks(`an#${p.id}`, JSON.stringify({ category: a.category, key_features: a.key_features, demo: a.demo || a.demonstration, effect_scenes: a.effect_scenes, size: a.real_size || a.size })); }
+    for (const j of db.all("SELECT id, job_status, plan, estimated_cost, actual_cost, error_code, error_message, created_at FROM generation_jobs WHERE product_id = ? ORDER BY id DESC LIMIT 4", p.id)) {
+      const plan = db.J(j.plan, {});
+      log(`probejob job #${j.id} ${j.created_at} ${j.job_status} scope=${plan.budget_scope || ''} clip=${plan.clip_mode || ''} est=${j.estimated_cost} act=${j.actual_cost} err=${j.error_code || ''} ${short(j.error_message, 200)}`);
+      for (const sc of db.all('SELECT id, scene_order, scene_type, model_id, generation_prompt, scene_status, generated_asset_id, actual_cost, error_code, error_message, extra, duration FROM generation_scenes WHERE job_id = ? ORDER BY scene_order', j.id)) {
+        const ex = db.J(sc.extra, {});
+        log(`probejob  scene #${sc.id} ${sc.scene_type} role=${ex.role || ''} ${sc.model_id} ${sc.scene_status} dur=${sc.duration} asset=${sc.generated_asset_id || ''} cost=${sc.actual_cost} err=${sc.error_code || ''} ${short(sc.error_message, 200)} from=${ex.from_asset_id || ''} first_last=${ex.first_last ? 1 : 0} input=${short(JSON.stringify(ex.input || {}), 300)}`);
+        if (ex.motion_ko || ex.start_en || ex.motion) chunks(`  s#${sc.id}.edit`, JSON.stringify({ start_en: ex.start_en, motion: ex.motion, motion_ko: ex.motion_ko }));
+        chunks(`  s#${sc.id}.prompt`, sc.generation_prompt);
+        if (sc.generated_asset_id) {
+          for (const q of db.all('SELECT review_status, total_score, critical_failure, failure_reasons, uncertain_items, technical FROM quality_reviews WHERE asset_id = ? ORDER BY id DESC LIMIT 2', sc.generated_asset_id)) {
+            chunks(`  s#${sc.id}.review`, `${q.review_status} total=${q.total_score} crit=${q.critical_failure} reasons=${q.failure_reasons} uncertain=${q.uncertain_items} tech=${short(q.technical, 400)}`);
+          }
+        }
+      }
+    }
+  }
+  log(`probejob ${runId} 끝`);
+}
+
 async function runProbeCp(runId) {
   const coupang = require('./providers/coupang');
   log(`probecp ${runId} 시작`);
@@ -695,4 +727,4 @@ async function runProbeCp(runId) {
   log(`probecp ${runId} 끝`);
 }
 
-module.exports = { runProbeCp, runProbeImg, runProbeVid, run, run3, runImages, runFix, runProbe, runProbeIg, runProbeIg2, runProbeNaver, runProbeDisc, runProbeDisc2 };
+module.exports = { runProbeJob, runProbeCp, runProbeImg, runProbeVid, run, run3, runImages, runFix, runProbe, runProbeIg, runProbeIg2, runProbeNaver, runProbeDisc, runProbeDisc2 };

@@ -11,7 +11,7 @@ const settings = require('../settings');
  * - 단열·방풍·보온·향·소음처럼 눈에 안 보이는 효과는 그래픽이 아니라 보이는 결과(빛이 막힘 등)로만 표현한다.
  * 이미지마다 한 번 만들어 상품 속성(clip_plans)에 저장하고 재사용한다 (Gemini 1회, 약 2원).
  */
-const PLAN_VERSION = 1;
+const PLAN_VERSION = 2; // 2: 판매 옵션 사진으로 색 기준, 쇼츠 첫 장면에 상품 필수
 const KEEP = 6; // 상품마다 최근 이미지 몇 장의 계획만 보관
 
 const S = { type: 'STRING' };
@@ -75,8 +75,13 @@ async function ensure(ownerId, asset) {
   const srcOk = SS.usable(ss);
   // 참고 영상·캡처(판매자가 올린 쇼츠 장면 포함): 동작과 구도만 참고
   const refFrames = srcOk || ss?.source?.kind === 'upload' ? SS.storedFrames(asset.product_id, 4) : [];
+  // 판매하는 옵션의 상품 사진: 색·무늬의 정답 (고른 이미지는 조명 때문에 색이 달라 보일 수 있음)
+  const sold = require('./analysis').referenceImages(asset.product_id, ownerId)[0];
+  let soldPart = null;
+  try { if (sold) soldPart = gemini.imagePart(assets.readFile(sold), sold.mime); } catch { soldPart = null; }
   const parts = [
     { text: '[고른 이미지] 이 사진에서 바로 이어지는 영상을 만듭니다.' }, gemini.imagePart(assets.readFile(asset), asset.mime),
+    ...(soldPart ? [{ text: '[판매 옵션 사진] 판매하는 상품의 실제 색·무늬·재질 기준입니다(색은 이 사진이 정답).' }, soldPart] : []),
     ...refFrames.flatMap((f, i) => [{ text: `[참고 영상 장면 ${i + 1}] 동작·구도만 참고(베끼지 않음, 글자·자막·로고는 무시)` }, gemini.imagePart(f.buffer, f.mime)]),
     { text: [
       `상품: ${cand?.name || p?.title || ''}`,
@@ -89,14 +94,14 @@ async function ensure(ownerId, asset) {
       `확인된 특징(이해용, 영상에 글자로 쓰지 않음): ${(a.verified_features || []).slice(0, 6).join(' / ')}`,
       '',
       '이 사진으로 3~5초짜리 쇼츠 영상을 만듭니다. 실제 사람이 휴대폰으로 찍은 생활 영상처럼, 동작은 딱 하나입니다.',
-      '1) product_look_en: 사진 속 상품의 생김새(모양·색·무늬·테두리 등)를 영어 25단어 이내로. 상품 이름·브랜드 대신 생김새로.',
+      '1) product_look_en: 상품의 생김새(모양·색·무늬·테두리 등)를 영어 25단어 이내로. 상품 이름·브랜드 대신 생김새로. 색·광택·재질은 [판매 옵션 사진] 기준으로 정확히 쓰세요(예: 은색 광택 면이면 shiny silver metallic, 대충 grey 라고 쓰지 않음). 면마다 색이 다르면 고른 이미지에서 카메라 쪽 면의 색을 쓰세요.',
       '2) action_en: 이 사진 상태에서 바로 이어지는 실제 동작 하나(영어, 현재형, 40단어 이내). 사진에 이미 있는 사람·손만 움직입니다. 상품을 실제로 쓰는 방식 그대로, 자연스러운 속도로 3~5초 안에 끝나야 합니다. 예: the hand presses the lifted corner of the curtain back flat against the window frame and smooths the edge with the palm. action_ko: 판매자가 읽는 한국어 한 줄.',
       '3) result_en: 그 동작으로 카메라에 실제로 보이는 변화만(영어 한 문장). 단열·방풍·보온·향·소음·위생처럼 눈에 안 보이는 효과는 온도계·숫자·그래픽·글자로 표현하지 말고, 그 효과를 짐작하게 하는 보이는 결과만 쓰세요(예: the bright light leaking around the corner disappears and the room becomes slightly dimmer). 눈에 안 보이는 효과가 핵심인 상품이면 invisible_benefit=true. result_ko: 한국어 한 줄.',
       '4) end_en: 동작이 끝난 뒤 영상 끝까지 남는 정지 상태(영어, 예: the hand moves out of frame and the curtain stays flat and still).',
       '5) seconds: 동작 + 0.5초 멈춤에 맞는 길이(3, 4, 5 중 하나). 짧을수록 좋습니다.',
       '6) before_en: 같은 사진의 몇 초 전, 동작을 시작하기 직전 모습(영어 한 문장). before_ko: 한국어 한 줄.',
-      '7) shorts_start_en: 쇼츠 광고처럼 사람이 상품을 막 쓰려는 순간의 첫 장면(영어 1~2문장). 같은 상품·비슷한 방, 얼굴은 보이지 않게(뒷모습이나 손만). 예: a woman seen from behind stands at the window holding the curtain up by its two lower corners, not attached yet, daylight still coming in. shorts_start_ko: 한국어 한 줄.',
-      '   shorts_action_en: 그 첫 장면에서 결과까지 이어지는 동작 하나(영어, 40단어 이내). shorts_action_ko: 한국어 한 줄.',
+      '7) shorts_start_en: 쇼츠 광고처럼 사람이 상품을 막 쓰려는 순간의 첫 장면(영어 1~2문장). 같은 상품·비슷한 방, 얼굴은 보이지 않게(뒷모습이나 손만). 상품이 첫 장면에 반드시 크고 또렷하게 보여야 합니다(사람이 손에 들고 있거나 막 대려는 상태, product_look_en 의 생김새 그대로). 상품이 없는 장면, 동작 중에 상품이 갑자기 나타나는 구성은 안 됩니다. 예: a woman seen from behind stands at the window holding the curtain up by its two lower corners, not attached yet, daylight still coming in. shorts_start_ko: 한국어 한 줄.',
+      '   shorts_action_en: 첫 장면에서 이미 들고 있는 그 상품으로 결과까지 이어지는 동작 하나(영어, 40단어 이내, 자연스러운 속도, 갑자기·순식간에 같은 표현 금지). shorts_action_ko: 한국어 한 줄.',
       '모든 _en 문장에는 글자·자막·로고·화면·앱·아이콘·그래픽·숫자에 관한 단어를 쓰지 마세요. 사진에 없는 효과·과장·비교 연출도 쓰지 마세요.',
     ].join('\n') },
   ];

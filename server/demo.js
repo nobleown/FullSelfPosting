@@ -726,10 +726,14 @@ async function runProbeClip(runId) {
   const cp = require('./services/clipplan').get(a.product_id, assetId);
   if (cp) log(`probeclip 동작계획 ${short(JSON.stringify(cp), 2500)}`);
   log(`probeclip 예상 합계 ${total}원 (승인 한도 ${LIMIT}원)`);
-  if (plans.some((p) => p.blocked)) { log('probeclip 막힌 항목이 있어 만들지 않음 (운영자 설정은 바꾸지 않음)'); log(`probeclip ${runId} 끝`); return; }
+  // 막힌 항목(예: 운영자 영상 상한 초과)은 건너뛰고 나머지만 (운영자 설정은 바꾸지 않음)
+  for (const p of plans) if (p.blocked) log(`probeclip ${p.key} 건너뜀: ${short(p.blocked.map((x) => x.message).join(' / '), 300)}`);
+  total = plans.filter((p) => !p.blocked).reduce((n, p) => n + p.est, 0);
+  log(`probeclip 만들 항목 ${plans.filter((p) => !p.blocked).map((p) => p.key).join(',') || '없음'} 예상 ${total}원`);
   if (total > LIMIT) { log('probeclip 예상 합계가 승인 한도를 넘어 만들지 않음'); log(`probeclip ${runId} 끝`); return; }
   let spent = 0;
   for (const p of plans) {
+    if (p.blocked) continue;
     if (spent + p.est > LIMIT) { log(`probeclip ${p.key} 건너뜀 (누적 ${spent}원 + ${p.est}원 > ${LIMIT}원)`); continue; }
     let job;
     try { job = (await production.videoFromImage(owner, assetId, { mode: p.mode, model_id: p.model_id, seconds: p.seconds })).job; } catch (e) { log(`probeclip ${p.key} 만들기 실패 ${e.code} ${short(e.message, 200)}`); continue; }

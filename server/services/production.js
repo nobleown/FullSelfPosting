@@ -213,6 +213,8 @@ function lastClipFailure(assetId) {
 }
 
 const CLIP_MODES = ['motion', 'shorts', 'demo'];
+/** "이 장면 움직이기"는 5초 고정 (운영자 요청 2026-12). 5초보다 길게만 만드는 모델은 5초로 잘라 씀 */
+const MOTION_SECONDS = 5;
 const CLIP_MODE_LABEL = { motion: '이 장면 움직이기', shorts: '쇼츠처럼 새로 시작', demo: '변화 과정 보여주기' };
 
 /**
@@ -253,14 +255,15 @@ async function videoFromImage(ownerId, assetId, opts = {}) {
   const startModel = needsStart ? startModelId : null;
   // 쇼츠형 동작 계획 (이미지마다 한 번, 약 2원). 없으면 원문 영상 분석 문구로
   const cp = await require('./clipplan').ensure(ownerId, asset).catch(() => null);
-  const want = Math.max(3, Math.min(8, Number(opts.seconds) || cp?.seconds || 4)); // 3~5초, 동작 길이에 맞춤
+  const fixedSec = mode === 'motion' ? MOTION_SECONDS : null;
+  const want = fixedSec || Math.max(3, Math.min(8, Number(opts.seconds) || cp?.seconds || 4)); // 쇼츠·변화 과정: 3~5초, 동작 길이에 맞춤
   const stats = clipModelStats();
   const tries = (mode === 'demo' ? flf : i2v).map(([id, cfg]) => {
     const opt = budget.pickVideoOption(cfg, want);
     const est = opt ? budget.estimate({ aiImages: startModel ? [{ model_id: startModel }] : [], aiVideos: [{ model_id: id, option: opt }], geminiCalls: needsStart ? 3 : 2, needsFfmpeg: true, capKrw: room }) : null;
     const st = stats[id] || { tries: 0, passes: 0 };
     return { id, cfg, opt, est, st, auto: cfg.clip_auto !== false && !demotedModel(st) };
-  }).filter((t) => t.opt)
+  }).filter((t) => t.opt && (!fixedSec || t.opt.gen_seconds >= fixedSec - 0.01)) // 5초 고정: 5초를 못 만드는 모델 제외
     // 자동 선택 가능 → 단가 확인됨 → 기본 순서(시드댄스 → Veo) → 저렴한 순
     .sort((x, y) => (y.auto - x.auto) || (!!y.cfg.pricing_verified - !!x.cfg.pricing_verified) || ((x.cfg.clip_rank || 5) - (y.cfg.clip_rank || 5)) || (x.est.total_krw - y.est.total_krw));
   const wanted = opts.model_id ? tries.find((t) => t.id === opts.model_id) : null;
@@ -293,9 +296,9 @@ async function videoFromImage(ownerId, assetId, opts = {}) {
     ok: !blockers.length, blockers, room_krw: room, scope, clip_cap_krw: clipCap, thread_room_krw: threadRoom,
     mode, suggested_mode: suggested, modes, mode_labels: CLIP_MODE_LABEL,
     model_id: chosen?.id || null, label: chosen?.cfg.label || null, resolution: chosen?.cfg.resolution || null,
-    seconds: chosen ? Math.round(chosen.opt.gen_seconds * 10) / 10 : null, estimated_krw: chosen?.est.total_krw ?? null,
-    second_choices: chosen ? budget.videoOptions(chosen.cfg).map((o) => Math.round(o.gen_seconds * 10) / 10) : [],
-    model_choices: tries.map((t) => ({ id: t.id, label: t.cfg.label, tier: t.cfg.tier || null, seconds: Math.round(t.opt.gen_seconds * 10) / 10, estimated_krw: t.est.total_krw, fits: t.est.within_cap, verified: !!t.cfg.pricing_verified,
+    seconds: chosen ? fixedSec || Math.round(chosen.opt.gen_seconds * 10) / 10 : null, estimated_krw: chosen?.est.total_krw ?? null, fixed_seconds: fixedSec,
+    second_choices: !chosen ? [] : fixedSec ? [fixedSec] : budget.videoOptions(chosen.cfg).map((o) => Math.round(o.gen_seconds * 10) / 10),
+    model_choices: tries.map((t) => ({ id: t.id, label: t.cfg.label, tier: t.cfg.tier || null, seconds: fixedSec || Math.round(t.opt.gen_seconds * 10) / 10, estimated_krw: t.est.total_krw, fits: t.est.within_cap, verified: !!t.cfg.pricing_verified,
       auto: t.auto, manual_only: t.cfg.clip_auto === false, demoted: demotedModel(t.st), tries: t.st.tries, passes: t.st.passes })),
     start_model: startModel ? { id: startModel, label: m.image[startModel].label } : null,
     start_ko: dflt.start_ko, motion_ko: dflt.motion_ko,
@@ -311,7 +314,7 @@ async function videoFromImage(ownerId, assetId, opts = {}) {
   const motionKo = String(opts.motion_ko ?? dflt.motion_ko).trim().slice(0, 300);
   const startEn = !needsStart ? null : startKo && startKo !== dflt.start_ko ? await creativeSvc.toEnglish(ownerId, asset.product_id, startKo) : dflt.start_en;
   const motionEn = motionKo && motionKo !== dflt.motion_ko ? await creativeSvc.toEnglish(ownerId, asset.product_id, motionKo) : dflt.motion_en;
-  const secs = Math.round(chosen.opt.gen_seconds * 100) / 100;
+  const secs = fixedSec ? Math.min(fixedSec, chosen.opt.gen_seconds) : Math.round(chosen.opt.gen_seconds * 100) / 100;
   // result_en 은 "이 장면 움직이기" 동작의 결과 → 쇼츠(다른 첫 장면·동작)에는 넣지 않음 (서로 다른 동작을 지시하면 영상이 뭉개짐)
   const clip = { look: cp?.product_look_en || null, result: mode === 'motion' ? cp?.result_en || null : null, end: mode === 'demo' ? null : cp?.end_en || null, fix: last?.fix_en || null };
   const summary = { motion: `${Math.round(secs)}초 영상: 고른 이미지에서 동작 하나`, shorts: `${Math.round(secs)}초 쇼츠: 새 첫 장면 → 동작 하나`, demo: `${Math.round(secs)}초 시연 영상: 시작 장면(변화 전) → 고른 이미지로 끝남` }[mode];
@@ -320,7 +323,7 @@ async function videoFromImage(ownerId, assetId, opts = {}) {
     ai_images: needsStart ? [{ order: 1, model_id: startModel, role: 'before', template_id: null, purpose: mode === 'shorts' ? '쇼츠 첫 장면' : '시연 영상 시작 장면(변화 전)' }] : [],
     reference_asset_id: asset.id, template_id: null, blockers: [], warnings: [], from_image: asset.id, budget_scope: scope, clip_mode: mode,
     ai_video: { model_id: chosen.id, label: chosen.cfg.label, resolution: chosen.cfg.resolution, orientation: chosen.cfg.orientation, gen_seconds: chosen.opt.gen_seconds, billed_seconds: chosen.opt.billed_seconds, input: chosen.opt.input, source_fps: chosen.cfg.fps || prod.output_fps },
-    finals: [{ key: 'clip', label: `${Math.round(secs)}초 ${mode === 'demo' ? '시연' : '쇼츠'} 영상`, target_seconds: secs, scenes: [{ type: 'ai_video', duration: chosen.opt.gen_seconds }] }],
+    finals: [{ key: 'clip', label: `${Math.round(secs)}초 ${mode === 'demo' ? '시연' : '쇼츠'} 영상`, target_seconds: secs, scenes: [{ type: 'ai_video', duration: secs }] }],
     output: { width: prod.output_width, height: prod.output_height, fps: prod.output_fps },
     estimate: chosen.est,
     composition_summary: [summary],

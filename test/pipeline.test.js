@@ -842,7 +842,7 @@ test('이미지 역할: 1장 후킹 장면 / 2장 실사용 느낌 지시, 작�
   assert.ok(hook.includes('hook image') && hook.includes('autumn leaves'));
   assert.ok(usage.includes('real-use review photo') && !usage.includes('autumn leaves'));
   assert.ok(usage.includes('Preserve') && hook.includes('Preserve'), '두 장 모두 상품 보존');
-  assert.equal(settings.DEFAULTS.production.default_image_count, 3, '서비스 기본 3장(후킹·실사용·효과 1)');
+  assert.equal(settings.DEFAULTS.production.default_image_count, 1, '서비스 기본 1장(후킹, 비용 절감)');
   const o = planner.normalizeOptions({ ai_image: true, image_count: 2, image_model: 'fal-ai/flux-pro/kontext' });
   assert.equal(o.image_model, 'fal-ai/flux-pro/kontext');
   const plan = production.previewPlan(OWNER, productId, { ai_image: true, image_count: 2, image_model: 'fal-ai/flux-pro/kontext' });
@@ -2265,7 +2265,10 @@ test('쇼츠형 영상(동작 하나): 이미지마다 동작 계획 1번 → �
     assert.equal(v.motion_ko, PLAN.action_ko);
     assert.equal(v.result_ko, PLAN.result_ko);
     assert.equal(v.invisible_benefit, true);
-    assert.equal(v.seconds, 4);
+    assert.equal(v.seconds, 5, '이 장면 움직이기는 5초 고정');
+    assert.deepEqual(v.second_choices, [5]);
+    assert.equal(v.fixed_seconds, 5);
+    assert.equal((await production.videoFromImage(OWNER, img.id, { preview: true, seconds: 3 })).seconds, 5, '길이를 바꿔 보내도 5초');
     assert.equal(v.model_id, 'fal-ai/bytedance/seedance/v1/lite/image-to-video', '시드댄스 Lite 기본');
     assert.deepEqual(Object.keys(v.mode_labels), ['motion', 'shorts', 'demo']);
     assert.equal(v.modes.shorts, true);
@@ -2282,7 +2285,8 @@ test('쇼츠형 영상(동작 하나): 이미지마다 동작 계획 1번 → �
     assert.ok(b1, '영상 요청');
     assert.equal(idOf(b1.image_url), img.id, '고른 이미지에서 시작');
     assert.equal(b1.end_image_url, undefined, '끝 장면 없이');
-    assert.equal(b1.duration, '4');
+    assert.equal(b1.duration, '5', '5초로 생성');
+    assert.match(b1.prompt, /one continuous 5-second shot/);
     assert.equal(b1.negative_prompt, undefined, '시드댄스는 부정 프롬프트 없음');
     assert.ok(!/[가-힣]/.test(b1.prompt), '지시문에 한국어 없음 (글자로 그려짐 방지)');
     assert.doesNotMatch(b1.prompt, /\b(text|logo|watermark|subtitle|caption|graphic|VERIFIED FEATURES)/i, '금지어·특징 목록을 적지 않음');
@@ -2299,6 +2303,7 @@ test('쇼츠형 영상(동작 하나): 이미지마다 동작 계획 1번 → �
 
     // ② 쇼츠처럼 새로 시작: 사람이 상품을 막 쓰려는 첫 장면을 만들고 → 그 장면에서 동작 하나
     v = await production.videoFromImage(OWNER, img.id, { preview: true, mode: 'shorts' });
+    assert.equal(v.seconds, 4, '쇼츠는 동작 길이에 맞춤(3~5초)');
     assert.equal(v.start_ko, PLAN.shorts_start_ko);
     assert.equal(v.motion_ko, PLAN.shorts_action_ko);
     assert.equal(v.start_model.id, 'fal-ai/flux-pro/kontext');

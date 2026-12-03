@@ -121,7 +121,7 @@ const DEFAULTS = {
     default_ai_image: true,
     default_ai_video: false,      // 영상 제작은 사용하지 않음 (이미지 전용)
     default_quality: '720p',      // auto | 480p | 720p (기본: AI 이미지 1 + AI 영상 720p)
-    default_image_count: 3,       // ① 후킹 ② 실사용(고품질) ③ 효과 장면 1장(가성비). 4장이면 ③④ = 같은 영상의 연속 두 장면
+    default_image_count: 1,       // 기본 1장(① 후킹, 비용 절감 · 운영자 요청 2026-12). 2장 ② 실사용(고품질), 3장 ③ 효과 장면(가성비), 4장이면 ③④ = 같은 영상의 연속 두 장면
     effect_image_model: 'fal-ai/flux-pro/kontext', // ③④ 효과 컨셉 이미지 모델 (가성비: 사람·장면 표현, 250원 한도 안). GPT Image 1.5 는 fal 에서 없어짐
     max_image_count: 4,
     output_width: 720,

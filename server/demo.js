@@ -762,6 +762,15 @@ async function runProbeClip(runId) {
   log(`probeclip ${runId} 끝`);
 }
 
+/** probeset:imgcount:<1~4> — 운영자(사용자)가 요청한 기본 AI 이미지 수 변경 (요청한 값만 저장) */
+async function runProbeSet(runId) {
+  const m = /^probeset:imgcount:([1-4])$/.exec(runId);
+  if (!m) { log(`probeset 알 수 없는 요청 ${runId}`); return; }
+  const before = settings.getSection('production').default_image_count;
+  settings.saveSection('production', { default_image_count: Number(m[1]) });
+  log(`probeset 기본 AI 이미지 수 ${before} → ${settings.getSection('production').default_image_count}`);
+}
+
 async function runProbeCp(runId) {
   const coupang = require('./providers/coupang');
   log(`probecp ${runId} 시작`);
@@ -825,4 +834,4 @@ async function runProbeCp(runId) {
   log(`probecp ${runId} 끝`);
 }
 
-module.exports = { runProbeClip, runProbeCost, runProbeJob, runProbeCp, runProbeImg, runProbeVid, run, run3, runImages, runFix, runProbe, runProbeIg, runProbeIg2, runProbeNaver, runProbeDisc, runProbeDisc2 };
+module.exports = { runProbeSet, runProbeClip, runProbeCost, runProbeJob, runProbeCp, runProbeImg, runProbeVid, run, run3, runImages, runFix, runProbe, runProbeIg, runProbeIg2, runProbeNaver, runProbeDisc, runProbeDisc2 };

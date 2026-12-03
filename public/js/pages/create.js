@@ -880,7 +880,7 @@ async function stepMedia(env) {
       const shorts = info.mode === 'shorts';
       const modeList = ['motion', 'shorts', 'demo'].filter((k) => info.modes[k]);
       const MODE_HINT = {
-        motion: '이 이미지에서 시작해 실제 동작 하나만 보여줘요. 예) 들린 커튼 모서리를 창틀에 눌러 붙이자 새던 빛이 사라짐',
+        motion: '이 이미지에서 시작해 실제 동작 하나만 보여줘요. 길이는 5초로 고정이에요. 예) 들린 커튼 모서리를 창틀에 눌러 붙이자 새던 빛이 사라짐',
         shorts: '쇼츠 광고처럼 사람이 상품을 막 쓰려는 첫 장면을 새로 만들고, 그 장면에서 동작 하나로 이어가요. 예) 뒤돌아 선 사람이 커튼을 창에 대고 눌러 붙임',
         demo: '변화 전 시작 장면을 먼저 만들고, 이 이미지로 끝나는 영상이에요. 예) 납작한 그림 → 드라이기 바람 → 폭신하게 부풀어 오름',
       };

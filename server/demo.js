@@ -681,6 +681,80 @@ async function runProbeJob(runId) {
   log(`probejob ${runId} 끝`);
 }
 
+/**
+ * probeclip:<이미지 번호>:<회차> — 같은 AI 이미지로 쇼츠형 영상 3가지를 차례로 만들어 비교 (사용자 승인 범위: 합계 1,000원 이하)
+ * A 이 장면 움직이기·시드댄스 3초 / B 이 장면 움직이기·Veo 4초 / C 쇼츠 새 첫 장면·시드댄스 4초
+ * 운영자 설정은 바꾸지 않는다. 막히면 이유만 남기고 멈춘다. 게시하지 않는다.
+ */
+async function runProbeClip(runId) {
+  const done = db.one("SELECT value FROM settings WHERE key = 'demo_run'");
+  if (done && db.J(done.value, {}).id === runId) { log('이미 실행한 데모 ID', runId); return; }
+  db.run(`INSERT INTO settings (key, value, updated_at) VALUES ('demo_run', ?, ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`, db.S({ id: runId, at: db.now() }), db.now());
+  const production = require('./services/production');
+  const budget = require('./services/budget');
+  const assetId = Number(runId.split(':')[1]) || 62;
+  const LIMIT = 1000;
+  log(`probeclip ${runId} 시작 asset=${assetId}`);
+  const a = db.one('SELECT id, owner_id, product_id, kind, validation_status, deleted_at FROM media_assets WHERE id = ?', assetId);
+  if (!a) { log('probeclip 이미지 없음'); return; }
+  const owner = a.owner_id;
+  const m = settings.getSection('models');
+  const prod = settings.getSection('production');
+  const SEED = 'fal-ai/bytedance/seedance/v1/lite/image-to-video';
+  const VEO = 'fal-ai/veo3.1/lite/image-to-video';
+  const KON = 'fal-ai/flux-pro/kontext';
+  const st = (id, c) => `${id.replace('fal-ai/', '')} on=${c?.enabled ? 1 : 0} verified=${c?.pricing_verified ? 1 : 0}${c?.retired ? ' retired' : ''}`;
+  log(`probeclip 설정 feature_ai_clip=${prod.feature_ai_clip} clip_cap=${budget.clipCap()} thread=${JSON.stringify(budget.productSpent(a.product_id))} | ${st(SEED, m.video[SEED])} | ${st(VEO, m.video[VEO])} | ${st(KON, m.image[KON])} | effect=${prod.effect_image_model} default_img=${m.default_image_model}`);
+  log(`probeclip 이미지 #${a.id} 상품 #${a.product_id} kind=${a.kind} qa=${a.validation_status} url=${mediaUrl(a.id)}`);
+  const plans = [
+    { key: 'A', name: '이 장면 움직이기 · 시드댄스 3초', mode: 'motion', model_id: SEED, seconds: 3 },
+    { key: 'B', name: '이 장면 움직이기 · Veo 4초', mode: 'motion', model_id: VEO, seconds: 4 },
+    { key: 'C', name: '쇼츠 새 첫 장면 · 시드댄스 4초', mode: 'shorts', model_id: SEED, seconds: 4 },
+  ];
+  let total = 0;
+  for (const p of plans) {
+    try {
+      const v = await production.videoFromImage(owner, assetId, { preview: true, mode: p.mode, model_id: p.model_id, seconds: p.seconds });
+      p.est = v.estimated_krw || 0;
+      total += p.est;
+      log(`probeclip 미리보기 ${p.key} ${p.name} → mode=${v.mode} model=${String(v.model_id).replace('fal-ai/', '')} ${v.seconds}초 예상=${v.estimated_krw}원 scope=${v.scope} room=${v.room_krw} planned=${v.planned} plan_sec=${v.plan_seconds} invisible=${v.invisible_benefit}`);
+      log(`probeclip   ${p.key} 첫장면="${short(v.start_ko, 200)}" 동작="${short(v.motion_ko, 200)}" 결과="${short(v.result_ko, 200)}" 지난불합격=${short(JSON.stringify(v.last_failure), 300)}`);
+      if (v.blockers.length) { p.blocked = v.blockers; log(`probeclip   ${p.key} 막힘 ${short(JSON.stringify(v.blockers), 600)}`); }
+    } catch (e) { p.blocked = [{ code: e.code, message: e.message }]; log(`probeclip 미리보기 ${p.key} 오류 ${e.code} ${short(e.message, 200)}`); }
+  }
+  const cp = require('./services/clipplan').get(a.product_id, assetId);
+  if (cp) log(`probeclip 동작계획 ${short(JSON.stringify(cp), 2500)}`);
+  log(`probeclip 예상 합계 ${total}원 (승인 한도 ${LIMIT}원)`);
+  if (plans.some((p) => p.blocked)) { log('probeclip 막힌 항목이 있어 만들지 않음 (운영자 설정은 바꾸지 않음)'); log(`probeclip ${runId} 끝`); return; }
+  if (total > LIMIT) { log('probeclip 예상 합계가 승인 한도를 넘어 만들지 않음'); log(`probeclip ${runId} 끝`); return; }
+  let spent = 0;
+  for (const p of plans) {
+    if (spent + p.est > LIMIT) { log(`probeclip ${p.key} 건너뜀 (누적 ${spent}원 + ${p.est}원 > ${LIMIT}원)`); continue; }
+    let job;
+    try { job = (await production.videoFromImage(owner, assetId, { mode: p.mode, model_id: p.model_id, seconds: p.seconds })).job; } catch (e) { log(`probeclip ${p.key} 만들기 실패 ${e.code} ${short(e.message, 200)}`); continue; }
+    log(`probeclip ${p.key} 작업 #${job.id} 시작`);
+    const until = Date.now() + 12 * 60000;
+    while (Date.now() < until && !production.getJob(job.id, owner).terminal) await new Promise((ok) => setTimeout(ok, 5000));
+    const j = production.getJob(job.id, owner);
+    const cost = j.totals?.committed ?? 0;
+    spent += cost;
+    const f = j.outcomes.finals?.clip || {};
+    log(`probeclip ${p.key} 결과 #${j.id} ${j.job_status} 비용=${cost}원 누적=${spent}원 검수=${f.review || ''} 점수=${f.score ?? ''} 길이=${f.duration ?? ''} 잘림=${short(JSON.stringify(f.trimmed || null), 200)} 프레임검사=${short(JSON.stringify(j.outcomes.overlay || null), 300)} 오류=${short(f.error || '', 200)}`);
+    for (const sc of j.scenes) {
+      const pr = db.one('SELECT generation_prompt FROM generation_scenes WHERE id = ?', sc.id)?.generation_prompt;
+      log(`probeclip   ${p.key} 장면 ${sc.scene_type} ${String(sc.model_id).replace('fal-ai/', '')} ${sc.scene_status} 비용=${sc.actual_cost ?? ''} 오류=${sc.error_code || ''} ${short(sc.error_message, 160)} ${sc.generated_asset_id ? `url=${mediaUrl(sc.generated_asset_id)}` : ''}`);
+      if (pr) log(`probeclip   ${p.key} 지시문 ${short(pr, 2500)}`);
+    }
+    if (f.asset_id) {
+      const rv = db.one('SELECT review_status, total_score, failure_reasons, uncertain_items FROM quality_reviews WHERE asset_id = ? ORDER BY id DESC LIMIT 1', f.asset_id);
+      log(`probeclip   ${p.key} 완성 영상 url=${mediaUrl(f.asset_id)} 검수=${rv?.review_status} ${rv?.total_score} 사유=${short(rv?.failure_reasons, 500)} 불확실=${short(rv?.uncertain_items, 300)}`);
+    }
+  }
+  log(`probeclip 실제 합계 ${spent}원`);
+  log(`probeclip ${runId} 끝`);
+}
+
 async function runProbeCp(runId) {
   const coupang = require('./providers/coupang');
   log(`probecp ${runId} 시작`);
@@ -744,4 +818,4 @@ async function runProbeCp(runId) {
   log(`probecp ${runId} 끝`);
 }
 
-module.exports = { runProbeCost, runProbeJob, runProbeCp, runProbeImg, runProbeVid, run, run3, runImages, runFix, runProbe, runProbeIg, runProbeIg2, runProbeNaver, runProbeDisc, runProbeDisc2 };
+module.exports = { runProbeClip, runProbeCost, runProbeJob, runProbeCp, runProbeImg, runProbeVid, run, run3, runImages, runFix, runProbe, runProbeIg, runProbeIg2, runProbeNaver, runProbeDisc, runProbeDisc2 };

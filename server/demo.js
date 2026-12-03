@@ -677,7 +677,7 @@ async function runProbeJob(runId) {
         chunks(`  s#${sc.id}.prompt`, sc.generation_prompt);
         if (ex.fix_notes) chunks(`  s#${sc.id}.fix`, ex.fix_notes);
         for (const aid of [ex.failed_asset_id, sc.generated_asset_id].filter(Boolean)) {
-          for (const q of db.all('SELECT review_status, total_score, critical_failure, failure_reasons, uncertain_items, technical, identity_score || '/' || realism_score || '/' || consistency_score || '/' || interaction_score || '/' || camera_score || '/' || clarity_score AS scores FROM quality_reviews WHERE asset_id = ? ORDER BY id DESC LIMIT 2', aid)) {
+          for (const q of db.all(`SELECT review_status, total_score, critical_failure, failure_reasons, uncertain_items, technical, identity_score || '/' || realism_score || '/' || consistency_score || '/' || interaction_score || '/' || camera_score || '/' || clarity_score AS scores FROM quality_reviews WHERE asset_id = ? ORDER BY id DESC LIMIT 2`, aid)) {
             chunks(`  s#${sc.id}.review(a${aid})`, `${q.review_status} total=${q.total_score} crit=${q.critical_failure} scores=${q.scores || ''} reasons=${q.failure_reasons} uncertain=${q.uncertain_items} tech=${short(q.technical, 400)}`);
           }
           log(`probejob   s#${sc.id} asset a${aid} url=${mediaUrl(aid)}`);
@@ -779,6 +779,27 @@ async function runProbeSet(runId) {
   log(`probeset 기본 AI 이미지 수 ${before} → ${settings.getSection('production').default_image_count}`);
 }
 
+/** probeprompt:<상품 번호> — 새 코드로 이미지 지시문만 만들어 보기 (생성·비용 없음): 첫 장 + 불합격 재생성(안전) 지시문 */
+async function runProbePrompt(runId) {
+  const pid = Number(runId.split(':')[1]);
+  const analysisSvc = require('./services/analysis');
+  const variety = require('./services/variety');
+  const p = db.one('SELECT owner_id, attributes FROM products WHERE id = ?', pid);
+  if (!p) { log(`probeprompt #${pid} 없음`); return; }
+  const c = db.J(p.attributes, {}).creative || {};
+  const a = analysisSvc.latest(pid)?.analysis || {};
+  const tpl = require('./services/templates').get('hand_showcase');
+  const chunks = (tag, text, n = 1500) => { const t = String(text || '').replace(/\n/g, '⏎'); for (let i = 0; i < t.length; i += n) log(`probeprompt ${tag}[${i / n}] ${t.slice(i, i + n)}`); };
+  log(`probeprompt #${pid} placed=${analysisSvc.isPlaced(c.physical, c.operation)} concept=${short(c.scene, 300)}`);
+  // 이번 실패와 같은 연출(바짝 붙은 구도·원목 탁자·늦은 오후 빛·어두운 감성)을 일부러 넣어 본다
+  const v = { role: 'hook', angle: 'close_detail', surface: 'oak', light: 'golden', look: 'moody' };
+  chunks('hook', analysisSvc.buildImagePrompt(a, tpl, c, 'hook', v, 0, { physical: c.physical, operation: c.operation }));
+  const fix = analysisSvc.fixNotesEn(['판매 옵션과 다른 색상', '기준 이미지의 은색/흰색 계열 퀼팅 커튼과 달리 황금빛/갈색 빛을 띰']);
+  chunks('retry', analysisSvc.buildImagePrompt(a, null, null, 'plain', null, 0, { physical: c.physical, operation: c.operation, fixNotes: fix }));
+  log(`probeprompt variety=${JSON.stringify(variety.promptLines(v, { placed: true }))}`);
+  log(`probeprompt ${runId} 끝`);
+}
+
 async function runProbeCp(runId) {
   const coupang = require('./providers/coupang');
   log(`probecp ${runId} 시작`);
@@ -842,4 +863,4 @@ async function runProbeCp(runId) {
   log(`probecp ${runId} 끝`);
 }
 
-module.exports = { runProbeSet, runProbeClip, runProbeCost, runProbeJob, runProbeCp, runProbeImg, runProbeVid, run, run3, runImages, runFix, runProbe, runProbeIg, runProbeIg2, runProbeNaver, runProbeDisc, runProbeDisc2 };
+module.exports = { runProbePrompt, runProbeSet, runProbeClip, runProbeCost, runProbeJob, runProbeCp, runProbeImg, runProbeVid, run, run3, runImages, runFix, runProbe, runProbeIg, runProbeIg2, runProbeNaver, runProbeDisc, runProbeDisc2 };

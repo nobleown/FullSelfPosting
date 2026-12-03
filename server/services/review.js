@@ -29,6 +29,8 @@ const REVIEW_SCHEMA = {
     operation_issue: { type: 'STRING' },
     // 첫 장: 상품의 핵심 순간(예: 드라이기 바람에 그림이 부풀어 오름)이 분명히 보이는지 (첫 장이 아니면 true)
     key_moment_visible: { type: 'BOOLEAN' },
+    // 불합격일 때 다음 생성에서 고칠 점 (이미지 모델에 그대로 넣는 영어 한 문장)
+    fix_en: { type: 'STRING' },
   },
   required: ['identity', 'realism', 'consistency', 'interaction', 'camera', 'clarity', 'hands_present', 'critical_failures', 'failure_reasons', 'uncertain_items'],
 };
@@ -60,7 +62,7 @@ function store(assetId, model, s, total, status, technical = {}) {
   total, (s.critical_failures || []).length ? 1 : 0, status,
   db.S([...(s.critical_failures || []).map((c) => `[즉시 탈락] ${c}`), ...(s.failure_reasons || [])]), db.S(s.uncertain_items || []), db.S(technical));
   db.run('UPDATE media_assets SET quality_score = ?, validation_status = ? WHERE id = ?', total, status.toLowerCase(), assetId);
-  return { asset_id: assetId, total, status, failure_reasons: s.failure_reasons, critical: s.critical_failures };
+  return { asset_id: assetId, total, status, failure_reasons: s.failure_reasons, critical: s.critical_failures, fix_en: technical.fix_en || null };
 }
 
 async function gem(ownerId, intro, refs, targets) {
@@ -93,7 +95,8 @@ async function reviewImage(ownerId, asset, refs, { physical, operation, usageRef
   ].join('\n') : '';
   const useNote = usageRefs.length ? `\n기준 이미지 중 마지막 ${usageRefs.length}장은 이 상품을 실제로 사용하는 사진입니다. 검수 대상의 잡는 법·누르는 부위·나오는 지점과 방향이 이 사진과 같은지 비교하세요(동일성 점수는 상품 사진 기준).` : '';
   const momentNote = mustShow ? `\n이 이미지는 글의 첫 장입니다. 이 상품의 핵심 순간이 한눈에 분명히 보여야 합니다: ${mustShow}\n분명히 보이면 key_moment_visible=true, 빠졌거나(예: 결과물만 있고 그 변화를 일으키는 도구·동작이 없음) 알아보기 어려우면 false 로 하고 failure_reasons 에 무엇이 빠졌는지 쓰세요.` : '';
-  const r = await gem(ownerId, INTRO('AI 생성 이미지') + sizeNote + opNote + useNote + (sceneNote || '') + momentNote, [...refs, ...usageRefs], [{ buffer: assets.readFile(asset), mime: asset.mime }]);
+  const fixNote = '\n문제가 있으면 fix_en 에 다음에 다시 만들 때 고칠 점을 영어 한 문장으로 쓰세요(기준 이미지의 실제 모양·색·크기·설치·사용 방법 기준으로 무엇을 어떻게 바꿀지. 예: show the silver quilted panel flat over the whole window in neutral daylight, not hanging from a rod). 글자·로고·자막이라는 단어는 쓰지 마세요. 문제가 없으면 빈 문자열.';
+  const r = await gem(ownerId, INTRO('AI 생성 이미지') + sizeNote + opNote + useNote + (sceneNote || '') + momentNote + fixNote, [...refs, ...usageRefs], [{ buffer: assets.readFile(asset), mime: asset.mime }]);
   const s = r.json;
   if (s && mustShow && s.key_moment_visible === false) s.critical_failures = [...new Set([...(s.critical_failures || []), '첫 장 핵심 장면 누락'])];
   // 작동 방식이 틀리면 점수와 관계없이 탈락 (예: 하향 분사 제품이 위로 분사, 레버가 아닌 용기를 잡음)
@@ -103,7 +106,8 @@ async function reviewImage(ownerId, asset, refs, { physical, operation, usageRef
   }
   const total = computeScore(s);
   const st = classify(total, (s.critical_failures || []).length > 0, passScore);
-  return store(asset.id, r.model, s, total, st);
+  const fixEn = String(s.fix_en || '').replace(/\s+/g, ' ').trim().slice(0, 300);
+  return store(asset.id, r.model, s, total, st, fixEn && !/[가-힣]/.test(fixEn) && st !== 'PASS' ? { fix_en: fixEn } : {});
 }
 
 async function reviewVideo(ownerId, asset, refs, { sceneNote = '' } = {}) {

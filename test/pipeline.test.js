@@ -1459,7 +1459,7 @@ test('작동 방식 오류 방지: 잡는 곳·작동 부위·나오는 곳과 �
     [/requests\/op-\d\/status/, () => json(200, { status: 'COMPLETED' })], [/requests\/op-\d$/, () => json(200, { images: [{ url: 'https://fal.media/out/ai.jpg' }] })],
     [(u, o) => /generateContent/.test(u) && (JSON.parse(o.body).contents[0].parts[0].text || '').includes('실제 판매 상품의 기준 이미지'), (u, o) => {
       reviews++; reviewText = JSON.parse(o.body).contents[0].parts[0].text;
-      return geminiReply(reviews === 1 ? { ...PASS_REVIEW, operation_correct: false, operation_issue: '분사가 위쪽 뚜껑에서 옆으로 나오고 유리 용기를 잡고 있음' } : { ...PASS_REVIEW, operation_correct: true });
+      return geminiReply(reviews === 1 ? { ...PASS_REVIEW, operation_correct: false, operation_issue: '분사가 위쪽 뚜껑에서 옆으로 나오고 유리 용기를 잡고 있음', fix_en: 'the mist must come out of the nozzle at the bottom of the base straight down, with the thumb on the grey lever, not from the top cap' } : { ...PASS_REVIEW, operation_correct: true });
     }],
   ]);
   for (let i = 0; i < 8; i++) await production.advance(jid);
@@ -1467,7 +1467,9 @@ test('작동 방식 오류 방지: 잡는 곳·작동 부위·나오는 곳과 �
   assert.ok(reviewText.includes('손으로 잡는 곳') && reviewText.includes('grey front lever'), '검수에 실제 작동 방식 전달');
   assert.equal(prompts.length, 2, '탈락 후 1회 다시 생성');
   assert.ok(prompts[0].includes('HOW THIS PRODUCT IS ACTUALLY USED'));
-  assert.ok(prompts[1].includes('REJECTED FOR') && prompts[1].includes('위쪽 뚜껑에서 옆으로'), '실패 이유를 다음 지시문에');
+  assert.ok(prompts[1].includes('REJECTED FOR') && prompts[1].includes('nozzle at the bottom of the base straight down'), '검수가 이미지를 보고 쓴 영어 고칠 점을 다음 지시문에');
+  assert.ok(prompts[1].includes('the way it is used or installed was wrong'), '작동 방식 오류 → 영어 고칠 점');
+  assert.ok(!/[가-힣]{4,}/.test(prompts[1].split('THE PREVIOUS ATTEMPT WAS REJECTED FOR:')[1].split('\n')[0]), '고칠 점에 한국어 문장 없음');
   const sc = db.one('SELECT * FROM generation_scenes WHERE id = ?', sid);
   const first = db.one("SELECT * FROM quality_reviews WHERE asset_id = (SELECT MIN(id) FROM media_assets WHERE product_id = ? AND kind = 'ai_image')", pid);
   assert.equal(first.review_status, 'FAIL', '작동 방식이 틀리면 점수와 관계없이 탈락');
@@ -2353,4 +2355,70 @@ test('쇼츠형 영상(동작 하나): 이미지마다 동작 계획 1번 → �
     settings.saveSection('budget', { clip_cap_krw: 0 });
     settings.saveSection('production', { feature_ai_clip: false });
   }
+});
+
+// 커튼(창에 붙이는 150cm 퀼팅 패널) 실제 사례: 노을빛·어두운 감성 연출로 은색이 갈색이 되어 탈락 → 가성비 모델이 "탁자 위·손에 든" 연출을 따라 가방 모양으로 그려 다시 탈락
+const CURTAIN_DESIGN = {
+  physical: { size: '150cm x 150cm', scale: 'covers an entire standard bedroom window frame completely', handling: 'held by the upper corners with both hands to align and attach to the window frame', avoid: 'a tiny handheld piece of fabric' },
+  operation: { orientation: 'kept upright and flat against the window surface', grip: 'both hands hold the upper corners', direction: 'flat against the window glass', output: 'blocks cold draft and sunlight' },
+};
+
+test('설치·대형 상품(창에 붙이는 커튼): 탁자 위·손에 든 연출과 색을 바꾸는 빛을 넣지 않고, 실제 설치 상태·본래 색을 지시', () => {
+  const variety = require('../server/services/variety');
+  assert.equal(analysis.isPlaced(CURTAIN_DESIGN.physical, CURTAIN_DESIGN.operation), true);
+  assert.equal(analysis.isPlaced({ size: '20cm 4단', handling: 'held in one hand' }, { orientation: 'upright on a shelf' }), false, '작은 상품은 그대로');
+  const tpl = { prompt: 'A hand holding the exact product at a front or 45-degree angle in a natural indoor space.' };
+  const v = { role: 'hook', angle: 'close_detail', surface: 'oak', light: 'golden', look: 'moody' };
+  const p = analysis.buildImagePrompt({ product_name: 'curtain', product_color: 'silver and black' }, tpl, { scene: 'heavy thermal curtains hanging by a window' }, 'hook', v, 0, CURTAIN_DESIGN);
+  assert.match(p, /PLACEMENT \(overrides the scene concept and variation lines if they conflict\)/);
+  assert.match(p, /never shrunk, folded, rolled up, turned into a small handheld object, or set on a table/);
+  assert.ok(!p.includes('- Surface:') && !p.includes('light oak'), '탁자 바닥면 연출 없음');
+  assert.ok(!p.includes('A hand holding the exact product'), '손에 든 템플릿 연출 없음');
+  assert.ok(!p.includes('Close-up that fills most of the frame') && p.includes('whole product at full size in its real installed place'), '바짝 붙은 구도 대신 전체가 보이는 구도');
+  assert.match(p, /COLOR ACCURACY: neutral white balance on the product/);
+  for (const bad of ['Warm late-afternoon sunlight', 'moody low-key look', 'warm table lamp', 'Warm, cozy color tone']) assert.ok(!p.includes(bad), bad);
+  // 모든 빛·느낌 선택지가 상품 색을 바꾸지 않는 문구
+  for (const dim of ['light', 'look']) for (const x of variety.POOLS[dim]) assert.doesNotMatch(x.en, /^Warm|golden|moody low-key|warm table lamp/i, `${dim}.${x.id}`);
+  // 작은 상품은 지금처럼 다양한 바닥면·구도
+  const small = analysis.buildImagePrompt({ product_name: 'shelf' }, tpl, { scene: 's' }, 'hook', v, 0, { physical: { size: '20cm' } });
+  assert.ok(small.includes('- Surface:') && small.includes('A hand holding the exact product') && !small.includes('PLACEMENT ('));
+  // 예전에 저장된(목록에 없는) 연출 값이 있어도 오류 없이 그 줄만 생략
+  assert.doesNotThrow(() => variety.promptLines({ role: 'hook', angle: 'gone', light: 'gone' }));
+});
+
+test('이미지 검수 불합격 → 1회 재생성은 한도 안의 가장 좋은 모델 + 연출 없는 안전 지시문 + 영어 고칠 점 (가성비 모델로 같은 연출 반복 금지)', async () => {
+  const creative = require('../server/services/creative');
+  const pid = Number(db.run("INSERT INTO products (owner_id, title, stage) VALUES (?, '단열 커튼 재생성', 'produce')", OWNER).lastInsertRowid);
+  await assets.saveBuffer({ ownerId: OWNER, productId: pid, buffer: makeImage(dir, 'qr-ref.jpg', 'silver'), kind: 'original_image', sourceType: 'upload', rights: 'owned' });
+  products.patch(OWNER, pid, { attributes: { creative: { angle_id: 'problem_solution', label: '문제 해결', scene: 'heavy thermal curtains hanging by a window', ...CURTAIN_DESIGN, design_version: creative.DESIGN_VERSION, usage_key: '' } } });
+  const ref = db.one("SELECT id FROM media_assets WHERE product_id = ? AND kind = 'original_image'", pid);
+  const jid = Number(db.run("INSERT INTO generation_jobs (owner_id, product_id, generation_options, idempotency_key, budget_cap_krw, job_status, plan) VALUES (?, ?, '{}', 'qr-1', 215, 'generating_ai_image', ?)",
+    OWNER, pid, JSON.stringify({ options: { ai_image: true }, reference_asset_id: ref.id, finals: [], ai_images: [{ order: 1, role: 'hook', model_id: 'fal-ai/flux-2-pro/edit' }] })).lastInsertRowid);
+  const sid = Number(db.run("INSERT INTO generation_scenes (job_id, scene_order, scene_type, duration, model_id, scene_status, extra) VALUES (?, 1, 'ai_image', 0, 'fal-ai/flux-2-pro/edit', 'pending', ?)", jid,
+    JSON.stringify({ role: 'hook', variety: { role: 'hook', angle: 'close_detail', surface: 'oak', light: 'golden', look: 'moody' } })).lastInsertRowid);
+  const subs = [];
+  let reviews = 0;
+  const mk = apiMock([
+    [(u, o) => /generativelanguage/.test(u) && JSON.parse(o.body).contents[0].parts[0].text.includes('실제 판매 상품의 기준 이미지'), () => (++reviews === 1
+      ? geminiReply({ ...PASS_REVIEW, identity: 55, critical_failures: ['판매 옵션과 다른 색상'], failure_reasons: ['기준 이미지의 은색 퀼팅 커튼과 달리 황금빛/갈색 빛을 띰'] })
+      : geminiReply(PASS_REVIEW))],
+    [(u, o) => /queue\.fal\.run\/fal-ai\/(flux-2-pro\/edit|flux-pro\/kontext|gpt-image-1\.5\/edit)$/.test(u) && o.method === 'POST', (u, o) => { subs.push({ url: u, body: JSON.parse(o.body) }); const k = `qr-${subs.length}`; return json(200, { request_id: k, status_url: `https://queue.fal.run/x/requests/${k}/status`, response_url: `https://queue.fal.run/x/requests/${k}` }); }],
+    [/requests\/qr-\d\/status/, () => json(200, { status: 'COMPLETED' })],
+    [/requests\/qr-\d$/, () => json(200, { images: [{ url: 'https://fal.media/out/ai.jpg' }] })],
+  ]);
+  try { for (let i = 0; i < 8; i++) { await production.advance(jid); if (production.getJob(jid, OWNER).terminal) break; } } finally { mk.restore(); }
+  assert.equal(subs.length, 2, '처음 1번 + 불합격 재생성 1번');
+  assert.match(subs[0].body.prompt, /VARIATION \(make this photo/);
+  assert.match(subs[0].body.prompt, /PLACEMENT \(/, '처음부터 설치 상태 지시');
+  assert.match(subs[1].url, /flux-2-pro\/edit$/, '재생성도 한도 안의 가장 좋은 모델 (가성비 모델로 내리지 않음)');
+  const p2 = subs[1].body.prompt;
+  assert.ok(!p2.includes('VARIATION (make this photo') && !p2.includes('hook image') && !p2.includes('hanging by a window'), '재생성은 연출·콘셉트 없는 안전 지시문');
+  assert.match(p2, /THE PREVIOUS ATTEMPT WAS REJECTED FOR: the product colors were wrong/);
+  assert.ok(!/황금빛|판매 옵션/.test(p2), '한국어 불합격 문장은 넣지 않음');
+  assert.match(p2, /PLACEMENT \(/);
+  assert.match(p2, /COLOR ACCURACY/);
+  const sc = db.one('SELECT * FROM generation_scenes WHERE id = ?', sid);
+  assert.equal(sc.validation_status, 'PASS');
+  assert.match(db.J(sc.extra).fix_reasons_ko, /황금빛/, '화면 표시용 한국어 이유는 보관');
+  assert.equal(db.one('SELECT include_in_post FROM media_assets WHERE id = ?', sc.generated_asset_id).include_in_post, 1, '합격한 재생성 이미지가 게시 대상');
 });

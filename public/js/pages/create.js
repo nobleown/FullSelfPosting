@@ -777,6 +777,8 @@ async function stepMedia(env) {
     clearInterval(poll); poll = null; clearInterval(etaTimer); etaTimer = null; etaEnd = null;
     drawJob();
     await refreshAssets(); drawPick(); drawPlan();
+    // 위쪽 "이 스레드 비용"도 새로 (예전에는 화면을 처음 열 때 값에 머물러 0원으로 보였음)
+    try { await env.reload(); env.drawHead(); } catch { /* 비용 표시만 못 바꿈 */ }
   }
 
   function drawJob() {

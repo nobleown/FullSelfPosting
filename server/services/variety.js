@@ -33,18 +33,18 @@ const POOLS = {
   light: [
     P('morning', '아침 창가 햇살', 'Bright fresh morning daylight from a window, soft shadows.'),
     P('overcast', '흐린 날 부드러운 빛', 'Soft, even overcast daylight with gentle low-contrast shadows.'),
-    P('golden', '늦은 오후 노을빛', 'Warm late-afternoon sunlight with long soft shadows.'),
-    P('lamp', '저녁 스탠드 조명', 'Evening indoor light from a warm table lamp, cozy pools of light.'),
+    P('golden', '늦은 오후 창가 빛', 'Late-afternoon daylight from a window with long soft shadows; neutral white balance on the product.'),
+    P('lamp', '저녁 실내 조명', 'Evening indoor light from ceiling and table lamps, cozy room; the product itself evenly lit in neutral white light.'),
     P('ceiling', '형광등 실내조명', 'Ordinary cool-white ceiling light of an apartment at night, realistic and slightly flat.'),
     P('backlight', '창을 등진 역광', 'Gentle backlight from a window behind, with soft rim light on the product.'),
   ],
   look: [
     P('snapshot', '휴대폰으로 툭 찍은 느낌', 'Casual smartphone snapshot look, natural colors, slight imperfection in framing.'),
     P('airy', '밝고 산뜻한 느낌', 'Bright, airy and clean look with light tones (still a real phone photo, not a studio ad).'),
-    P('warm', '따뜻하고 아늑한 느낌', 'Warm, cozy color tone with soft contrast.'),
+    P('warm', '아늑한 느낌(소품·공간으로)', 'Cozy, homey feel created by the room and props, soft contrast; the product keeps its true colors.'),
     P('muted', '차분한 저채도 느낌', 'Calm muted colors, low saturation, natural film-like softness.'),
     P('vivid', '선명하고 생생한 느낌', 'Crisp, vivid but natural colors, sharp focus on the product.'),
-    P('moody', '살짝 어두운 감성 느낌', 'Slightly darker, moody low-key look with the product clearly lit.'),
+    P('moody', '차분한 감성 느낌(배경만)', 'Calm, slightly lower-key background while the product itself is brightly and evenly lit in its true colors.'),
   ],
   surface: [
     P('oak', '밝은 원목 테이블', 'light oak wooden surface'),
@@ -103,18 +103,26 @@ function pick(ownerId, role = 'hook', sameJob = [], rand = Math.random) {
   return out;
 }
 
-/** 프롬프트에 넣을 연출 문구 */
-function promptLines(v) {
+// 설치·부착·착용하거나 큰 상품(커튼·블라인드·매트 등)에 맞는 구도. 탁자 위·위에서 내려다보기·바짝 붙은 구도는 상품을 작은 물건처럼 바꿔 그리게 만든다
+const PLACED_ANGLES = new Set(['eye_level', 'wide_room', 'off_center', 'pov']);
+const PLACED_COMPOSITION = 'Eye-level shot that shows the whole product at full size in its real installed place, with some of the room around it.';
+
+/**
+ * 프롬프트에 넣을 연출 문구.
+ * opts.placed = 설치·부착·착용하거나 탁자에 올릴 수 없는 큰 상품 → "탁자 위" 바닥면·탁자 구도는 넣지 않음 (상품 사실과 충돌하면 모델이 상품을 바꿔 버림)
+ */
+function promptLines(v, opts = {}) {
   if (!v) return [];
-  const g = (dim) => POOLS[dim].find((x) => x.id === v[dim]);
+  const g = (dim) => POOLS[dim].find((x) => x.id === v[dim]); // 예전에 저장된 값이 목록에 없으면 그 줄은 생략
   const lines = ['VARIATION (make this photo look different from other photos; product itself unchanged):'];
-  if (v.angle) lines.push(`- Composition: ${g('angle').en}`);
-  if (v.framing) lines.push(`- Framing: ${g('framing').en} Keep the product seen from a viewpoint similar to the reference.`);
-  if (v.moment) lines.push(`- Moment: ${g('moment').en}`);
-  if (v.surface) lines.push(`- Surface: the product rests on a ${g('surface').en} (only if it suits where this product is normally used; otherwise pick a believable surface of a similar tone).`);
-  if (v.interior) lines.push(`- Background style: a ${g('interior').en}, in the kind of room where this product is normally used.`);
-  if (v.light) lines.push(`- Light: ${g('light').en}`);
-  if (v.look) lines.push(`- Photo look: ${g('look').en}`);
+  if (v.angle && g('angle')) lines.push(`- Composition: ${opts.placed && !PLACED_ANGLES.has(v.angle) ? PLACED_COMPOSITION : g('angle').en}`);
+  if (v.framing && g('framing')) lines.push(`- Framing: ${g('framing').en} Keep the product seen from a viewpoint similar to the reference.`);
+  if (v.moment && g('moment')) lines.push(`- Moment: ${g('moment').en}`);
+  if (v.surface && g('surface') && !opts.placed) lines.push(`- Surface: the product rests on a ${g('surface').en} (only if it suits where this product is normally used; otherwise pick a believable surface of a similar tone).`);
+  if (v.interior && g('interior')) lines.push(`- Background style: a ${g('interior').en}, in the kind of room where this product is normally used.`);
+  if (v.light && g('light')) lines.push(`- Light: ${g('light').en}`);
+  if (v.look && g('look')) lines.push(`- Photo look: ${g('look').en}`);
+  lines.push('- These variations change only the room, light and camera; they never change the product, its size or where and how it is placed.');
   return lines;
 }
 
@@ -124,4 +132,4 @@ function summary(v) {
   return (DIMS[v.role] || DIMS.hook).map((dim) => POOLS[dim].find((x) => x.id === v[dim])?.ko).filter(Boolean).join(' · ');
 }
 
-module.exports = { POOLS, DIMS, pick, promptLines, summary, recentVarieties };
+module.exports = { POOLS, DIMS, PLACED_ANGLES, pick, promptLines, summary, recentVarieties };

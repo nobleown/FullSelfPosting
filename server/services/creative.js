@@ -109,12 +109,17 @@ async function generate(ownerId, productId, { exclude } = {}) {
           `확인된 특징: ${f.features.join(' / ') || '없음'}`, `장점: ${f.benefits.join(' / ') || '없음'}`,
           `추천 대상: ${f.targets.join(' / ') || '없음'}`, `사용 환경: ${f.environment || '일반 가정'}`,
           `지금 시즌: ${currentSeason()}`, `요즘 인기 쇼핑 글 트렌드 키워드: ${trendWords.join(', ') || '없음'}`,
+          // 사진을 못 보는 단계라 상품 종류 이름만으로 흔한 모양을 상상함(예: 창에 붙이는 단열 패널 → "커튼봉에 걸린 커튼") → 분석된 실제 모양·쓰는 법을 준다
+          ...(a?.product_identity || a?.product_color ? [`실제 상품 모양(사진 분석): ${[a.product_identity, a.product_color, a.product_material].filter(Boolean).join(' / ')}`] : []),
+          ...(attrs.creative?.physical?.size || attrs.creative?.physical?.handling ? [`실제 크기·쓰는 법: ${[attrs.creative.physical.size, attrs.creative.physical.scale, attrs.creative.physical.handling].filter(Boolean).join(' / ')}`] : []),
+          ...(attrs.creative?.operation?.orientation ? [`설치·사용 상태: ${[attrs.creative.operation.orientation, attrs.creative.operation.direction].filter(Boolean).join(' / ')}`] : []),
           `이 계정이 최근에 쓴 콘셉트(가능하면 피하기): ${avoid.map((id) => BY_ID[id]?.label || id).join(', ') || '없음'}`,
           ...(hints ? [`내 글 실제 성과(최근 60일): 반응이 좋았던 콘셉트 ${hints.best.map((x) => `${x.label}(평균 조회 ${x.avg_views}${x.ctr != null ? `, 클릭률 ${x.ctr}%` : ''})`).join(', ')} / 약했던 콘셉트 ${hints.worst.map((x) => x.label).join(', ')}. 상품에 맞으면 잘 된 콘셉트를 우선 고려하세요.`] : []),
           ...(src ? ['', `원문 영상 장면(가장 중요한 근거): ${src.summary_ko} / 사람들이 반응한 이유: ${src.selling_point_ko || src.key_moment_ko} / 핵심 순간: ${src.key_moment_ko}. 이 순간이 이 상품의 매력이에요. 콘셉트와 첫 줄은 이 순간과 한 이야기가 되게 고르세요.`] : []),
           '', '아래 콘셉트 중 이 상품의 특성·장점·시즌·트렌드에 가장 잘 맞고 클릭을 부를 하나를 고르세요:',
           ...allowed.map((x) => `- ${x.id}: ${x.label} — ${x.text}`),
           '', 'scene: 이미지 생성 모델에 줄 영어 장면 설명(2~3문장). 장소·소품·빛·구도. 상품 자체는 바꾸지 말 것. 글자·로고·사람 얼굴 없이. 손은 꼭 필요할 때 한 손만.',
+          '   scene 에서 상품은 위 "실제 상품 모양·설치 상태" 그대로 묘사하세요(같은 종류의 흔한 다른 모양으로 바꾸지 말 것. 예: 창틀에 평평하게 붙이는 퀼팅 단열 패널을 "커튼봉에 걸린 커튼"으로 쓰지 않음). 빛은 상품 본래 색이 그대로 보이는 밝은 자연광으로(노을·전구색·어두운 조명으로 상품 색을 바꾸지 않음).',
           'scene_ko: 그 장면을 한국어로 한 줄 요약. hook_idea: 본문 첫 줄 아이디어(25자 이내, 반말 구어체). structure: 본문 전개 방식 한 줄. reason: 이 콘셉트를 고른 이유 한 줄.',
         ].join('\n') }],
         schema: { type: 'OBJECT', required: ['angle_id', 'reason', 'scene', 'scene_ko', 'hook_idea', 'structure'], properties: {
@@ -314,4 +319,4 @@ function get(ownerId, productId) {
   return db.J(products.getOwned(productId, ownerId).attributes, {}).creative || null;
 }
 
-module.exports = { setOperationNote, ensureDesign, toEnglish, improveScene, ensureEffects, EFFECT_FALLBACK, ANGLES, generate, ensure, get, recentAngles, recentFirstLines, recentLastLines, currentSeason };
+module.exports = { DESIGN_VERSION, setOperationNote, ensureDesign, toEnglish, improveScene, ensureEffects, EFFECT_FALLBACK, ANGLES, generate, ensure, get, recentAngles, recentFirstLines, recentLastLines, currentSeason };

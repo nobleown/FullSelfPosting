@@ -163,11 +163,14 @@ async function createRegenJob(ownerId, assetId, { instruction = '' } = {}) {
         VALUES (?,?,?,?, 'queued', ?,?,?,?,?,?)`, ownerId, asset.product_id, db.S(plan.options), db.S(plan), plan.reference_asset_id || null, plan.template_id || null, analysisSvc.PROMPT_VERSION, key, Math.max(0, room), est.total_krw).lastInsertRowid);
     db.run(`INSERT INTO generation_scenes (job_id, scene_order, scene_type, purpose, template_id, duration, model_id, extra) VALUES (?, 1, 'ai_image', ?, ?, 0, ?, ?)`,
       id, plan.ai_images[0].purpose, plan.ai_images[0].template_id, model,
-      db.S({ attempts: 0, role, effect_index: effectIndex, prev_asset_id: role === 'effect' && effectIndex === 1 ? (scenesOf(srcJob.id, 'ai_image').find((x, i) => (x.extra.role || (i === 0 ? 'hook' : i === 1 ? 'usage' : 'effect')) === 'effect' && (x.extra.effect_index ?? Math.max(0, i - 2)) === 0)?.generated_asset_id || null) : null, regen_of: asset.id, fix_notes: issues.slice(0, 5).join('; ').slice(0, 600) || null, scene_override: imp.scene || null, instruction_en: imp.instruction_en || null, instruction_ko: instruction || null, variety }));
+      db.S({ attempts: 0, role, effect_index: effectIndex, prev_asset_id: role === 'effect' && effectIndex === 1 ? (scenesOf(srcJob.id, 'ai_image').find((x, i) => (x.extra.role || (i === 0 ? 'hook' : i === 1 ? 'usage' : 'effect')) === 'effect' && (x.extra.effect_index ?? Math.max(0, i - 2)) === 0)?.generated_asset_id || null) : null, regen_of: asset.id, fix_notes: issues.length ? analysisSvc.fixNotesEn(issues, db.J(rv?.technical, {}).fix_en) : null, fix_reasons_ko: issues.slice(0, 5).join('; ').slice(0, 600) || null, scene_override: imp.scene || null, instruction_en: imp.instruction_en || null, instruction_ko: instruction || null, variety }));
     return id;
   });
   return { job: getJob(jobId, ownerId), summary: imp.summary_ko, model, estimated_krw: est.total_krw };
 }
+
+/** 검수 불합격 재생성 모델 순서: 상품 모양·색 보존이 가장 좋은 모델부터, 한도에 안 들어가면 다음 */
+const QA_RETRY_MODELS = ['fal-ai/flux-2-pro/edit', 'fal-ai/flux-pro/kontext', 'fal-ai/gpt-image-1.5/edit'];
 
 // ---------------- 이미지 → 짧은 시연 영상 ----------------
 /** 시연 영상 시작 장면(변화 전)을 만들 이미지 편집 모델: 사진을 그대로 두고 상태만 바꾸는 데 강한 순서 */
@@ -648,7 +651,7 @@ async function stepAiImages(job) {
       if (prevFrame && !s.extra.safe_retry) sceneRefs.push(prevFrame);
       const extras = { source: sourceScene, single, prevFrameIndex: prevFrame && !s.extra.safe_retry ? sceneRefs.length : 0, physical: creative?.physical, operation: creative?.operation, usageRefIndex: usageIdx, sceneOverride: s.extra.scene_override, instruction: s.extra.instruction_en, person, request: oc.image_request_en, fixNotes: s.extra.fix_notes };
       const prompt = isBefore ? (s.extra.start_kind === 'shorts' ? analysisSvc.buildStartScenePrompt(analysis, s.extra.start_en, s.extra.look) : analysisSvc.buildBeforeFramePrompt(analysis, sourceScene, s.extra.start_en))
-        : s.extra.safe_retry ? analysisSvc.buildImagePrompt(analysis, null, null, 'plain', null, 0, { physical: creative?.physical, operation: creative?.operation, fixNotes: s.extra.fix_notes })
+        : s.extra.safe_retry || s.extra.qa_retry ? analysisSvc.buildImagePrompt(analysis, null, null, 'plain', null, 0, { physical: creative?.physical, operation: creative?.operation, fixNotes: s.extra.fix_notes, person })
         : analysisSvc.buildImagePrompt(analysis, tpl, creative, role, s.extra.variety, effIdx, extras);
       sceneUpdate(s.id, { submit_state: 'submitting', generation_prompt: prompt, extra: s.extra });
       if (cfg.provider === 'gemini') {
@@ -781,21 +784,24 @@ async function finishImage(job, s, buf, refs, ref, design = null) {
       // 상품 모양이 바뀐 이미지는 게시에서 빼고, AI 이미지가 하나도 남지 않으면 원문 이미지로 되돌림
       db.run('UPDATE media_assets SET include_in_post = 0 WHERE id = ?', asset.id);
       if (old) db.run('UPDATE media_assets SET include_in_post = 1 WHERE id = ?', old.id); // 다시 만든 것이 불합격이면 이전 이미지 유지
-      // 스레드 상한 안에서 저가 모델로 1회 재생성 (원문 모양 보존 지시 강화)
+      // 스레드 상한 안에서 1회 재생성: 한도에 들어가는 가장 좋은 모델 + 안전한 지시문(연출·콘셉트 없이 상품 사실·실제 설치 상태·본래 색만)
+      // (예전에는 가장 싼 모델로 같은 연출을 다시 시도 → 더 약한 모델이 충돌하는 지시를 더 잘못 그려 두 장 모두 불합격)
       if (!s.extra.qa_retry) {
         const mm = settings.getSection('models').image;
-        // 가성비 모델로 1회 (같은 모델이어도 됨: 실패 이유를 지시문에 넣어 다시 만든다)
-        const cheap = ['fal-ai/gpt-image-1.5/edit', 'fal-ai/flux-pro/kontext'].find((id) => mm[id] && imageModel.usableModel(id));
-        const fixNotes = [...(r.critical || []), ...(r.failure_reasons || [])].map(String).filter(Boolean).slice(0, 5).join('; ').slice(0, 600);
-        if (cheap) {
+        const reasons = [...(r.critical || []), ...(r.failure_reasons || [])].map(String).filter(Boolean);
+        const ladder = [...QA_RETRY_MODELS, s.model_id].filter((id, i, arr) => id && arr.indexOf(id) === i && mm[id] && imageModel.usableModel(id));
+        for (const id of ladder) {
           try {
-            const item = budget.estimate({ aiImages: [{ model_id: cheap }] }).items.find((i) => i.model_id === cheap);
+            const item = budget.estimate({ aiImages: [{ model_id: id }] }).items.find((i) => i.model_id === id);
             const rid = budget.reserve({ ownerId: job.owner_id, jobId: job.id, sceneId: s.id, item, capKrw: job.budget_cap_krw });
-            sceneUpdate(s.id, { model_id: cheap, scene_status: 'pending', submit_state: 'none', provider_request_id: null, validation_status: 'unchecked',
-              extra: { ...s.extra, qa_retry: true, fix_notes: fixNotes || null, failed_asset_id: asset.id, reserve_id: rid, status_url: null, response_url: null } });
+            sceneUpdate(s.id, { model_id: id, scene_status: 'pending', submit_state: 'none', provider_request_id: null, validation_status: 'unchecked',
+              extra: { ...s.extra, qa_retry: true, fix_notes: analysisSvc.fixNotesEn(reasons, r.fix_en), fix_reasons_ko: reasons.slice(0, 5).join('; ').slice(0, 600) || null, failed_asset_id: asset.id, failed_model: s.model_id, reserve_id: rid, status_url: null, response_url: null } });
             return;
-          } catch (re) { logError(job.owner_id, 'production', re, { job_id: job.id, scene_id: s.id, note: '검수 불합격 재생성 예산 부족' }); }
+          } catch (re) {
+            if (re.code !== 'BUDGET_EXCEEDED') { logError(job.owner_id, 'production', re, { job_id: job.id, scene_id: s.id, note: '검수 불합격 재생성 준비 실패' }); break; }
+          }
         }
+        logError(job.owner_id, 'production', new AppError('BUDGET_EXCEEDED', { message: '검수 불합격 재생성 예산 부족' }), { job_id: job.id, scene_id: s.id, models: ladder });
       }
       const left = db.one("SELECT COUNT(*) AS c FROM media_assets WHERE product_id = ? AND kind = 'ai_image' AND include_in_post = 1 AND deleted_at IS NULL", job.product_id).c;
       if (!left) db.run("UPDATE media_assets SET include_in_post = 1 WHERE product_id = ? AND kind = 'original_image' AND deleted_at IS NULL", job.product_id);

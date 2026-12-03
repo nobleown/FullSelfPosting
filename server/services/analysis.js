@@ -174,12 +174,53 @@ const PERSON_EN = { gender: { female: 'woman', male: 'man' }, age: { '20s': 'in 
  *  physical  = 실제 크기·비율·사용 방법 (원근·크기 왜곡 방지)
  *  sceneOverride = 다시 만들기에서 개선한 장면, instruction = 다시 만들 때 사용자가 쓴 의도(영문), request = 제작 옵션의 이미지 요청사항(영문)
  */
+/**
+ * 설치·부착·착용하는 상품이거나 탁자에 올릴 수 없을 만큼 큰 상품(커튼·블라인드·매트·가구 등)인지.
+ * 이런 상품에 "탁자 위 바닥면·위에서 내려다보기·손에 든 상품" 연출을 섞으면 모델이 상품을 작은 물건으로 바꿔 그린다(예: 커튼 → 가방).
+ */
+const INSTALLED_RE = /\b(window|windows|wall|walls|door|doors|ceiling|mounted|wall-mounted|hang|hangs|hung|hanging|install|installed|worn|wear|wears|wearing|bed frame|floor-standing|stands on the floor|covers? (?:an? |the )?(?:entire |whole )?(?:window|wall|door|bed|floor|sofa|seat))\b/i;
+function sizeCm(text) {
+  let max = 0;
+  for (const m of String(text || '').matchAll(/(\d+(?:\.\d+)?)\s*(mm|cm|m)\b/gi)) {
+    const v = Number(m[1]) * ({ mm: 0.1, cm: 1, m: 100 }[m[2].toLowerCase()]);
+    if (v > max) max = v;
+  }
+  return max;
+}
+function isPlaced(physical, operation) {
+  const ph = physical || {};
+  const op = operation || {};
+  if (sizeCm(ph.size) >= 60) return true;
+  return [ph.scale, ph.handling, op.orientation, op.direction].some((t) => t && INSTALLED_RE.test(t));
+}
+
+/** 검수 불합격 이유(한국어) → 이미지 모델에 줄 영어 고칠 점 (한국어 문장을 그대로 넣으면 모델이 읽지 못하거나 글자로 그림) */
+const IMG_FIX_EN = [
+  [/색상|색이|색깔|색감|황금|갈색|누런|노란|어두운 톤/, 'the product colors were wrong: keep exactly the colors, sheen and pattern of reference image 1 under neutral white light'],
+  [/형태|변형|구조|모양|다른 물건|다른 상품|접힌|접어|가방|뭉개/, 'the product shape was changed: keep exactly the shape and parts of the reference product, at full size in its real place of use'],
+  [/크기|비율|스케일|너무 작|너무 크/, 'the product size was wrong: true real-world size relative to the room, furniture and people'],
+  [/AI 생성 티|부자연|인공|CGI|합성|광고 같/, 'it looked AI-generated: make it an ordinary real smartphone photo'],
+  [/손가락|손이|손 모양|인체|해부|팔이/, 'the hands were wrong: natural hands with five fingers, or no hands at all'],
+  [/글자|문구|텍스트|로고|워터마크|자막/, 'there was added text: no added text, labels or logos'],
+  [/사용법|사용 방법|잘못된 사용|쓰는 법|작동 방식|설치|부착|잡는/, 'the way it is used or installed was wrong: show it exactly the way the reference images show it'],
+  [/허위|과장|없는 기능|존재하지 않는/, 'an invented function or result was shown: show only what the reference proves'],
+  [/어둡|흐릿|초점|선명|잘 안 보/, 'the product was too dark or unclear: bright, sharp, clearly visible product'],
+];
+/** specific: 검수 모델이 이미지를 보고 쓴 영어 고칠 점(있으면 맨 앞) */
+function fixNotesEn(reasons, specific = '') {
+  const list = (reasons || []).map(String);
+  const sp = specific && !/[가-힣]/.test(specific) ? [String(specific).trim()] : [];
+  const out = [...sp, ...new Set(list.flatMap((r) => IMG_FIX_EN.filter(([re]) => re.test(r)).map(([, t]) => t)))];
+  return (out.length ? out : ['stay much closer to the reference images: same product, real size, real use']).join('; ').slice(0, 700);
+}
+
 function buildImagePrompt(analysis, template, creative, role = 'hook', variety = null, effectIndex = 0, extras = {}) {
   const ex = extras || {};
   let eff = role === 'effect' ? (creative?.effect_scenes?.[effectIndex] || require('./creative').EFFECT_FALLBACK[effectIndex % 2]) : null;
   if (ex.sceneOverride && role === 'effect') eff = { ...eff, scene: ex.sceneOverride };
   if (ex.sceneOverride && role === 'hook') creative = { ...(creative || {}), scene: ex.sceneOverride };
   const ph = ex.physical;
+  const placed = isPlaced(ph, ex.operation);
   const g = PERSON_EN.gender[ex.person?.gender];
   const ag = PERSON_EN.age[ex.person?.age];
   const a = analysis || {};
@@ -201,6 +242,7 @@ function buildImagePrompt(analysis, template, creative, role = 'hook', variety =
       ...(ex.operation.user_note ? [`SELLER'S CORRECTION OF HOW IT WORKS (overrides anything above): ${ex.operation.user_note}`] : []),
       ...(ex.usageRefIndex ? [`REFERENCE IMAGE ${ex.usageRefIndex} is a real photo of this product being used: copy exactly how the hand holds it, which part is pressed, and where and in which direction the output comes out. Create a new scene with a different background, person and framing; do not copy that photo.`] : []),
       ...(ex.operation.wrong ? [`DO NOT depict the common wrong version: ${ex.operation.wrong}. If you cannot show the operation exactly right, show the product resting in place or the result instead of a wrong operation.`] : [])] : []),
+    ...(placed ? [`PLACEMENT (overrides the scene concept and variation lines if they conflict): the product appears at its full real size in its real place of use, installed, hung or worn exactly as in the reference images${[ph?.scale, ex.operation?.orientation].filter(Boolean).length ? ` (${[ph?.scale, ex.operation?.orientation].filter(Boolean).join('; ')})` : ''}; never shrunk, folded, rolled up, turned into a small handheld object, or set on a table or counter.`] : []),
     ...(ex.fixNotes ? [`THE PREVIOUS ATTEMPT WAS REJECTED FOR: ${ex.fixNotes}. Fix exactly these problems in this image.`] : []),
     ...(role !== 'plain' && (g || ag) ? [`PERSON (if a person appears): a Korean ${g || 'adult'}${ag ? ` ${ag}` : ''}, face not shown as described above.`] : []),
     ...(role !== 'plain' && ex.request ? [`ADDITIONAL REQUEST (follow it as long as the product stays exactly the same): ${ex.request}`] : []),
@@ -208,12 +250,15 @@ function buildImagePrompt(analysis, template, creative, role = 'hook', variety =
     ...(['usage', 'effect'].includes(role) ? [VIDEO_STILL] : []),
     ...(role !== 'plain' ? [ANTI_AI, NO_TEXT] : []),
     ...(ex.prevFrameIndex ? [`REFERENCE IMAGE ${ex.prevFrameIndex} is the previous frame of this same video: keep the exact same place, background, light, camera angle and the same hand/person; show the next moment of the action. Do not copy it unchanged.`] : []),
-    ...(role === 'plain' ? [] : require('./variety').promptLines(variety)),
+    ...(role === 'plain' ? [] : require('./variety').promptLines(variety, { placed })),
     `VERIFIED FEATURES: ${(a.verified_features || []).join('; ')}`,
     `COLOR/MATERIAL: ${a.product_color || ''} / ${a.product_material || ''}`,
     // 웹에서 모은 참고 이미지에는 다른 색상 옵션이 섞일 수 있음 → 판매 옵션(기준 이미지 1)의 색을 따름
     'PRODUCT COLOR: exactly the colors and pattern of reference image 1 (the option being sold). Other reference images may show other color options of the same product; use them only for shape and details.',
-    `SETTING: ${a.usage_environment || ''}. ${template && role === 'hook' ? template.prompt : ''}`,
+    // 따뜻한 빛·어두운 연출에서 은색·흰색 상품이 금색·갈색으로 바뀌어 "판매 옵션과 다른 색상"으로 탈락하는 것을 막음
+    'COLOR ACCURACY: neutral white balance on the product; its colors, sheen and pattern match reference image 1 exactly, with no warm, golden, brown, blue or dark color cast on the product, whatever the room light.',
+    // 템플릿 연출(예: "손에 든 상품")은 설치·대형 상품과 충돌 → 넣지 않음
+    `SETTING: ${a.usage_environment || ''}. ${template && role === 'hook' && !placed ? template.prompt : ''}`,
     `FORBIDDEN: ${(a.prohibited_ai_actions || []).join('; ')}`];
   const prompt = lines.join('\n');
   assertPreserved(prompt);
@@ -342,4 +387,4 @@ function assertPreserved(prompt) {
   if (missing.length) throw new AppError('GEMINI_SCHEMA_INVALID', { message: '프롬프트에 상품 보존 조건이 누락되었습니다.', detail: missing.join(',') });
 }
 
-module.exports = { usageRefs, ANALYSIS_SCHEMA, ANALYSIS_VERSION, PROMPT_VERSION, validate, analyze, latest, referenceImages, buildImagePrompt, buildVideoPrompt, buildMotionPrompt, buildBeforeFramePrompt, buildDemoMotionPrompt, buildClipPrompt, buildStartScenePrompt, CLIP_NEGATIVE, NEGATIVE, RISK };
+module.exports = { isPlaced, fixNotesEn, usageRefs, ANALYSIS_SCHEMA, ANALYSIS_VERSION, PROMPT_VERSION, validate, analyze, latest, referenceImages, buildImagePrompt, buildVideoPrompt, buildMotionPrompt, buildBeforeFramePrompt, buildDemoMotionPrompt, buildClipPrompt, buildStartScenePrompt, CLIP_NEGATIVE, NEGATIVE, RISK };

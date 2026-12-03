@@ -661,20 +661,28 @@ async function runProbeJob(runId) {
     const ss = db.J(p.attributes, {}).source_scene;
     if (ss) chunks(`ss#${p.id}`, JSON.stringify({ v: ss.version, status: ss.status, transform: ss.transform, before: ss.before_state, result_look: ss.result_look, must_show: ss.must_show, hook: ss.hook, steps: ss.steps, motion: ss.motion, frames: (ss.frames || []).length }));
     const an = db.one('SELECT analysis_json FROM product_analysis WHERE product_id = ? ORDER BY id DESC LIMIT 1', p.id);
-    if (an) { const a = db.J(an.analysis_json, {}); chunks(`an#${p.id}`, JSON.stringify({ category: a.category, key_features: a.key_features, demo: a.demo || a.demonstration, effect_scenes: a.effect_scenes, size: a.real_size || a.size })); }
+    if (an) { const a = db.J(an.analysis_json, {}); chunks(`an#${p.id}`, JSON.stringify({ name: a.product_name, identity: a.product_identity, category: a.category, color: a.product_color, material: a.product_material, components: a.components, verified: a.verified_features, unverified: a.unverified_features, env: a.usage_environment, allowed: a.allowed_ai_actions, prohibited: a.prohibited_ai_actions, risk: a.generation_risk_level })); }
+    const attrs = db.J(p.attributes, {});
+    if (attrs.creative) chunks(`cr#${p.id}`, JSON.stringify({ angle: attrs.creative.angle_id, label: attrs.creative.label, scene: attrs.creative.scene, physical: attrs.creative.physical, operation: attrs.creative.operation, person: attrs.creative.person }));
+    const ps = require('./services/budget').productSpent(p.id);
+    log(`probejob spend#${p.id} ${JSON.stringify(ps)} owner=${db.one('SELECT owner_id FROM products WHERE id = ?', p.id)?.owner_id}`);
+    for (const r of db.all("SELECT id, kind, source_type, rights_status, include_in_post, sort_order, validation_status, generation_model, is_cover, width, height FROM media_assets WHERE product_id = ? AND deleted_at IS NULL ORDER BY id", p.id)) log(`probejob  asset#${r.id} ${r.kind} ${r.source_type} ${r.rights_status} post=${r.include_in_post} sort=${r.sort_order} qa=${r.validation_status} cover=${r.is_cover} ${r.width}x${r.height} ${r.generation_model || ''}`);
     for (const j of db.all("SELECT id, job_status, plan, estimated_cost, actual_cost, error_code, error_message, created_at FROM generation_jobs WHERE product_id = ? ORDER BY id DESC LIMIT 4", p.id)) {
       const plan = db.J(j.plan, {});
-      log(`probejob job #${j.id} ${j.created_at} ${j.job_status} scope=${plan.budget_scope || ''} clip=${plan.clip_mode || ''} est=${j.estimated_cost} act=${j.actual_cost} err=${j.error_code || ''} ${short(j.error_message, 200)}`);
+      log(`probejob job #${j.id} ${j.created_at} ${j.job_status} scope=${plan.budget_scope || ''} clip=${plan.clip_mode || ''} est=${j.estimated_cost} act=${j.actual_cost} err=${j.error_code || ''} ${short(j.error_message, 200)} opts=${short(JSON.stringify(plan.options || {}), 300)} imgs=${short(JSON.stringify((plan.ai_images || []).map((x) => [x.role, x.model_id, x.purpose])), 400)}`);
       for (const sc of db.all('SELECT id, scene_order, scene_type, model_id, generation_prompt, scene_status, generated_asset_id, actual_cost, error_code, error_message, extra, duration FROM generation_scenes WHERE job_id = ? ORDER BY scene_order', j.id)) {
         const ex = db.J(sc.extra, {});
         log(`probejob  scene #${sc.id} ${sc.scene_type} role=${ex.role || ''} ${sc.model_id} ${sc.scene_status} dur=${sc.duration} asset=${sc.generated_asset_id || ''} cost=${sc.actual_cost} err=${sc.error_code || ''} ${short(sc.error_message, 200)} from=${ex.from_asset_id || ''} first_last=${ex.first_last ? 1 : 0} input=${short(JSON.stringify(ex.input || {}), 300)}`);
         if (ex.motion_ko || ex.start_en || ex.motion) chunks(`  s#${sc.id}.edit`, JSON.stringify({ start_en: ex.start_en, motion: ex.motion, motion_ko: ex.motion_ko }));
         chunks(`  s#${sc.id}.prompt`, sc.generation_prompt);
-        if (sc.generated_asset_id) {
-          for (const q of db.all('SELECT review_status, total_score, critical_failure, failure_reasons, uncertain_items, technical FROM quality_reviews WHERE asset_id = ? ORDER BY id DESC LIMIT 2', sc.generated_asset_id)) {
-            chunks(`  s#${sc.id}.review`, `${q.review_status} total=${q.total_score} crit=${q.critical_failure} reasons=${q.failure_reasons} uncertain=${q.uncertain_items} tech=${short(q.technical, 400)}`);
+        if (ex.fix_notes) chunks(`  s#${sc.id}.fix`, ex.fix_notes);
+        for (const aid of [ex.failed_asset_id, sc.generated_asset_id].filter(Boolean)) {
+          for (const q of db.all('SELECT review_status, total_score, critical_failure, failure_reasons, uncertain_items, technical, identity_score || '/' || realism_score || '/' || consistency_score || '/' || interaction_score || '/' || camera_score || '/' || clarity_score AS scores FROM quality_reviews WHERE asset_id = ? ORDER BY id DESC LIMIT 2', aid)) {
+            chunks(`  s#${sc.id}.review(a${aid})`, `${q.review_status} total=${q.total_score} crit=${q.critical_failure} scores=${q.scores || ''} reasons=${q.failure_reasons} uncertain=${q.uncertain_items} tech=${short(q.technical, 400)}`);
           }
+          log(`probejob   s#${sc.id} asset a${aid} url=${mediaUrl(aid)}`);
         }
+        log(`probejob   s#${sc.id} extra=${short(JSON.stringify({ role: ex.role, qa_retry: ex.qa_retry, safe_retry: ex.safe_retry, variety: ex.variety, refs: ex.ref_ids || ex.refs, person: ex.person }), 500)}`);
       }
     }
   }

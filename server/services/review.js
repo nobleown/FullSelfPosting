@@ -77,7 +77,8 @@ interaction(손과 상품의 자연스러운 접촉; 손이 없으면 hands_pres
 realism 에는 실제 크기·비율·원근이 현실과 맞는지, 상품을 실제 사용하는 방식대로 쓰고 있는지가 포함됩니다.
 실제 휴대폰으로 찍은 사용기·영상 캡처처럼 보여야 합니다. 매끈한 플라스틱 같은 피부, 과한 보정·광택, 비현실적인 빛, 손가락 개수·관절 이상, 휘어진 배경 선, 떠 있는 물체처럼 AI로 만든 티가 나면 realism 을 낮게 주고, 한눈에 AI 같다면 critical_failures 에 'AI 생성 티가 뚜렷함'을 넣으세요.
 상품의 크기·비율이 현실과 크게 다르거나(예: 긴 로프가 짧은 막대처럼, 큰 가구가 손바닥만 하게), 실제와 다른 방식으로 쓰이거나, 사람 손·몸이 부자연스러우면 critical_failures 에 기록하세요.
-즉시 탈락 조건에 해당하면 critical_failures 에 기록하세요.`;
+즉시 탈락 조건에 해당하면 critical_failures 에 기록하세요.
+색상은 첫 번째 기준 이미지(판매하는 옵션)와 비교하세요. 다른 기준 이미지는 같은 상품의 다른 색상 옵션일 수 있어요. 첫 번째 기준 이미지와 색·무늬가 다를 때만 '판매 옵션과 다른 색상'입니다.`;
 
 async function reviewImage(ownerId, asset, refs, { physical, operation, usageRefs = [], sceneNote = '', mustShow = '' } = {}) {
   const passScore = settings.getSection('production').qa_pass_score;
@@ -128,6 +129,43 @@ async function reviewVideo(ownerId, asset, refs, { sceneNote = '' } = {}) {
   return store(asset.id, r.model, s, total, st, { ...tech, info, frames: frames.map((f) => f.at) });
 }
 
+/**
+ * AI 영상이 끝까지 "실제 휴대폰 원본 영상"인지 0.5초마다 확인한다.
+ * 영상 모델은 할 일이 없어지면 남는 시간을 가짜 앱 화면·계기판·깨진 글자로 채우는 경우가 있다 (커튼 영상: 1.5초 이후).
+ * 앞부분이 3초 이상 깨끗하면 그 앞까지만 잘라 살리고, 아니면 불합격 (전체 검수 비용 절약).
+ */
+const OVERLAY_SCHEMA = {
+  type: 'OBJECT', required: ['frames'],
+  properties: { frames: { type: 'ARRAY', items: { type: 'OBJECT', required: ['index', 'clean'], properties: { index: { type: 'INTEGER' }, clean: { type: 'BOOLEAN' }, issue: { type: 'STRING' } } } } },
+};
+async function overlayCheck(ownerId, file, duration) {
+  const times = [];
+  for (let t = 0.25; t < duration - 0.05 && times.length < 12; t += 0.5) times.push(t);
+  if (!times.length) times.push(Math.max(0, duration / 2));
+  const frames = await ffmpeg.extractFrames(file, duration, times.map((t) => t / duration));
+  const parts = [{ text: [
+    '아래는 AI로 만든 짧은 상품 영상에서 0.5초마다 뽑은 장면들입니다(순서대로).',
+    '각 장면이 "실제 휴대폰으로 찍은 원본 영상의 한 장면"으로 보이는지 판정하세요.',
+    'clean=false: 화면 위에 덧씌운 글자·자막·로고·앱 화면·아이콘·스티커·그래픽·계기판·숫자·화살표·말풍선이 있음, 화면이 분할되거나 작은 화면이 겹침, 갑자기 다른 장면으로 바뀜, 새 사람이 나타남, 상품이 다른 물건으로 바뀜.',
+    'clean=true: 상품 자체에 원래 인쇄된 글자, 방에 원래 있는 물건(책 표지·콘센트 등)은 괜찮습니다.',
+    'issue 는 clean=false 일 때 무엇이 보이는지 한국어 짧게(예: 화면 위에 앱 화면·글자가 겹침).',
+  ].join('\n') }];
+  frames.forEach((f, i) => { parts.push({ text: `[장면 ${i + 1} · ${f.at}초]` }); parts.push(gemini.imagePart(f.buffer, f.mime)); });
+  const r = await gemini.generateJSON({ ownerId, parts, schema: OVERLAY_SCHEMA, temperature: 0, system: '당신은 엄격한 영상 품질 검수자입니다.' });
+  const bad = (r.json?.frames || []).filter((x) => x && x.clean === false && frames[x.index - 1]).sort((a, b) => a.index - b.index)[0];
+  if (!bad) return { checked: frames.length, bad_at: null, model: r.model };
+  const i = bad.index - 1;
+  const prevAt = i > 0 ? frames[i - 1].at : 0;
+  return { checked: frames.length, bad_at: frames[i].at, issue: String(bad.issue || '').slice(0, 80) || '실제 영상이 아닌 화면', clean_seconds: i > 0 ? Math.round((prevAt + 0.2) * 100) / 100 : 0, model: r.model };
+}
+
+/** 프레임 검사에서 쓸 수 있는 앞부분이 3초가 안 되면 전체 검수 없이 불합격으로 기록 */
+function storeOverlayFail(assetId, ov) {
+  const s = { identity: 0, realism: 0, consistency: 0, interaction: 0, camera: 0, clarity: 0, hands_present: false, critical_failures: [],
+    failure_reasons: [`${ov.bad_at}초부터 ${ov.issue || '실제 영상이 아닌 화면'}이(가) 나타나요. 깨끗한 앞부분이 3초가 안 돼 잘라 쓸 수 없어요.`], uncertain_items: [] };
+  return store(assetId, ov.model || 'overlay-check', s, 0, 'FAIL', { overlay: ov });
+}
+
 function hasAiScene(asset) {
   if (!asset.job_id) return false;
   const job = db.one('SELECT plan FROM generation_jobs WHERE id = ?', asset.job_id);
@@ -148,4 +186,4 @@ async function framingBox(ownerId, file, duration) {
   return b;
 }
 
-module.exports = { computeScore, classify, reviewImage, reviewVideo, framingBox, WEIGHTS, CRITICAL, REVIEW_SCHEMA };
+module.exports = { overlayCheck, storeOverlayFail, computeScore, classify, reviewImage, reviewVideo, framingBox, WEIGHTS, CRITICAL, REVIEW_SCHEMA };

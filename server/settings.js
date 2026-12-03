@@ -33,34 +33,34 @@ const DEFAULTS = {
       'fal-ai/longcat-video/distilled/image-to-video/480p': {
         label: 'LongCat Video Distilled 480p', provider: 'fal', family: 'longcat', resolution: '480p', tier: 'value',
         enabled: true, role: 'primary', billing_unit: 'second', usd_per_unit_micros: 5000,
-        fps: 30, frame_choices: [162], supports_negative_prompt: true, orientation: 'any',
+        fps: 30, frame_choices: [162], supports_negative_prompt: true, orientation: 'any', clip_auto: false,
         out_width: 480, out_height: 640, pricing_verified: false, pricing_version: '2026-11 문서 기준',
       },
       'fal-ai/longcat-video/distilled/image-to-video/720p': {
         label: 'LongCat Video Distilled 720p', provider: 'fal', family: 'longcat', resolution: '720p', tier: 'quality',
         enabled: true, role: 'primary', billing_unit: 'second', usd_per_unit_micros: 10000,
-        fps: 30, frame_choices: [162], supports_negative_prompt: true, orientation: 'any',
+        fps: 30, frame_choices: [162], supports_negative_prompt: true, orientation: 'any', clip_auto: false,
         out_width: 720, out_height: 960, pricing_verified: false, pricing_version: '2026-11 문서 기준',
       },
       // 상품 특징 시연 클립: 시작 장면(변화 전)과 끝 장면(고른 이미지)을 정해 주면 그 사이의 변화 과정을 만든다
       'fal-ai/bytedance/seedance/v1/lite/image-to-video': {
         label: 'Seedance 1.0 Lite · 처음→끝 장면', provider: 'fal', family: 'seedance', resolution: '720p', tier: 'value',
         enabled: true, role: 'demo', input_style: 'first_last', frame_keys: ['image_url', 'end_image_url'], billing_unit: 'second', usd_per_unit_micros: 22000,
-        duration_choices: [3, 4, 5], supports_negative_prompt: false, orientation: 'portrait',
+        duration_choices: [3, 4, 5], supports_negative_prompt: false, orientation: 'portrait', end_frame_optional: true, clip_rank: 1,
         extra_input: { aspect_ratio: '3:4', resolution: '720p', camera_fixed: true },
         out_width: 720, out_height: 960, pricing_verified: false, pricing_version: 'fal 가격 API: 100만 토큰당 $1, 토큰=가로×세로×24fps×초÷1024 → 720p 약 $0.022/초',
       },
       'fal-ai/veo3.1/lite/first-last-frame-to-video': {
         label: 'Veo 3.1 Lite · 처음→끝 장면', provider: 'fal', family: 'veo', resolution: '720p', tier: 'quality',
         enabled: true, role: 'demo', input_style: 'first_last', billing_unit: 'second', usd_per_unit_micros: 50000,
-        duration_choices: [4, 6], duration_suffix: 's', supports_negative_prompt: true, orientation: 'portrait',
+        duration_choices: [4, 6], duration_suffix: 's', supports_negative_prompt: true, orientation: 'portrait', clip_rank: 2,
         extra_input: { aspect_ratio: '9:16', resolution: '720p', generate_audio: false },
         out_width: 720, out_height: 1280, pricing_verified: false, pricing_version: 'fal 가격 API $0.05/초 (2026-12 확인)',
       },
       'fal-ai/veo3.1/lite/image-to-video': {
         label: 'Veo 3.1 Lite · 이미지→영상', provider: 'fal', family: 'veo', resolution: '720p', tier: 'quality',
         enabled: true, role: 'primary', billing_unit: 'second', usd_per_unit_micros: 50000,
-        duration_choices: [4, 6], duration_suffix: 's', supports_negative_prompt: true, orientation: 'portrait',
+        duration_choices: [4, 6], duration_suffix: 's', supports_negative_prompt: true, orientation: 'portrait', clip_rank: 2,
         extra_input: { aspect_ratio: '9:16', resolution: '720p', generate_audio: false },
         out_width: 720, out_height: 1280, pricing_verified: false, pricing_version: 'fal 가격 API $0.05/초 (2026-12 확인)',
       },
@@ -122,7 +122,7 @@ const DEFAULTS = {
     default_ai_video: false,      // 영상 제작은 사용하지 않음 (이미지 전용)
     default_quality: '720p',      // auto | 480p | 720p (기본: AI 이미지 1 + AI 영상 720p)
     default_image_count: 3,       // ① 후킹 ② 실사용(고품질) ③ 효과 장면 1장(가성비). 4장이면 ③④ = 같은 영상의 연속 두 장면
-    effect_image_model: 'fal-ai/gpt-image-1.5/edit', // ③④ 효과 컨셉 이미지 모델 (가성비: 사람·장면 표현, 250원 한도 안)
+    effect_image_model: 'fal-ai/flux-pro/kontext', // ③④ 효과 컨셉 이미지 모델 (가성비: 사람·장면 표현, 250원 한도 안). GPT Image 1.5 는 fal 에서 없어짐
     max_image_count: 4,
     output_width: 720,
     output_height: 960,
@@ -202,9 +202,24 @@ function deepMerge(base, over) {
   return out;
 }
 
+/**
+ * 공급자에서 없어진 모델: 저장된 설정에 켜져 있어도 쓰지 않는다 (실패할 때마다 비용 예약이 한도를 차지하고 이미지가 빠짐).
+ * 그 모델을 기본·효과 이미지 모델로 정해 두었으면 비슷한 가격대의 다른 모델로 바꾼다.
+ */
+const RETIRED_MODELS = { 'fal-ai/gpt-image-1.5/edit': 'fal에서 모델이 없어졌어요 (2026-12, 404 Application not found)' };
+const RETIRED_REPLACEMENT = 'fal-ai/flux-pro/kontext';
+function retireModels(m) {
+  for (const [id, why] of Object.entries(RETIRED_MODELS)) {
+    for (const kind of ['image', 'video']) if (m[kind]?.[id]) m[kind][id] = { ...m[kind][id], enabled: false, retired: why };
+  }
+  for (const k of ['default_image_model', 'effect_image_model']) if (RETIRED_MODELS[m[k]]) m[k] = RETIRED_REPLACEMENT;
+  return m;
+}
+
 function getSection(name) {
   const row = db.one('SELECT value FROM settings WHERE key = ?', name);
-  return deepMerge(DEFAULTS[name] || {}, row ? db.J(row.value, {}) : {});
+  const v = deepMerge(DEFAULTS[name] || {}, row ? db.J(row.value, {}) : {});
+  return ['models', 'production'].includes(name) ? retireModels(v) : v;
 }
 
 function all() {
@@ -235,4 +250,4 @@ function saveSection(name, value, userId) {
   return merged;
 }
 
-module.exports = { MAX_CAP_KRW, MAX_CLIP_CAP_KRW, DEFAULTS, getSection, saveSection, all, deepMerge };
+module.exports = { RETIRED_MODELS, MAX_CAP_KRW, MAX_CLIP_CAP_KRW, DEFAULTS, getSection, saveSection, all, deepMerge };

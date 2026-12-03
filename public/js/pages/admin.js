@@ -99,7 +99,7 @@ async function ai(pane) {
       <div class="model-list">
       ${[...Object.entries(models.image).map(([k, v]) => ['image', k, v]), ...Object.entries(models.video).map(([k, v]) => ['video', k, v])].map(([kind, k, v]) => `<div class="model-row" data-m="${esc(k)}" data-kind="${kind}">
         <div class="model-name"><b>${esc(v.label)}</b>${tierBadge(v.tier)}
-          <div class="mono faint" style="word-break:break-all">${esc(k)}</div>${kind === 'video' ? `<div class="hint">영상 · ${v.frame_choices ? `${v.fps}fps 프레임 ${v.frame_choices.join('/')}` : `길이 ${(v.duration_choices || []).join('/')}초`} · ${v.input_style === 'first_last' ? '처음·끝 장면 지정(변화 과정 시연)' : '이미지에서 시작'}</div>` : ''}</div>
+          <div class="mono faint" style="word-break:break-all">${esc(k)}</div>${kind === 'video' ? `<div class="hint">영상 · ${v.frame_choices ? `${v.fps}fps 프레임 ${v.frame_choices.join('/')}` : `길이 ${(v.duration_choices || []).join('/')}초`} · ${v.input_style === 'first_last' ? (v.end_frame_optional ? '이미지에서 시작 · 처음·끝 장면 지정도 가능' : '처음·끝 장면 지정(변화 과정 시연)') : '이미지에서 시작'}${v.clip_auto === false ? ' · <b>시연 영상 자동 선택 제외</b>(품질이 낮아 직접 고를 때만)' : v.clip_rank === 1 ? ' · 시연 영상 기본' : ''}</div>` : ''}${v.retired ? `<div class="alert warn" style="margin-top:6px;padding:6px 8px">사용 중지: ${esc(v.retired)}</div>` : ''}</div>
         <div class="model-ctrl">
           <label class="model-price"><span class="hint">단가 USD / ${v.billing_unit === 'second' ? '초' : '장'}</span><input class="input" data-price type="number" step="0.0001" min="0" value="${usd(v.usd_per_unit_micros)}"></label>
           <div class="model-state">${v.pricing_verified ? '<span class="badge ok">가격 확인됨</span>' : '<span class="badge warn">미확인</span>'}<div class="hint">${esc(v.pricing_version || '')}</div></div>

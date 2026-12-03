@@ -1,0 +1,117 @@
+'use strict';
+const db = require('../db');
+const creds = require('../credentials');
+const settings = require('../settings');
+
+/**
+ * 쇼츠형 "동작 한 개" 영상 계획.
+ * 고른 이미지 + 상품 정보 + (있으면) 참고 영상·캡처 장면을 보고, 3~5초 안에 끝나는 실제 동작 하나와
+ * 카메라에 보이는 결과, 동작이 끝난 뒤의 정지 상태를 정한다.
+ * - 영상 모델은 할 일이 없으면 남는 시간을 광고 그래픽·가짜 화면·글자로 채운다 → 동작 길이에 영상 길이를 맞추고 끝 상태를 정해 준다.
+ * - 단열·방풍·보온·향·소음처럼 눈에 안 보이는 효과는 그래픽이 아니라 보이는 결과(빛이 막힘 등)로만 표현한다.
+ * 이미지마다 한 번 만들어 상품 속성(clip_plans)에 저장하고 재사용한다 (Gemini 1회, 약 2원).
+ */
+const PLAN_VERSION = 1;
+const KEEP = 6; // 상품마다 최근 이미지 몇 장의 계획만 보관
+
+const S = { type: 'STRING' };
+const SCHEMA = {
+  type: 'OBJECT',
+  required: ['product_look_en', 'action_en', 'action_ko', 'result_en', 'end_en', 'seconds', 'before_en', 'before_ko', 'shorts_start_en', 'shorts_start_ko', 'shorts_action_en', 'shorts_action_ko', 'invisible_benefit'],
+  properties: {
+    product_look_en: S, action_en: S, action_ko: S, result_en: S, result_ko: S, end_en: S, seconds: { type: 'INTEGER' },
+    before_en: S, before_ko: S, shorts_start_en: S, shorts_start_ko: S, shorts_action_en: S, shorts_action_ko: S,
+    invisible_benefit: { type: 'BOOLEAN' },
+  },
+};
+
+const HANGUL = /[가-힣]/;
+/** 영상 지시문에 들어갈 영어 문장만 (한국어가 섞이면 모델이 글자처럼 그리므로 버림) */
+const en = (v, n = 320) => { const t = String(v || '').replace(/\s+/g, ' ').trim().slice(0, n); return t && !HANGUL.test(t) ? t : ''; };
+const ko = (v, n = 200) => String(v || '').replace(/\s+/g, ' ').trim().slice(0, n);
+
+function clean(j) {
+  if (!j) return null;
+  const out = {
+    version: PLAN_VERSION,
+    product_look_en: en(j.product_look_en, 200), action_en: en(j.action_en), action_ko: ko(j.action_ko), result_en: en(j.result_en), result_ko: ko(j.result_ko),
+    end_en: en(j.end_en, 200), seconds: Math.max(3, Math.min(5, Math.round(Number(j.seconds) || 4))),
+    before_en: en(j.before_en), before_ko: ko(j.before_ko), shorts_start_en: en(j.shorts_start_en), shorts_start_ko: ko(j.shorts_start_ko),
+    shorts_action_en: en(j.shorts_action_en), shorts_action_ko: ko(j.shorts_action_ko), invisible_benefit: !!j.invisible_benefit,
+    created_at: db.now(),
+  };
+  return out.action_en ? out : null;
+}
+
+function get(productId, assetId) {
+  const p = db.one('SELECT attributes FROM products WHERE id = ?', productId);
+  const plan = db.J(p?.attributes, {}).clip_plans?.[String(assetId)];
+  return plan?.version === PLAN_VERSION ? plan : null;
+}
+
+function save(ownerId, productId, assetId, plan) {
+  const p = db.one('SELECT attributes FROM products WHERE id = ?', productId);
+  const attrs = db.J(p?.attributes, {});
+  const all = { ...(attrs.clip_plans || {}), [String(assetId)]: plan };
+  const keys = Object.keys(all).sort((a, b) => String(all[b].created_at || '').localeCompare(String(all[a].created_at || ''))).slice(0, KEEP);
+  require('./products').patch(ownerId, productId, { attributes: { clip_plans: Object.fromEntries(keys.map((k) => [k, all[k]])) } });
+}
+
+/** 계획이 없으면 만든다. Gemini 가 연결되어 있지 않거나 실패하면 null (원문 분석 문구로 대신) */
+async function ensure(ownerId, asset) {
+  const have = get(asset.product_id, asset.id);
+  if (have) return have;
+  if (!creds.resolve(ownerId, 'gemini', { required: false })) return null;
+  const assets = require('./assets');
+  const gemini = require('../providers/gemini');
+  const SS = require('./sourcescene');
+  const p = db.one('SELECT * FROM products WHERE id = ?', asset.product_id);
+  const attrs = db.J(p?.attributes, {});
+  const cand = p?.matched_candidate_id ? db.one('SELECT name FROM coupang_candidates WHERE id = ?', p.matched_candidate_id) : null;
+  const a = require('./analysis').latest(asset.product_id)?.analysis || {};
+  const op = attrs.creative?.operation;
+  const physical = attrs.creative?.physical;
+  const ss = SS.get(asset.product_id);
+  const srcOk = SS.usable(ss);
+  // 참고 영상·캡처(판매자가 올린 쇼츠 장면 포함): 동작과 구도만 참고
+  const refFrames = srcOk || ss?.source?.kind === 'upload' ? SS.storedFrames(asset.product_id, 4) : [];
+  const parts = [
+    { text: '[고른 이미지] 이 사진에서 바로 이어지는 영상을 만듭니다.' }, gemini.imagePart(assets.readFile(asset), asset.mime),
+    ...refFrames.flatMap((f, i) => [{ text: `[참고 영상 장면 ${i + 1}] 동작·구도만 참고(베끼지 않음, 글자·자막·로고는 무시)` }, gemini.imagePart(f.buffer, f.mime)]),
+    { text: [
+      `상품: ${cand?.name || p?.title || ''}`,
+      `상품 설명: ${[a.product_name, a.product_identity].filter(Boolean).join(' — ')}`,
+      ...(physical?.size || physical?.handling ? [`실제 크기·쓰는 법: ${[physical.size, physical.handling].filter(Boolean).join(' / ')}`] : []),
+      ...(op?.summary_ko ? [`확인된 사용법: ${op.summary_ko}`] : []),
+      ...(op?.user_note_ko || op?.user_note ? [`판매자가 바로잡은 사용법(가장 정확): ${op.user_note_ko || op.user_note}`] : []),
+      ...(srcOk && ss.video_motion ? [`참고 영상 속 움직임: ${ss.video_motion}`] : []),
+      ...(srcOk && ss.process_steps?.length ? [`실제 사용 과정: ${ss.process_steps.join(' -> ')}`] : []),
+      `확인된 특징(이해용, 영상에 글자로 쓰지 않음): ${(a.verified_features || []).slice(0, 6).join(' / ')}`,
+      '',
+      '이 사진으로 3~5초짜리 쇼츠 영상을 만듭니다. 실제 사람이 휴대폰으로 찍은 생활 영상처럼, 동작은 딱 하나입니다.',
+      '1) product_look_en: 사진 속 상품의 생김새(모양·색·무늬·테두리 등)를 영어 25단어 이내로. 상품 이름·브랜드 대신 생김새로.',
+      '2) action_en: 이 사진 상태에서 바로 이어지는 실제 동작 하나(영어, 현재형, 40단어 이내). 사진에 이미 있는 사람·손만 움직입니다. 상품을 실제로 쓰는 방식 그대로, 자연스러운 속도로 3~5초 안에 끝나야 합니다. 예: the hand presses the lifted corner of the curtain back flat against the window frame and smooths the edge with the palm. action_ko: 판매자가 읽는 한국어 한 줄.',
+      '3) result_en: 그 동작으로 카메라에 실제로 보이는 변화만(영어 한 문장). 단열·방풍·보온·향·소음·위생처럼 눈에 안 보이는 효과는 온도계·숫자·그래픽·글자로 표현하지 말고, 그 효과를 짐작하게 하는 보이는 결과만 쓰세요(예: the bright light leaking around the corner disappears and the room becomes slightly dimmer). 눈에 안 보이는 효과가 핵심인 상품이면 invisible_benefit=true. result_ko: 한국어 한 줄.',
+      '4) end_en: 동작이 끝난 뒤 영상 끝까지 남는 정지 상태(영어, 예: the hand moves out of frame and the curtain stays flat and still).',
+      '5) seconds: 동작 + 0.5초 멈춤에 맞는 길이(3, 4, 5 중 하나). 짧을수록 좋습니다.',
+      '6) before_en: 같은 사진의 몇 초 전, 동작을 시작하기 직전 모습(영어 한 문장). before_ko: 한국어 한 줄.',
+      '7) shorts_start_en: 쇼츠 광고처럼 사람이 상품을 막 쓰려는 순간의 첫 장면(영어 1~2문장). 같은 상품·비슷한 방, 얼굴은 보이지 않게(뒷모습이나 손만). 예: a woman seen from behind stands at the window holding the curtain up by its two lower corners, not attached yet, daylight still coming in. shorts_start_ko: 한국어 한 줄.',
+      '   shorts_action_en: 그 첫 장면에서 결과까지 이어지는 동작 하나(영어, 40단어 이내). shorts_action_ko: 한국어 한 줄.',
+      '모든 _en 문장에는 글자·자막·로고·화면·앱·아이콘·그래픽·숫자에 관한 단어를 쓰지 마세요. 사진에 없는 효과·과장·비교 연출도 쓰지 마세요.',
+    ].join('\n') },
+  ];
+  try {
+    const r = await gemini.generateJSON({ ownerId, parts, schema: SCHEMA, temperature: 0.4,
+      system: '당신은 짧은 상품 시연 영상(쇼츠) 감독입니다. 실제로 찍을 수 있는 단순한 동작 하나로 상품의 쓸모를 보여줍니다.' });
+    const plan = clean(r.json);
+    const cost = settings.getSection('budget').gemini_call_krw || 0;
+    if (cost) require('./budget').recordSpent({ ownerId, productId: asset.product_id, provider: 'gemini', modelId: r.model, krw: cost, note: `시연 영상 동작 설계 · 상품 #${asset.product_id}` });
+    if (plan) save(ownerId, asset.product_id, asset.id, plan);
+    return plan;
+  } catch (e) {
+    require('./logs').logError(ownerId, 'clip_plan', e, { asset_id: asset.id });
+    return null;
+  }
+}
+
+module.exports = { PLAN_VERSION, SCHEMA, ensure, get, clean, en };

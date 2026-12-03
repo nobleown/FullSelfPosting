@@ -27,6 +27,11 @@ collector.saveFilter(OWNER, { days: 90, sources: ['threads'], likes: { on: true,
 db.run("INSERT INTO users (id, email, name, password_hash, role) VALUES (1, 'owner@x.co', '테스터', 'x', 'admin')");
 for (const [p, s] of [['gemini', { api_key: 'g-key-123456789' }], ['tikhub', { api_key: 't-key-123456789' }], ['coupang', { access_key: 'ak-123456789', secret_key: 'sk-123456789' }], ['fal', { api_key: 'f-key-123456789' }], ['threads', { access_token: 'THAAtesttoken0123456789abcdefghijklmnopqrstuvwxyz', user_id: '777' }]]) creds.save(OWNER, p, s);
 
+// 기존 시나리오는 "아주 싼 가성비 이미지 모델"(GPT Image 1.5, 장당 약 19원) 기준으로 짜여 있다.
+// 실제 서비스에서는 이 모델이 fal 에서 없어져 사용 중지(settings.RETIRED_MODELS)지만, 예산 맞춤 로직 검증을 위해 테스트에서만 살려 둔다.
+// 사용 중지 동작 자체는 별도 테스트("공급자에서 없어진 모델")에서 확인한다.
+const RETIRED_SAVED = { ...settings.RETIRED_MODELS };
+for (const k of Object.keys(settings.RETIRED_MODELS)) delete settings.RETIRED_MODELS[k];
 // 가격 확인 (운영자 확인 절차를 테스트에서 수행)
 const m = settings.getSection('models');
 const patch = { video: {}, image: {} };
@@ -34,7 +39,7 @@ for (const id of Object.keys(m.video)) patch.video[id] = { pricing_verified: tru
 for (const id of Object.keys(m.image)) patch.image[id] = { pricing_verified: true };
 settings.saveSection('models', { ...patch, default_image_model: 'fal-ai/gpt-image-1.5/edit' }); // 기존 시나리오는 저가 모델 기준
 settings.saveSection('budget', { gemini_cost_verified: true, video_cap_krw: 100 }); // 기존 100원 시나리오 검증 (기본값 150원은 별도 테스트)
-settings.saveSection('production', { operator_review_required: false, feature_ai_video: true, default_image_count: 2 }); // 영상 코드 회귀 테스트용 (서비스 기본값은 영상 끔), 기존 시나리오는 이미지 2장
+settings.saveSection('production', { operator_review_required: false, feature_ai_video: true, default_image_count: 2, effect_image_model: 'fal-ai/gpt-image-1.5/edit' }); // 영상 코드 회귀 테스트용 (서비스 기본값은 영상 끔), 기존 시나리오는 이미지 2장
 
 const NOW = Math.floor(Date.now() / 1000);
 const aiVideoFile = makeVideo(dir, 'ai.mp4', { size: '480x640', seconds: 5.4, fps: 30 });
@@ -1996,12 +2001,13 @@ test('원문 장면 분석: 영상 장면 5장 → 사람들이 반응한 핵심
     assert.equal(c.scene, SCENE.hook_scene);
     assert.equal(c.source_key, ss.key);
     const mp = analysis.buildMotionPrompt({}, ss, ss.video_motion, false).prompt;
-    assert.ok(mp.includes('REAL CHANGE') && mp.includes('Never add new people'));
+    assert.ok(mp.includes('REAL CHANGE') && mp.includes('only the people and hands already in the photo'));
+    assert.ok(!/[가-힣]/.test(mp) && !mp.includes('AVOID') && !/\b(text|logo|watermark|subtitle)/i.test(mp), '영상 지시문은 영어·긍정 문장만 (금지어를 적으면 오히려 그림)');
     // 참고 영상처럼 "변화 중인 순간": 도구가 닿은 곳은 이미 변하고 나머지는 그대로 + 변한 뒤 실제 질감
     assert.ok(hook.includes('SHOW IT MID-CHANGE') && hook.includes('popcorn icing'), '첫 장 = 반은 변하고 반은 그대로인 순간, 실제 질감');
     assert.ok(!usage.includes('SHOW IT MID-CHANGE'), '변화 중 연출은 첫 장에만');
     const dp = analysis.buildDemoMotionPrompt({}, ss, null, 4, false).prompt;
-    assert.ok(dp.includes('spreads progressively') && dp.includes('popcorn icing'), '시연 영상: 도구가 닿는 곳부터 차례로 변함');
+    assert.ok(dp.includes('spreading from exactly where the action is working') && dp.includes('popcorn icing'), '시연 영상: 도구가 닿는 곳부터 차례로 변함');
     // 참고 사진(캡처) 올리기: 지금까지 분석한 장면에 더해서 다시 분석
     const before = ss.frame_files.length;
     asked.length = 0;
@@ -2169,7 +2175,9 @@ test('시연 영상(변화 과정): 변화 전 시작 장면을 먼저 만들고
     assert.equal(subs.video.first_frame_url, undefined);
     assert.match(subs.video.prompt, /starts exactly on the first frame and ends exactly on the last frame/);
     assert.match(subs.video.prompt, /puff up/);
-    assert.match(subs.video.prompt, /AVOID:/, '부정 프롬프트를 받지 않는 모델은 지시문 안에');
+    assert.doesNotMatch(subs.video.prompt, /AVOID|logo|watermark|subtitle/i, '부정 프롬프트를 받지 않는 모델에는 금지어를 적지 않음 (적으면 오히려 그림)');
+    assert.equal(subs.video.negative_prompt, undefined);
+    assert.match(subs.video.prompt, /plain unedited camera footage/);
     assert.ok(subs.video.prompt.includes('Preserve the exact product'));
     assert.equal(db.one("SELECT scene_status FROM generation_scenes WHERE job_id = ? AND scene_type = 'ai_video'", job.id).scene_status, 'done');
     // 4초 완성 영상 (5초 미만이어도 시연 영상은 규격 통과)
@@ -2181,6 +2189,161 @@ test('시연 영상(변화 과정): 변화 전 시작 장면을 먼저 만들고
     assert.equal(budget.productSpent(pid).committed, before, '스레드 사용액에 영상 비용이 더해지지 않음');
     assert.ok(budget.jobTotals(job.id).committed > 0 && budget.jobTotals(job.id).committed <= 600);
   } finally {
+    settings.saveSection('budget', { clip_cap_krw: 0 });
+    settings.saveSection('production', { feature_ai_clip: false });
+  }
+});
+
+test('공급자에서 없어진 모델(GPT Image 1.5): 저장된 설정에 남아 있어도 자동으로 꺼지고 효과 이미지 모델은 FLUX Kontext로', () => {
+  Object.assign(settings.RETIRED_MODELS, RETIRED_SAVED);
+  try {
+    const mm = settings.getSection('models');
+    assert.equal(mm.image['fal-ai/gpt-image-1.5/edit'].enabled, false);
+    assert.match(mm.image['fal-ai/gpt-image-1.5/edit'].retired, /404/);
+    assert.equal(mm.default_image_model, 'fal-ai/flux-pro/kontext', '저장된 기본 모델이 없어진 모델이면 대신');
+    assert.equal(settings.getSection('production').effect_image_model, 'fal-ai/flux-pro/kontext');
+  } finally { for (const k of Object.keys(RETIRED_SAVED)) delete settings.RETIRED_MODELS[k]; }
+  assert.equal(settings.getSection('models').image['fal-ai/gpt-image-1.5/edit'].enabled, true, '테스트 밖 시나리오는 그대로');
+});
+
+test('이미지 프롬프트·검수: 색상은 첫 번째 기준 이미지(판매 옵션) 기준', () => {
+  const p = analysis.buildImagePrompt(ANALYSIS, null, null, 'usage', null, 0, {});
+  assert.match(p, /PRODUCT COLOR: exactly the colors and pattern of reference image 1/);
+  assert.ok(fs.readFileSync(require.resolve('../server/services/review'), 'utf8').includes('첫 번째 기준 이미지(판매하는 옵션)'));
+});
+
+test('쇼츠형 영상(동작 하나): 이미지마다 동작 계획 1번 → 짧은 영어 지시문, 시드댄스 기본·LongCat 자동 제외, 0.5초 프레임 검사로 깨끗한 앞부분만 쓰고 너무 짧으면 불합격 → 다음 지시문에 반영', async () => {
+  settings.saveSection('production', { feature_ai_clip: true });
+  settings.saveSection('budget', { clip_cap_krw: 600 });
+  const pid = Number(db.run("INSERT INTO products (owner_id, title, stage) VALUES (?, '단열 암막커튼', 'produce')", OWNER).lastInsertRowid);
+  const img = await assets.saveBuffer({ ownerId: OWNER, productId: pid, buffer: makeImage(dir, 'curtain-ai.jpg', 'silver', '768x1024'), kind: 'ai_image', sourceType: 'ai_generation', rights: 'ai_from_verified', aiGenerated: true, model: 'fal-ai/flux-2-pro/edit' });
+  db.run("UPDATE media_assets SET validation_status = 'pass' WHERE id = ?", img.id);
+  const PLAN = {
+    product_look_en: 'silver quilted thermal curtain panel with white edge binding',
+    action_en: 'the hand presses the lifted corner of the curtain flat against the window frame and smooths the edge with the palm',
+    action_ko: '들린 커튼 모서리를 창틀에 눌러 붙여요', result_en: 'the bright light leaking around the corner disappears and the room becomes slightly dimmer', result_ko: '모서리로 새던 빛이 사라져요',
+    end_en: 'the hand moves out of frame and the curtain stays flat and still', seconds: 4,
+    before_en: 'the curtain corner is still lifted', before_ko: '아직 모서리가 들려 있어요',
+    shorts_start_en: 'a woman seen from behind holds the curtain up by its two lower corners at the window, daylight still coming in',
+    shorts_start_ko: '뒷모습의 여자가 창 앞에서 커튼 아래 두 모서리를 들고 있어요',
+    shorts_action_en: 'she presses the curtain onto the window glass and smooths it flat with both palms',
+    shorts_action_ko: '커튼을 창에 대고 두 손바닥으로 눌러 붙여요', invisible_benefit: true,
+  };
+  let planCalls = 0;
+  let badFrom = 7; // 7번째 장면(3.25초)부터 화면 위에 그래픽 → 앞 2.95초만 사용
+  let overlayAsked = 0;
+  const subs = { kontext: [], video: [] };
+  const idOf = (url) => Number(String(url).split('/m/')[1].split('.')[0]);
+  const gemText = (o) => JSON.parse(o.body).contents[0].parts[0].text || '';
+  const mk = apiMock([
+    [(u, o) => /generativelanguage/.test(u) && gemText(o).startsWith('[고른 이미지]'), (u, o) => { planCalls++; assert.ok(gemText(o) && JSON.parse(o.body).contents[0].parts.length >= 3); return geminiReply(PLAN); }],
+    [(u, o) => /generativelanguage/.test(u) && gemText(o).includes('0.5초마다 뽑은 장면'), (u, o) => {
+      const n = JSON.parse(o.body).contents[0].parts.filter((p) => p.inlineData).length;
+      overlayAsked = n;
+      return geminiReply({ frames: Array.from({ length: n }, (_, i) => ({ index: i + 1, clean: i + 1 < badFrom, issue: i + 1 < badFrom ? '' : '화면 위에 앱 화면·글자가 겹침' })) });
+    }],
+    [(u, o) => /queue\.fal\.run\/fal-ai\/flux-pro\/kontext$/.test(u) && o.method === 'POST', (u, o) => { subs.kontext.push(JSON.parse(o.body)); return json(200, { request_id: 'sh-start-1', status_url: 'https://queue.fal.run/fal-ai/flux-pro/requests/sh-start-1/status', response_url: 'https://queue.fal.run/fal-ai/flux-pro/requests/sh-start-1' }); }],
+    [(u, o) => /queue\.fal\.run\/fal-ai\/bytedance\/seedance\/v1\/lite\/image-to-video$/.test(u) && o.method === 'POST', (u, o) => { subs.video.push(JSON.parse(o.body)); const k = `sh-vid-${subs.video.length}`; return json(200, { request_id: k, status_url: `https://queue.fal.run/fal-ai/bytedance/requests/${k}/status`, response_url: `https://queue.fal.run/fal-ai/bytedance/requests/${k}` }); }],
+    [/requests\/sh-(start|vid)-\d+\/status/, () => json(200, { status: 'COMPLETED' })],
+    [/requests\/sh-start-1$/, () => json(200, { images: [{ url: 'https://fal.media/out/sh-start.jpg' }] })],
+    [/fal\.media\/out\/sh-start\.jpg/, () => bin(makeImage(dir, 'sh-start.jpg', 'purple', '768x1024'), 'image/jpeg')],
+    [/requests\/sh-vid-\d+$/, () => json(200, { video: { url: 'https://fal.media/out/ai.mp4' } })],
+  ]);
+  const SEED = 'fal-ai/bytedance/seedance/v1/lite/image-to-video';
+  const st0 = production.clipModelStats()[SEED] || { tries: 0, passes: 0 }; // 앞선 테스트의 시드댄스 기록
+  const run = async (opts) => {
+    const r = await production.videoFromImage(OWNER, img.id, opts);
+    for (let i = 0; i < 25; i++) { await production.advance(r.job.id); if (production.getJob(r.job.id, OWNER).terminal) break; }
+    return production.getJob(r.job.id, OWNER);
+  };
+  try {
+    // 미리보기: 동작 계획(이미지마다 1번) → 판매자가 읽는 한국어, 길이는 동작에 맞춤
+    let v = await production.videoFromImage(OWNER, img.id, { preview: true });
+    assert.equal(v.ok, true, JSON.stringify(v.blockers));
+    assert.equal(v.mode, 'motion');
+    assert.equal(v.planned, true);
+    assert.equal(v.motion_ko, PLAN.action_ko);
+    assert.equal(v.result_ko, PLAN.result_ko);
+    assert.equal(v.invisible_benefit, true);
+    assert.equal(v.seconds, 4);
+    assert.equal(v.model_id, 'fal-ai/bytedance/seedance/v1/lite/image-to-video', '시드댄스 Lite 기본');
+    assert.deepEqual(Object.keys(v.mode_labels), ['motion', 'shorts', 'demo']);
+    assert.equal(v.modes.shorts, true);
+    const lc = v.model_choices.find((c) => /longcat/.test(c.id));
+    assert.ok(lc && lc.manual_only && !lc.auto, '초저가 LongCat 은 직접 고를 때만');
+    assert.ok(v.model_choices.findIndex((c) => /seedance/.test(c.id)) < v.model_choices.findIndex((c) => /veo3\.1\/lite\/image-to-video/.test(c.id)), '시드댄스 → Veo 순서');
+    await production.videoFromImage(OWNER, img.id, { preview: true });
+    assert.equal(planCalls, 1, '계획은 이미지마다 한 번만 (저장 후 재사용)');
+    assert.equal(require('../server/services/clipplan').get(pid, img.id).action_en, PLAN.action_en);
+
+    // ① 이 장면 움직이기: 고른 이미지 한 장에서 시작(끝 장면 없음), 짧은 영어 지시문
+    const j1 = await run({});
+    const b1 = subs.video[0];
+    assert.ok(b1, '영상 요청');
+    assert.equal(idOf(b1.image_url), img.id, '고른 이미지에서 시작');
+    assert.equal(b1.end_image_url, undefined, '끝 장면 없이');
+    assert.equal(b1.duration, '4');
+    assert.equal(b1.negative_prompt, undefined, '시드댄스는 부정 프롬프트 없음');
+    assert.ok(!/[가-힣]/.test(b1.prompt), '지시문에 한국어 없음 (글자로 그려짐 방지)');
+    assert.doesNotMatch(b1.prompt, /\b(text|logo|watermark|subtitle|caption|graphic|VERIFIED FEATURES)/i, '금지어·특징 목록을 적지 않음');
+    for (const s of [PLAN.action_en, PLAN.result_en, PLAN.end_en, PLAN.product_look_en]) assert.ok(b1.prompt.includes(s), s);
+    assert.ok(b1.prompt.length < 1400, `짧게 (${b1.prompt.length}자)`);
+    // 프레임 검사: 3.25초부터 그래픽 → 앞 2.95초만 잘라 쓰고 검수 통과
+    assert.equal(overlayAsked, 11, '5.4초 영상 → 0.5초마다 11장');
+    assert.equal(j1.outcomes.overlay.bad_at, 3.25);
+    assert.equal(j1.outcomes.finals.clip.trimmed.from, 3.25);
+    const f1 = db.one('SELECT * FROM media_assets WHERE id = ?', j1.outcomes.finals.clip.asset_id);
+    assert.ok(f1.duration >= 2.9 && f1.duration <= 3.0, `잘라 쓴 길이 ${f1.duration}`);
+    assert.equal(j1.outcomes.finals.clip.review, 'PASS');
+    assert.equal(production.lastClipFailure(img.id), null, '통과했으면 고칠 점 없음');
+
+    // ② 쇼츠처럼 새로 시작: 사람이 상품을 막 쓰려는 첫 장면을 만들고 → 그 장면에서 동작 하나
+    v = await production.videoFromImage(OWNER, img.id, { preview: true, mode: 'shorts' });
+    assert.equal(v.start_ko, PLAN.shorts_start_ko);
+    assert.equal(v.motion_ko, PLAN.shorts_action_ko);
+    assert.equal(v.start_model.id, 'fal-ai/flux-pro/kontext');
+    badFrom = 3; // 1.25초부터 그래픽 → 깨끗한 앞부분이 3초 미만 → 불합격
+    const j2 = await run({ mode: 'shorts' });
+    const k = subs.kontext[0];
+    assert.ok(k, '첫 장면 요청');
+    assert.match(k.prompt, /FIRST FRAME of a short real-life smartphone video/);
+    assert.ok(k.prompt.includes(PLAN.shorts_start_en) && k.prompt.includes(PLAN.product_look_en));
+    assert.equal(idOf(k.image_url), img.id, '고른 이미지의 상품·방을 그대로');
+    const startScene = db.one("SELECT * FROM generation_scenes WHERE job_id = ? AND scene_type = 'ai_image'", j2.id);
+    const b2 = subs.video[1];
+    assert.equal(idOf(b2.image_url), startScene.generated_asset_id, '새 첫 장면에서 시작');
+    assert.equal(b2.end_image_url, undefined);
+    assert.ok(b2.prompt.includes(PLAN.shorts_action_en) && b2.prompt.includes('only the person and hands already in the first frame'));
+    assert.equal(j2.outcomes.finals.clip.review, 'FAIL');
+    assert.equal(j2.outcomes.finals.clip.overlay_fail.bad_at, 1.25);
+    const rv = db.one('SELECT * FROM quality_reviews WHERE asset_id = ? ORDER BY id DESC LIMIT 1', j2.outcomes.finals.clip.asset_id);
+    assert.match(db.J(rv.failure_reasons, [])[0], /1\.25초부터 화면 위에 앱 화면·글자가 겹침.*3초가 안 돼/);
+    assert.equal(db.one('SELECT include_in_post FROM media_assets WHERE id = ?', j2.outcomes.finals.clip.asset_id).include_in_post, 0);
+
+    // ③ 다시 만들 때: 지난 불합격 이유를 보여주고, 지시문에는 "글자" 같은 단어 대신 긍정 문장으로 반영 (자동 재시도·추가 비용 없음)
+    const lf = production.lastClipFailure(img.id);
+    assert.match(lf.reasons_ko[0], /1\.25초부터/);
+    assert.match(lf.fix_en, /plain real footage/);
+    assert.ok(!/text|logo|graphic/i.test(lf.fix_en));
+    v = await production.videoFromImage(OWNER, img.id, { preview: true });
+    assert.match(v.last_failure.reasons_ko[0], /1\.25초부터/);
+    const r3 = await production.videoFromImage(OWNER, img.id, {});
+    const sc3 = db.one("SELECT extra FROM generation_scenes WHERE job_id = ? AND scene_type = 'ai_video'", r3.job.id);
+    assert.match(db.J(sc3.extra).clip.fix, /plain real footage/);
+    const p3 = analysis.buildClipPrompt({ action: PLAN.action_en, fix: db.J(sc3.extra).clip.fix, seconds: 4 }, false).prompt;
+    assert.match(p3, /LAST TRY WAS REJECTED: .*plain real footage/);
+    db.run("UPDATE generation_jobs SET job_status = 'cancelled' WHERE id = ?", r3.job.id);
+
+    // 모델별 합격률: 시드댄스 2번 중 1번 합격 → 아직 자동 선택 유지 (50% 미만일 때만 뒤로)
+    const st = production.clipModelStats()[SEED];
+    assert.deepEqual(st, { tries: st0.tries + 2, passes: st0.passes + 1 }, '이번에 2번 중 1번 합격');
+    v = await production.videoFromImage(OWNER, img.id, { preview: true });
+    assert.equal(v.model_id, 'fal-ai/bytedance/seedance/v1/lite/image-to-video');
+    // LongCat 은 직접 고르면 사용 가능
+    const lcv = await production.videoFromImage(OWNER, img.id, { preview: true, model_id: lc.id });
+    assert.equal(lcv.model_id, lc.id);
+  } finally {
+    mk.restore();
     settings.saveSection('budget', { clip_cap_krw: 0 });
     settings.saveSection('production', { feature_ai_clip: false });
   }

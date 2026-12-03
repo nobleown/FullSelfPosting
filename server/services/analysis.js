@@ -211,6 +211,8 @@ function buildImagePrompt(analysis, template, creative, role = 'hook', variety =
     ...(role === 'plain' ? [] : require('./variety').promptLines(variety)),
     `VERIFIED FEATURES: ${(a.verified_features || []).join('; ')}`,
     `COLOR/MATERIAL: ${a.product_color || ''} / ${a.product_material || ''}`,
+    // 웹에서 모은 참고 이미지에는 다른 색상 옵션이 섞일 수 있음 → 판매 옵션(기준 이미지 1)의 색을 따름
+    'PRODUCT COLOR: exactly the colors and pattern of reference image 1 (the option being sold). Other reference images may show other color options of the same product; use them only for shape and details.',
     `SETTING: ${a.usage_environment || ''}. ${template && role === 'hook' ? template.prompt : ''}`,
     `FORBIDDEN: ${(a.prohibited_ai_actions || []).join('; ')}`];
   const prompt = lines.join('\n');
@@ -238,27 +240,13 @@ function buildVideoPrompt(analysis, template, scene, supportsNegative) {
 /**
  * 이미지 → 5초 영상: 고른 AI 이미지를 첫 프레임으로 그대로 움직인다 (원문 영상의 움직임을 참고, 새 사람·손 추가 금지)
  */
-function buildMotionPrompt(analysis, ss, motion, supportsNegative) {
-  const a = analysis || {};
+function buildMotionPrompt(analysis, ss, motion, supportsNegative, extra = {}) {
   const pm = ss ? require('./sourcescene').permissions(ss) : {};
-  const lines = [
-    'Animate this exact photo into a short, realistic vertical smartphone video of about 5 seconds. The first frame must match the photo exactly.',
-    'PRODUCT IDENTITY: Preserve the exact product in the photo. Its geometry, color, materials, branding, buttons and all visible parts stay identical in every frame.',
-    `MOTION (one natural continuous action): ${motion || 'a subtle, natural everyday movement in the scene while the product stays in place and works only as in its verified use'}`,
-    'CAMERA: handheld phone, nearly static, at most a slow gentle push-in. No cuts.',
-    'PEOPLE: keep only the people or hands already in the photo; faces stay hidden or turned away; natural anatomy and natural speed. Never add new people, hands or animals.',
-    ...(pm.transform ? [`REAL CHANGE (the product's verified function, seen in a real video): it may continue naturally and physically plausibly during the clip: ${ss.transformation}`] : []),
-    pm.dark ? `LIGHT: keep the dim room lit by the product's own light (${ss.function_shown}); that light may change only the way the real product does. No extra beams, sparkles or effects.` : 'LIGHT: keep the lighting of the photo consistent.',
-    'Do not invent product functions, mechanisms, packaging, accessories or results. Do not change the product color or shape.',
-    'OUTPUT: no text, subtitles, logos, watermarks, music or voiceover.',
-    `VERIFIED FEATURES ONLY: ${(a.verified_features || []).join('; ')}`,
-    `FORBIDDEN: ${(a.prohibited_ai_actions || []).join('; ')}`,
-  ];
-  const neg = NEGATIVE.replace('people or hands when not requested, ', 'new people or hands appearing, ');
-  if (!supportsNegative) lines.push(`AVOID: ${neg}`);
-  const prompt = lines.join('\n');
-  assertPreserved(prompt);
-  return { prompt, negative_prompt: supportsNegative ? neg : null };
+  return buildClipPrompt({
+    action: motion || (pm.transform || pm.dark ? ss.video_motion : '') || '', change: pm.transform ? ss.transformation : '',
+    result: extra.result, end: extra.end, look: extra.look, fix: extra.fix, seconds: extra.seconds || 4,
+    light: pm.dark ? `keep the dim room lit only by the product's own light (${ss.function_shown}); that light changes only the way the real product does` : '',
+  }, supportsNegative);
 }
 
 /**
@@ -286,30 +274,66 @@ function buildBeforeFramePrompt(analysis, ss, startEn) {
 }
 
 /**
- * 처음→끝 장면 지정 시연 영상: 시작 장면(변화 전)에서 끝 장면(고른 이미지)까지 상품의 실제 작동·변화를 한 번에 이어서 보여준다.
+ * 쇼츠형 영상의 금지 목록: 부정 지시를 따로 받는 모델에만 보낸다.
+ * 부정 지시를 못 받는 모델(시드댄스 등)에 "글자·로고 금지"를 본문으로 쓰면 오히려 그 단어가 그림을 부른다.
  */
-function buildDemoMotionPrompt(analysis, ss, motionEn, seconds, supportsNegative) {
-  const a = analysis || {};
-  const usable = ss && require('./sourcescene').usable(ss);
-  const motion = motionEn || (usable && ss.video_motion) || 'the product is used naturally and its verified result appears';
+const CLIP_NEGATIVE = 'text, letters, words, captions, subtitles, logo, watermark, user interface, app screen, phone screen overlay, icons, stickers, graphics, infographic, chart, gauge, thermometer, numbers, arrows, split screen, picture-in-picture, frame borders, new people appearing, extra hands, extra fingers, deformed hands, the product changing shape, color or pattern, morphing, flicker, cartoon, CGI look';
+
+/**
+ * 쇼츠형 "동작 한 개" 영상 지시문: 짧고 구체적인 영어만 (기능 목록·한국어 없음).
+ * 동작이 끝난 뒤 남는 시간은 정지 상태로 채우게 해서, 모델이 빈 시간을 그래픽으로 채우지 않게 한다.
+ * c: { action, result, end, look, seconds, firstLast, people, fix, change, changeLook }
+ */
+function buildClipPrompt(c, supportsNegative) {
+  const ok = (v) => (v && !/[가-힣]/.test(v) ? String(v).trim() : '');
   const lines = [
-    `A realistic vertical smartphone demo video of about ${seconds || 4} seconds, one continuous shot. It starts exactly on the first frame and ends exactly on the last frame.`,
-    `ACTION (in order, at natural real-world speed): ${motion}`,
-    ...(usable && ss.has_transformation && ss.transformation ? [`REAL CHANGE (the product's verified function, seen in a real video): it happens gradually and physically plausibly between the first and last frame: ${ss.transformation}. The change spreads progressively from exactly where the tool or action is working, following it as it moves slowly, the way it looks in a real-time demo.`] : []),
-    ...(usable && ss.has_transformation && ss.result_look ? [`THE CHANGED PARTS LOOK LIKE: ${ss.result_look}`] : []),
-    ...(usable && ss.required_props?.length ? [`Ordinary tools in the action (not part of the product): ${ss.required_props.join('; ')}`] : []),
-    'PRODUCT IDENTITY: Preserve the exact product in the frames. Its geometry, color, materials, branding and all visible parts stay identical in every frame.',
-    'CAMERA: handheld phone, nearly static, no cuts, no zoom jumps. Keep the lighting and background of the frames consistent.',
-    'PEOPLE: only the hands already in the frames; faces stay hidden; natural anatomy. Never add new people or animals.',
-    'Do not invent product functions, mechanisms, packaging, accessories or results. Do not change the product color or shape.',
-    'OUTPUT: no text, subtitles, logos, watermarks, music or voiceover.',
-    `VERIFIED FEATURES ONLY: ${(a.verified_features || []).join('; ')}`,
+    `Raw vertical smartphone video, one continuous ${c.seconds || 4}-second shot ${c.firstLast ? 'that starts exactly on the first frame and ends exactly on the last frame' : 'that starts exactly on the given photo'}.`,
+    `ACTION: ${ok(c.action) || 'the hand already in the photo uses the product once, slowly and naturally, exactly the way it is really used'}`,
+    ...(ok(c.change) ? [`REAL CHANGE (the product's verified function, seen in a real video): it happens gradually and physically plausibly, spreading from exactly where the action is working: ${ok(c.change)}`] : []),
+    ...(ok(c.changeLook) ? [`THE CHANGED PARTS LOOK LIKE: ${ok(c.changeLook)}`] : []),
+    ...(ok(c.result) ? [`VISIBLE RESULT: ${ok(c.result)}`] : []),
+    `ENDING: ${ok(c.end) || 'after the action the hands rest and everything stays still until the clip ends'}. Nothing else happens until the end.`,
+    `PRODUCT IDENTITY: Preserve the exact product${ok(c.look) ? ` (${ok(c.look)})` : ''}: same geometry, color, pattern, branding and parts in every frame.`,
+    `PEOPLE: ${c.people || 'only the people and hands already in the photo'}; natural anatomy and natural speed; faces not shown.`,
+    'CAMERA: handheld phone held steady, no cuts, no zoom.',
+    ...(ok(c.light) ? [`LIGHT: ${ok(c.light)}.`] : []),
+    'LOOK: plain unedited camera footage of a real room; every frame shows only the real scene.',
+    ...(ok(c.fix) ? [`LAST TRY WAS REJECTED: ${ok(c.fix)}`] : []),
+    'Do not invent product functions or results.',
   ];
-  const neg = NEGATIVE.replace('people or hands when not requested, ', 'new people or hands appearing, ').replace('invented product functionality, fake demonstrations, ', '');
-  if (!supportsNegative) lines.push(`AVOID: ${neg}`);
   const prompt = lines.join('\n');
   assertPreserved(prompt);
-  return { prompt, negative_prompt: supportsNegative ? neg : null };
+  return { prompt, negative_prompt: supportsNegative ? CLIP_NEGATIVE : null };
+}
+
+/**
+ * 처음→끝 장면 지정 시연 영상: 시작 장면(변화 전)에서 끝 장면(고른 이미지)까지 상품의 실제 작동·변화를 한 번에 이어서 보여준다.
+ * extra: { result, end, look, fix } (쇼츠 동작 계획에서)
+ */
+function buildDemoMotionPrompt(analysis, ss, motionEn, seconds, supportsNegative, extra = {}) {
+  const usable = ss && require('./sourcescene').usable(ss);
+  const change = usable && ss.has_transformation ? ss.transformation : '';
+  return buildClipPrompt({
+    action: motionEn || (usable && ss.video_motion) || '', change, changeLook: change ? ss.result_look : '',
+    result: extra.result, end: extra.end || 'the clip ends exactly on the last frame and holds it still', look: extra.look, fix: extra.fix,
+    seconds: seconds || 4, firstLast: true, people: 'only the hands already in the frames',
+  }, supportsNegative);
+}
+
+/** 쇼츠형 첫 장면: 고른 이미지의 상품·방을 그대로 두고, 사람이 상품을 막 쓰려는 순간으로 새로 구성 */
+function buildStartScenePrompt(analysis, startEn, look) {
+  const a = analysis || {};
+  const lines = [
+    `Edit reference image 1 into the FIRST FRAME of a short real-life smartphone video: ${startEn || 'a person is just about to use the product, seen from behind, in the same room'}`,
+    `Use the exact same product as in reference image 1${look && !/[가-힣]/.test(look) ? ` (${look})` : ''}, at its true real-world size, in the same kind of room and light.`,
+    `PRODUCT IDENTITY: Preserve the exact product (${/[가-힣]/.test(a.product_name || '') ? 'the product in reference image 1' : a.product_name || 'the product'}): same geometry, color, materials, branding and parts. Do not change its color or shape.`,
+    'PEOPLE: natural adult anatomy, face not shown (seen from behind or out of frame), at most two hands, five fingers each.',
+    'Do not invent product functions, accessories or results.',
+    NO_TEXT,
+  ];
+  const prompt = lines.join('\n');
+  assertPreserved(prompt);
+  return prompt;
 }
 
 /** 프롬프트 생성 이후 상품 보존 조건 누락 여부 확인 */
@@ -318,4 +342,4 @@ function assertPreserved(prompt) {
   if (missing.length) throw new AppError('GEMINI_SCHEMA_INVALID', { message: '프롬프트에 상품 보존 조건이 누락되었습니다.', detail: missing.join(',') });
 }
 
-module.exports = { usageRefs, ANALYSIS_SCHEMA, ANALYSIS_VERSION, PROMPT_VERSION, validate, analyze, latest, referenceImages, buildImagePrompt, buildVideoPrompt, buildMotionPrompt, buildBeforeFramePrompt, buildDemoMotionPrompt, NEGATIVE, RISK };
+module.exports = { usageRefs, ANALYSIS_SCHEMA, ANALYSIS_VERSION, PROMPT_VERSION, validate, analyze, latest, referenceImages, buildImagePrompt, buildVideoPrompt, buildMotionPrompt, buildBeforeFramePrompt, buildDemoMotionPrompt, buildClipPrompt, buildStartScenePrompt, CLIP_NEGATIVE, NEGATIVE, RISK };

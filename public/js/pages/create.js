@@ -864,7 +864,7 @@ async function stepMedia(env) {
   // 고른 AI 이미지 → 3~6초 시연 영상: 방식(변화 과정 / 장면 움직이기)·길이·장면 문구를 고르고, 만들기 전에 예상 비용·남은 금액을 먼저 보여줌
   async function videoModal(assetId) {
     const a = env.assets.find((x) => x.id === assetId);
-    const m = modal(`<h2 style="margin:0 0 4px">이 이미지로 시연 영상 만들기</h2><div id="vdBody"><p class="hint">예상 비용을 계산하는 중…</p></div>`);
+    const m = modal(`<h2 style="margin:0 0 4px">이 이미지로 쇼츠 영상 만들기</h2><div id="vdBody"><p class="hint">이 이미지에 맞는 동작을 정하고 예상 비용을 계산하는 중… (처음 한 번은 10초쯤 걸려요)</p></div>`);
     const st = { mode: null, seconds: null, model_id: null, start_ko: null, motion_ko: null };
     const load = async () => {
       const q = new URLSearchParams(Object.entries({ mode: st.mode, seconds: st.seconds, model_id: st.model_id }).filter(([, v]) => v != null));
@@ -877,41 +877,54 @@ async function stepMedia(env) {
     const paint = () => {
       const cost = info.estimated_krw != null ? `약 ${won(info.estimated_krw)}` : '-';
       const demo = info.mode === 'demo';
-      const both = info.modes.demo && info.modes.motion;
+      const shorts = info.mode === 'shorts';
+      const modeList = ['motion', 'shorts', 'demo'].filter((k) => info.modes[k]);
+      const MODE_HINT = {
+        motion: '이 이미지에서 시작해 실제 동작 하나만 보여줘요. 예) 들린 커튼 모서리를 창틀에 눌러 붙이자 새던 빛이 사라짐',
+        shorts: '쇼츠 광고처럼 사람이 상품을 막 쓰려는 첫 장면을 새로 만들고, 그 장면에서 동작 하나로 이어가요. 예) 뒤돌아 선 사람이 커튼을 창에 대고 눌러 붙임',
+        demo: '변화 전 시작 장면을 먼저 만들고, 이 이미지로 끝나는 영상이에요. 예) 납작한 그림 → 드라이기 바람 → 폭신하게 부풀어 오름',
+      };
       m.el.querySelector('#vdBody').innerHTML = `
         <div class="row" style="gap:12px;align-items:flex-start;margin:8px 0 12px">${a?.thumb_url ? `<img src="${a.thumb_url}" alt="" style="width:84px;height:112px;object-fit:cover;border-radius:10px;flex:none">` : ''}
           <div class="stack" style="gap:6px;min-width:0">
             ${info.recommended === true ? '<span class="badge ok">AI 추천: 움직임이 있어야 매력이 보여요</span>' : info.recommended === false ? '<span class="badge">AI 의견: 사진만으로도 충분해요</span>' : ''}
             ${info.reason ? `<div class="hint">${esc(info.reason)}</div>` : ''}
-            <dl class="kv"><dt>예상 비용</dt><dd><b>${cost}</b></dd><dt>${info.scope === 'clip' ? '시연 영상 1개 상한' : '이 스레드 남은 금액'}</dt><dd>${won(info.room_krw)}</dd>${info.label ? `<dt>영상</dt><dd>${esc(info.label)}${info.seconds ? ` · ${info.seconds}초` : ''}</dd>` : ''}${demo && info.start_model ? `<dt>시작 장면</dt><dd>${esc(info.start_model.label)}</dd>` : ''}</dl></div></div>
-        ${both ? `<div class="field" style="margin-bottom:10px"><label>영상 방식</label><div class="row" style="gap:6px;flex-wrap:wrap">
-          <button class="btn sm ${demo ? 'primary' : ''}" data-mode="demo">변화 과정 보여주기${info.suggested_mode === 'demo' ? ' · 추천' : ''}</button>
-          <button class="btn sm ${demo ? '' : 'primary'}" data-mode="motion">이 장면 움직이기${info.suggested_mode === 'motion' ? ' · 추천' : ''}</button></div>
-          <div class="hint">${demo ? '변화 전 시작 장면을 먼저 만들고, 이 이미지로 끝나는 영상이에요. 예) 납작한 그림 → 드라이기 바람 → 폭신하게 부풀어 오름' : '이 이미지에서 시작해 자연스럽게 움직여요. 예) 무드등 빛이 숨 쉬듯 밝아졌다 어두워짐'}</div></div>` : ''}
-        ${info.model_choices.length > 1 ? `<div class="field" style="margin-bottom:10px"><label>영상 모델</label><div class="row" style="gap:6px;flex-wrap:wrap">${info.model_choices.map((c) => `<button class="btn sm ${c.id === info.model_id ? 'primary' : ''}" data-model="${esc(c.id)}">${esc(c.label.split(' · ')[0])}${c.tier === 'value' ? ' (가성비)' : c.tier === 'quality' ? ' (고품질)' : ''} · 약 ${won(c.estimated_krw)}</button>`).join('')}</div></div>` : ''}
+            <dl class="kv"><dt>예상 비용</dt><dd><b>${cost}</b></dd><dt>${info.scope === 'clip' ? '시연 영상 1개 상한' : '이 스레드 남은 금액'}</dt><dd>${won(info.room_krw)}</dd>${info.label ? `<dt>영상</dt><dd>${esc(info.label)}${info.seconds ? ` · ${info.seconds}초` : ''}</dd>` : ''}${(demo || shorts) && info.start_model ? `<dt>${shorts ? '첫 장면' : '시작 장면'}</dt><dd>${esc(info.start_model.label)}</dd>` : ''}</dl></div></div>
+        ${info.last_failure ? `<div class="alert warn" style="margin-bottom:10px"><b>이 이미지로 만든 지난 영상은 불합격했어요.</b> ${esc(info.last_failure.reasons_ko.join(' · '))}<div class="hint">이번에는 이 점을 피하도록 지시해요.</div></div>` : ''}
+        ${modeList.length > 1 ? `<div class="field" style="margin-bottom:10px"><label>영상 방식</label><div class="row" style="gap:6px;flex-wrap:wrap">
+          ${modeList.map((k) => `<button class="btn sm ${info.mode === k ? 'primary' : ''}" data-mode="${k}">${esc(info.mode_labels?.[k] || k)}${info.suggested_mode === k ? ' · 추천' : ''}</button>`).join('')}</div>
+          <div class="hint">${esc(MODE_HINT[info.mode] || '')}</div></div>` : ''}
+        ${info.model_choices.length > 1 ? `<div class="field" style="margin-bottom:10px"><label>영상 모델</label><div class="row" style="gap:6px;flex-wrap:wrap">${info.model_choices.map((c) => `<button class="btn sm ${c.id === info.model_id ? 'primary' : ''}" data-model="${esc(c.id)}" title="${c.tries ? `지난 시연 영상 검수 합격 ${c.passes}/${c.tries}` : '아직 시연 영상 기록 없음'}${c.manual_only ? ' · 품질이 낮아 자동으로 고르지 않아요' : c.demoted ? ' · 불합격이 잦아 뒤로 미뤘어요' : ''}">${esc(c.label.split(' · ')[0])}${c.manual_only ? ' (저가·품질 낮음)' : c.tier === 'value' ? ' (가성비)' : c.tier === 'quality' ? ' (고품질)' : ''} · 약 ${won(c.estimated_krw)}${c.tries ? ` · 합격 ${c.passes}/${c.tries}` : ''}</button>`).join('')}</div></div>` : ''}
         ${info.second_choices.length > 1 ? `<div class="field" style="margin-bottom:10px"><label>길이</label><div class="row" style="gap:6px">${info.second_choices.map((sec) => `<button class="btn sm ${sec === info.seconds ? 'primary' : ''}" data-sec="${sec}">${sec}초</button>`).join('')}</div></div>` : ''}
-        ${demo ? `<div class="field"><label>시작 장면 (변화 전)</label><textarea class="input" id="vdStart" rows="2" maxlength="300" placeholder="예: 공룡 스케치 위에 매직펜으로 색을 칠하는 중, 그림은 아직 납작함">${esc(st.start_ko)}</textarea></div>` : ''}
-        <div class="field"><label>영상 속 움직임</label><textarea class="input" id="vdMotion" rows="2" maxlength="300" placeholder="예: 드라이기로 따뜻한 바람을 쐬자 그림이 입체적으로 부풀어 오름">${esc(st.motion_ko)}</textarea>
-          <div class="hint">원문 영상 분석으로 채웠어요. 고치면 그대로 반영해요.</div></div>
+        ${demo || shorts ? `<div class="field"><label>${shorts ? '첫 장면' : '시작 장면 (변화 전)'}</label><textarea class="input" id="vdStart" rows="2" maxlength="300" placeholder="${shorts ? '예: 뒤돌아 선 사람이 커튼 아래 양쪽 모서리를 잡고 창 앞에 들고 있음' : '예: 공룡 스케치 위에 매직펜으로 색을 칠하는 중, 그림은 아직 납작함'}">${esc(st.start_ko)}</textarea></div>` : ''}
+        <div class="field"><label>영상 속 동작 (하나만)</label><textarea class="input" id="vdMotion" rows="2" maxlength="300" placeholder="예: 들린 커튼 모서리를 창틀에 눌러 붙이자 새던 빛이 사라짐">${esc(st.motion_ko)}</textarea>
+          <div class="hint">${info.planned ? `AI가 이 이미지에 맞는 동작 하나를 정했어요${info.plan_seconds ? ` (약 ${info.plan_seconds}초)` : ''}.` : '원문 영상 분석으로 채웠어요.'} 고치면 그대로 반영해요. 동작이 끝나면 영상 끝까지 그대로 멈춰요.${info.result_ko ? `<br>보이는 결과: ${esc(info.result_ko)}` : ''}${info.invisible_benefit ? '<br>단열·보온처럼 눈에 안 보이는 효과는 글자·그래픽 없이 보이는 결과로만 보여줘요.' : ''}</div></div>
         ${info.blockers.map((b) => `<div class="alert warn" style="margin-bottom:8px">${esc(b.message)}${b.hint ? `<div class="hint">${esc(b.hint)}</div>` : ''}</div>`).join('')}
-        <p class="hint" style="margin:0">새 사람·손을 추가하지 않고 상품 모양은 그대로 유지해요. 만든 영상은 아래 목록에 추가되고, 게시할지는 직접 골라요.</p>
+        <p class="hint" style="margin:0">글자·로고·그래픽 없이 실제 촬영 영상처럼 만들어요. 중간부터 화면이 이상해지면 깨끗한 앞부분(3초 이상)만 잘라 쓰고, 그보다 짧으면 불합격으로 알려줘요. 만든 영상은 아래 목록에 추가되고, 게시할지는 직접 골라요.</p>
         <div id="vdOut"></div>
         <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn" data-close>닫기</button><button class="btn primary" id="vdGo" ${info.ok ? '' : 'disabled'} data-busy="요청 중…">🎬 만들기 (${cost})</button></div>`;
       const keep = () => {
         const s1 = m.el.querySelector('#vdStart'); if (s1) st.start_ko = s1.value;
         const s2 = m.el.querySelector('#vdMotion'); if (s2) st.motion_ko = s2.value;
       };
-      const reload = async (patch) => {
+      // 방식을 바꾸면 그 방식에 맞는 기본 문구로 (첫 장면·동작이 방식마다 다름)
+      const reload = async (patch, reset = false) => {
         keep(); Object.assign(st, patch);
-        try { info = await load(); paint(); } catch (x) { m.el.querySelector('#vdOut').innerHTML = errorBox(x); }
+        if (reset) { st.start_ko = null; st.motion_ko = null; }
+        try {
+          info = await load();
+          if (st.start_ko == null) st.start_ko = info.start_ko || '';
+          if (st.motion_ko == null) st.motion_ko = info.motion_ko || '';
+          paint();
+        } catch (x) { m.el.querySelector('#vdOut').innerHTML = errorBox(x); }
       };
-      m.el.querySelectorAll('[data-mode]').forEach((b) => { b.onclick = () => reload({ mode: b.dataset.mode, seconds: null, model_id: null }); });
+      m.el.querySelectorAll('[data-mode]').forEach((b) => { b.onclick = () => reload({ mode: b.dataset.mode, seconds: null, model_id: null }, true); });
       m.el.querySelectorAll('[data-model]').forEach((b) => { b.onclick = () => reload({ mode: info.mode, model_id: b.dataset.model }); });
       m.el.querySelectorAll('[data-sec]').forEach((b) => { b.onclick = () => reload({ mode: info.mode, model_id: info.model_id, seconds: Number(b.dataset.sec) }); });
       m.el.querySelector('#vdGo').onclick = (e) => busy(e.currentTarget, async () => {
         keep();
         try {
-          const r = await api.post(`/media/assets/${assetId}/video`, { mode: info.mode, model_id: info.model_id, seconds: info.seconds, start_ko: info.mode === 'demo' ? st.start_ko : undefined, motion_ko: st.motion_ko });
+          const r = await api.post(`/media/assets/${assetId}/video`, { mode: info.mode, model_id: info.model_id, seconds: info.seconds, start_ko: info.mode !== 'motion' ? st.start_ko : undefined, motion_ko: st.motion_ko });
           m.close();
           job = r.job; drawJob(); drawPlan(); startPoll();
           window.dispatchEvent(new Event('ta:jobs'));

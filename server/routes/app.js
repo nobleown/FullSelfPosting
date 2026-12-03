@@ -373,7 +373,7 @@ r.get('/media/jobs/active', (req, res) => {
 });
 r.get('/media/jobs/:id', (req, res) => res.json({ job: production.getJob(int(req.params.id), uid(req)) }));
 // 고른 AI 이미지로 3~6초 시연 영상: 미리 예상 비용·남은 금액·추천 방식·기본 문구 확인 → 만들기
-const clipOpts = (q) => ({ mode: ['demo', 'motion'].includes(q?.mode) ? q.mode : undefined, seconds: Number(q?.seconds) || undefined, model_id: typeof q?.model_id === 'string' ? q.model_id.slice(0, 120) : undefined,
+const clipOpts = (q) => ({ mode: ['demo', 'motion', 'shorts'].includes(q?.mode) ? q.mode : undefined, seconds: Number(q?.seconds) || undefined, model_id: typeof q?.model_id === 'string' ? q.model_id.slice(0, 120) : undefined,
   start_ko: typeof q?.start_ko === 'string' ? q.start_ko : undefined, motion_ko: typeof q?.motion_ko === 'string' ? q.motion_ko : undefined });
 r.get('/media/assets/:id/video', a(async (req, res) => res.json(await production.videoFromImage(uid(req), int(req.params.id), { ...clipOpts(req.query), preview: true }))));
 r.post('/media/assets/:id/video', auth.requireFeature('produce'), a(async (req, res) => res.json(await production.videoFromImage(uid(req), int(req.params.id), clipOpts(req.body)))));

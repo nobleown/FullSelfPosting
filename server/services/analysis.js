@@ -129,16 +129,18 @@ function latest(productId) {
 }
 
 // ---------------- 프롬프트 ----------------
-const IMAGE_BASE = `Create a photorealistic UGC-style product photograph using the exact product shown in the reference images.
-Preserve the original product identity, geometry, color, materials, proportions, branding, buttons, ports, accessories, and all visible structural components.
-Place the product in a natural residential environment appropriate for its verified use.
-It must look like an ordinary person took it with a smartphone at home (follow the VARIATION section below for angle, framing, light and look): real lived-in surroundings with a few everyday objects (not a studio, not a showroom), authentic textures, believable shadows and reflections, slight natural imperfection in framing, no glossy CGI look, no over-smooth surfaces, no perfect symmetry.
-Show no hands or people unless holding the product is essential. For appliances and larger items, place the product naturally in its real use context (for example on a kitchen counter with relevant everyday items for its verified use).
+// 앞부분(무엇을 만들지·보존할 것)과 뒷부분(촬영 느낌)으로 나눔: 지시문 앞쪽만 읽는 모델(예: 512토큰)도 상품 신분증·배치·색 규칙은 읽게
+const IMAGE_HEAD = `Create a photorealistic UGC-style product photograph using the exact product shown in the reference images.
+Preserve the original product identity, geometry, color, materials, proportions, branding, buttons, ports, accessories, and all visible structural components.`;
+const IMAGE_STYLE = `Place the product in a natural residential environment appropriate for its verified use.
+It must look like an ordinary person took it with a smartphone at home (angle, framing, light and look as in the VARIATION section below, if present): real lived-in surroundings with a few everyday objects (not a studio, not a showroom), authentic textures, believable shadows and reflections, slight natural imperfection in framing, no glossy CGI look, no over-smooth surfaces, no perfect symmetry.
+Show no hands or people unless holding the product is essential. Larger items appear where they are really used, at full real size (a countertop appliance on the counter, a window or wall product on the window or wall, furniture on the floor).
 If a hand is essential, show only one natural hand with accurate anatomy, realistic scale, and physically accurate contact with the product.
 Do not redesign the product, invent functions, add unverified accessories, change the product color, or generate false packaging.
 No promotional graphics, artificial advertising effects, unnecessary text, or exaggerated visual styling.
 Camera realism: shot on a smartphone main camera (about 26mm equivalent) from a natural distance, with correct perspective and depth; the product must have its true real-world size relative to hands, people and furniture, and be used or placed the way it is physically used in real life.
 The result should resemble a genuine everyday product photograph while preserving the exact identity of the reference product.`;
+const IMAGE_BASE = `${IMAGE_HEAD}\n${IMAGE_STYLE}`;
 
 const VIDEO_BASE = `Create a short, photorealistic UGC-style product showcase or product demonstration video based on the supplied reference image.
 PRODUCT IDENTITY: Preserve the exact product shown in the reference image. Maintain its original geometry, color, dimensions, materials, branding, logos, buttons, ports, components, and functional structure throughout the entire video.
@@ -170,7 +172,7 @@ const EFFECT_SHOT = 'IMAGE ROLE: real-life benefit photo (shows what the product
 /** role: 'hook' = 첫 장(후킹 콘셉트 장면) / 'usage' = 둘째 장(상품 실사용 느낌 사진) / 'effect' = 3·4장(효과 컨셉, effectIndex 0·1) */
 const PERSON_EN = { gender: { female: 'woman', male: 'man' }, age: { '20s': 'in their 20s', '30s': 'in their 30s', '40s': 'in their 40s', '50s': 'in their 50s or older' } };
 /**
- * extras: { source(원문 장면 분석), prevFrameIndex(③→④ 연속 장면 기준 이미지 번호), physical, operation: {orientation, grip, hand_pose, actuation, output, output_point, direction, wrong, user_note}, usageRefIndex, sceneOverride, instruction, person: {gender, age}, request, fixNotes }
+ * extras: { source(원문 장면 분석), prevFrameIndex(③→④ 연속 장면 기준 이미지 번호), physical, operation: {orientation, grip, hand_pose, actuation, output, output_point, direction, wrong, user_note}, usageRefIndex, sceneOverride, instruction, person: {gender, age}, request, fixNotes, attempt(몇 번째 시도), look(영어 상품 신분증: name·form·colors·material·parts·setting·not·forbidden) }
  *  physical  = 실제 크기·비율·사용 방법 (원근·크기 왜곡 방지)
  *  sceneOverride = 다시 만들기에서 개선한 장면, instruction = 다시 만들 때 사용자가 쓴 의도(영문), request = 제작 옵션의 이미지 요청사항(영문)
  */
@@ -214,6 +216,23 @@ function fixNotesEn(reasons, specific = '') {
   return (out.length ? out : ['stay much closer to the reference images: same product, real size, real use']).join('; ').slice(0, 700);
 }
 
+/**
+ * 영어 상품 신분증 (creative.ensureDesign 의 look). 지시문 앞쪽에 두어 모든 연출보다 우선하게 한다.
+ * 없으면 예전처럼 분석 결과(한국어)로.
+ */
+function identityLines(a, look) {
+  if (!look) return [`PRODUCT: ${a.product_name || ''} — ${a.product_identity || ''}`];
+  return ['PRODUCT IDENTITY (copied from reference image 1, the option being sold; this has priority over every scene, style and variation line below):',
+    ...[['what it is', look.name], ['shape and form', look.form], ['colors by part', look.colors], ['material and surface', look.material], ['visible parts', look.parts], ['it is NOT', String(look.not || '').replace(/^(it is\s+)?not\s+/i, '')]]
+      .filter(([, v]) => v).map(([k, v]) => `- ${k}: ${v}`)];
+}
+
+/** 검수 즉시 탈락 조건을 이미지 모델이 알아듣는 영어 점검표로 (검수와 같은 기준) */
+const FINAL_CHECK = 'FINAL CHECK (the image is rejected if any of these is true): the product shape, parts or proportions differ from reference image 1, or it looks like a different or generic product; its colors, pattern or sheen differ from reference image 1; its size is unrealistic next to the room, furniture or hands; it is installed, held or operated differently from the reference images; a function or result is shown that the references do not prove; a hand has wrong anatomy or extra hands appear; it looks AI-generated, CGI or like an advertisement; any added text, label or watermark appears; the product is small, hidden, cropped or out of focus.';
+
+/** 불합격 뒤 다시 만들 때(연출 없이): 상품이 잘 보이는 정직한 사진 */
+const PLAIN_SHOT = 'IMAGE ROLE: an honest real-use photo of this exact product in its real place of use: the whole product clearly visible and large in the frame, sharp, evenly lit by neutral daylight, an ordinary real home around it. No people unless the product is worn or must be held; no added props on or in front of the product.';
+
 function buildImagePrompt(analysis, template, creative, role = 'hook', variety = null, effectIndex = 0, extras = {}) {
   const ex = extras || {};
   let eff = role === 'effect' ? (creative?.effect_scenes?.[effectIndex] || require('./creative').EFFECT_FALLBACK[effectIndex % 2]) : null;
@@ -224,15 +243,26 @@ function buildImagePrompt(analysis, template, creative, role = 'hook', variety =
   const g = PERSON_EN.gender[ex.person?.gender];
   const ag = PERSON_EN.age[ex.person?.age];
   const a = analysis || {};
-  const lines = [IMAGE_BASE, '', `PRODUCT: ${a.product_name || ''} — ${a.product_identity || ''}`,
-    ...(role === 'plain' ? [] : role === 'effect' ? [EFFECT_SHOT, `SCENE (benefit): ${eff.scene}`, ...(creative?.effect_shared ? [`SAME SCENE FOR BOTH SEQUENCE FRAMES: ${creative.effect_shared}`] : []), ...(ex.single ? ['MOMENT: the action in progress with its visible result, the single most convincing moment of the demo video.'] : [`SEQUENCE: this is frame ${effectIndex + 1} of 2 from the same short video (${effectIndex === 0 ? 'frame 1 = the moment just before or as the action starts' : 'frame 2 = the action in progress and its visible result'}).`])] : role === 'usage' ? [USAGE_SHOT]
+  const look = ex.look || null;
+  const sizeLine = ph && (ph.size || ph.handling) ? [`REAL SIZE & HANDLING (must be physically correct): ${[ph.size && `size: ${ph.size}`, ph.scale && `scale: ${ph.scale}`, ph.handling && `how it is held/used: ${ph.handling}`, ph.avoid && `never depict it as: ${ph.avoid}`].filter(Boolean).join('; ')}.`] : [];
+  const placeLine = placed ? [`PLACEMENT (overrides the scene concept and variation lines if they conflict): the product appears at its full real size in its real place of use, installed, hung or worn exactly as in the reference images${[ph?.scale, ex.operation?.orientation].filter(Boolean).length ? ` (${[ph?.scale, ex.operation?.orientation].filter(Boolean).join('; ')})` : ''}; never shrunk, folded, rolled up, turned into a small handheld object, or set on a table or counter.`] : [];
+  // 순서 = 중요도: ① 무엇을 만들지 ② 상품 신분증 ③ 지난 불합격 고칠 점 ④ 크기·배치·색 ⑤ 장면·사용법 ⑥ 촬영 느낌 ⑦ 장소·금지 ⑧ 최종 점검
+  const lines = [IMAGE_HEAD, '', ...identityLines(a, look),
+    // 불합격 뒤 다시 만들 때: 고칠 점을 상품 신분증 바로 뒤에 (지시문이 길면 뒤쪽은 덜 반영됨)
+    ...(ex.fixNotes ? [`THE PREVIOUS ATTEMPT WAS REJECTED FOR: ${ex.fixNotes}. Fix exactly these problems in this image${ex.attempt ? ` (attempt ${ex.attempt} of 3)` : ''}.`] : []),
+    ...placeLine, ...sizeLine,
+    // 웹에서 모은 참고 이미지에는 다른 색상 옵션이 섞일 수 있음 → 판매 옵션(기준 이미지 1)의 색을 따름
+    'PRODUCT COLOR: exactly the colors and pattern of reference image 1 (the option being sold). Other reference images may show other color options of the same product; use them only for shape and details.',
+    // 따뜻한 빛·어두운 연출에서 은색·흰색 상품이 금색·갈색으로 바뀌어 "판매 옵션과 다른 색상"으로 탈락하는 것을 막음
+    'COLOR ACCURACY: neutral white balance on the product; its colors, sheen and pattern match reference image 1 exactly, with no warm, golden, brown, blue or dark color cast on the product, whatever the room light.',
+    ...(role === 'plain' ? [PLAIN_SHOT] : role === 'effect' ? [EFFECT_SHOT, `SCENE (benefit): ${eff.scene}`, ...(creative?.effect_shared ? [`SAME SCENE FOR BOTH SEQUENCE FRAMES: ${creative.effect_shared}`] : []), ...(ex.single ? ['MOMENT: the action in progress with its visible result, the single most convincing moment of the demo video.'] : [`SEQUENCE: this is frame ${effectIndex + 1} of 2 from the same short video (${effectIndex === 0 ? 'frame 1 = the moment just before or as the action starts' : 'frame 2 = the action in progress and its visible result'}).`])] : role === 'usage' ? [USAGE_SHOT]
       : creative?.scene ? ['IMAGE ROLE: scroll-stopping hook image (first image of the post).', `SCENE CONCEPT (hook): ${creative.scene}`, `CONCEPT GUIDE: ${creative.image_guide || ''}`, 'Keep the product exactly as in the reference; create the hook only with the scene, situation, props, light and composition. No text, no logos added, no faces.'] : []),
+    ...(ex.prevFrameIndex ? [`REFERENCE IMAGE ${ex.prevFrameIndex} is the previous frame of this same video: keep the exact same place, background, light, camera angle and the same hand/person; show the next moment of the action. Do not copy it unchanged.`] : []),
     ...(role === 'usage' && ex.sceneOverride ? [`SCENE: ${ex.sceneOverride}`] : []),
     // ② 사용 장면: 원문 영상에서 실제로 쓰는 과정 (다시 만들기에서 고친 장면이 우선)
     ...(role === 'usage' && !ex.sceneOverride && ex.source?.process_scene && require('./sourcescene').usable(ex.source) ? [`SCENE (how it is actually used, from the source video): ${ex.source.process_scene}`] : []),
     // 원문 영상의 실제 상황 + 마케팅 핵심 순간 + 그 상황에 필요한 예외(아이 등장·상품 빛이 핵심인 어두운 장면·눈에 보이는 변화)
     ...(role !== 'plain' && ex.source ? require('./sourcescene').promptLines(ex.source, role) : []),
-    ...(ph && (ph.size || ph.handling) ? [`REAL SIZE & HANDLING (must be physically correct): ${[ph.size && `size: ${ph.size}`, ph.scale && `scale: ${ph.scale}`, ph.handling && `how it is held/used: ${ph.handling}`, ph.avoid && `never depict it as: ${ph.avoid}`].filter(Boolean).join('; ')}.`] : []),
     ...(ex.operation && (ex.operation.grip || ex.operation.output) ? [`HOW THIS PRODUCT IS ACTUALLY USED (any in-use scene must show exactly this, copied from the reference images): ${[
       ex.operation.orientation && `orientation while in use: ${ex.operation.orientation}`, ex.operation.grip && `the hand holds: ${ex.operation.grip}`,
       ex.operation.hand_pose && `hand pose: ${ex.operation.hand_pose}`, ex.operation.output_point && `exact output point (visible landmark): ${ex.operation.output_point}`,
@@ -242,24 +272,19 @@ function buildImagePrompt(analysis, template, creative, role = 'hook', variety =
       ...(ex.operation.user_note ? [`SELLER'S CORRECTION OF HOW IT WORKS (overrides anything above): ${ex.operation.user_note}`] : []),
       ...(ex.usageRefIndex ? [`REFERENCE IMAGE ${ex.usageRefIndex} is a real photo of this product being used: copy exactly how the hand holds it, which part is pressed, and where and in which direction the output comes out. Create a new scene with a different background, person and framing; do not copy that photo.`] : []),
       ...(ex.operation.wrong ? [`DO NOT depict the common wrong version: ${ex.operation.wrong}. If you cannot show the operation exactly right, show the product resting in place or the result instead of a wrong operation.`] : [])] : []),
-    ...(placed ? [`PLACEMENT (overrides the scene concept and variation lines if they conflict): the product appears at its full real size in its real place of use, installed, hung or worn exactly as in the reference images${[ph?.scale, ex.operation?.orientation].filter(Boolean).length ? ` (${[ph?.scale, ex.operation?.orientation].filter(Boolean).join('; ')})` : ''}; never shrunk, folded, rolled up, turned into a small handheld object, or set on a table or counter.`] : []),
-    ...(ex.fixNotes ? [`THE PREVIOUS ATTEMPT WAS REJECTED FOR: ${ex.fixNotes}. Fix exactly these problems in this image.`] : []),
     ...(role !== 'plain' && (g || ag) ? [`PERSON (if a person appears): a Korean ${g || 'adult'}${ag ? ` ${ag}` : ''}, face not shown as described above.`] : []),
     ...(role !== 'plain' && ex.request ? [`ADDITIONAL REQUEST (follow it as long as the product stays exactly the same): ${ex.request}`] : []),
     ...(role !== 'plain' && ex.instruction ? [`SELLER'S REGENERATION REQUEST (highest priority after product preservation): ${ex.instruction}`] : []),
+    IMAGE_STYLE,
     ...(['usage', 'effect'].includes(role) ? [VIDEO_STILL] : []),
     ...(role !== 'plain' ? [ANTI_AI, NO_TEXT] : []),
-    ...(ex.prevFrameIndex ? [`REFERENCE IMAGE ${ex.prevFrameIndex} is the previous frame of this same video: keep the exact same place, background, light, camera angle and the same hand/person; show the next moment of the action. Do not copy it unchanged.`] : []),
     ...(role === 'plain' ? [] : require('./variety').promptLines(variety, { placed })),
-    `VERIFIED FEATURES: ${(a.verified_features || []).join('; ')}`,
-    `COLOR/MATERIAL: ${a.product_color || ''} / ${a.product_material || ''}`,
-    // 웹에서 모은 참고 이미지에는 다른 색상 옵션이 섞일 수 있음 → 판매 옵션(기준 이미지 1)의 색을 따름
-    'PRODUCT COLOR: exactly the colors and pattern of reference image 1 (the option being sold). Other reference images may show other color options of the same product; use them only for shape and details.',
-    // 따뜻한 빛·어두운 연출에서 은색·흰색 상품이 금색·갈색으로 바뀌어 "판매 옵션과 다른 색상"으로 탈락하는 것을 막음
-    'COLOR ACCURACY: neutral white balance on the product; its colors, sheen and pattern match reference image 1 exactly, with no warm, golden, brown, blue or dark color cast on the product, whatever the room light.',
+    // 상품 신분증(영어)이 있으면 한국어 특징·색 목록은 넣지 않음 (이미지 모델이 읽지 못하고 글자로 그리기도 함)
+    ...(look ? [] : [`VERIFIED FEATURES: ${(a.verified_features || []).join('; ')}`, `COLOR/MATERIAL: ${a.product_color || ''} / ${a.product_material || ''}`]),
     // 템플릿 연출(예: "손에 든 상품")은 설치·대형 상품과 충돌 → 넣지 않음
-    `SETTING: ${a.usage_environment || ''}. ${template && role === 'hook' && !placed ? template.prompt : ''}`,
-    `FORBIDDEN: ${(a.prohibited_ai_actions || []).join('; ')}`];
+    `SETTING: ${look?.setting || a.usage_environment || ''}. ${template && role === 'hook' && !placed ? template.prompt : ''}`.trim(),
+    `FORBIDDEN: ${(look?.forbidden?.length ? look.forbidden : a.prohibited_ai_actions || []).join('; ')}`,
+    FINAL_CHECK];
   const prompt = lines.join('\n');
   assertPreserved(prompt);
   return prompt;
@@ -387,4 +412,4 @@ function assertPreserved(prompt) {
   if (missing.length) throw new AppError('GEMINI_SCHEMA_INVALID', { message: '프롬프트에 상품 보존 조건이 누락되었습니다.', detail: missing.join(',') });
 }
 
-module.exports = { isPlaced, fixNotesEn, usageRefs, ANALYSIS_SCHEMA, ANALYSIS_VERSION, PROMPT_VERSION, validate, analyze, latest, referenceImages, buildImagePrompt, buildVideoPrompt, buildMotionPrompt, buildBeforeFramePrompt, buildDemoMotionPrompt, buildClipPrompt, buildStartScenePrompt, CLIP_NEGATIVE, NEGATIVE, RISK };
+module.exports = { FINAL_CHECK, isPlaced, fixNotesEn, usageRefs, ANALYSIS_SCHEMA, ANALYSIS_VERSION, PROMPT_VERSION, validate, analyze, latest, referenceImages, buildImagePrompt, buildVideoPrompt, buildMotionPrompt, buildBeforeFramePrompt, buildDemoMotionPrompt, buildClipPrompt, buildStartScenePrompt, CLIP_NEGATIVE, NEGATIVE, RISK };

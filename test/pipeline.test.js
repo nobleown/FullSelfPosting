@@ -874,22 +874,33 @@ test('이미지 생성이 콘텐츠 필터에 걸리면 장면 연출 없이 1�
   assert.ok(!prompts[1].includes('real-use review photo') && !prompts[1].includes('hook image') && prompts[1].includes('Preserve'), '재시도는 장면·역할 연출 없는 기본 지시문');
 });
 
-test('스레드 1개 총비용 250원 상한: 이미지 계획·예약·글 작성 모두 남은 금액 안에서만', async () => {
+test('스레드 1개 총비용 상한 = 이미지 외 비용 + 장수 × 3회 시도: 이미지 계획·예약·글 작성 모두 남은 금액 안에서만', async () => {
   const budget = require('../server/services/budget');
   const pid = Number(db.run("INSERT INTO products (owner_id, title, stage) VALUES (?, '상한 테스트', 'produce')", OWNER).lastInsertRowid);
-  assert.equal(budget.threadCap(), 250);
+  const per = budget.imageAttemptKrw('fal-ai/flux-2-pro/edit');
+  assert.ok(per >= 85 && per <= 95, `1회 시도(생성·저장·검수) ${per}원`);
+  assert.equal(budget.imageAttempts(), 3, '이미지 1장당 최대 3회 시도');
+  const F = 'fal-ai/flux-2-pro/edit';
+  const cap1 = budget.threadCap(pid, { count: 1, modelId: F });
+  assert.equal(cap1, Math.ceil((60 + 3 * per) / 10) * 10, '1장 × 3회 시도');
+  assert.ok(cap1 >= 3 * per + 35 + 10, `3회 시도 + 글 35원 + 분석 10원이 들어감 (${cap1}원)`);
+  assert.equal(budget.threadCap(pid, { count: 2, modelId: F }), Math.ceil((60 + 6 * per) / 10) * 10, '2장이면 2장 × 3회');
+  // 상품의 마지막 제작 옵션(장수·모델) 기준
+  products.patch(OWNER, pid, { options: { ai_image: true, image_count: 1, image_model: F } });
+  assert.equal(budget.threadCap(pid), cap1);
+  assert.equal(budget.productSpent(pid).cap, cap1, '화면의 "이 스레드 비용 ○원 / ○원"도 같은 상한');
+  assert.equal(budget.threadCap(null, { count: 0 }), 250, '이미지 없으면 운영자 최저값(250원)');
+  assert.equal(budget.threadCap(pid, { count: 0 }), cap1, '이미 만든 장수 기준 상한은 줄지 않음');
   settings.saveSection('budget', { thread_cap_krw: 999 });
-  assert.equal(budget.threadCap(), 250, '최대 250원');
-  // 이미 230원 쓴 상품: 남은 20원 → 이미지 제작 불가, 글은 저가 모델로
-  budget.recordSpent({ ownerId: OWNER, productId: pid, provider: 'fal', modelId: 'x', krw: 230, note: '테스트' });
+  assert.equal(budget.threadCap(null, { count: 0 }), 250, '운영자 최저값은 최대 250원');
+  // 상한 근처까지 쓴 상품: 남은 20원 → 이미지 제작 불가, 글은 저가 모델로
+  budget.recordSpent({ ownerId: OWNER, productId: pid, provider: 'fal', modelId: 'x', krw: cap1 - 20, note: '테스트' });
   const ps = budget.productSpent(pid);
   assert.equal(ps.remaining, 20);
-  const jid = Number(db.run("INSERT INTO generation_jobs (owner_id, product_id, generation_options, idempotency_key, budget_cap_krw) VALUES (?, ?, '{}', 'cap-1', 250)", OWNER, pid).lastInsertRowid);
+  assert.equal(ps.attempts, 3);
+  const jid = Number(db.run("INSERT INTO generation_jobs (owner_id, product_id, generation_options, idempotency_key, budget_cap_krw) VALUES (?, ?, '{}', 'cap-1', 1000)", OWNER, pid).lastInsertRowid);
   const item = budget.estimate({ aiImages: [{ model_id: 'fal-ai/flux-2-pro/edit' }] }).items[0];
-  assert.throws(() => budget.reserve({ ownerId: OWNER, jobId: jid, item, capKrw: 250 }), (e) => e.code === 'BUDGET_EXCEEDED', '스레드 상한 초과 예약 거부');
-  // 기본 구성(FLUX.2 2장)은 남은 금액이 충분하면 상한 안
-  const est = budget.estimate({ aiImages: [{ model_id: 'fal-ai/flux-2-pro/edit' }, { model_id: 'fal-ai/flux-2-pro/edit' }], geminiCalls: 2 });
-  assert.ok(est.total_krw + 35 + 10 <= 250, `기본 구성 ${est.total_krw}원 + 글 35원 + 분석 10원`);
+  assert.throws(() => budget.reserve({ ownerId: OWNER, jobId: jid, item, capKrw: 1000 }), (e) => e.code === 'BUDGET_EXCEEDED' && e.message.includes(`${cap1}원`), '스레드 상한 초과 예약 거부');
 });
 
 test('상품 실물 확인: 상자·포장만 보이거나 사진 없는 글은 핫 TOP5·인기 탭에서 제외', async () => {
@@ -1448,7 +1459,7 @@ test('작동 방식 오류 방지: 잡는 곳·작동 부위·나오는 곳과 �
   mk.restore();
   assert.ok(sawImg, '상품 실제 사진을 보고 설계');
   assert.equal(d.operation.output, 'a nozzle on the bottom of the base');
-  assert.equal(creativeSvc.get(OWNER, pid).design_version, 5);
+  assert.equal(creativeSvc.get(OWNER, pid).design_version, creativeSvc.DESIGN_VERSION);
   // 생성 → 검수에서 작동 방식 오류 → 실패 이유를 넣어 다시 생성 → 통과
   const jid = Number(db.run("INSERT INTO generation_jobs (owner_id, product_id, generation_options, idempotency_key, budget_cap_krw, job_status, plan) VALUES (?, ?, '{}', 'op-1', 250, 'generating_ai_image', ?)",
     OWNER, pid, JSON.stringify({ options: { ai_image: true }, reference_asset_id: ref.id, finals: [], ai_images: [] })).lastInsertRowid);
@@ -2421,4 +2432,100 @@ test('이미지 검수 불합격 → 1회 재생성은 한도 안의 가장 좋�
   assert.equal(sc.validation_status, 'PASS');
   assert.match(db.J(sc.extra).fix_reasons_ko, /황금빛/, '화면 표시용 한국어 이유는 보관');
   assert.equal(db.one('SELECT include_in_post FROM media_assets WHERE id = ?', sc.generated_asset_id).include_in_post, 1, '합격한 재생성 이미지가 게시 대상');
+});
+
+/** 불합격 재생성 시나리오: reviewsFail = 불합격시킬 검수 횟수, first = 처음 모델, cap = 작업 한도 */
+async function qaRun(tag, { reviewsFail, first = 'fal-ai/flux-2-pro/edit', cap = 1000, look = null }) {
+  const creative = require('../server/services/creative');
+  const pid = Number(db.run("INSERT INTO products (owner_id, title, stage) VALUES (?, ?, 'produce')", OWNER, `단열 커튼 ${tag}`).lastInsertRowid);
+  await assets.saveBuffer({ ownerId: OWNER, productId: pid, buffer: makeImage(dir, `${tag}-ref.jpg`, 'silver'), kind: 'original_image', sourceType: 'upload', rights: 'owned' });
+  products.patch(OWNER, pid, { attributes: { creative: { angle_id: 'problem_solution', label: '문제 해결', scene: 'heavy thermal curtains hanging by a window', ...CURTAIN_DESIGN, look, design_version: creative.DESIGN_VERSION, usage_key: '' } } });
+  const ref = db.one("SELECT id FROM media_assets WHERE product_id = ? AND kind = 'original_image'", pid);
+  const jid = Number(db.run("INSERT INTO generation_jobs (owner_id, product_id, generation_options, idempotency_key, budget_cap_krw, job_status, plan) VALUES (?, ?, '{}', ?, ?, 'generating_ai_image', ?)",
+    OWNER, pid, `qa3-${tag}`, cap, JSON.stringify({ options: { ai_image: true }, reference_asset_id: ref.id, finals: [], ai_images: [{ order: 1, role: 'hook', model_id: first }] })).lastInsertRowid);
+  const sid = Number(db.run("INSERT INTO generation_scenes (job_id, scene_order, scene_type, duration, model_id, scene_status, extra) VALUES (?, 1, 'ai_image', 0, ?, 'pending', ?)", jid, first,
+    JSON.stringify({ role: 'hook', variety: { role: 'hook', angle: 'eye_level', light: 'daylight', look: 'clean' } })).lastInsertRowid);
+  const subs = [];
+  let reviews = 0;
+  const fails = [
+    { critical_failures: ['판매 옵션과 다른 색상'], failure_reasons: ['은색이 아니라 금색'], fix_en: 'keep the front bright silver, not gold' },
+    { critical_failures: ['실제와 다른 설치 방법'], failure_reasons: ['커튼봉에 걸려 있음'], fix_en: 'press the panel flat against the glass, no rod' },
+    { critical_failures: ['상품 형태 심각한 변형'], failure_reasons: ['주름이 생김'], fix_en: 'no pleats' },
+  ];
+  const mk = apiMock([
+    [(u, o) => /generativelanguage/.test(u) && JSON.parse(o.body).contents[0].parts[0].text.includes('실제 판매 상품의 기준 이미지'), () => {
+      const n = reviews++;
+      return geminiReply(n < reviewsFail ? { ...PASS_REVIEW, identity: 50, ...fails[n % 3] } : PASS_REVIEW);
+    }],
+    [(u, o) => /queue\.fal\.run\/fal-ai\/(flux-2-pro\/edit|flux-pro\/kontext|gpt-image-1\.5\/edit)$/.test(u) && o.method === 'POST', (u, o) => { subs.push({ url: u, body: JSON.parse(o.body) }); const k = `${tag}-${subs.length}`; return json(200, { request_id: k, status_url: `https://queue.fal.run/x/requests/${k}/status`, response_url: `https://queue.fal.run/x/requests/${k}` }); }],
+    [new RegExp(`requests/${tag}-\\d/status`), () => json(200, { status: 'COMPLETED' })],
+    [new RegExp(`requests/${tag}-\\d$`), () => json(200, { images: [{ url: 'https://fal.media/out/ai.jpg' }] })],
+  ]);
+  try { for (let i = 0; i < 14; i++) { await production.advance(jid); if (production.getJob(jid, OWNER).terminal) break; } } finally { mk.restore(); }
+  return { pid, jid, sid, subs, reviews, sc: db.one('SELECT * FROM generation_scenes WHERE id = ?', sid) };
+}
+
+test('이미지 1장당 최대 3회 시도: 두 번 불합격하면 같은 품질 모델로 3번째, 고칠 점은 누적, 세 번 모두 불합격이면 멈추고 원문 이미지로', async () => {
+  const r = await qaRun('qa3a', { reviewsFail: 2 });
+  assert.equal(r.subs.length, 3, '처음 + 재생성 2회');
+  assert.ok(r.subs.every((x) => /flux-2-pro\/edit$/.test(x.url)), '세 번 모두 같은 품질 모델');
+  const p3 = r.subs[2].body.prompt;
+  assert.match(p3, /attempt 3 of 3/);
+  assert.ok(p3.includes('press the panel flat against the glass') && p3.includes('keep the front bright silver'), '이번·지난 검수의 고칠 점 모두');
+  assert.ok(p3.indexOf('press the panel flat') < p3.indexOf('keep the front bright silver'), '최근 고칠 점이 앞에');
+  assert.equal(r.sc.validation_status, 'PASS');
+  const ex = db.J(r.sc.extra);
+  assert.equal(ex.qa_tries, 2);
+  assert.equal(ex.failed_asset_ids.length, 2);
+  assert.equal(ex.first_model, 'fal-ai/flux-2-pro/edit');
+
+  const all = await qaRun('qa3b', { reviewsFail: 9 });
+  assert.equal(all.subs.length, 3, '세 번까지만 시도 (네 번째 없음)');
+  assert.equal(all.sc.validation_status, 'FAIL');
+  assert.equal(db.one("SELECT COUNT(*) AS c FROM media_assets WHERE product_id = ? AND kind = 'ai_image' AND include_in_post = 1", all.pid).c, 0, '불합격 이미지는 게시에서 빠짐');
+  assert.equal(db.one("SELECT COUNT(*) AS c FROM media_assets WHERE product_id = ? AND kind = 'original_image' AND include_in_post = 1", all.pid).c, 1, '원문 이미지로 되돌림');
+});
+
+test('불합격 재생성은 처음 모델보다 싼 모델로 내리지 않음 (한도가 모자라면 시도하지 않음), 가성비 모델로 시작했으면 좋은 모델로', async () => {
+  const budget = require('../server/services/budget');
+  const it = (id) => budget.estimate({ aiImages: [{ model_id: id }] }).items.find((i) => i.model_id === id);
+  const per = budget.itemMaxKrw(it('fal-ai/flux-2-pro/edit'));
+  const kper = budget.itemMaxKrw(it('fal-ai/flux-pro/kontext'));
+  assert.ok(kper < per);
+  // 3번째에 FLUX.2 는 안 들어가고 Kontext 는 들어가는 한도 → 3번째 시도 없음
+  const r = await qaRun('qa3c', { reviewsFail: 9, cap: per + kper }); // (이 시나리오의 첫 시도는 예약 없이 시작)
+  assert.equal(r.subs.length, 2);
+  assert.ok(!r.subs.some((x) => /kontext/.test(x.url)), '가성비 모델로 내리지 않음');
+  // Kontext 로 시작한 장면은 재생성 때 FLUX.2 로
+  const up = await qaRun('qa3d', { reviewsFail: 1, first: 'fal-ai/flux-pro/kontext' });
+  assert.equal(up.subs.length, 2);
+  assert.match(up.subs[0].url, /kontext$/);
+  assert.match(up.subs[1].url, /flux-2-pro\/edit$/);
+});
+
+test('이미지 지시문: 영어 상품 신분증을 맨 앞에, 고칠 점·배치·색 규칙을 연출보다 먼저, 한국어 목록 대신 영어, 끝에 검수 기준 점검표', () => {
+  const look = { name: 'insulating window cover panel', form: 'one flat rectangular quilted panel about 2 cm thick', colors: 'front: bright silver metallic; back: white', material: 'foil fabric over padding', parts: 'four suction cups at the corners; no rings', setting: 'pressed against an apartment bedroom window', not: 'not a curtain hanging from a rod', forbidden: ['pleats', 'curtain rod'] };
+  const a = { product_name: '단열 커튼', product_identity: '은색 패널', verified_features: ['단열 효과'], product_color: '은색', product_material: '호일', usage_environment: '침실 창문', prohibited_ai_actions: ['과장 금지'] };
+  const creativeObj = { scene: 'A cold winter morning by the window', image_guide: 'g' };
+  const p = analysis.buildImagePrompt(a, null, creativeObj, 'hook', { role: 'hook', angle: 'eye_level', light: 'daylight', look: 'clean' }, 0, { ...CURTAIN_DESIGN, look, fixNotes: 'no pleats', attempt: 2 });
+  const at = (t) => { const k = p.indexOf(t); assert.ok(k >= 0, `없음: ${t}`); return k; };
+  assert.ok(at('Create a photorealistic') < at('PRODUCT IDENTITY'));
+  assert.ok(at('PRODUCT IDENTITY') < at('THE PREVIOUS ATTEMPT WAS REJECTED FOR: no pleats'));
+  assert.ok(at('REJECTED FOR') < at('PLACEMENT (') && at('PLACEMENT (') < at('COLOR ACCURACY') && at('COLOR ACCURACY') < at('SCENE CONCEPT (hook)'), '배치·색 규칙이 장면 연출보다 먼저');
+  assert.ok(at('SCENE CONCEPT (hook)') < at('Place the product in a natural residential'), '촬영 느낌 문구는 뒤로');
+  assert.ok(at('FINAL CHECK') > at('FORBIDDEN'), '점검표는 맨 끝');
+  assert.ok(p.includes('- colors by part: front: bright silver metallic; back: white'));
+  assert.ok(p.includes('- it is NOT: a curtain hanging from a rod'), '중복 not 제거');
+  assert.ok(p.includes('SETTING: pressed against an apartment bedroom window') && p.includes('FORBIDDEN: pleats; curtain rod'));
+  assert.ok(!/[가-힣]/.test(p), '상품 신분증이 있으면 한국어 없음');
+  assert.ok(p.indexOf('PRODUCT IDENTITY') < 700, '앞부분만 읽는 모델도 상품 신분증을 읽음');
+  // 신분증이 없으면 예전처럼 분석 결과로
+  const old = analysis.buildImagePrompt(a, null, creativeObj, 'hook', null, 0, {});
+  assert.ok(old.includes('PRODUCT: 단열 커튼') && old.includes('VERIFIED FEATURES: 단열 효과') && old.includes(analysis.FINAL_CHECK));
+  // 신분증 정리: 한국어 항목은 버림
+  const creative = require('../server/services/creative');
+  const lk = creative.lookOf({ name: '창문 단열재', form: 'a flat panel', colors: 'silver front', forbidden: ['주름', 'pleats'] });
+  assert.equal(lk.name, '');
+  assert.deepEqual(lk.forbidden, ['pleats']);
+  assert.equal(creative.lookOf({ name: 'x' }), null, '모양·색이 없으면 신분증 없음');
 });

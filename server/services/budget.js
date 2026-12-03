@@ -111,10 +111,41 @@ function jobTotals(jobId) {
  * 원자적 예산 예약. 기존 사용+예약+신규 최대 비용이 상한을 넘으면 거부.
  * @returns ledger row id
  */
-/** 스레드 1개 상한 (최대 250원) */
-function threadCap() {
-  const v = Number(settings.getSection('budget').thread_cap_krw) || 250;
-  return Math.max(1, Math.min(250, v));
+/** 이미지 1장당 최대 시도 횟수 (처음 1회 + 검수 불합격 시 같은 품질 모델로 재생성) */
+function imageAttempts() {
+  return Math.max(1, Math.min(3, Math.floor(Number(settings.getSection('budget').image_attempts) || 3)));
+}
+
+/** 이미지 1장을 1회 시도하는 최대 비용(원): 생성 + 저장 + 검수 1회 */
+function imageAttemptKrw(modelId) {
+  const m = settings.getSection('models');
+  const id = m.image[modelId] ? modelId : m.default_image_model;
+  if (!m.image[id]) return 0;
+  return estimate({ aiImages: [{ model_id: id }], geminiCalls: 1 }).items.reduce((s, i) => s + itemMaxKrw(i), 0);
+}
+
+const MAX_THREAD_CAP_KRW = 1500;
+
+/**
+ * 스레드 1개(상품 1개) 총비용 상한.
+ * = 이미지 외 비용(분석·정보·콘셉트·글 몫) + 이미지 장수 × 최대 시도 횟수(3) × 1회 비용
+ *   → 이미지마다 같은 품질 모델로 3번까지 시도할 수 있는 금액 (운영자 요청 2026-12).
+ * 운영자 설정 thread_cap_krw(최대 250)는 최저값으로만 쓴다.
+ * @param productId 상품의 마지막 제작 옵션(장수·모델)을 기준으로 계산
+ * @param want { count, modelId } 새로 만들 제작의 장수·모델 (상품 옵션보다 크면 이 값 사용)
+ */
+function threadCap(productId = null, want = {}) {
+  const b = settings.getSection('budget');
+  const floor = Math.max(1, Math.min(250, Number(b.thread_cap_krw) || 250));
+  const o = productId ? db.J(db.one('SELECT options FROM products WHERE id = ?', productId)?.options, {}) : {};
+  const saved = o.ai_image === false ? 0 : Number(o.image_count) || 0;
+  const asked = want.count == null ? null : Math.max(0, Number(want.count) || 0);
+  const dflt = Number(settings.getSection('production').default_image_count) || 1;
+  const count = Math.max(saved, asked ?? 0) || (asked === 0 || o.ai_image === false ? 0 : dflt);
+  const m = settings.getSection('models');
+  const per = Math.max(imageAttemptKrw(m.default_image_model), imageAttemptKrw(want.modelId || o.image_model));
+  const auto = Math.ceil(((Number(b.thread_base_krw) || 60) + count * imageAttempts() * per) / 10) * 10;
+  return Math.min(MAX_THREAD_CAP_KRW, Math.max(floor, auto));
 }
 
 /** 시연 영상 1개 상한 (0 = 따로 두지 않음) */
@@ -130,12 +161,13 @@ function isClipJob(jobId) {
 }
 
 /** 상품(스레드) 1개에 쓴 총비용: 정산액 + 열려 있거나 정산 대기 중인 예약 (영상 전용 한도로 만든 영상은 제외) */
-function productSpent(productId) {
+function productSpent(productId, want = {}) {
   const r = db.one(`SELECT
       COALESCE(SUM(CASE WHEN transaction_type='settle' THEN actual_krw ELSE 0 END),0) AS spent,
       COALESCE(SUM(CASE WHEN transaction_type='reserve' AND reconciliation_status IN ('open','pending') THEN reserved_krw ELSE 0 END),0) AS held
     FROM budget_ledger WHERE product_id = ? AND (job_id IS NULL OR job_id NOT IN (${CLIP_JOBS}))`, productId);
-  return { spent: r.spent, held: r.held, committed: r.spent + r.held, cap: threadCap(), remaining: threadCap() - r.spent - r.held };
+  const cap = threadCap(productId, want);
+  return { spent: r.spent, held: r.held, committed: r.spent + r.held, cap, remaining: cap - r.spent - r.held, attempts: imageAttempts() };
 }
 
 function reserve({ ownerId, jobId, sceneId = null, item, capKrw }) {
@@ -195,4 +227,4 @@ function recordSpent({ ownerId, jobId = null, productId = null, provider, modelI
           VALUES (?,?,'settle',?,?,'call',1,?, ?, ?, ?)`, ownerId, jobId, provider, modelId, krw, status, note, pid);
 }
 
-module.exports = { threadCap, clipCap, isClipJob, productSpent, estimate, videoOptions, pickVideoOption, reserve, settle, release, markPending, recordSpent, jobTotals, itemMaxKrw, effectiveRate };
+module.exports = { threadCap, imageAttempts, imageAttemptKrw, MAX_THREAD_CAP_KRW, clipCap, isClipJob, productSpent, estimate, videoOptions, pickVideoOption, reserve, settle, release, markPending, recordSpent, jobTotals, itemMaxKrw, effectiveRate };

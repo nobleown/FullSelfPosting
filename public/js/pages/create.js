@@ -463,7 +463,7 @@ async function stepMedia(env) {
         </details>
       </div>
       <div class="card task-card" id="taskMake">
-        <div class="card-head"><div><h2><span class="task-no">1</span>AI 실사 이미지 만들기</h2><div class="hint">기본 3장: ① 후킹 콘셉트 장면 ② 상품을 실제로 쓰는 사진(고품질) ③ 작동·효과가 보이는 순간. 4장을 고르면 ③④가 사용 영상의 연속 두 장면(쓰기 시작 → 효과가 보이는 순간)이 돼요. ②③④는 휴대폰으로 시연 영상을 찍다 멈춘 듯한 역동적인 사용기 느낌으로 만들고, AI 티(매끈한 피부·과한 보정·손가락 이상)가 나면 검수에서 걸러요. 상품 모양은 원문 그대로 유지하고, 사람이 나와도 얼굴은 보이지 않게 해요. 250원 한도에 맞춰 필요하면 ④부터 줄이고, 그래도 넘으면 ②를 가성비 모델로 바꿔요. 끄면 원문 이미지만으로 진행해요(비용 없음).</div></div><span id="makeBadge"></span></div>
+        <div class="card-head"><div><h2><span class="task-no">1</span>AI 실사 이미지 만들기</h2><div class="hint">기본 1장: ① 후킹 콘셉트 장면. 2장이면 ② 상품을 실제로 쓰는 사진(고품질), 3장이면 ③ 작동·효과가 보이는 순간. 4장을 고르면 ③④가 사용 영상의 연속 두 장면(쓰기 시작 → 효과가 보이는 순간)이 돼요. ②③④는 휴대폰으로 시연 영상을 찍다 멈춘 듯한 역동적인 사용기 느낌으로 만들고, AI 티(매끈한 피부·과한 보정·손가락 이상)가 나면 검수에서 걸러요. 상품 모양은 원문 그대로 유지하고, 사람이 나와도 얼굴은 보이지 않게 해요. 검수에서 불합격하면 같은 품질 모델로 이미지마다 최대 3번까지 다시 만들어요(스레드 한도에 3번 시도 비용 포함). 처음 만드는 비용이 제작 1건 상한을 넘으면 ④부터 줄여요. 끄면 원문 이미지만으로 진행해요(비용 없음).</div></div><span id="makeBadge"></span></div>
         <div id="srcBox" style="margin-bottom:12px"></div>
         <div id="conceptBox" style="margin-bottom:12px"></div>
         <div id="opBox" style="margin-bottom:12px"></div>
@@ -849,7 +849,7 @@ async function stepMedia(env) {
       <div class="row" style="gap:12px;align-items:flex-start;margin:8px 0 12px">${a?.thumb_url ? `<img src="${a.thumb_url}" alt="" style="width:84px;height:112px;object-fit:cover;border-radius:10px;flex:none">` : ''}
         <p class="hint" style="margin:0">원하는 방향을 적으면 그대로 반영하고, 비워 두면 검수에서 지적된 점(비율·모양·어색함)을 고치고 더 실제 사용기 같은 콘셉트로 자동으로 다시 만들어요. 상품 모양은 원문 그대로 유지해요. 새 이미지는 같은 순서 자리에 들어가고, 이전 이미지는 보관돼요.</p></div>
       <div class="field"><label>원하는 방향 (선택)</label><textarea class="input" id="rgText" rows="3" maxlength="300" placeholder="예: 로프를 바닥에 길게 펼치고 양 끝을 잡고 흔드는 장면, 땀 흘리는 20대 남성, 헬스장 말고 거실"></textarea></div>
-      <p class="hint" style="margin:0">사용 방법(잡는 법·나오는 위치)이 틀리게 나온다면, 위 "🔧 실제 작동 방식"에서 <b>상세페이지의 사용 장면 사진</b>을 올리면 가장 정확해져요.<br>비용은 이 스레드의 250원 한도 안에서만 써요. 남은 금액이 부족하면 가성비 모델로 만들고, 그것도 안 되면 알려 드려요.</p>
+      <p class="hint" style="margin:0">사용 방법(잡는 법·나오는 위치)이 틀리게 나온다면, 위 "🔧 실제 작동 방식"에서 <b>상세페이지의 사용 장면 사진</b>을 올리면 가장 정확해져요.<br>비용은 이 스레드 한도(화면 위 "이 스레드 비용") 안에서만 써요. 남은 금액이 부족하면 가성비 모델로 만들고, 그것도 안 되면 알려 드려요.</p>
       <div id="rgOut"></div>
       <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn" data-close>취소</button><button class="btn primary" id="rgGo" data-busy="콘셉트 다듬는 중…">↻ 다시 만들기</button></div>`);
     m.el.querySelector('#rgGo').onclick = (e) => busy(e.currentTarget, async () => {

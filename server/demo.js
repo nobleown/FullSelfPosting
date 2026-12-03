@@ -784,8 +784,18 @@ async function runProbePrompt(runId) {
   const pid = Number(runId.split(':')[1]);
   const analysisSvc = require('./services/analysis');
   const variety = require('./services/variety');
-  const p = db.one('SELECT owner_id, attributes FROM products WHERE id = ?', pid);
+  let p = db.one('SELECT owner_id, attributes FROM products WHERE id = ?', pid);
   if (!p) { log(`probeprompt #${pid} 없음`); return; }
+  // probeprompt:<pid>:design — 영어 상품 신분증까지 새 설계(Gemini 1회, 다음 제작에서도 그대로 씀)
+  if (runId.split(':')[2] === 'design') {
+    try {
+      const d = await require('./services/creative').ensureDesign(p.owner_id, pid, { effects: false });
+      log(`probeprompt design look=${short(JSON.stringify(d.look), 1400)}`);
+    } catch (e) { log(`probeprompt design FAIL ${e.code} ${short(e.message, 200)}`); }
+    p = db.one('SELECT owner_id, attributes FROM products WHERE id = ?', pid);
+  }
+  const ps = require('./services/budget').productSpent(pid);
+  log(`probeprompt cap #${pid} cap=${ps.cap} committed=${ps.committed} remaining=${ps.remaining} attempts=${ps.attempts}`);
   const c = db.J(p.attributes, {}).creative || {};
   const a = analysisSvc.latest(pid)?.analysis || {};
   const tpl = require('./services/templates').get('hand_showcase');
@@ -793,9 +803,9 @@ async function runProbePrompt(runId) {
   log(`probeprompt #${pid} placed=${analysisSvc.isPlaced(c.physical, c.operation)} concept=${short(c.scene, 300)}`);
   // 이번 실패와 같은 연출(바짝 붙은 구도·원목 탁자·늦은 오후 빛·어두운 감성)을 일부러 넣어 본다
   const v = { role: 'hook', angle: 'close_detail', surface: 'oak', light: 'golden', look: 'moody' };
-  chunks('hook', analysisSvc.buildImagePrompt(a, tpl, c, 'hook', v, 0, { physical: c.physical, operation: c.operation }));
+  chunks('hook', analysisSvc.buildImagePrompt(a, tpl, c, 'hook', v, 0, { physical: c.physical, operation: c.operation, look: c.look }));
   const fix = analysisSvc.fixNotesEn(['판매 옵션과 다른 색상', '기준 이미지의 은색/흰색 계열 퀼팅 커튼과 달리 황금빛/갈색 빛을 띰']);
-  chunks('retry', analysisSvc.buildImagePrompt(a, null, null, 'plain', null, 0, { physical: c.physical, operation: c.operation, fixNotes: fix }));
+  chunks('retry', analysisSvc.buildImagePrompt(a, null, null, 'plain', null, 0, { physical: c.physical, operation: c.operation, look: c.look, fixNotes: fix, attempt: 2 }));
   log(`probeprompt variety=${JSON.stringify(variety.promptLines(v, { placed: true }))}`);
   log(`probeprompt ${runId} 끝`);
 }

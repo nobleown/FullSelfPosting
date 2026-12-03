@@ -13,7 +13,9 @@ const MAX_CLIP_CAP_KRW = 1000;
 const DEFAULTS = {
   budget: {
     video_cap_krw: 250,          // 제작 1건(AI 이미지 2장: 후킹 + 실사용)당 직접 변동비 상한 (최대 300)
-    thread_cap_krw: 250,         // 스레드 1개(상품 1개) 총비용 상한: 분석·정보·콘셉트·이미지·재시도·글 모두 포함 (최대 250)
+    thread_cap_krw: 250,         // 스레드 1개(상품 1개) 총비용 상한의 최저값 (최대 250). 실제 상한은 아래 시도 횟수만큼 자동으로 늘어남
+    image_attempts: 3,           // 이미지 1장당 최대 시도 횟수: 처음 1회 + 검수 불합격 시 같은 품질 모델로 재생성 2회 (운영자 요청 2026-12)
+    thread_base_krw: 60,         // 스레드 상한 = 이 금액(분석·정보·콘셉트·글 몫) + 이미지 장수 × 시도 횟수 × 1회 비용(생성·저장·검수)
     text_reserve_krw: 35,        // 글 작성 몫으로 남겨두는 금액
     usd_krw_rate: 1500,          // 보수적 기준 환율
     usd_krw_rate_actual: 0,      // 실제 결제 예상 환율 (더 높으면 이 값 사용)
@@ -122,7 +124,7 @@ const DEFAULTS = {
     default_ai_video: false,      // 영상 제작은 사용하지 않음 (이미지 전용)
     default_quality: '720p',      // auto | 480p | 720p (기본: AI 이미지 1 + AI 영상 720p)
     default_image_count: 1,       // 기본 1장(① 후킹, 비용 절감 · 운영자 요청 2026-12). 2장 ② 실사용(고품질), 3장 ③ 효과 장면(가성비), 4장이면 ③④ = 같은 영상의 연속 두 장면
-    effect_image_model: 'fal-ai/flux-pro/kontext', // ③④ 효과 컨셉 이미지 모델 (가성비: 사람·장면 표현, 250원 한도 안). GPT Image 1.5 는 fal 에서 없어짐
+    effect_image_model: 'fal-ai/flux-pro/kontext', // ③④ 효과 컨셉 이미지 모델 (가성비: 사람·장면 표현, 제작 1건 상한 안). GPT Image 1.5 는 fal 에서 없어짐
     max_image_count: 4,
     output_width: 720,
     output_height: 960,

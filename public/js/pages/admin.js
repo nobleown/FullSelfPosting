@@ -111,7 +111,7 @@ async function ai(pane) {
       <div class="card"><div class="card-head"><h2>예산 정책</h2></div><form class="stack" id="bf">
         <div class="field"><label>제작 1건당 최대 제작비 (원, 최대 300)</label><input class="input" name="video_cap_krw" type="number" min="1" max="300" value="${b.video_cap_krw}"></div>
         <div class="field"><label>시연 영상 1개 상한 (원, 0 = 스레드 남은 한도 안에서만, 최대 1000)</label><input class="input" name="clip_cap_krw" type="number" min="0" max="1000" value="${b.clip_cap_krw || 0}">
-          <div class="hint">0보다 크게 정하면 시연 영상(시작 장면 포함)은 스레드 250원 한도와 따로 이 금액 안에서 만들어요.</div></div>
+          <div class="hint">0보다 크게 정하면 시연 영상(시작 장면 포함)은 스레드 한도와 따로 이 금액 안에서 만들어요.</div></div>
         <div class="grid grid-2"><div class="field"><label>기준 환율 (원/USD)</label><input class="input" name="usd_krw_rate" type="number" value="${b.usd_krw_rate}"></div>
           <div class="field"><label>실제 결제 예상 환율</label><input class="input" name="usd_krw_rate_actual" type="number" value="${b.usd_krw_rate_actual}"></div></div>
         <div class="grid grid-2"><div class="field"><label>가격 변동 예비비 (%)</label><input class="input" name="contingency_pct" type="number" step="0.1" value="${b.contingency_bps / 100}"></div>

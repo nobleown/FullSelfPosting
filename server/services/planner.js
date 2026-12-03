@@ -143,7 +143,7 @@ function build({ ownerId, productId, rawOptions, analysisRow, alreadySpentKrw = 
   // ---- 모델 선택 + 장면 구성 + 비용 ----
   // 작업마다 이미지 모델 선택 가능 (활성 모델만), 없으면 기본(fal 소진 시 Gemini)
   const imgModel = o.image_model && m.image[o.image_model]?.enabled ? o.image_model : imageModel.effectiveImageModel();
-  // ③④ 효과 컨셉은 가성비 모델(사람·장면 표현, 250원 한도 안). fal 소진·비활성이면 기본 모델과 같게
+  // ③④ 효과 컨셉은 가성비 모델(사람·장면 표현, 제작 1건 상한 안). fal 소진·비활성이면 기본 모델과 같게
   const effCfgId = prod.effect_image_model;
   const effModel = effCfgId && imageModel.usableModel(effCfgId) ? effCfgId : imgModel;
   const effDown = effCfgId && imageModel.isDown(effCfgId);
@@ -281,7 +281,7 @@ function build({ ownerId, productId, rawOptions, analysisRow, alreadySpentKrw = 
     }
   } else {
     chosen = assemble(null);
-    // 스레드 1개 비용 상한(250원)은 필수. 사람 손이 나오는 ②의 사실감을 지키려고 먼저 장수를 줄인다:
+    // 처음 만드는 장면의 비용은 제작 1건 상한(video_cap_krw) 안이 필수 (검수 불합격 재생성은 스레드 한도 안에서 따로). 사람 손이 나오는 ②의 사실감을 지키려고 먼저 장수를 줄인다:
     // ④ 빼기(효과 장면 1장) → ② 가성비 모델로 → ③ 빼기 (① 후킹은 고른 모델 유지)
     if (!chosen.estimate.within_cap && o.ai_image) {
       const steps = [
@@ -294,7 +294,7 @@ function build({ ownerId, productId, rawOptions, analysisRow, alreadySpentKrw = 
         if (!label) continue;
         o.image_count = aiImages.length;
         chosen = assemble(null);
-        warnings.push({ code: 'AUTO_OPTIMIZED', message: `스레드 1개 비용 상한(${chosen.estimate.cap_krw}원)에 맞추려고 ${label}.` });
+        warnings.push({ code: 'AUTO_OPTIMIZED', message: `제작 1건 비용 상한(${chosen.estimate.cap_krw}원)에 맞추려고 ${label}.` });
         if (chosen.estimate.within_cap) break;
       }
     }

@@ -712,8 +712,11 @@ async function runProbeClip(runId) {
     { key: 'B', name: '이 장면 움직이기 · Veo 4초', mode: 'motion', model_id: VEO, seconds: 4 },
     { key: 'C', name: '쇼츠 새 첫 장면 · 시드댄스 4초', mode: 'shorts', model_id: SEED, seconds: 4 },
   ];
+  const only = (runId.split(':')[3] || '').toUpperCase(); // probeclip:62:3:C → C 만
+  if (only) for (const p of plans) if (!only.includes(p.key)) p.blocked = [{ code: 'SKIP', message: '이번 회차에서 제외' }];
   let total = 0;
   for (const p of plans) {
+    if (p.blocked) continue;
     try {
       const v = await production.videoFromImage(owner, assetId, { preview: true, mode: p.mode, model_id: p.model_id, seconds: p.seconds });
       p.est = v.estimated_krw || 0;
@@ -728,7 +731,7 @@ async function runProbeClip(runId) {
   log(`probeclip 예상 합계 ${total}원 (승인 한도 ${LIMIT}원)`);
   // 막힌 항목(예: 운영자 영상 상한 초과)은 건너뛰고 나머지만 (운영자 설정은 바꾸지 않음)
   for (const p of plans) if (p.blocked) log(`probeclip ${p.key} 건너뜀: ${short(p.blocked.map((x) => x.message).join(' / '), 300)}`);
-  total = plans.filter((p) => !p.blocked).reduce((n, p) => n + p.est, 0);
+  total = plans.filter((p) => !p.blocked).reduce((n, p) => n + (p.est || 0), 0);
   log(`probeclip 만들 항목 ${plans.filter((p) => !p.blocked).map((p) => p.key).join(',') || '없음'} 예상 ${total}원`);
   if (total > LIMIT) { log('probeclip 예상 합계가 승인 한도를 넘어 만들지 않음'); log(`probeclip ${runId} 끝`); return; }
   let spent = 0;

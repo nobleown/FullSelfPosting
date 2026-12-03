@@ -2314,6 +2314,7 @@ test('쇼츠형 영상(동작 하나): 이미지마다 동작 계획 1번 → �
     assert.equal(idOf(b2.image_url), startScene.generated_asset_id, '새 첫 장면에서 시작');
     assert.equal(b2.end_image_url, undefined);
     assert.ok(b2.prompt.includes(PLAN.shorts_action_en) && b2.prompt.includes('only the person and hands already in the first frame'));
+    assert.ok(!b2.prompt.includes(PLAN.result_en), '"이 장면 움직이기" 결과 문장은 쇼츠에 넣지 않음');
     assert.equal(j2.outcomes.finals.clip.review, 'FAIL');
     assert.equal(j2.outcomes.finals.clip.overlay_fail.bad_at, 1.25);
     const rv = db.one('SELECT * FROM quality_reviews WHERE asset_id = ? ORDER BY id DESC LIMIT 1', j2.outcomes.finals.clip.asset_id);

@@ -312,7 +312,8 @@ async function videoFromImage(ownerId, assetId, opts = {}) {
   const startEn = !needsStart ? null : startKo && startKo !== dflt.start_ko ? await creativeSvc.toEnglish(ownerId, asset.product_id, startKo) : dflt.start_en;
   const motionEn = motionKo && motionKo !== dflt.motion_ko ? await creativeSvc.toEnglish(ownerId, asset.product_id, motionKo) : dflt.motion_en;
   const secs = Math.round(chosen.opt.gen_seconds * 100) / 100;
-  const clip = { look: cp?.product_look_en || null, result: mode === 'demo' ? null : cp?.result_en || null, end: mode === 'demo' ? null : cp?.end_en || null, fix: last?.fix_en || null };
+  // result_en 은 "이 장면 움직이기" 동작의 결과 → 쇼츠(다른 첫 장면·동작)에는 넣지 않음 (서로 다른 동작을 지시하면 영상이 뭉개짐)
+  const clip = { look: cp?.product_look_en || null, result: mode === 'motion' ? cp?.result_en || null : null, end: mode === 'demo' ? null : cp?.end_en || null, fix: last?.fix_en || null };
   const summary = { motion: `${Math.round(secs)}초 영상: 고른 이미지에서 동작 하나`, shorts: `${Math.round(secs)}초 쇼츠: 새 첫 장면 → 동작 하나`, demo: `${Math.round(secs)}초 시연 영상: 시작 장면(변화 전) → 고른 이미지로 끝남` }[mode];
   const plan = {
     options: { ai_image: needsStart, ai_video: true, use_real_video: false },

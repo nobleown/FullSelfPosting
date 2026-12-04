@@ -837,7 +837,7 @@ async function runProbeSet(runId) {
 /** probestats — 최근 14일 AI 이미지·영상 합격률, 실패 이유, 발행까지 간 비율 (조회만, 비용 없음) */
 async function runProbeStats(runId) {
   const since = new Date(Date.now() - 14 * 86400000).toISOString();
-  const J = (v, d) => { try { return JSON.parse(v); } catch { return d; } };
+  const J = (v, d) => { try { return JSON.parse(v) ?? d; } catch { return d; } };
   log(`probestats ${runId} 시작 since=${since}`);
   for (const kind of ['ai_image', 'ai_video', 'final_video']) {
     const rows = db.all(`SELECT m.id, m.product_id, m.generation_model, m.validation_status, m.job_id, m.created_at, q.review_status, q.failure_reasons, q.technical, q.total_score

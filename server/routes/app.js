@@ -364,6 +364,8 @@ r.post('/media/plan', auth.requireFeature('produce'), (req, res) => {
   products.patch(uid(req), pid, { options: req.body.options || {} }); // 선택값 자동저장
   res.json({ plan: production.previewPlan(uid(req), pid, req.body.options || {}) });
 });
+// 이 스레드 한도 올리기: 이번 제작 최대 금액을 room_krw 로 (이 상품만)
+r.post('/products/:id/cap', auth.requireFeature('produce'), (req, res) => res.json({ cap: production.raiseRoom(uid(req), int(req.params.id), req.body.room_krw, req.body.options || {}) }));
 r.post('/media/estimate', auth.requireFeature('produce'), (req, res) => {
   const plan = production.previewPlan(uid(req), int(req.body.product_id), req.body.options || {});
   res.json({ estimate: plan.estimate, blockers: plan.blockers, warnings: plan.warnings, composition: plan.composition_summary });

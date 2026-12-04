@@ -143,14 +143,15 @@ function probeNote(note) {
  * 스레드 1개(상품 1개) 총비용 상한.
  * = 이미지 외 비용(분석·정보·콘셉트·글 몫) + 이미지 장수 × 최대 시도 횟수(3) × 1회 비용
  *   → 이미지마다 같은 품질 모델로 3번까지 시도할 수 있는 금액 (운영자 요청 2026-12).
- * 운영자 설정 thread_cap_krw(최대 250)는 최저값으로만 쓴다.
+ * 운영자 설정 thread_cap_krw(최대 250)는 최저값으로만 쓴다. 사용자가 이 상품에만 올린 금액(cap_extra_krw)은 더한다.
  * @param productId 상품의 마지막 제작 옵션(장수·모델)을 기준으로 계산
  * @param want { count, modelId } 새로 만들 제작의 장수·모델 (상품 옵션보다 크면 이 값 사용)
  */
 function threadCap(productId = null, want = {}) {
   const b = settings.getSection('budget');
   const floor = Math.max(1, Math.min(250, Number(b.thread_cap_krw) || 250));
-  const o = productId ? db.J(db.one('SELECT options FROM products WHERE id = ?', productId)?.options, {}) : {};
+  const row = productId ? db.one('SELECT options, cap_extra_krw FROM products WHERE id = ?', productId) : null;
+  const o = db.J(row?.options, {});
   const saved = o.ai_image === false ? 0 : Number(o.image_count) || 0;
   const asked = want.count == null ? null : Math.max(0, Number(want.count) || 0);
   const dflt = Number(settings.getSection('production').default_image_count) || 1;
@@ -158,7 +159,9 @@ function threadCap(productId = null, want = {}) {
   const m = settings.getSection('models');
   const per = Math.max(imageAttemptKrw(m.default_image_model), imageAttemptKrw(want.modelId || o.image_model));
   const auto = Math.ceil(((Number(b.thread_base_krw) || 60) + count * imageAttempts() * per) / 10) * 10;
-  return Math.min(MAX_THREAD_CAP_KRW, Math.max(floor, auto));
+  // 사용자가 이 상품에만 직접 올린 금액 (화면의 "이 스레드 한도 올리기")
+  const extra = Math.max(0, Math.floor(Number(row?.cap_extra_krw) || 0));
+  return Math.min(MAX_THREAD_CAP_KRW, Math.max(floor, auto) + extra);
 }
 
 /** 시연 영상 1개 상한 (0 = 따로 두지 않음) */

@@ -66,11 +66,45 @@ function jobCapFor(productId, rawOptions) {
   return { job, plan: Math.min(b.video_cap_krw, job) };
 }
 
+/** 화면에 보여줄 한도 내역: 이번 제작 최대 = min(제작 1건 상한, 스레드 한도 − 이미 쓴 금액 − 글 작성 몫) */
+function capInfo(productId, rawOptions) {
+  const b = settings.getSection('budget');
+  const ps = budget.productSpent(productId, wantOf(rawOptions));
+  const { job, plan } = jobCapFor(productId, rawOptions);
+  return {
+    thread_cap_krw: ps.cap, spent_krw: ps.committed, text_reserve_krw: b.text_reserve_krw ?? 35, room_krw: job,
+    video_cap_krw: b.video_cap_krw, plan_cap_krw: plan, max_thread_cap_krw: budget.MAX_THREAD_CAP_KRW,
+    extra_krw: Number(db.one('SELECT cap_extra_krw FROM products WHERE id = ?', productId)?.cap_extra_krw) || 0,
+    limited_by: job < b.video_cap_krw ? 'thread' : 'video_cap',
+  };
+}
+
+/**
+ * 이 스레드 한도 올리기 (사용자 요청): 이번 제작에 쓸 수 있는 금액이 roomKrw 가 되도록 이 상품의 한도만 늘린다.
+ * 다른 상품·운영자 설정은 그대로. 줄이지는 않고, 스레드 1개 최대 한도(MAX_THREAD_CAP_KRW)는 넘지 않는다.
+ */
+function raiseRoom(ownerId, productId, roomKrw, rawOptions) {
+  products.getOwned(productId, ownerId);
+  const max = budget.MAX_THREAD_CAP_KRW;
+  const target = Math.floor(Number(roomKrw));
+  if (!Number.isFinite(target) || target < 1 || target > max) throw new AppError('VALIDATION', { message: `금액은 1~${max}원 사이로 입력하세요.` });
+  const before = capInfo(productId, rawOptions);
+  const add = target - before.room_krw;
+  if (add <= 0) return { ...before, added: 0 };
+  if (before.thread_cap_krw + add > max) {
+    throw new AppError('BUDGET_EXCEEDED', { message: `스레드 1개 한도는 최대 ${max}원이에요. 지금 ${before.thread_cap_krw}원이라 ${Math.max(0, max - before.thread_cap_krw)}원까지만 더 올릴 수 있어요.` });
+  }
+  db.run('UPDATE products SET cap_extra_krw = cap_extra_krw + ?, updated_at = ? WHERE id = ?', add, db.now(), productId);
+  console.log(`[budget] 스레드 한도 올림 상품 #${productId} +${add}원 → 한도 ${before.thread_cap_krw + add}원 (이번 제작 최대 ${target}원)`);
+  return { ...capInfo(productId, rawOptions), added: add };
+}
+
 function previewPlan(ownerId, productId, rawOptions) {
   products.getOwned(productId, ownerId);
   const analysisRow = analysisSvc.latest(productId);
   const alreadySpent = analysisRow && !analysisRow.attributed_job_id ? analysisRow.cost_krw : 0;
-  return planner.build({ ownerId, productId, rawOptions, analysisRow, alreadySpentKrw: alreadySpent, capKrw: jobCapFor(productId, rawOptions).plan });
+  const plan = planner.build({ ownerId, productId, rawOptions, analysisRow, alreadySpentKrw: alreadySpent, capKrw: jobCapFor(productId, rawOptions).plan });
+  return { ...plan, cap_info: capInfo(productId, rawOptions) };
 }
 
 function createJob(ownerId, productId, rawOptions) {
@@ -1466,4 +1500,4 @@ async function tick() {
   }
 }
 
-module.exports = { createRegenJob, videoFromImage, lastClipFailure, clipModelStats, STATUS_LABEL, TERMINAL, previewPlan, createJob, getJob, advance, tick, requestCancel, cancelNow, retry, recompose, revalidate, finalize };
+module.exports = { raiseRoom, capInfo, createRegenJob, videoFromImage, lastClipFailure, clipModelStats, STATUS_LABEL, TERMINAL, previewPlan, createJob, getJob, advance, tick, requestCancel, cancelNow, retry, recompose, revalidate, finalize };

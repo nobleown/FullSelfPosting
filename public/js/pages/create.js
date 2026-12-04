@@ -783,6 +783,16 @@ async function stepMedia(env) {
     if (!plan) { simple('<div class="skeleton"></div>'); return; }
     const e = plan.estimate;
     const pct = Math.min(100, Math.round((e.total_krw / e.cap_krw) * 100));
+    // 이 스레드에서 이미 쓴 금액 때문에 막혔으면 이 상품 한도만 올릴 수 있게 (제작 1건 상한 때문이면 운영자 설정)
+    const ci = plan.cap_info;
+    const capBlocked = !busyJob && ci && plan.blockers.some((b) => b.code === 'BUDGET_EXCEEDED');
+    const canRaise = capBlocked && ci.limited_by === 'thread' && e.total_krw <= ci.video_cap_krw;
+    const suggest = canRaise ? Math.min(ci.video_cap_krw, Math.max(e.total_krw, Math.ceil(e.total_krw / 50) * 50)) : 0;
+    const raiseBox = canRaise ? `<div class="alert info" style="margin-top:8px"><b>이 스레드 한도 올리기</b>
+        <div class="hint">이 상품(스레드)에 이미 ${won(ci.spent_krw)}을 써서, 한도 ${won(ci.thread_cap_krw)}에서 글 작성 몫 ${won(ci.text_reserve_krw)}을 빼면 이번 제작에 ${won(ci.room_krw)}까지 쓸 수 있어요. 이 상품의 한도만 올리고 다른 상품은 그대로예요.</div>
+        <div class="row" style="gap:6px;margin-top:8px;align-items:center;flex-wrap:wrap"><span>이번 제작 최대</span><input class="input" id="capTarget" type="number" inputmode="numeric" min="${e.total_krw}" max="${ci.video_cap_krw}" value="${suggest}" style="width:96px"><span>원으로</span>
+          <button class="btn sm primary" id="capGo" data-busy="올리는 중…">한도 올리기</button></div></div>`
+      : capBlocked && ci.limited_by === 'video_cap' ? `<div class="hint" style="margin-top:6px">제작 1건 최대 ${won(ci.video_cap_krw)}은 운영자 설정 → 예산 정책에서 바꿀 수 있어요.</div>` : '';
     abInfo.innerHTML = `예상 <b class="num">${won(e.total_krw)}</b> / 최대 ${won(e.cap_krw)}`;
     box.innerHTML = `
       ${plan.finals.map((f) => `<div style="margin-bottom:8px"><div class="row between" style="font-size:13px;margin-bottom:4px"><b>${esc(f.label)}</b><span class="faint">${f.target_seconds}초 · 3:4</span></div>
@@ -796,9 +806,18 @@ async function stepMedia(env) {
       </div>
       <details style="margin-top:8px"><summary>비용 상세 (환율 ${n(e.exchange_rate)}원/USD)</summary><table class="table"><tbody>${e.items.map((i) => `<tr><td>${esc(i.label)}</td><td class="num" style="text-align:right">${won(i.krw)}</td></tr>`).join('')}<tr><td>세금·수수료</td><td class="num" style="text-align:right">${won(e.fees_krw)}</td></tr><tr><td>가격 변동 예비비</td><td class="num" style="text-align:right">${won(e.contingency_krw)}</td></tr>${e.already_spent_krw ? `<tr><td>원문 분석</td><td class="num" style="text-align:right">${won(e.already_spent_krw)}</td></tr>` : ''}</tbody></table></details>
       ${plan.warnings.map((w) => `<div class="alert warn" style="margin-top:8px">${esc(w.message)}</div>`).join('')}
+      ${raiseBox}
       ${(busyJob ? [] : plan.blockers).map((b) => `<div class="alert bad" style="margin-top:8px"><b>${esc(b.message)}</b>${(b.alternatives || []).map((alt) => (typeof alt === 'string' ? `<div>• ${esc(alt)}</div>` : `<button class="btn sm" style="margin:4px 4px 0 0" data-alt='${esc(JSON.stringify(alt.patch))}' ${alt.feasible ? '' : 'disabled'}>${esc(alt.label)} · ${won(alt.total_krw)}</button>`)).join('')}</div>`).join('')}
       <div id="runOut"></div>`;
     box.querySelectorAll('[data-alt]').forEach((b) => { b.onclick = () => { Object.assign(o, JSON.parse(b.dataset.alt)); draw(); refreshPlan(); }; });
+    const capGo = box.querySelector('#capGo');
+    if (capGo) capGo.onclick = (ev) => busy(ev.currentTarget, async () => {
+      try {
+        const r = await api.post(`/products/${id}/cap`, { room_krw: Number(box.querySelector('#capTarget').value), options: o });
+        toast(r.cap.added ? `이 스레드 한도를 ${won(r.cap.thread_cap_krw)}으로 올렸어요 (+${won(r.cap.added)}).` : '이미 그 금액까지 쓸 수 있어요.');
+        refreshPlan();
+      } catch (x) { box.querySelector('#runOut').innerHTML = errorBox(x); }
+    });
     bindCancel();
     const run = box.querySelector('#runBtn');
     if (run) run.onclick = (ev) => busy(ev.currentTarget, async () => {

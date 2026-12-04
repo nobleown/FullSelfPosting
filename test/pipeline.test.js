@@ -3261,3 +3261,39 @@ test('말투: 설정한 말투로 통일(반말 섞임·명사+요·전언 반�
   assert.match(d.comment_text, /✅ 이럴 때 좋아요\n/, '첫 댓글 제목도 존댓말');
   assert.match(d.comment_text, /원목 보드예요/);
 });
+
+// 실제 사례: 이미 여러 번 만든 상품에서 "예상 제작비 86원이 상한을 초과(최대 85원)" → 이 상품 한도만 올려 이번 제작 최대 100원
+test('이 스레드 한도 올리기: 이미 쓴 금액 때문에 막힌 제작을 이 상품만 한도를 올려 풀고, 다른 상품·운영자 설정은 그대로', async () => {
+  const budget = require('../server/services/budget');
+  const F = 'fal-ai/flux-2-pro/edit';
+  const mk = (t) => Number(db.run("INSERT INTO products (owner_id, title, stage) VALUES (?, ?, 'produce')", OWNER, t).lastInsertRowid);
+  const pid = mk('한도 올리기'); const other = mk('다른 상품');
+  const opts = { ai_image: true, image_count: 1, image_model: F };
+  for (const id of [pid, other]) {
+    products.patch(OWNER, id, { options: opts });
+    await assets.saveBuffer({ ownerId: OWNER, productId: id, buffer: makeImage(dir, `cap-ref-${id}.jpg`, 'teal'), kind: 'original_image', sourceType: 'upload', rights: 'owned' });
+    db.run(`INSERT INTO product_analysis (product_id, analysis_json, analysis_model, analysis_version, cost_krw) VALUES (?, ?, 'g', 'v', 0)`, id, JSON.stringify(ANALYSIS));
+  }
+  const cap = budget.threadCap(pid);
+  const reserve = settings.getSection('budget').text_reserve_krw ?? 35;
+  budget.recordSpent({ ownerId: OWNER, productId: pid, provider: 'fal', modelId: F, krw: cap - reserve - 85, note: '테스트: 앞선 제작' });
+  let plan = production.previewPlan(OWNER, pid, opts);
+  assert.equal(plan.estimate.cap_krw, 85, '이번 제작 최대 85원');
+  assert.ok(plan.estimate.total_krw > 85, `예상 ${plan.estimate.total_krw}원`);
+  assert.ok(plan.blockers.some((b) => b.code === 'BUDGET_EXCEEDED'));
+  assert.equal(plan.cap_info.limited_by, 'thread', '스레드에서 이미 쓴 금액 때문에 막힘');
+  assert.equal(plan.cap_info.room_krw, 85);
+  const r = production.raiseRoom(OWNER, pid, 100, opts);
+  assert.equal(r.added, 15);
+  assert.equal(r.room_krw, 100);
+  assert.equal(r.thread_cap_krw, cap + 15);
+  plan = production.previewPlan(OWNER, pid, opts);
+  assert.equal(plan.estimate.cap_krw, 100, '이번 제작 최대 100원');
+  assert.ok(!plan.blockers.some((b) => b.code === 'BUDGET_EXCEEDED'), JSON.stringify(plan.blockers));
+  assert.equal(budget.productSpent(pid).cap, cap + 15, '예약 검사도 올린 한도 기준');
+  assert.equal(budget.threadCap(other), cap, '다른 상품 한도는 그대로');
+  assert.equal(production.raiseRoom(OWNER, pid, 90, opts).added, 0, '줄이지는 않음');
+  assert.throws(() => production.raiseRoom(OWNER, pid, 0, opts), (e) => e.code === 'VALIDATION');
+  assert.throws(() => production.raiseRoom(OWNER, pid, budget.MAX_THREAD_CAP_KRW, opts), (e) => e.code === 'BUDGET_EXCEEDED' && /최대 1500원/.test(e.message), '스레드 1개 최대 한도는 넘지 않음');
+  assert.throws(() => production.raiseRoom(OWNER + 999, pid, 120, opts), '남의 상품은 못 올림');
+});

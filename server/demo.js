@@ -839,8 +839,12 @@ async function runProbeSet(runId) {
  * + 가장 최근 AI 이미지를 새 물리 검사로 다시 보기(저장 안 함, 이미지 상태 그대로). Gemini 2회.
  */
 async function runProbeOptics(runId) {
-  const pid = Number((/#(\d+)/.exec(runId) || [])[1]);
-  const p = db.one('SELECT owner_id, title FROM products WHERE id = ?', pid);
+  let pid = Number((/#(\d+)/.exec(runId) || [])[1]);
+  // 보관(삭제)된 상품이면 같은 종류의 최근 상품으로
+  const cands = db.all("SELECT id, owner_id, title, archived, created_at FROM products WHERE title LIKE '%시계%' OR title LIKE '%투사%' OR title LIKE '%프로젝션%' OR title LIKE '%clock%' ORDER BY id DESC LIMIT 6");
+  log(`probeoptics 후보 ${short(JSON.stringify(cands.map((c) => ({ id: c.id, t: short(c.title, 30), arch: c.archived, at: c.created_at, imgs: db.all("SELECT id FROM media_assets WHERE product_id = ? AND kind = 'ai_image' AND deleted_at IS NULL ORDER BY id DESC LIMIT 4", c.id).map((x) => x.id) }))), 1500)}`);
+  if (!db.one('SELECT id FROM products WHERE id = ? AND archived = 0', pid)) pid = cands.find((c) => !c.archived)?.id || pid;
+  const p = db.one('SELECT owner_id, title FROM products WHERE id = ? AND archived = 0', pid);
   if (!p) { log(`probeoptics #${pid} 없음`); return; }
   log(`probeoptics ${runId} 시작 ${short(p.title, 80)}`);
   const cr = require('./services/creative');
@@ -848,17 +852,20 @@ async function runProbeOptics(runId) {
   let o = null;
   try { o = await cr.ensureOptics(p.owner_id, pid); log(`probeoptics 분석 ${short(JSON.stringify(o), 1500)}`); } catch (e) { log(`probeoptics 분석 실패 ${e.code || ''} ${short(e.message, 200)}`); }
   if (o?.emits) log(`probeoptics 지시문 ${short(an.opticsLine(o), 1500)}`);
-  const img = db.one("SELECT * FROM media_assets WHERE product_id = ? AND kind = 'ai_image' AND deleted_at IS NULL ORDER BY id DESC LIMIT 1", pid);
-  if (img) {
-    const refs = an.referenceImages(pid, p.owner_id).slice(0, 3);
-    const c = db.J(db.one('SELECT attributes FROM products WHERE id = ?', pid).attributes, {}).creative || {};
+  const imgs = db.all("SELECT * FROM media_assets WHERE product_id = ? AND kind = 'ai_image' AND deleted_at IS NULL ORDER BY id DESC LIMIT 2", pid);
+  const refs = an.referenceImages(pid, p.owner_id).slice(0, 3);
+  const c = db.J(db.one('SELECT attributes FROM products WHERE id = ?', pid).attributes, {}).creative || {};
+  const cost = require('./settings').getSection('budget').gemini_call_krw || 0;
+  for (const img of imgs) {
+    const sc = db.one('SELECT generation_prompt FROM generation_scenes WHERE generated_asset_id = ?', img.id);
+    const prev = db.one('SELECT review_status, failure_reasons FROM quality_reviews WHERE asset_id = ? ORDER BY id DESC LIMIT 1', img.id);
+    log(`probeoptics AI 이미지 #${img.id} ${img.created_at} 이전 검수=${prev?.review_status || '-'} 장면=${short(String(sc?.generation_prompt || '').split('SCENE CONCEPT (hook):')[1] || '', 300)}`);
     try {
       const r = await require('./services/review').reviewImage(p.owner_id, img, refs, { physical: c.physical, operation: c.operation, optics: o, dry: true });
-      log(`probeoptics 최근 AI 이미지 #${img.id} 다시 검수(저장 안 함) ${short(JSON.stringify(r), 1200)}`);
+      log(`probeoptics AI 이미지 #${img.id} 새 물리 검사(저장 안 함) ${short(JSON.stringify(r), 1200)}`);
     } catch (e) { log(`probeoptics 검수 실패 ${e.code || ''} ${short(e.message, 200)}`); }
+    if (cost) require('./services/budget').recordSpent({ ownerId: p.owner_id, productId: pid, provider: 'gemini', modelId: 'review', krw: cost, note: `운영 점검: 빛·투사 물리 다시 검수 · 상품 #${pid}` });
   }
-  const cost = require('./settings').getSection('budget').gemini_call_krw || 0;
-  if (cost && img) require('./services/budget').recordSpent({ ownerId: p.owner_id, productId: pid, provider: 'gemini', modelId: 'review', krw: cost, note: `운영 점검: 빛·투사 물리 다시 검수 · 상품 #${pid}` });
   log(`probeoptics ${runId} 끝`);
 }
 

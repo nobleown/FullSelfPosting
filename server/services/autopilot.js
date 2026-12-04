@@ -14,7 +14,7 @@ const { logError } = require('./logs');
  * 자동으로 확정하기 어려운 곳(동일 상품 불확실, 비용 상한, 연결 누락)은 멈추고 "확인 필요"로 사용자에게 넘긴다.
  */
 const STEPS = [
-  ['identify', '상품 식별'], ['match', '쿠팡 동일 상품 매칭'], ['info', '상품 정보 수집'], ['analyze', '촬영 분석'],
+  ['media', '원본 영상·사진 가져오기'], ['identify', '상품 식별'], ['match', '쿠팡 동일 상품 매칭'], ['info', '상품 정보 수집'], ['analyze', '촬영 분석'],
   ['produce', 'AI 이미지 제작'], ['producing', 'AI 이미지 제작'], ['write', '글 작성'],
 ];
 const LABEL = Object.fromEntries(STEPS);
@@ -35,7 +35,10 @@ function start(ownerId, { postId, productId } = {}) {
   const p = productId ? products.getOwned(productId, ownerId) : products.createFromPost(ownerId, postId);
   const cur = state(p);
   if (cur?.status === 'running') return { product: products.decorate(products.getOwned(p.id, ownerId)), autopilot: cur };
-  const step = p.matched_candidate_id && db.J(p.affiliate, {}).shorten_url ? 'info' : 'identify';
+  const linked = require('./linkimport').isLink(p);
+  // 링크로 만들기: 원본 소재를 먼저 받아 두고(식별에 장면을 씀) AI 제작 단계는 건너뜀
+  const step = p.matched_candidate_id && db.J(p.affiliate, {}).shorten_url ? 'info'
+    : linked && !db.J(p.attributes, {}).link_import?.imported_at ? 'media' : 'identify';
   const st = save(ownerId, p.id, { status: 'running', step, message: null, error: null, job_id: null, started_at: db.now() });
   return { product: products.decorate(products.getOwned(p.id, ownerId)), autopilot: st };
 }
@@ -59,14 +62,24 @@ async function advance(ownerId, productId) {
   const st = state(p);
   if (st?.status !== 'running') return st;
   const matching = require('./matching');
+  const link = require('./linkimport');
+  const linked = link.isLink(p);
   switch (st.step) {
+    case 'media': {
+      await link.importMedia(ownerId, productId);
+      return save(ownerId, productId, { step: 'identify' });
+    }
     case 'identify': {
       // 상품 발굴에서 온 상품처럼 이미 식별된 상품은 건너뜀
       if (!db.J(p.attributes, {}).extracted_at) await matching.extractAttributes(ownerId, productId);
       return save(ownerId, productId, { step: 'match' });
     }
     case 'match': {
-      if (!p.matched_candidate_id) {
+      if (!p.matched_candidate_id && linked) {
+        // 링크로 만들기: 같은 상품이 없으면 영상·사진 속 상품과 비슷한 상품까지 고른다
+        const m = await link.matchSimilar(ownerId, productId);
+        if (!m.ok) return needsUser(ownerId, productId, 'match', m.message);
+      } else if (!p.matched_candidate_id) {
         let cands = matching.listCandidates(productId);
         if (!cands.length) cands = (await matching.searchCandidates(ownerId, productId)).candidates;
         // 동일 상품으로 판정되고 쿠팡 사진에 실물이 보이는 후보만 자동 확정 (일치도 높은 순)
@@ -76,14 +89,20 @@ async function advance(ownerId, productId) {
       }
       const p2 = products.getOwned(productId, ownerId);
       if (!db.J(p2.affiliate, {}).shorten_url) await matching.createAffiliateLink(ownerId, productId);
-      if (!db.one("SELECT id FROM media_assets WHERE product_id = ? AND kind = 'original_image' AND deleted_at IS NULL LIMIT 1", productId)) await matching.importCoupangImages(ownerId, productId);
+      if (linked) {
+        // 원본 소재가 있어도 쿠팡 상품 이미지를 받아 둔다 (권리를 확인할 수 없을 때 대신 게시)
+        if (!db.one("SELECT id FROM media_assets WHERE product_id = ? AND source_type = 'coupang' AND deleted_at IS NULL LIMIT 1", productId)) {
+          try { await matching.importCoupangImages(ownerId, productId); } catch (e) { logError(ownerId, 'autopilot', e, { product_id: productId, step: 'coupang_images' }); }
+        }
+        link.preferLinkMedia(productId);
+      } else if (!db.one("SELECT id FROM media_assets WHERE product_id = ? AND kind = 'original_image' AND deleted_at IS NULL LIMIT 1", productId)) await matching.importCoupangImages(ownerId, productId);
       return save(ownerId, productId, { step: 'info' });
     }
     case 'info': {
       if (!db.J(p.attributes, {}).product_info) {
         try { await require('./productinfo').collectWeb(ownerId, productId); } catch (e) { logError(ownerId, 'autopilot', e, { product_id: productId, step: 'info' }); } // 정보 없이도 진행
       }
-      return save(ownerId, productId, { step: 'analyze' });
+      return save(ownerId, productId, { step: linked ? 'write' : 'analyze' });
     }
     case 'analyze': {
       if (!require('./analysis').latest(productId)) await require('./analysis').analyze(ownerId, productId);
@@ -112,6 +131,14 @@ async function advance(ownerId, productId) {
       await require('./writer').generate(ownerId, productId, {});
       const v = db.J(products.getOwned(productId, ownerId).draft, {}).validation;
       products.patch(ownerId, productId, { stage: 'write' });
+      if (linked) {
+        const unverified = db.one("SELECT COUNT(*) AS c FROM media_assets WHERE product_id = ? AND include_in_post = 1 AND rights_status = 'unverified' AND deleted_at IS NULL", productId).c;
+        const none = !db.one('SELECT id FROM media_assets WHERE product_id = ? AND include_in_post = 1 AND deleted_at IS NULL LIMIT 1', productId);
+        const msg = unverified ? '다 만들었어요. 원본 영상·사진을 게시할 권리를 소재 확인에서 고른 뒤 발행하세요.'
+          : none ? '다 만들었어요. 원본 소재를 가져오지 못했어요. 소재 확인에서 쿠팡 상품 이미지로 바꾸거나 직접 올린 뒤 발행하세요.'
+            : v?.ok ? '다 만들었어요. 글과 영상·사진을 확인하고 발행하세요.' : '다 만들었어요. 글 검사에서 고칠 점이 있으니 확인 후 발행하세요.';
+        return save(ownerId, productId, { status: 'review', step: 'done', message: msg });
+      }
       return save(ownerId, productId, { status: 'review', step: 'done', message: v?.ok ? '다 만들었어요. 글과 이미지를 확인하고 발행하세요.' : '다 만들었어요. 글 검사에서 고칠 점이 있으니 확인 후 발행하세요.' });
     }
     default: return save(ownerId, productId, { status: 'failed', error: `알 수 없는 단계: ${st.step}` });

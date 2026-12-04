@@ -1,0 +1,490 @@
+'use strict';
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const db = require('../db');
+const settings = require('../settings');
+const creds = require('../credentials');
+const { request } = require('../providers/http');
+const { AppError } = require('../errors');
+const { logError } = require('./logs');
+const ffmpeg = require('./ffmpeg');
+const assets = require('./assets');
+const products = require('./products');
+
+/**
+ * 샤오홍슈·도우인 링크로 만들기.
+ *   링크 → TikHub 로 글 조회 → 수집 표에 저장 → 상품 생성(링크 모드) → 자동 만들기(링크 단계)
+ *   원본 소재 가져오기(영상·이미지, 이미지가 없으면 영상 첫 장면 캡처) → 상품 식별 → 쿠팡 유사 상품 → 상품 정보 → 글·댓글
+ * AI 이미지·영상 제작은 쓰지 않는다.
+ * 원본 소재는 '권리 미확인'으로 저장한다. 게시하려면 사용자가 권리 근거를 고른다 (기존 게시 규칙 그대로).
+ * 워터마크·자막을 지우는 처리는 하지 않는다. 도우인은 공유용 파일(download_addr)이 있으면 그것을 받는다.
+ */
+const PLATFORM_LABEL = { douyin: '도우인', xiaohongshu: '샤오홍슈' };
+const MAX_IMAGES = 10;
+const MAX_VIDEO_SECONDS = 300; // Threads 영상 최대 길이 5분
+const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
+const REFERER = { douyin: 'https://www.douyin.com/', xiaohongshu: 'https://www.xiaohongshu.com/' };
+
+/** 붙여 넣은 글(공유 문구 포함)에서 샤오홍슈·도우인 주소를 찾는다 */
+function parseLink(input) {
+  const s = String(input || '').trim();
+  let raw = (s.match(/https?:\/\/[^\s"'<>，。！、）)]+/i) || [])[0];
+  if (!raw) {
+    const bare = s.match(/(?:^|\s)((?:v\.douyin\.com|www\.douyin\.com|douyin\.com|xhslink\.(?:com|cn)|www\.xiaohongshu\.com|xiaohongshu\.com)\/[^\s"'<>，。！、）)]+)/i);
+    if (bare) raw = `https://${bare[1]}`;
+  }
+  if (!raw) return null;
+  let u;
+  try { u = new URL(raw); } catch { return null; }
+  const host = u.hostname.toLowerCase();
+  if (/(^|\.)(douyin|iesdouyin)\.com$/.test(host)) {
+    const id = (u.pathname.match(/\/(?:video|note|slides|share\/video|share\/note)\/(\d{8,})/) || [])[1] || u.searchParams.get('modal_id') || u.searchParams.get('vid') || null;
+    return { platform: 'douyin', url: u.toString(), id: id && /^\d{8,}$/.test(id) ? id : null };
+  }
+  if (/(^|\.)xiaohongshu\.com$/.test(host) || /(^|\.)xhslink\.(com|cn)$/.test(host)) {
+    const id = (u.pathname.match(/\/(?:explore|discovery\/item|item)\/([0-9a-f]{24})/i) || [])[1] || null;
+    return { platform: 'xiaohongshu', url: u.toString(), id };
+  }
+  return null;
+}
+const isLinkUrl = (input) => !!parseLink(input);
+
+// ---------------- TikHub 조회 ----------------
+async function tget(ownerId, p, params) {
+  const c = creds.resolve(ownerId, 'tikhub');
+  const ep = settings.getSection('endpoints');
+  const url = `${ep.tikhub_base}${p}?${new URLSearchParams(Object.entries(params).filter(([, v]) => v != null && v !== '')).toString()}`;
+  const r = await request('tikhub', url, { headers: { Authorization: `Bearer ${c.api_key}` }, ownerId, timeoutMs: 60000 });
+  return r.body;
+}
+function walk(node, fn, depth = 0, seen = new Set()) {
+  if (!node || typeof node !== 'object' || depth > 16 || seen.has(node)) return;
+  seen.add(node);
+  fn(node);
+  for (const v of Array.isArray(node) ? node : Object.values(node)) walk(v, fn, depth + 1, seen);
+}
+const httpOnly = (list) => (Array.isArray(list) ? list : []).filter((u) => typeof u === 'string' && /^https?:\/\//.test(u));
+const num = (...vals) => { for (const v of vals) { const n = require('../providers/tikhub').cnNum(v); if (n != null) return n; } return null; };
+const iso = (t) => require('../providers/tikhub').toIso(t);
+/** 응답 구조를 짧게 (해석 실패 원인 기록용) */
+function shapeOf(body) {
+  const d = body?.data ?? body;
+  if (!d || typeof d !== 'object') return String(d).slice(0, 120);
+  return Object.keys(d).slice(0, 12).join(',');
+}
+
+/** 도우인 작품(aweme) → 공통 형식 */
+function normalizeAweme(a) {
+  const v = a.video || {};
+  const st = a.statistics || {};
+  const au = a.author || {};
+  const images = (Array.isArray(a.images) ? a.images : []).map((im) => {
+    const list = [...httpOnly(im.download_url_list), ...httpOnly(im.url_list)];
+    return list.find((u) => /jpe?g|png/i.test(u)) || list[0] || null;
+  }).filter(Boolean);
+  const isImagePost = images.length > 0 && (a.aweme_type === 68 || a.aweme_type === 150 || !httpOnly(v.play_addr?.url_list).length || a.media_type === 2);
+  // 공유용 파일(download_addr)을 먼저, 없으면 재생 주소
+  const videoUrls = isImagePost ? [] : [...new Set([...httpOnly(v.download_addr?.url_list), ...httpOnly(v.play_addr?.url_list), ...httpOnly(v.play_addr_h264?.url_list),
+    ...(Array.isArray(v.bit_rate) ? v.bit_rate : []).flatMap((b) => httpOnly(b?.play_addr?.url_list))])];
+  const cover = httpOnly(v.origin_cover?.url_list)[0] || httpOnly(v.cover?.url_list)[0] || images[0] || null;
+  const dur = Number(v.duration || a.duration) || null;
+  const allowDownload = a.video_control?.allow_download;
+  return {
+    platform: 'douyin', id: String(a.aweme_id), remote_id: `dy_${a.aweme_id}`, shortcode: String(a.aweme_id),
+    url: `https://www.douyin.com/${isImagePost ? 'note' : 'video'}/${a.aweme_id}`,
+    username: au.nickname || au.unique_id || au.short_id || null, author_id: au.unique_id || au.short_id || au.sec_uid || null,
+    text: String(a.desc || ''), posted_at: iso(a.create_time),
+    like_count: num(st.digg_count), reply_count: num(st.comment_count), repost_count: null, quote_count: null, view_count: num(st.play_count),
+    share_count: num(st.share_count), save_count: num(st.collect_count),
+    kind: isImagePost ? 'images' : 'video',
+    video: videoUrls.length ? { urls: videoUrls.slice(0, 6), duration: dur ? (dur > 1000 ? dur / 1000 : dur) : null, width: v.width || null, height: v.height || null } : null,
+    images: images.slice(0, MAX_IMAGES), cover,
+    allow_download: allowDownload === false ? false : true,
+  };
+}
+async function fetchDouyin(ownerId, link) {
+  const tries = link.id
+    ? [['/api/v1/douyin/app/v3/fetch_one_video', { aweme_id: link.id }], ['/api/v1/douyin/web/fetch_one_video', { aweme_id: link.id }]]
+    : [['/api/v1/douyin/app/v3/fetch_one_video_by_share_url', { share_url: link.url }], ['/api/v1/douyin/web/fetch_one_video_by_share_url', { share_url: link.url }]];
+  const ep = settings.getSection('endpoints');
+  if (ep.tikhub_douyin_hybrid) tries.push([ep.tikhub_douyin_hybrid, { url: link.url }]);
+  let last = null;
+  for (const [p, params] of tries) {
+    let body;
+    try { body = await tget(ownerId, p, params); } catch (e) { last = e; continue; }
+    let found = null;
+    walk(body, (o) => {
+      if (found || !o.aweme_id || !(o.video || o.images)) return;
+      if (link.id && String(o.aweme_id) !== link.id) return;
+      found = o;
+    });
+    if (found) return normalizeAweme(found);
+    const reason = (() => { let r = null; walk(body, (o) => { if (r == null && o.filter_reason != null) r = o.filter_reason; if (r == null && Array.isArray(o.filter_list) && o.filter_list[0]?.reason != null) r = o.filter_list[0].reason; }); return r; })();
+    if (reason != null && String(reason) !== '0') throw new AppError('LINK_POST_UNAVAILABLE', { message: '이 도우인 글은 지금 볼 수 없어요 (삭제·비공개·해외 제한).', detail: `reason ${reason}` });
+    last = new AppError('PROVIDER_BAD_RESPONSE', { provider: 'tikhub', message: '도우인 글을 읽지 못했어요.', detail: `응답 구조: ${shapeOf(body)}` });
+  }
+  throw last || new AppError('PROVIDER_BAD_RESPONSE', { provider: 'tikhub', message: '도우인 글을 읽지 못했어요.' });
+}
+
+/** 샤오홍슈 노트 객체 찾기: id·type 이나 이미지 목록이 있는 객체 */
+function findXhsNote(body, wantId) {
+  let note = null;
+  walk(body, (o) => {
+    if (note) return;
+    const id = String(o.note_id || o.id || '');
+    if (!/^[0-9a-f]{24}$/i.test(id)) return;
+    if (wantId && id !== wantId) return;
+    const hasMedia = Array.isArray(o.images_list) || Array.isArray(o.image_list) || o.video || o.video_info_v2 || o.video_info;
+    if (!hasMedia && !['video', 'normal'].includes(o.type)) return;
+    if (o.title === undefined && o.desc === undefined && o.display_title === undefined && !hasMedia) return;
+    note = o;
+  });
+  return note;
+}
+function xhsImageUrl(i) {
+  if (!i || typeof i !== 'object') return null;
+  const info = Array.isArray(i.info_list) ? i.info_list : [];
+  const pick = info.find((x) => /DFT|dft/.test(String(x.image_scene))) || info[info.length - 1];
+  return [i.original, i.url_size_large, i.url_default, i.url, pick?.url].find((u) => typeof u === 'string' && /^https?:\/\//.test(u)) || null;
+}
+/** 영상 주소: h264 → h265 순, 각 화질 항목의 master_url·backup_urls */
+function xhsVideoUrls(body) {
+  const h264 = [];
+  const other = [];
+  walk(body, (o) => {
+    for (const [k, arr] of Object.entries(o)) {
+      if (!['h264', 'h265', 'h266', 'av1'].includes(k) || !Array.isArray(arr)) continue;
+      for (const s of arr) {
+        const urls = [s?.master_url, ...httpOnly(s?.backup_urls)].filter((u) => typeof u === 'string' && /^https?:\/\//.test(u));
+        (k === 'h264' ? h264 : other).push(...urls);
+      }
+    }
+  });
+  if (!h264.length && !other.length) {
+    walk(body, (o) => { for (const k of ['master_url', 'url']) if (typeof o[k] === 'string' && /^https?:\/\/[^?]+\.(mp4|mov)(\?|$)|sns-video|\/stream\//i.test(o[k])) other.push(o[k]); });
+  }
+  return [...new Set([...h264, ...other])];
+}
+function normalizeXhs(n, videoBody) {
+  const user = n.user || n.user_info || {};
+  const ii = n.interact_info || {};
+  const isVideo = n.type === 'video' || !!(n.video || n.video_info_v2);
+  const imgs = (n.images_list || n.image_list || []).map(xhsImageUrl).filter(Boolean);
+  const videoUrls = isVideo ? xhsVideoUrls(videoBody || n) : [];
+  const vdur = (() => { let d = null; walk(videoBody || n, (o) => { if (d == null && typeof o.duration === 'number' && o.duration > 0) d = o.duration; }); return d; })();
+  const id = String(n.note_id || n.id);
+  return {
+    platform: 'xiaohongshu', id, remote_id: `xhs_${id}`, shortcode: id, url: `https://www.xiaohongshu.com/explore/${id}`,
+    username: user.nickname || user.nick_name || user.name || null, author_id: user.red_id || user.userid || user.user_id || user.id || null,
+    text: [n.title || n.display_title || '', n.desc || ''].filter(Boolean).join('\n'),
+    posted_at: iso(n.time ?? n.timestamp ?? n.create_time ?? n.last_update_time),
+    like_count: num(n.liked_count, n.likes, ii.liked_count), reply_count: num(n.comments_count, ii.comment_count), repost_count: null, quote_count: null, view_count: null,
+    share_count: num(n.shared_count, n.share_count, ii.share_count), save_count: num(n.collected_count, ii.collected_count),
+    kind: isVideo ? 'video' : 'images',
+    // 영상 노트의 이미지 목록은 표지 1장뿐이라 이미지로 쓰지 않는다 (첫 장면을 캡처)
+    video: videoUrls.length ? { urls: videoUrls.slice(0, 6), duration: vdur ? (vdur > 1000 ? vdur / 1000 : vdur) : null } : null,
+    images: isVideo ? [] : imgs.slice(0, MAX_IMAGES), cover: imgs[0] || null,
+    allow_download: true,
+  };
+}
+async function fetchXhs(ownerId, link) {
+  const q = link.id ? { note_id: link.id } : { share_text: link.url };
+  const body = await tget(ownerId, '/api/v1/xiaohongshu/app_v2/get_image_note_detail', q);
+  const n = findXhsNote(body, link.id);
+  if (!n) throw new AppError('PROVIDER_BAD_RESPONSE', { provider: 'tikhub', message: '샤오홍슈 글을 읽지 못했어요. 삭제·비공개 글이거나 주소가 잘못됐을 수 있어요.', detail: `응답 구조: ${shapeOf(body)}` });
+  const id = String(n.note_id || n.id);
+  let videoBody = null;
+  if (n.type === 'video' || n.video || n.video_info_v2) {
+    // 이미지 노트 조회로는 영상 주소가 오지 않음 → 같은 노트 ID로 영상 노트 조회
+    try { videoBody = await tget(ownerId, '/api/v1/xiaohongshu/app_v2/get_video_note_detail', { note_id: id }); } catch (e) { logError(ownerId, 'linkimport', e, { step: 'xhs_video', note_id: id }); }
+  }
+  const out = normalizeXhs(n, videoBody);
+  if (out.kind === 'video' && !out.video) out.video_error = '영상 주소를 받지 못했어요';
+  return out;
+}
+
+async function fetchPost(ownerId, link) {
+  return link.platform === 'douyin' ? fetchDouyin(ownerId, link) : fetchXhs(ownerId, link);
+}
+
+// ---------------- 시작 ----------------
+/**
+ * 링크로 만들기 시작: 글을 읽고 상품을 만든 뒤 자동 만들기(링크 단계)를 시작한다.
+ * 같은 글로 이미 만든 상품이 있으면 그 상품을 이어서 쓴다.
+ */
+async function start(ownerId, input) {
+  const link = parseLink(input);
+  if (!link) throw new AppError('VALIDATION', { message: '샤오홍슈·도우인 게시물 주소를 확인해 주세요.' });
+  if (!creds.resolve(ownerId, 'tikhub', { required: false })) {
+    throw new AppError('COLLECT_NO_PROVIDER', { message: '샤오홍슈·도우인 링크를 읽으려면 TikHub 연결이 필요해요.', hint: 'API 연결에서 TikHub를 등록하세요.' });
+  }
+  const post = await fetchPost(ownerId, link);
+  const collector = require('./collector');
+  const media = [
+    ...(post.video ? [{ type: 'video', url: post.video.urls[0], thumb: post.cover }] : []),
+    ...post.images.map((u) => ({ type: 'image', url: u })),
+  ];
+  if (!media.length && post.cover) media.push({ type: 'image', url: post.cover });
+  const row = collector.upsertPost(ownerId, { ...post, media }, { is_shopping: true, signals: ['link'], status: 'accepted', reasons: [] }, 'tikhub', null, 'tikhub');
+  db.run("UPDATE threads_posts SET origin = COALESCE(origin, 'link'), save_count = COALESCE(?, save_count), share_count = COALESCE(?, share_count) WHERE id = ?", post.save_count ?? null, post.share_count ?? null, row.id);
+  const product = products.createFromPost(ownerId, row.id);
+  const cur = db.J(db.one('SELECT attributes FROM products WHERE id = ?', product.id).attributes, {});
+  products.patch(ownerId, product.id, {
+    options: { source_mode: 'link', ai_image: false, ai_video: false },
+    attributes: {
+      link_import: {
+        ...(cur.link_import || {}),
+        platform: post.platform, input: link.url, url: post.url, post_id: post.id, username: post.username, author_id: post.author_id,
+        kind: post.kind, video: post.video, images: post.images, cover: post.cover, allow_download: post.allow_download, video_error: post.video_error || null,
+        fetched_at: db.now(),
+      },
+    },
+  });
+  const ap = require('./autopilot');
+  const st = db.J(db.one('SELECT attributes FROM products WHERE id = ?', product.id).attributes, {}).autopilot;
+  if (st && ['running', 'review'].includes(st.status)) return { product: products.decorate(products.getOwned(product.id, ownerId)), autopilot: st, post: { platform: post.platform, kind: post.kind } };
+  const r = ap.start(ownerId, { productId: product.id });
+  return { ...r, post: { platform: post.platform, kind: post.kind } };
+}
+
+const isLink = (p) => db.J(p?.options, {}).source_mode === 'link';
+const linkInfo = (p) => db.J(p?.attributes, {}).link_import || null;
+
+// ---------------- 소재 가져오기 ----------------
+async function download(ownerId, url, platform) {
+  const r = await request('download', url, { raw: true, ownerId, timeoutMs: 180000, headers: { 'user-agent': UA, referer: REFERER[platform] || '' }, endpointLabel: `download ${(() => { try { return new URL(url).host; } catch { return 'url'; } })()}` });
+  return r.body;
+}
+async function tryDownload(ownerId, urls, platform) {
+  let last = null;
+  for (const u of urls) {
+    try {
+      const buf = await download(ownerId, u, platform);
+      if (buf?.length) return { buf, url: u };
+    } catch (e) { last = e; }
+  }
+  throw last || new AppError('IMAGE_URL_FETCH_FAILED', { message: '파일을 받지 못했어요.' });
+}
+
+/** 영상 한 장면의 밝기 (0~255): 너무 어두운 첫 장면(페이드 인)은 건너뛰기 위해 */
+async function brightness(file) {
+  const px = await ffmpeg.ff(['-i', file, '-vf', 'scale=1:1:flags=area,format=gray', '-f', 'rawvideo', 'pipe:1'], { binary: true, timeoutMs: 30000 });
+  return px?.length ? px[0] : 0;
+}
+/** 영상 첫 장면 캡처 (검은 화면이면 조금 뒤 장면) → JPEG */
+async function firstFrame(file, duration, out) {
+  let at = 0;
+  for (const t of [0, 0.3, 0.8, 1.5]) {
+    if (duration && t > duration - 0.1) break;
+    at = t;
+    await ffmpeg.ff(['-ss', String(t), '-i', file, '-frames:v', '1', '-vf', "scale='min(1440,iw)':-2", '-q:v', '2', out], { timeoutMs: 60000 });
+    if (await brightness(out) >= 18) break;
+  }
+  return at;
+}
+/** Threads 이미지 규격: JPEG/PNG, 폭 1440 이하, 8MB 이하 → 아니면 JPEG 로 변환 */
+async function threadsImage(buf, dir, n) {
+  const t = assets.sniff(buf);
+  const src = path.join(dir, `img${n}.src`);
+  fs.writeFileSync(src, buf);
+  let info = {};
+  try { info = await ffmpeg.probe(src); } catch { info = {}; }
+  const ok = t && ['image/jpeg', 'image/png'].includes(t.mime) && (info.width || 0) <= 1440 && buf.length <= 8 * 1024 * 1024;
+  if (ok) return { buf, converted: false };
+  const out = path.join(dir, `img${n}.jpg`);
+  await ffmpeg.ff(['-i', src, '-frames:v', '1', '-vf', "scale='min(1440,iw)':-2", '-q:v', '2', out], { timeoutMs: 60000 });
+  return { buf: fs.readFileSync(out), converted: true };
+}
+/** Threads 영상 규격(H.264/HEVC 8비트 4:2:0, AAC, 23~60fps, 폭 1920 이하)에 안 맞을 때만 다시 인코딩 */
+async function threadsVideo(file, info, dir) {
+  const issues = [];
+  if (!['h264', 'hevc'].includes(info.codec)) issues.push(`코덱 ${info.codec || '?'}`);
+  if (info.pix_fmt && !['yuv420p', 'yuvj420p'].includes(info.pix_fmt)) issues.push(`픽셀 ${info.pix_fmt}`);
+  if (info.fps && (info.fps < 23 || info.fps > 60)) issues.push(`${info.fps}fps`);
+  if ((info.width || 0) > 1920) issues.push(`폭 ${info.width}`);
+  if (info.has_audio && info.audio_codec && info.audio_codec !== 'aac') issues.push(`음성 ${info.audio_codec}`);
+  if (!issues.length) return { file, transcoded: null };
+  const out = path.join(dir, 'threads.mp4');
+  const vf = [(info.width || 0) > 1920 ? 'scale=1920:-2' : null, info.fps && (info.fps < 23 || info.fps > 60) ? 'fps=30' : null, 'format=yuv420p'].filter(Boolean).join(',');
+  await ffmpeg.ff(['-i', file, '-vf', vf, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-movflags', '+faststart', out], { timeoutMs: 900000 });
+  return { file: out, transcoded: issues.join(', ') };
+}
+
+/**
+ * 링크 글의 영상·이미지를 상품 소재로 저장한다 (권리 미확인, 게시 선택은 켜 둠).
+ * 이미지 글 → 이미지 전부, 영상 글 → 영상 + 첫 장면 캡처 1장. 주소가 만료됐으면 글을 한 번 다시 읽는다.
+ */
+async function importMedia(ownerId, productId, { refetch = false } = {}) {
+  let p = products.getOwned(productId, ownerId);
+  let li = linkInfo(p);
+  if (!li) throw new AppError('VALIDATION', { message: '링크로 만든 상품이 아니에요.' });
+  if (refetch) {
+    const post = await fetchPost(ownerId, parseLink(li.url) || parseLink(li.input));
+    li = { ...li, video: post.video, images: post.images, cover: post.cover, allow_download: post.allow_download, kind: post.kind, video_error: post.video_error || null, fetched_at: db.now() };
+    products.patch(ownerId, productId, { attributes: { link_import: li } });
+  }
+  const label = PLATFORM_LABEL[li.platform] || li.platform;
+  const who = li.username ? ` @${li.username}` : '';
+  const note = (what) => `${label}${who} ${what} · 원문 ${li.url} · 워터마크·자막 손대지 않음`;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ta-link-'));
+  const out = { video: null, images: 0, frame: null, notes: [], errors: [] };
+  const saved = [];
+  try {
+    // 1) 영상
+    if (li.kind === 'video' && li.allow_download === false) {
+      out.notes.push('작성자가 저장을 막아 둔 영상이라 가져오지 않았어요.');
+    } else if (li.video?.urls?.length) {
+      try {
+        const { buf } = await tryDownload(ownerId, li.video.urls, li.platform);
+        if (buf.length > assets.MAX_BYTES) throw new AppError('ASSET_TOO_LARGE');
+        const src = path.join(dir, 'src.mp4');
+        fs.writeFileSync(src, buf);
+        const info = await ffmpeg.probe(src);
+        if (!info.width) throw new AppError('FILE_CORRUPT', { message: '영상 파일을 읽지 못했어요.' });
+        const tv = await threadsVideo(src, info, dir);
+        const a = await assets.saveBuffer({ ownerId, productId, buffer: fs.readFileSync(tv.file), kind: 'original_video', sourceType: li.platform, sourceUrl: li.url, rights: 'unverified',
+          rightsNote: note(`원본 영상${tv.transcoded ? ` (Threads 규격 변환: ${tv.transcoded})` : ''}`), allowDuplicate: true });
+        const tooLong = (info.duration || 0) > MAX_VIDEO_SECONDS + 0.5;
+        db.run('UPDATE media_assets SET include_in_post = ? WHERE id = ?', tooLong ? 0 : 1, a.id);
+        if (tooLong) out.notes.push(`영상이 ${Math.round(info.duration)}초라 Threads 제한(5분)을 넘어요. 영상은 게시에서 뺐어요.`);
+        out.video = a.id;
+        saved.push(a.id);
+        // 2) 이미지가 없는 영상 글: 첫 장면 캡처
+        if (!(li.images || []).length) {
+          const jpg = path.join(dir, 'frame.jpg');
+          const at = await firstFrame(tv.file, info.duration, jpg);
+          const f = await assets.saveBuffer({ ownerId, productId, buffer: fs.readFileSync(jpg), kind: 'original_image', sourceType: li.platform, sourceUrl: li.url, rights: 'unverified',
+            rightsNote: note(`원본 영상 첫 장면 캡처(${at}초, 영상 #${a.id})`), allowDuplicate: true });
+          out.frame = f.id;
+          saved.push(f.id);
+        }
+      } catch (e) {
+        out.errors.push(`영상: ${e.message}`);
+        logError(ownerId, 'linkimport', e, { product_id: productId, step: 'video' });
+      }
+    } else if (li.kind === 'video') {
+      out.errors.push(`영상: ${li.video_error || '영상 주소를 받지 못했어요'}`);
+    }
+    // 3) 이미지
+    for (const [i, u] of (li.images || []).slice(0, MAX_IMAGES).entries()) {
+      try {
+        const { buf } = await tryDownload(ownerId, [u], li.platform);
+        const img = await threadsImage(buf, dir, i);
+        const a = await assets.saveBuffer({ ownerId, productId, buffer: img.buf, kind: 'original_image', sourceType: li.platform, sourceUrl: li.url, rights: 'unverified',
+          rightsNote: note(`원본 사진 ${i + 1}`), allowDuplicate: true });
+        out.images += 1;
+        saved.push(a.id);
+      } catch (e) {
+        out.errors.push(`사진 ${i + 1}: ${e.message}`);
+      }
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  // 순서: 영상 → 사진(캡처) 순으로 맨 앞에, 원본 이미지를 대표로
+  saved.forEach((id, k) => db.run('UPDATE media_assets SET sort_order = ? WHERE id = ?', -100 + k, id));
+  const firstImg = saved.find((id) => db.one('SELECT asset_type FROM media_assets WHERE id = ?', id)?.asset_type === 'image');
+  if (firstImg) db.run('UPDATE media_assets SET is_cover = CASE WHEN id = ? THEN 1 ELSE 0 END WHERE product_id = ?', firstImg, productId);
+  products.patch(ownerId, productId, { attributes: { link_import: { ...li, imported_at: db.now(), imported: { video: out.video, images: out.images, frame: out.frame }, import_notes: out.notes, import_errors: out.errors } } });
+  return out;
+}
+/** 링크 소재가 있으면 쿠팡 상품 이미지는 게시에서 뺀다 (대신 쓸 수 있게 남겨 둠) */
+function preferLinkMedia(productId) {
+  const has = db.one("SELECT id FROM media_assets WHERE product_id = ? AND source_type IN ('douyin','xiaohongshu') AND include_in_post = 1 AND deleted_at IS NULL LIMIT 1", productId);
+  if (has) db.run("UPDATE media_assets SET include_in_post = 0 WHERE product_id = ? AND source_type = 'coupang' AND deleted_at IS NULL", productId);
+  return !!has;
+}
+/** 링크 소재 목록 */
+const linkAssets = (productId) => db.all("SELECT * FROM media_assets WHERE product_id = ? AND source_type IN ('douyin','xiaohongshu') AND deleted_at IS NULL ORDER BY sort_order, id", productId);
+
+/** 링크 소재 권리를 한 번에 정한다 (사용자가 고른 근거) */
+function setRights(ownerId, productId, rights) {
+  products.getOwned(productId, ownerId);
+  if (!['owned', 'licensed', 'supplier', 'unverified'].includes(rights)) throw new AppError('VALIDATION', { message: '권리 상태 값이 올바르지 않습니다.' });
+  const n = db.run("UPDATE media_assets SET rights_status = ? WHERE product_id = ? AND owner_id = ? AND source_type IN ('douyin','xiaohongshu') AND deleted_at IS NULL", rights, productId, ownerId).changes;
+  return { updated: n };
+}
+/** 원본 소재 대신 쿠팡 상품 이미지로 게시 */
+function useCoupangImages(ownerId, productId) {
+  products.getOwned(productId, ownerId);
+  const cp = db.all("SELECT id FROM media_assets WHERE product_id = ? AND owner_id = ? AND source_type = 'coupang' AND deleted_at IS NULL ORDER BY is_cover DESC, sort_order, id", productId, ownerId);
+  if (!cp.length) throw new AppError('ASSETS_INSUFFICIENT', { message: '쿠팡 상품 이미지가 아직 없어요.', hint: '쿠팡 매칭에서 상품을 고르면 자동으로 가져와요.' });
+  db.run("UPDATE media_assets SET include_in_post = 0 WHERE product_id = ? AND source_type IN ('douyin','xiaohongshu')", productId);
+  db.run(`UPDATE media_assets SET include_in_post = 1 WHERE id IN (${cp.map(() => '?').join(',')})`, ...cp.map((x) => x.id));
+  return { included: cp.length };
+}
+
+// ---------------- 쿠팡 유사 상품 ----------------
+const MATCH_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    match: { type: 'INTEGER' }, kind: { type: 'STRING', enum: ['same', 'similar', 'none'] }, confidence: { type: 'NUMBER' },
+    view: { type: 'STRING', enum: ['visible', 'packaging', 'unclear'] }, reason: { type: 'STRING' },
+  },
+  required: ['match', 'kind', 'confidence', 'view', 'reason'],
+};
+/**
+ * 쿠팡 후보에서 영상·사진 속 상품과 같은(없으면 비슷한) 상품을 고른다.
+ * 1) 상품명으로 동일 판정 + 실물 사진 → 바로 선택  2) 아니면 원본 장면과 쿠팡 사진을 함께 보고 한 번에 고름 (Gemini 1회)
+ * @returns {{ ok: boolean, kind?: 'same'|'similar', message?: string }}
+ */
+async function matchSimilar(ownerId, productId) {
+  const matching = require('./matching');
+  const gemini = require('../providers/gemini');
+  const visual = require('./visual');
+  let cands = matching.listCandidates(productId);
+  if (!cands.length) cands = (await matching.searchCandidates(ownerId, productId)).candidates;
+  const save = (lm) => products.patch(ownerId, productId, { attributes: { link_match: { ...lm, at: db.now() } } });
+  const textSame = cands.filter((c) => c.verdict === 'same' && c.image_view === 'visible').sort((a, b) => b.score - a.score)[0];
+  if (textSame) {
+    await matching.confirmMatch(ownerId, productId, textSame.id);
+    save({ kind: 'same', confidence: Math.round(textSame.score) / 100, reason: '상품명으로 같은 상품 확인', candidate_id: textSame.id, name: textSame.name });
+    return { ok: true, kind: 'same' };
+  }
+  const pool = cands.filter((c) => c.verdict !== 'different' && c.image && !['packaging', 'no_image'].includes(c.image_view)).slice(0, 6);
+  if (!pool.length) return { ok: false, message: '쿠팡에서 비슷한 상품을 찾지 못했어요. 쿠팡 매칭에서 검색어를 바꿔 찾아 주세요.' };
+  const src = linkAssets(productId).filter((a) => a.asset_type === 'image').slice(0, 2);
+  const parts = [{ text: [
+    '첫 사진(들)은 SNS(도우인·샤오홍슈) 글 속 상품 장면, 이어지는 사진은 쿠팡 검색 결과 후보 1~N번의 대표 사진이에요.',
+    'SNS 속 상품과 가장 가까운 쿠팡 후보를 하나 고르세요.',
+    'same: 형태·구조·기능·디자인이 같은 상품(브랜드 표기만 달라도 같은 공장·같은 디자인이면 same).',
+    'similar: 같은 품목이고 핵심 기능·쓰는 방법이 같지만 디자인·세부가 조금 다른 상품.',
+    '품목이나 핵심 기능이 다르면 match 0, kind none.',
+    'confidence: 0~1. view: 고른 후보의 쿠팡 사진에 상품 실물이 보이면 visible, 상자·포장만 보이면 packaging, 알 수 없으면 unclear.',
+    'reason: 판단 근거를 한국어 한 문장으로.',
+  ].join('\n') }];
+  for (const a of src) {
+    try { const sm = await visual.shrink(assets.readFile(a), 768); if (sm) parts.push(gemini.imagePart(sm.buf, sm.mime)); } catch { /* 장면 없이도 상품명으로 판단 */ }
+  }
+  const big = (url) => String(url || '').replace(/\/\d+x\d+ex\//, '/492x492ex/');
+  for (const [i, c] of pool.entries()) {
+    parts.push({ text: `\n후보 ${i + 1}: ${c.name}${c.price ? ` (${Number(c.price).toLocaleString()}원)` : ''}` });
+    const im = await visual.fetchSmall(ownerId, big(c.image)).catch(() => null);
+    if (im) parts.push(gemini.imagePart(im.buf, im.mime));
+  }
+  const r = await gemini.generateJSON({ ownerId, parts, schema: MATCH_SCHEMA, temperature: 0, system: '당신은 이커머스 상품 판별 전문가입니다. 사진으로 확인되는 것만 근거로 씁니다.' });
+  const cost = settings.getSection('budget').gemini_call_krw || 0;
+  if (cost) require('./budget').recordSpent({ ownerId, productId, provider: 'gemini', modelId: r.model, krw: cost, note: `쿠팡 유사 상품 고르기 · 상품 #${productId}` });
+  const m = r.json || {};
+  const c = pool[Number(m.match) - 1];
+  const conf = Math.max(0, Math.min(1, Number(m.confidence) || 0));
+  if (!c || m.kind === 'none' || conf < 0.55) {
+    save({ kind: 'none', confidence: conf, reason: m.reason || null });
+    return { ok: false, message: `쿠팡에서 영상 속 상품과 비슷한 상품을 자동으로 고르지 못했어요${m.reason ? ` (${m.reason})` : ''}. 쿠팡 매칭에서 직접 골라 주시면 이어서 진행해요.` };
+  }
+  if (m.view === 'packaging') {
+    db.run("UPDATE coupang_candidates SET image_view = 'packaging' WHERE id = ?", c.id);
+    return { ok: false, message: '가장 비슷한 쿠팡 상품의 사진이 상자 모습이라 고를 수 없어요. 쿠팡 매칭에서 다른 상품을 골라 주세요.' };
+  }
+  if (m.view === 'visible' && c.image_view !== 'visible') db.run("UPDATE coupang_candidates SET image_view = 'visible' WHERE id = ?", c.id);
+  const same = m.kind === 'same' && conf >= 0.7;
+  const ev = (Array.isArray(c.evidence) ? c.evidence : db.J(c.evidence, [])).filter((e) => e.field !== 'AI 이미지 비교');
+  ev.push({ field: 'AI 이미지 비교', expected: 'SNS 영상·사진 속 상품', found: `${same ? '같은 상품' : '비슷한 상품'} (${Math.round(conf * 100)}%) ${m.reason || ''}`.trim(), result: same ? 'match' : 'unknown' });
+  db.run('UPDATE coupang_candidates SET evidence = ?, verdict = ? WHERE id = ?', db.S(ev), same ? 'same' : (c.verdict === 'different' ? 'review' : c.verdict), c.id);
+  await matching.confirmMatch(ownerId, productId, c.id);
+  save({ kind: same ? 'same' : 'similar', confidence: conf, reason: m.reason || null, candidate_id: c.id, name: c.name });
+  return { ok: true, kind: same ? 'same' : 'similar' };
+}
+
+module.exports = { parseLink, isLinkUrl, start, fetchPost, normalizeAweme, normalizeXhs, findXhsNote, xhsVideoUrls, importMedia, preferLinkMedia, linkAssets, setRights, useCoupangImages, matchSimilar, isLink, linkInfo, firstFrame, threadsVideo, PLATFORM_LABEL };

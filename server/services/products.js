@@ -7,7 +7,7 @@ const STAGES = ['match', 'assets', 'produce', 'edit', 'write', 'schedule', 'done
 function decorate(p) {
   if (!p) return p;
   const cand = p.matched_candidate_id ? db.one('SELECT * FROM coupang_candidates WHERE id = ?', p.matched_candidate_id) : null;
-  const post = p.source_post_id ? db.one('SELECT id, url, username, text, like_count, reply_count, repost_count, posted_at, media FROM threads_posts WHERE id = ?', p.source_post_id) : null;
+  const post = p.source_post_id ? db.one('SELECT id, url, username, text, like_count, reply_count, repost_count, posted_at, media, platform FROM threads_posts WHERE id = ?', p.source_post_id) : null;
   const counts = db.one(`SELECT
       SUM(CASE WHEN asset_type='image' AND kind='original_image' THEN 1 ELSE 0 END) AS images,
       SUM(CASE WHEN kind='original_video' THEN 1 ELSE 0 END) AS videos,

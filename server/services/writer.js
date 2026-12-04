@@ -279,11 +279,37 @@ function buildComment(p, templateId, parts) {
     media: hasVideo(p.id) ? '영상' : '사진',
   };
   let out = t.body.replace(/\{(\w+)\}/g, (m, k) => (k in vars ? vars[k] : m));
+  // 링크로 만든 글에서 쿠팡 상품이 영상·사진 속 상품과 '비슷한 상품'이면 같은 제품처럼 보이지 않게 밝힌다
+  if (similarMatch(p)) {
+    const said = `${vars.media} 속 제품 정보`;
+    out = out.includes(said) ? out.replace(said, `${vars.media} 속 제품과 비슷한 상품`) : `${out}\n\n※ ${vars.media} 속 제품과 비슷한 상품이에요`;
+  }
   // 상황 목록 제목도 본문 말투로 (존댓말 글에 "이럴 때 좋아"만 반말이면 어색함)
   if (cp.register === 'haeyo') out = out.replace('✅ 이럴 때 좋아\n', '✅ 이럴 때 좋아요\n');
   else if (cp.register === 'plain') out = out.replace('✅ 이럴 때 좋아\n', '✅ 이럴 때 유용\n');
   if (!cp.uses.length) out = out.replace(/\n*✅ 이럴 때 (좋아요?|유용)\n?/, '');
   return out.replace(/\n{3,}/g, '\n\n').trim();
+}
+
+/** 링크로 만든 상품에서 쿠팡 상품이 원본과 '비슷한 상품'으로 골라졌는지 */
+function similarMatch(p) {
+  const attrs = typeof p?.attributes === 'string' ? db.J(p.attributes, {}) : (p?.attributes || {});
+  return attrs.link_match?.kind === 'similar';
+}
+
+/** 링크로 만든 글: 원본 SNS 영상·사진이 붙는다는 것과 원문 내용(참고용) */
+function linkPrompt(p) {
+  if (db.J(p.options, {}).source_mode !== 'link') return [];
+  const li = db.J(p.attributes, {}).link_import || {};
+  const src = p.source_post_id ? db.one('SELECT text FROM threads_posts WHERE id = ?', p.source_post_id) : null;
+  const label = li.platform === 'douyin' ? '도우인' : '샤오홍슈';
+  const hasVid = !!db.one("SELECT id FROM media_assets WHERE product_id = ? AND include_in_post = 1 AND asset_type = 'video' AND deleted_at IS NULL LIMIT 1", p.id);
+  return [
+    '[게시 소재 — 다른 SNS의 원본 영상·사진]',
+    `이 글에는 AI 이미지가 아니라 ${label} 글의 원본 ${hasVid ? '영상(맨 앞)과 첫 장면 사진' : '사진'}이 붙어요. 본문 첫 줄은 그 ${hasVid ? '영상' : '사진'} 속 장면과 자연스럽게 이어지게 쓰세요.`,
+    src?.text ? `원문 내용(중국어일 수 있음 · 상품이 어떻게 쓰이는지 이해하는 데만 참고하고, 번역해서 옮기거나 원문의 효능 주장을 사실처럼 쓰지 마세요): ${String(src.text).replace(/\s+/g, ' ').slice(0, 400)}` : '',
+    similarMatch(p) ? '중요: 댓글 링크의 쿠팡 상품은 영상·사진 속 상품과 같은 기능의 "비슷한 상품"이에요(같은 제품으로 확인되지 않음). "영상 속 이 제품"처럼 같은 제품이라고 단정하지 마세요.' : '',
+  ].filter(Boolean).concat('');
 }
 
 /** 글 작성 모델 선택: auto = Claude 연결 시 Claude, 아니면 Gemini */
@@ -305,11 +331,11 @@ function references(ownerId, productId, limit = 5) {
   const pick = 'id, username, url, text, like_count, reply_count, repost_count, posted_at';
   const out = [];
   if (p?.source_post_id) {
-    const src = db.one(`SELECT ${pick} FROM threads_posts WHERE id = ? AND owner_id = ? AND length(text) >= 30`, p.source_post_id, ownerId);
+    const src = db.one(`SELECT ${pick} FROM threads_posts WHERE id = ? AND owner_id = ? AND length(text) >= 30 AND COALESCE(platform, 'threads') IN ('threads', 'instagram')`, p.source_post_id, ownerId);
     if (src) out.push({ ...src, source: true });
   }
   const since = new Date(Date.now() - 30 * 86400000).toISOString();
-  const rows = db.all(`SELECT ${pick} FROM threads_posts WHERE owner_id = ? AND hidden = 0 AND is_shopping = 1 AND (item_type IS NULL OR item_type = 'product')
+  const rows = db.all(`SELECT ${pick} FROM threads_posts WHERE owner_id = ? AND hidden = 0 AND is_shopping = 1 AND (item_type IS NULL OR item_type = 'product') AND COALESCE(platform, 'threads') IN ('threads', 'instagram')
       AND COALESCE(reject_reasons, '') NOT LIKE '%EXCLUDED_TERM%' AND length(text) BETWEEN 40 AND 500 AND posted_at >= ?
       ORDER BY like_count DESC NULLS LAST, id DESC LIMIT ?`, ownerId, since, limit + 1);
   for (const r of rows) if (out.length < limit && !out.some((x) => x.id === r.id)) out.push({ ...r, source: false });
@@ -405,8 +431,10 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
     ].filter(Boolean).join('\n'),
   }];
   const refs = pickReferences(ownerId, productId, reference_ids);
+  const linkMode = db.J(p.options, {}).source_mode === 'link';
   let creative = null;
-  try { creative = await creativeSvc.ensure(ownerId, productId); } catch { creative = null; }
+  // 링크로 만들기는 AI 이미지가 없으니 이미지용 후킹 콘셉트를 만들지 않는다 (원본 영상·사진에 맞춰 씀)
+  if (!linkMode) { try { creative = await creativeSvc.ensure(ownerId, productId); } catch { creative = null; } }
   const recentFirst = creativeSvc.recentFirstLines(ownerId, productId, 10);
   const recentLast = creativeSvc.recentLastLines(ownerId, productId, 8);
   const recentPats = recentPatterns(ownerId, productId, 3);
@@ -425,6 +453,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
       '본문은 이 콘셉트와 이미지에 어울리게 쓰세요(첫 줄은 ①과 연결, 중간에 실제 쓰는 모습 ②와 연결). 상품의 확인된 특징·장점이 콘셉트 안에서 드러나야 해요.',
       '',
     ].filter(Boolean) : []),
+    ...linkPrompt(p),
     ...(recentFirst.length ? ['[이 계정 최근 글의 첫 줄 — 시작 방식·단어·리듬을 겹치지 않게 다르게 쓰세요]', ...recentFirst.map((x) => `- ${x}`), ''] : []),
     ...(recentLast.length ? ['[이 계정 최근 글의 마무리 — 같은 마무리를 반복하지 마세요]', ...recentLast.map((x) => `- ${x}`), ''] : []),
     ...patternPrompt({ hasPrice: !!f.price, recent: recentPats, shape, tone: per.tone }),

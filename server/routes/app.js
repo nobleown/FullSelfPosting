@@ -19,6 +19,7 @@ const ffmpeg = require('../services/ffmpeg');
 const tikhub = require('../providers/tikhub');
 const productinfo = require('../services/productinfo');
 const watermark = require('../services/watermark');
+const linkimport = require('../services/linkimport');
 const providers = {
   gemini: require('../providers/gemini'),
   threads: require('../providers/threads'),
@@ -245,6 +246,12 @@ r.post('/products/:id/coupang/images', a(async (req, res) => res.json(await matc
 r.post('/products/discover', auth.requireFeature('collect'), a(async (req, res) => {
   const q = String(req.body.query || '').trim();
   if (!q) throw new AppError('VALIDATION', { message: 'Threads 게시물 주소 또는 상품명을 입력하세요.' });
+  // 샤오홍슈·도우인 링크(공유 문구째 붙여 넣어도 됨): 원본 영상·사진으로 바로 자동 만들기
+  if (linkimport.isLinkUrl(q)) {
+    if (req.user?.role !== 'admin' && req.user?.features?.match === false) throw new AppError('FEATURE_DISABLED');
+    const out = await linkimport.start(uid(req), q);
+    return res.json({ product: out.product, autopilot: out.autopilot, link: out.post });
+  }
   if (/^https?:\/\//.test(q)) {
     if (!collector.parseThreadsUrl(q)) throw new AppError('POST_URL_INVALID');
     const r2 = await collector.inspectUrl(uid(req), q);
@@ -252,6 +259,14 @@ r.post('/products/discover', auth.requireFeature('collect'), a(async (req, res) 
     return res.json({ product, post: r2.post, evaluation: r2.evaluation });
   }
   return res.json({ product: products.createManual(uid(req), q) });
+}));
+// 링크로 만든 상품: 원본 소재 권리 한 번에 정하기 · 쿠팡 이미지로 바꾸기 · 다시 가져오기
+r.post('/products/:id/link/rights', (req, res) => res.json(linkimport.setRights(uid(req), int(req.params.id), String(req.body?.rights || ''))));
+r.post('/products/:id/link/use-coupang', (req, res) => res.json(linkimport.useCoupangImages(uid(req), int(req.params.id))));
+r.post('/products/:id/link/reimport', heavy('link_reimport', (req) => req.params.id, async (req) => {
+  const pid = int(req.params.id);
+  products.getOwned(pid, uid(req));
+  return linkimport.importMedia(uid(req), pid, { refetch: true });
 }));
 r.post('/products/:id/affiliate', a(async (req, res) => res.json({ product: await matching.createAffiliateLink(uid(req), int(req.params.id)) })));
 

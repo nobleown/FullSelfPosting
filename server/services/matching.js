@@ -93,9 +93,15 @@ function scoreCandidate(attrs, cand) {
  */
 async function extractAttributes(ownerId, productId) {
   const p = products.getOwned(productId, ownerId);
-  const post = p.source_post_id ? db.one('SELECT text, media FROM threads_posts WHERE id = ?', p.source_post_id) : null;
+  const post = p.source_post_id ? db.one('SELECT text, media, platform FROM threads_posts WHERE id = ?', p.source_post_id) : null;
+  const foreign = ['douyin', 'xiaohongshu'].includes(post?.platform);
   const parts = [{ text: [
-    '다음 Threads 쇼핑 게시물이 판매·추천하는 실제 상품을 식별하세요.',
+    foreign ? `다음 ${post.platform === 'douyin' ? '도우인' : '샤오홍슈'} 게시물(중국 SNS, 본문이 중국어일 수 있음)의 영상·사진에 나오는 실제 상품을 식별하세요.` : '다음 Threads 쇼핑 게시물이 판매·추천하는 실제 상품을 식별하세요.',
+    ...(foreign ? [
+      '한국 쿠팡에서 찾을 상품이에요. product_name·category·shape·search_queries는 모두 한국어로 쓰세요(중국어 그대로 쓰지 않기).',
+      '중국 브랜드·모델은 쿠팡에 없는 경우가 많아요. brand·model은 로고·글자가 영문으로 분명히 보일 때만 쓰고, 아니면 빈 문자열.',
+      'search_queries 순서: 1) 품목+핵심 특징 (예: "접이식 무선 미니 선풍기") 2) 품목 (예: "미니 선풍기") 3) 브랜드·모델이 분명하면 브랜드+품목.',
+    ] : []),
     '본문 첫 줄은 대개 후킹 문장(질문·상황)이라 상품명이 아닙니다. 본문 전체에서 브랜드·모델명·품목을 찾고, 사진 속 제품의 로고·글자·형태도 확인하세요.',
     '텍스트나 사진으로 확인되지 않는 값은 빈 문자열로 두고 추정하지 마세요.',
     'product_name: "브랜드 모델 품목" 형태의 실제 상품명 (예: "루메나 H3X 무선 가습기"). 문장이나 후킹 문구 금지.',
@@ -109,6 +115,13 @@ async function extractAttributes(ownerId, productId) {
   for (const im of (await Promise.all(urls.map((u) => visual.fetchSmall(ownerId, u).catch(() => null)))).filter(Boolean)) parts.push(gemini.imagePart(im.buf, im.mime));
   const imgs = db.all("SELECT * FROM media_assets WHERE product_id = ? AND asset_type='image' AND kind != 'scene_ref' AND deleted_at IS NULL ORDER BY sort_order LIMIT 2", productId);
   for (const a of imgs) parts.push(gemini.imagePart(assets.readFile(a), a.mime));
+  // 링크로 가져온 원본 영상: 중간 장면 2장 (상품이 잘 보이는 장면이 첫 장면보다 뒤에 있는 경우가 많음)
+  const vid = foreign ? db.one("SELECT * FROM media_assets WHERE product_id = ? AND kind = 'original_video' AND source_type IN ('douyin','xiaohongshu') AND deleted_at IS NULL ORDER BY id LIMIT 1", productId) : null;
+  if (vid?.duration) {
+    try {
+      for (const f of await require('./ffmpeg').extractFrames(assets.absPath(vid.storage_key), vid.duration, [0.35, 0.65], { width: 640 })) parts.push(gemini.imagePart(f.buffer, f.mime));
+    } catch (e) { logError(ownerId, 'match', e, { step: 'extract_frames', product_id: productId }); }
+  }
   const schema = {
     type: 'OBJECT',
     properties: {

@@ -3452,3 +3452,196 @@ test('본문: 3줄·100자 이내 + 클릭 유도 패턴 — 지시문, 기준 �
   assert.deepEqual(writer.shapeIssues(d.post_text), [], d.post_text);
   assert.ok(d.validation.ok, JSON.stringify(d.validation));
 });
+
+test('샤오홍슈·도우인 링크 주소 인식: 공유 문구째 붙여 넣어도 주소·글 ID를 찾고, Threads 주소·상품명은 기존 흐름', () => {
+  const li = require('../server/services/linkimport');
+  assert.deepEqual(li.parseLink('https://v.douyin.com/e3x2fjE/'), { platform: 'douyin', url: 'https://v.douyin.com/e3x2fjE/', id: null });
+  const share = li.parseLink('7.94 复制打开抖音，看看【小美的作品】这个折叠小风扇太好用了 https://v.douyin.com/iAbCdEf/ k@V.yt 12/08 FuS:/');
+  assert.equal(share.platform, 'douyin'); assert.equal(share.url, 'https://v.douyin.com/iAbCdEf/');
+  assert.equal(li.parseLink('https://www.douyin.com/video/7592116912205630761?previous_page=app').id, '7592116912205630761');
+  assert.equal(li.parseLink('https://www.douyin.com/jingxuan?modal_id=7592116912205630761').id, '7592116912205630761');
+  assert.equal(li.parseLink('v.douyin.com/AbC123/ 复制此链接').platform, 'douyin', 'http 없이 붙여 넣어도');
+  assert.deepEqual(li.parseLink('http://xhslink.com/o/8GqargIxrko'), { platform: 'xiaohongshu', url: 'http://xhslink.com/o/8GqargIxrko', id: null });
+  assert.equal(li.parseLink('https://www.xiaohongshu.com/explore/697c0eee000000000a03c308?xsec_token=AB1').id, '697c0eee000000000a03c308');
+  assert.equal(li.parseLink('【收纳神器】 http://xhslink.cn/a/Zz9 复制后打开【小红书】').platform, 'xiaohongshu');
+  assert.equal(li.parseLink('https://www.threads.com/@a/post/xyz'), null);
+  assert.equal(li.parseLink('이동식 행거'), null);
+});
+
+test('샤오홍슈 응답 해석: 영상 노트는 h264 주소 우선·표지를 이미지로 쓰지 않음, 이미지 노트는 사진 목록', () => {
+  const li = require('../server/services/linkimport');
+  const imgBody = { code: 200, data: { data: [{ note_list: [{ id: '697c0eee000000000a03c308', type: 'video', title: '桌面风扇', desc: '可折叠', user: { nickname: '小红', red_id: 'r1' }, liked_count: '1.2万',
+    images_list: [{ url: 'https://xhs.cdn/cover.jpg', width: 720, height: 960 }] }] }] } };
+  const n = li.findXhsNote(imgBody, '697c0eee000000000a03c308');
+  assert.equal(n.type, 'video');
+  const vBody = { data: { note: { id: '697c0eee000000000a03c308', video_info_v2: { media: { stream: { h265: [{ master_url: 'https://xhs.cdn/v265.mp4' }], h264: [{ master_url: 'https://xhs.cdn/v.mp4', backup_urls: ['https://xhs.cdn/v2.mp4'] }] } }, capa: { duration: 12 } } } } };
+  const out = li.normalizeXhs(n, vBody);
+  assert.equal(out.kind, 'video');
+  assert.deepEqual(out.video.urls, ['https://xhs.cdn/v.mp4', 'https://xhs.cdn/v2.mp4', 'https://xhs.cdn/v265.mp4']);
+  assert.deepEqual(out.images, [], '영상 노트 표지는 이미지로 쓰지 않음');
+  assert.equal(out.like_count, 12000);
+  assert.equal(out.text, '桌面风扇\n可折叠');
+  const pic = li.normalizeXhs({ id: 'aaaaaaaaaaaaaaaaaaaaaaaa', type: 'normal', title: '收纳', images_list: [{ url_default: 'https://xhs.cdn/a.webp' }, { info_list: [{ image_scene: 'WB_PRV', url: 'https://xhs.cdn/b-prv.webp' }, { image_scene: 'WB_DFT', url: 'https://xhs.cdn/b.webp' }] }] });
+  assert.deepEqual([pic.kind, pic.images], ['images', ['https://xhs.cdn/a.webp', 'https://xhs.cdn/b.webp']]);
+  // 도우인: 공유용 파일(download_addr) 먼저, 이미지 글은 사진 목록, 저장 금지 표시
+  const dy = li.normalizeAweme({ aweme_id: '1234567890', desc: 'x', video: { duration: 9000, download_addr: { url_list: ['https://dy/dl.mp4'] }, play_addr: { url_list: ['https://dy/play.mp4'] } }, video_control: { allow_download: false } });
+  assert.deepEqual([dy.kind, dy.video.urls, dy.video.duration, dy.allow_download], ['video', ['https://dy/dl.mp4', 'https://dy/play.mp4'], 9, false]);
+  const dyImg = li.normalizeAweme({ aweme_id: '1234567891', aweme_type: 68, desc: 'y', images: [{ url_list: ['https://dy/1.webp', 'https://dy/1.jpeg'] }, { url_list: ['https://dy/2.webp'] }], video: { play_addr: { url_list: ['https://dy/music.mp4'] } } });
+  assert.deepEqual([dyImg.kind, dyImg.images, dyImg.video], ['images', ['https://dy/1.jpeg', 'https://dy/2.webp'], null]);
+});
+
+test('도우인 링크로 만들기: 글 읽기 → 원본 영상·첫 장면 캡처(권리 미확인) → 상품 식별(한국어) → 쿠팡 비슷한 상품 → 정보 → 글 작성, AI 제작 없음', async () => {
+  const li = require('../server/services/linkimport');
+  const autopilot = require('../server/services/autopilot');
+  const { execFileSync } = require('node:child_process');
+  const U = 815;
+  db.run("INSERT OR IGNORE INTO users (id, email, name, password_hash, role) VALUES (?, 'link@x.co', 'l', 'x', 'member')", U);
+  await assert.rejects(() => li.start(U, 'https://v.douyin.com/e3x2fjE/'), (e) => e.code === 'COLLECT_NO_PROVIDER' && /TikHub/.test(e.message));
+  creds.save(U, 'tikhub', { api_key: 'tk-link-0123456789' });
+  creds.save(U, 'gemini', { api_key: 'g-link-key-0123456789' });
+  creds.save(U, 'coupang', { access_key: 'ak-link', secret_key: 'sk-link' });
+  // 첫 0.6초가 검은 화면에서 밝아지는 영상 (첫 장면 캡처는 검은 화면을 건너뜀)
+  const vfile = require('node:path').join(dir, 'dy-src.mp4');
+  execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=size=480x640:rate=30:duration=3', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=3',
+    '-vf', 'fade=in:st=0:d=0.6', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', vfile]);
+  const seen = { tik: [], dl: [], gem: [] };
+  const aweme = { aweme_id: '7592116912205630761', desc: '这个折叠小风扇太好用了 #好物分享', create_time: NOW - 86400,
+    author: { nickname: '小美', unique_id: 'xm01' }, statistics: { digg_count: 12000, comment_count: 300, share_count: 50, collect_count: 900 },
+    video: { duration: 3000, width: 480, height: 640, download_addr: { url_list: ['https://dy.cdn/dl.mp4'] }, play_addr: { url_list: ['https://dy.cdn/play.mp4'] }, cover: { url_list: ['https://dy.cdn/cover.jpg'] } } };
+  const mk = mockFetch([
+    [/api\.tikhub\.io\/api\/v1\/douyin\/app\/v3\/fetch_one_video_by_share_url/, (u) => { seen.tik.push(u); return json(200, { code: 200, data: { aweme_detail: aweme } }); }],
+    [/^https:\/\/dy\.cdn\/dl\.mp4/, (u, o) => { seen.dl.push({ u, h: o.headers }); return bin(fs.readFileSync(vfile), 'video/mp4'); }],
+    [/^https:\/\/dy\.cdn\//, (u) => { seen.dl.push({ u }); return bin(makeImage(dir, 'dy-cover.jpg', 'pink'), 'image/jpeg'); }],
+    [/generateContent/, (u, o) => {
+      const body = JSON.parse(o.body);
+      const t = body.contents[0].parts.map((x) => x.text || '').join(' ');
+      const imgs = body.contents[0].parts.filter((x) => x.inlineData || x.inline_data).length;
+      seen.gem.push({ t, imgs });
+      if (t.includes('실제 상품을 식별')) return geminiReply({ product_name: '접이식 무선 미니 선풍기', brand: '', model: '', spec: '', color: '화이트', shape: '접이식 선풍기', category: '미니 선풍기', search_queries: ['접이식 무선 미니 선풍기', '미니 선풍기'] });
+      if (t.includes('가장 가까운 쿠팡 후보')) return geminiReply({ match: Number(t.match(/후보 (\d+): 접이식/)[1]), kind: 'similar', confidence: 0.82, view: 'visible', reason: '같은 접이식 탁상 선풍기지만 버튼 위치가 달라요' });
+      const ids = body.contents[0].parts.map((x) => x.text?.match(/\[상품 (\d+)\]/)?.[1]).filter(Boolean).map(Number);
+      if (ids.length) return geminiReply({ items: ids.map((id) => ({ id, view: 'visible' })) });
+      return json(500, { error: { message: 'boom' } }); // 상품 정보 수집 실패해도 진행
+    }],
+    [/products\/search/, () => json(200, { rCode: '0', data: { productData: [
+      { productId: 901, productName: '탁상용 USB 선풍기 원형', productPrice: 12900, productImage: 'https://img/f1.jpg', productUrl: 'x' },
+      { productId: 902, productName: '접이식 무선 미니 선풍기 휴대용', productPrice: 15900, productImage: 'https://img/f2.jpg', productUrl: 'y' },
+    ] } })],
+    [/deeplink/, () => json(200, { rCode: '0', data: [{ originalUrl: 'https://www.coupang.com/vp/products/902', shortenUrl: 'https://link.coupang.com/a/LNK1', landingUrl: 'https://link.coupang.com/re/AFFSDP?pageKey=902' }] })],
+    [/^https:\/\/img\//, () => bin(makeImage(dir, 'cp-fan.jpg', 'white'), 'image/jpeg')],
+  ]);
+  try {
+    const r = await li.start(U, '7.94 复制打开抖音，看看【小美的作品】这个折叠小风扇太好用了 https://v.douyin.com/iAbCdEf/ k@V.yt');
+    assert.ok(seen.tik[0].includes('share_url=https%3A%2F%2Fv.douyin.com%2FiAbCdEf%2F'));
+    const pid = r.product.id;
+    assert.deepEqual([r.autopilot.status, r.autopilot.step], ['running', 'media'], '링크로 만들기는 원본 소재부터');
+    assert.equal(r.product.options.source_mode, 'link');
+    const post = db.one('SELECT platform, origin, text, like_count FROM threads_posts WHERE id = ?', r.product.source_post_id);
+    assert.deepEqual([post.platform, post.origin, post.like_count], ['douyin', 'link', 12000]);
+    // 같은 링크를 다시 넣으면 같은 상품을 이어서
+    const again = await li.start(U, 'https://v.douyin.com/iAbCdEf/');
+    assert.equal(again.product.id, pid);
+
+    // 1) 원본 소재
+    let s = await autopilot.advance(U, pid);
+    assert.equal(s.step, 'identify');
+    assert.equal(seen.dl[0].u, 'https://dy.cdn/dl.mp4', '공유용 파일 먼저');
+    assert.match(seen.dl[0].h.referer, /douyin\.com/);
+    const la = li.linkAssets(pid);
+    const vid = la.find((a) => a.asset_type === 'video');
+    const frame = la.find((a) => a.asset_type === 'image');
+    assert.ok(vid && frame, '영상 + 첫 장면 캡처');
+    assert.deepEqual([vid.kind, vid.source_type, vid.rights_status, vid.include_in_post], ['original_video', 'douyin', 'unverified', 1]);
+    assert.match(vid.rights_note, /도우인 @小美 원본 영상 · 원문 https:\/\/www\.douyin\.com\/video\/7592116912205630761 · 워터마크·자막 손대지 않음/);
+    assert.equal(frame.mime, 'image/jpeg');
+    assert.equal(frame.include_in_post, 1);
+    const at = Number(frame.rights_note.match(/캡처\(([\d.]+)초/)[1]);
+    assert.ok(at > 0, `검은 첫 화면은 건너뜀 (${at}초)`);
+    assert.ok(vid.sort_order < frame.sort_order, '영상이 맨 앞');
+    assert.equal(frame.is_cover, 1);
+
+    // 2) 상품 식별: 중국 글 안내 + 한국어 검색어 + 영상 중간 장면
+    s = await autopilot.advance(U, pid);
+    assert.equal(s.step, 'match');
+    const idc = seen.gem.find((g) => g.t.includes('실제 상품을 식별'));
+    assert.ok(idc.t.includes('도우인') && idc.t.includes('한국어로 쓰세요'));
+    assert.ok(idc.imgs >= 3, `캡처 + 영상 중간 장면 2장 (${idc.imgs})`);
+    assert.equal(products.getOwned(pid, U).title, '접이식 무선 미니 선풍기');
+
+    // 3) 쿠팡: 상품명으로 같은 상품 확정이 안 되면 원본 장면과 쿠팡 사진을 함께 보고 비슷한 상품 선택
+    s = await autopilot.advance(U, pid);
+    assert.equal(s.step, 'info', s.message || s.error);
+    const p3 = products.decorate(products.getOwned(pid, U));
+    assert.equal(p3.matched.coupang_product_id, '902');
+    assert.equal(p3.attributes.link_match.kind, 'similar');
+    assert.ok(p3.affiliate.shorten_url.includes('LNK1'));
+    const pick = seen.gem.find((g) => g.t.includes('가장 가까운 쿠팡 후보'));
+    assert.ok(pick.imgs >= 3, '원본 장면 + 후보 사진');
+    assert.ok(p3.matched.evidence.some((e) => e.field === 'AI 이미지 비교' && /비슷한 상품/.test(e.found)));
+    const cp = db.all("SELECT include_in_post, rights_status FROM media_assets WHERE product_id = ? AND source_type = 'coupang'", pid);
+    assert.ok(cp.length && cp.every((x) => x.include_in_post === 0 && x.rights_status === 'supplier'), '쿠팡 이미지는 받아 두되 게시에서 뺌');
+
+    // 4) 상품 정보(실패해도) → 촬영 분석·AI 제작 없이 바로 글 작성
+    s = await autopilot.advance(U, pid);
+    assert.equal(s.step, 'write');
+    assert.equal(db.one('SELECT COUNT(*) AS c FROM generation_jobs WHERE product_id = ?', pid).c, 0);
+  } finally { mk.restore(); }
+
+  // 5) 글 작성: 원본 영상이 붙는다는 안내·원문(참고)·비슷한 상품 주의, 이미지 콘셉트 생성 없음, 중국어 원문은 벤치마킹 글로 안 씀
+  const pid = db.one("SELECT id FROM products WHERE owner_id = ? AND json_extract(options, '$.source_mode') = 'link'", U).id;
+  const prompts = [];
+  const mk2 = mockFetch([[/generateContent/, (u, o) => {
+    const t = JSON.parse(o.body).contents[0].parts.map((x) => x.text || '').join(' ');
+    prompts.push(t);
+    if (t.includes('Threads 쇼핑 게시물 본문')) return geminiReply({ post_text: '책상 위에서 접었다 펴는 선풍기 봤어?\n작아서 가방에도 쏙 들어가네\n비슷한 거 찾아서 댓글에 둘게', topic: '미니 선풍기', pattern: 'discovery', comment_hook: '접어서 들고 다니는 미니 선풍기', comment_uses: ['책상에서', '캠핑 갈 때'] });
+    return json(500, { error: { message: 'no' } });
+  }]]);
+  let draft;
+  try { draft = await writer.generate(U, pid, {}); } finally { mk2.restore(); }
+  const wp = prompts.find((t) => t.includes('Threads 쇼핑 게시물 본문'));
+  assert.ok(wp.includes('[게시 소재 — 다른 SNS의 원본 영상·사진]') && wp.includes('도우인 글의 원본 영상'));
+  assert.ok(wp.includes('这个折叠小风扇太好用了'), '원문은 참고용으로 전달');
+  assert.ok(wp.includes('"비슷한 상품"이에요'), '비슷한 상품이면 같은 제품이라고 단정 금지');
+  assert.ok(!wp.includes('[이번 글의 후킹 콘셉트'), '링크 모드는 AI 이미지 콘셉트 없음');
+  assert.ok(!wp.includes('[참고 글 1]') || !wp.includes('这个折叠'), '중국어 원문은 벤치마킹 글이 아님');
+  assert.equal(writer.references(U, pid).filter((x) => x.source).length, 0);
+  assert.match(draft.comment_text, /영상 속 제품과 비슷한 상품/, '댓글에도 비슷한 상품이라고 밝힘');
+  assert.ok(draft.comment_text.includes('https://link.coupang.com/a/LNK1'));
+
+  // 6) 권리 미확인 원본은 게시 불가 → 권리를 고르면 게시 가능, 또는 쿠팡 이미지로 바꾸기
+  const inc = () => db.all('SELECT id FROM media_assets WHERE product_id = ? AND include_in_post = 1 ORDER BY sort_order', pid).map((x) => x.id);
+  assert.throws(() => publisher.schedule(U, pid, { media_asset_ids: inc(), post_text: draft.post_text, comment_text: draft.comment_text }), (e) => e.code === 'RIGHTS_UNVERIFIED');
+  assert.throws(() => li.setRights(U, pid, 'ai_from_verified'), (e) => e.code === 'VALIDATION');
+  assert.equal(li.setRights(U, pid, 'licensed').updated, 2);
+  assert.equal(li.useCoupangImages(U, pid).included >= 1, true);
+  const now = db.all('SELECT source_type FROM media_assets WHERE product_id = ? AND include_in_post = 1', pid).map((x) => x.source_type);
+  assert.ok(now.length && now.every((x) => x === 'coupang'), '원본은 게시에서 빼고 쿠팡 이미지만');
+  creds.remove(U, 'tikhub'); creds.remove(U, 'gemini'); creds.remove(U, 'coupang');
+});
+
+test('링크 소재: 작성자가 저장을 막은 도우인 영상은 가져오지 않고, 샤오홍슈 WebP·큰 사진은 Threads 규격 JPEG로', async () => {
+  const li = require('../server/services/linkimport');
+  const U = 816;
+  db.run("INSERT OR IGNORE INTO users (id, email, name, password_hash, role) VALUES (?, 'link2@x.co', 'l', 'x', 'member')", U);
+  const mkProduct = (linkInfo) => {
+    const pid = Number(db.run("INSERT INTO products (owner_id, title, options, attributes) VALUES (?, '링크', ?, ?)", U, JSON.stringify({ source_mode: 'link' }), JSON.stringify({ link_import: linkInfo })).lastInsertRowid);
+    return pid;
+  };
+  let dl = 0;
+  const pid1 = mkProduct({ platform: 'douyin', url: 'https://www.douyin.com/video/1', kind: 'video', allow_download: false, video: { urls: ['https://dy.cdn/x.mp4'] }, images: [] });
+  const mk = mockFetch([[/^https:\/\/(dy|xhs)\.cdn\//, (u) => { dl++; return u.endsWith('.webp') ? bin(makeImage(dir, 'x.webp', 'green', '800x1000'), 'image/webp') : bin(makeImage(dir, 'big.png', 'blue', '2000x2600'), 'image/png'); }]]);
+  try {
+    const r1 = await li.importMedia(U, pid1);
+    assert.equal(dl, 0);
+    assert.equal(r1.video, null);
+    assert.match(r1.notes[0], /저장을 막아 둔 영상/);
+    const pid2 = mkProduct({ platform: 'xiaohongshu', url: 'https://www.xiaohongshu.com/explore/aaaaaaaaaaaaaaaaaaaaaaaa', username: '小红', kind: 'images', images: ['https://xhs.cdn/a.webp', 'https://xhs.cdn/b.png'] });
+    const r2 = await li.importMedia(U, pid2);
+    assert.equal(r2.images, 2);
+    const imgs = li.linkAssets(pid2);
+    assert.deepEqual(imgs.map((a) => [a.mime, a.rights_status, a.include_in_post]), [['image/jpeg', 'unverified', 1], ['image/jpeg', 'unverified', 1]]);
+    assert.ok(imgs[1].width <= 1440, `폭 1440 이하 (${imgs[1].width})`);
+    assert.match(imgs[0].rights_note, /샤오홍슈 @小红 원본 사진 1/);
+    assert.equal(r2.frame, null, '사진 글은 캡처 안 함');
+  } finally { mk.restore(); }
+});

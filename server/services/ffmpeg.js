@@ -62,7 +62,7 @@ async function probe(file) {
   const duration = Number(json.format?.duration || v?.duration) || null;
   return {
     width: v?.width || null, height: v?.height || null, fps, duration,
-    codec: v?.codec_name || null, pix_fmt: v?.pix_fmt || null, has_audio: !!a,
+    codec: v?.codec_name || null, pix_fmt: v?.pix_fmt || null, has_audio: !!a, audio_codec: a?.codec_name || null,
     format: json.format?.format_name || null,
     is_image: /image2|png_pipe|jpeg_pipe|webp_pipe|mjpeg/.test(json.format?.format_name || '') || ['mjpeg', 'png', 'webp'].includes(v?.codec_name) && (!duration || duration < 0.1),
   };

@@ -514,7 +514,7 @@ test('글 작성: Claude 연결 시 Sonnet 5.5로 작성(구조화 출력·effor
   const sent = [];
   let mk = mockFetch([
     [/api\.anthropic\.com\/v1\/models\/claude-sonnet-5-5/, () => json(200, { id: 'claude-sonnet-5-5', display_name: 'Claude Sonnet 5.5', type: 'model' })],
-    [/api\.anthropic\.com\/v1\/messages/, (u, o) => { sent.push({ u, headers: o.headers, body: JSON.parse(o.body) }); return claudeReply({ post_text: '아침마다 정리 안 되는 현관\n이거 하나로 끝났어', topic: '현관 정리' }); }],
+    [/api\.anthropic\.com\/v1\/messages/, (u, o) => { sent.push({ u, headers: o.headers, body: JSON.parse(o.body) }); return claudeReply({ post_text: '아침마다 정리 안 되는 현관\n신발이 늘 뒤엉켜 있었는데\n이거 하나로 끝났어', topic: '현관 정리' }); }],
   ]);
   const t = await require('../server/providers/claude').test(OWNER);
   assert.ok(t.detail.includes('Claude Sonnet 5.5'));
@@ -3257,7 +3257,7 @@ test('말투: 설정한 말투로 통일(반말 섞임·명사+요·전언 반�
     bodies.push(JSON.parse(o.body));
     return bodies.length === 1
       ? reply({ benchmark: bm, post_text: sample, topic: '이젤', comment_hook: '양면으로 쓰는 원목 보드야', comment_uses: ['방학에 집콕할 때', '그림 좋아하는 아이 있을 때'] })
-      : reply({ benchmark: bm, post_text: '방학이면 아이랑 뭐 하고 놀지 매일 고민되시죠\n양면 보드라는 게 있더라고요\n한쪽엔 마커로 그리고 다른 쪽엔 자석을 붙이는 거예요\n아이가 뭘 먼저 그릴지 궁금해지네요', topic: '이젤', comment_hook: '양면으로 쓰는 원목 보드예요', comment_uses: ['방학에 집콕할 때', '그림 좋아하는 아이 있을 때'] });
+      : reply({ benchmark: bm, post_text: '방학이면 아이랑 뭐 하고 놀지 매일 고민되시죠\n한쪽엔 마커로 그리고 다른 쪽엔 자석을 붙이는 보드예요\n아이가 뭘 먼저 그릴지 궁금해지네요', topic: '이젤', comment_hook: '양면으로 쓰는 원목 보드예요', comment_uses: ['방학에 집콕할 때', '그림 좋아하는 아이 있을 때'] });
   }]]);
   const d = await writer.generate(OWNER, productId, { persona: { tone: '다정한 존댓말' }, comment_template: 1 });
   mk.restore();
@@ -3383,4 +3383,72 @@ test('첫 댓글: 바로 게시하지 않고 기다렸다 처리 완료 확인, 
   assert.equal(p3.platform_container_ids.comment_tries, undefined);
   db.run("UPDATE publication_jobs SET publication_status = 'cancelled' WHERE id = ?", jid3);
   Object.assign(publisher.COMMENT, W);
+});
+
+// 사용자 요청: 본문은 빈 줄 없이 3줄·100자 이내, 클릭을 부르는 5가지 패턴(가격 반전·신기한 발견·불편 해결·고가 대체·사용 결과) 중 하나로
+test('본문: 3줄·100자 이내 + 클릭 유도 패턴 — 지시문, 기준 어기면 재작성, 그래도 어기면 다듬기·자연스러운 줄바꿈', async () => {
+  assert.deepEqual(Object.keys(writer.PATTERNS), ['price_flip', 'discovery', 'pain_fix', 'premium_alt', 'result']);
+  const S = writer.postShape();
+  assert.deepEqual(S, { lines: 3, max: 100 }, '기본 3줄·100자');
+  assert.deepEqual(writer.shapeIssues('세상에, 이거 진짜 대박 아이템 발견했어 ㅋㅋ\n한 손에 쏙 들어오는 미니 미싱인데 성능이 아주 야무지네\n바느질 할 일 있을 때 이제 집에서 간편하게 해결해야겠어!'), [], '예시 글은 기준 통과');
+  assert.deepEqual(writer.shapeIssues('첫 줄\n\n둘째 줄\n셋째 줄').map((i) => i.code), ['POST_SHAPE_LINES'], '빈 줄은 안 됨');
+  assert.equal(writer.fitShape('세상에, 이거 진짜 대박 아이템 발견했어 ㅋㅋ 한 손에 쏙 들어오는 미니 미싱인데 성능이 아주 야무지네 바느질 할 일 있을 때 이제 집에서 간편하게 해결해야겠어!'),
+    '세상에, 이거 진짜 대박 아이템 발견했어 ㅋㅋ\n한 손에 쏙 들어오는 미니 미싱인데 성능이 아주 야무지네\n바느질 할 일 있을 때 이제 집에서 간편하게 해결해야겠어!', '한 줄로 붙은 글을 자연스러운 자리에서 3줄로');
+  const long = '겨울엔 애가 집에만 있어서 놀거리 찾는 게 일이잖아\n\n아이방 한쪽에 양면 자석 보드 세워두니까\n마커 들고 커다랗게 원부터 그리더라\n지우개로 쓱 지우면 또 새 그림 시작이고\n어디 거냐고 물어볼까 봐 댓글에 남겨둠';
+  const fit = writer.fitShape(long);
+  assert.deepEqual(writer.shapeIssues(fit), [], fit);
+  assert.ok(fit.startsWith('겨울엔 애가') && fit.endsWith('댓글에 남겨둠'), '첫 줄 훅과 마지막 댓글 유도 줄은 살림');
+  assert.ok(fit.includes('세워두니까 마커 들고'), '이어 읽히는 줄끼리 잇기 (문장 중간을 자르지 않음)');
+
+  db.run('UPDATE budget_ledger SET product_id = NULL WHERE product_id = ?', productId);
+  creds.save(OWNER, 'anthropic', { api_key: 'sk-ant-test-key-0123456789' });
+  const bm = { hook: '반전', structure: '3줄', tone: '반말', ending: '댓글 유도' };
+  const reply = (obj) => json(200, { id: 'm', type: 'message', role: 'assistant', model: 'claude-sonnet-5-5', stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify(obj) }], usage: { input_tokens: 2000, output_tokens: 500 } });
+  const base = { benchmark: bm, topic: '정리', comment_hook: '정리할 때 쓰는 선반이야', comment_uses: ['싱크대 아래 꽉 찼을 때', '안쪽 물건 꺼내기 힘들 때'] };
+  // 1) 첫 글이 5줄·긴 글 → 고칠 점에 3줄·글자 수 전달 → 재작성본이 기준 통과
+  const bodies = [];
+  let mk = mockFetch([[/api\.anthropic\.com\/v1\/messages/, (u, o) => {
+    bodies.push(JSON.parse(o.body));
+    return bodies.length === 1 ? reply({ ...base, pattern: 'pain_fix', post_text: long })
+      : reply({ ...base, pattern: 'pain_fix', post_text: '싱크대 아래가 늘 엉망인 이유.\n안쪽 물건이 손에 안 닿아서였는데 슬라이드 선반이면 쏙 빠지네\n어디 거냐고 물어볼까 봐 댓글에 남겨둠' });
+  }]]);
+  let d = await writer.generate(OWNER, productId, { persona: { tone: '친근한 반말' } });
+  mk.restore();
+  const p1 = bodies[0].messages[0].content;
+  for (const x of Object.values(writer.PATTERNS)) assert.ok(p1.includes(x.label) && p1.includes(x.ex), `패턴 ${x.label} 안내·예시`);
+  assert.ok(p1.includes('빈 줄 없이 딱 3줄, 공백 포함 100자 이내'), '길이 기준');
+  assert.ok(p1.includes('정보 공백') && p1.includes('낚시·과장 금지'), '카피 원칙: 궁금증은 남기되 낚시 금지');
+  assert.ok(bodies[0].output_config.format.schema.required.includes('pattern'));
+  assert.match(bodies[1].messages[0].content, /딱 3줄로 써야 해요\(지금 5줄, 빈 줄 있음\)/);
+  assert.match(bodies[1].messages[0].content, /100자 이내여야 해요\(지금 1\d\d자\)/);
+  assert.deepEqual(writer.shapeIssues(d.post_text), [], d.post_text);
+  assert.equal(d.pattern, 'pain_fix');
+  assert.equal(d.pattern_label, '생활 불편 해결형');
+  assert.equal(d.shape.fixed_by, null, '재작성으로 해결');
+  // 2) 다음 글: 최근 패턴을 알려 같은 패턴 연속 방지, 재작성도 길면 → Gemini 로 다듬기
+  const pid2 = Number(db.run("INSERT INTO products (owner_id, title, affiliate, matched_candidate_id) SELECT owner_id, '다음 상품', affiliate, matched_candidate_id FROM products WHERE id = ?", productId).lastInsertRowid);
+  db.run(`INSERT INTO product_analysis (product_id, analysis_json, analysis_model, analysis_version, cost_krw) VALUES (?, ?, 'g', 'v', 0)`, pid2, JSON.stringify(ANALYSIS));
+  const b2 = [];
+  const g2 = [];
+  mk = mockFetch([
+    [/api\.anthropic\.com\/v1\/messages/, (u, o) => { b2.push(JSON.parse(o.body)); return reply({ ...base, pattern: 'result', post_text: long }); }],
+    [/generativelanguage\.googleapis\.com/, (u, o) => { g2.push(JSON.parse(o.body)); return json(200, { candidates: [{ content: { parts: [{ text: JSON.stringify({ post_text: '책상 위에 흩어진 지우개 가루.\n이 작은 청소기로 한 번에 정리되네\n어디 거냐고 물어볼까 봐 댓글에 남겨둠' }) }] }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 50 } }); }],
+  ]);
+  d = await writer.generate(OWNER, pid2, { persona: { tone: '친근한 반말' } });
+  mk.restore();
+  assert.match(b2[0].messages[0].content, /이 계정 최근 글 패턴\(최신순\): 생활 불편 해결형/);
+  assert.equal(g2.filter((x) => JSON.stringify(x).includes('줄이고 줄바꿈만 다듬습니다')).length, 1, '모양만 다듬는 저가 모델 1회 호출');
+  assert.equal(d.shape.fixed_by, 'model');
+  assert.equal(d.post_text.split('\n')[0], '책상 위에 흩어진 지우개 가루.');
+  // 3) 다듬기도 실패하면 서버가 자연스러운 자리에서 맞춤
+  mk = mockFetch([
+    [/api\.anthropic\.com\/v1\/messages/, () => reply({ ...base, pattern: 'discovery', post_text: long })],
+    [/generativelanguage\.googleapis\.com/, () => json(500, { error: { message: 'down' } })],
+  ]);
+  d = await writer.generate(OWNER, pid2, { persona: { tone: '친근한 반말' } });
+  mk.restore();
+  creds.remove(OWNER, 'anthropic');
+  assert.equal(d.shape.fixed_by, 'server');
+  assert.deepEqual(writer.shapeIssues(d.post_text), [], d.post_text);
+  assert.ok(d.validation.ok, JSON.stringify(d.validation));
 });

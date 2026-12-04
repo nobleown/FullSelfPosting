@@ -173,6 +173,8 @@ const DEFAULTS = {
     body_disclosure: 'none',    // none = 본문에 넣지 않음(첫 댓글에만) | short = 본문 끝에 "#광고" | full = 본문 끝에 전체 문구
     ai_label: 'none',           // none = 본문에 AI 표시 문구를 넣지 않음 | body = 본문 끝에 ai_label_text
     ai_label_text: 'AI로 연출한 이미지가 포함되어 있어요.',
+    post_lines: 3,              // 쇼핑글 본문 줄 수 (빈 줄 없이)
+    post_max_chars: 100,        // 쇼핑글 본문 글자 수 상한 (공백 포함, 줄바꿈 제외)
     auto_publish_requires_pass: true,
   },
   // 상품 발굴: 검색어 없이 반응 신호(계정 추적·해외 선행·댓글)로 유니크·트렌드·니즈·관심이 높은 상품을 매일 고른다

@@ -21,12 +21,138 @@ const MAX_POST = 500;
 
 /** 글 스타일 (AI 생성기) */
 const STYLES = {
-  hook: { label: '공감 훅형', desc: '첫 줄 강한 공감 → 짧은 해결 제시 (3~6줄)', prompt: '첫 줄은 독자가 "내 얘기다" 싶은 생활 속 불편을 설정한 말투의 구어체로 짧게 던지고, 이어서 이 상품이 어떤 점에서 도움이 되는지 2~4줄로 보여주세요. 마지막 줄은 궁금증을 남기세요.' },
-  info: { label: '정보 정리형', desc: '핵심 특징·장점을 깔끔하게 정리', prompt: '상품의 확인된 특징과 장점을 3~5개 짧은 줄로 정리하세요. 이모지는 줄 머리에 1개 이하. 과장 없이 담백하게.' },
-  story: { label: '일상 스토리형', desc: '상황 → 고민 → 발견의 짧은 이야기', prompt: '누구나 겪을 법한 일상 상황 하나로 시작해 고민을 보여주고, 이런 상품이 있다는 걸 알게 된 흐름으로 4~7줄 이야기처럼 쓰세요. 직접 사용했다고 단정하지 마세요.' },
-  list: { label: '꿀템 추천형', desc: '"이런 분께 추천" 리스트', prompt: '"이런 분께 추천" 형식으로 대상 3가지를 짧게 나열하고, 각 대상에게 도움이 되는 확인된 특징을 연결하세요.' },
-  review: { label: '실사용 후기형', desc: '실제 사용한 경우에만', prompt: '작성자가 실제 사용한 경험을 바탕으로 좋았던 점 2~3가지와 아쉬운 점 1가지를 솔직하게 쓰세요.', requiresUsed: true },
+  hook: { label: '공감 훅형', desc: '스크롤을 멈추는 첫 줄 → 댓글로 이어지는 마무리 (3줄)', prompt: '아래 "클릭을 부르는 본문" 패턴 하나로 1~2줄을 쓰고, 3줄은 댓글을 열어보게 하는 한마디로 마무리하세요.' },
+  info: { label: '정보 정리형', desc: '핵심 특징·장점을 깔끔하게 정리 (3줄)', prompt: '상품의 확인된 핵심 특징·장점을 3줄에 하나씩 담백하게 담으세요. 과장 없이, 줄 머리 이모지는 쓰지 마세요.' },
+  story: { label: '일상 스토리형', desc: '상황 → 발견 → 마무리 (3줄)', prompt: '1줄: 누구나 겪을 법한 일상 상황이나 고민. 2줄: 이런 상품이 있다는 걸 알게 된 발견. 3줄: 기대나 한마디로 마무리. 직접 사용했다고 단정하지 마세요.' },
+  list: { label: '꿀템 추천형', desc: '"이런 분께 추천" (3줄)', prompt: '이 상품이 특히 필요한 사람·상황을 짧게 짚고, 그 사람에게 도움이 되는 확인된 특징을 연결해 3줄로 쓰세요. 번호·글머리표는 쓰지 마세요.' },
+  review: { label: '실사용 후기형', desc: '실제 사용한 경우에만 (3줄)', prompt: '작성자가 실제 사용한 경험으로 좋았던 점 1~2가지와 아쉬운 점 1가지를 3줄 안에 솔직하게 쓰세요.', requiresUsed: true },
 };
+
+/**
+ * 본문 모양: 빈 줄 없이 3줄 · 공백 포함 100자 이내(줄바꿈 제외).
+ * 한 줄은 한 호흡, 문장·구절이 끝나는 자연스러운 곳에서 줄바꿈 (운영자 설정 publishing.post_lines / post_max_chars).
+ */
+function postShape(pub = settings.getSection('publishing')) {
+  return { lines: Math.max(1, Math.min(10, Math.floor(Number(pub.post_lines) || 3))), max: Math.max(30, Math.min(MAX_POST, Math.floor(Number(pub.post_max_chars) || 100))) };
+}
+const bodyLines = (t) => String(t || '').split('\n').map((l) => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
+function shapeIssues(text, shape = postShape()) {
+  const lines = bodyLines(text);
+  const blank = /\n[ \t]*\n/.test(String(text || '').trim());
+  const n = [...lines.join('')].length;
+  const issues = [];
+  if (lines.length !== shape.lines || blank) issues.push({ code: 'POST_SHAPE_LINES', message: `본문은 빈 줄 없이 딱 ${shape.lines}줄로 써야 해요(지금 ${lines.length}줄${blank ? ', 빈 줄 있음' : ''}). 문장·구절이 끝나는 자연스러운 곳에서 줄을 바꾸세요.` });
+  if (n > shape.max) issues.push({ code: 'POST_SHAPE_LENGTH', message: `본문은 공백 포함 ${shape.max}자 이내여야 해요(지금 ${n}자). 덜 중요한 말을 빼서 줄이세요.` });
+  return issues;
+}
+
+/**
+ * 클릭을 부르는 본문 패턴 (사용자 제공 자료, 2026-12). 3줄 = 1~2줄 패턴 + 3줄 댓글을 열어볼 이유.
+ * AI가 상품에 가장 맞는 패턴을 고르고(pattern), 같은 계정에서 같은 패턴이 연달아 나오지 않게 최근 패턴을 알려준다.
+ */
+const PATTERNS = {
+  price_flip: { label: '가격 반전형', how: '고급스러운 첫인상을 먼저 보여주고, 그에 비해 가격이 의외로 괜찮다는 반전으로. 가격 숫자는 쓰지 않기(바뀔 수 있음).', ex: '호텔에 있을 법한 조명인데⏎디자인에 비해 가격이 꽤 괜찮네.', needsPrice: true },
+  discovery: { label: '신기한 제품 발견형', how: '"이런 게 있었네" 하는 놀라움으로 시작해, 원래 사람이 하던 수고를 이 상품이 대신해 준다는 걸 한 줄로.', ex: '청소용품이 여기까지 발전했네.⏎솔질을 기계가 대신해 줌 ㅋㅋ' },
+  pain_fix: { label: '생활 불편 해결형', how: '누구나 겪는 불편을 "~한 이유."처럼 원인을 짚는 말로 시작하고, 이 상품으로 어떻게 달라지는지 구체적으로.', ex: '싱크대 아래 공간이 항상 지저분한 이유.⏎선반을 이렇게 설치하면 안쪽 물건까지 꺼내기 편함.' },
+  premium_alt: { label: '고가 제품 대체형', how: '"비싼 ○○ 대신"으로 시작해 비슷한 분위기·효과를 낼 수 있다고. 특정 브랜드·제품 이름은 쓰지 않기.', ex: '비싼 인테리어 소품 대신⏎비슷한 분위기를 낼 수 있는 조명.' },
+  result: { label: '사용 결과 중심형', how: '문제 장면 하나를 짧게 툭 보여주고(전), 이 상품으로 끝나는 결과를 한 줄로(후). 직접 써 봤다고 말하지 말고 장면으로 보여주기.', ex: '책상 위에 떨어진 과자 부스러기.⏎이 작은 청소기로 한 번에 정리되네.' },
+};
+/** 이 계정의 최근 글에 쓴 패턴 (같은 패턴 연속 방지) */
+function recentPatterns(ownerId, exceptProductId, limit = 3) {
+  return db.all(`SELECT json_extract(draft, '$.pattern') AS pt FROM products WHERE owner_id = ? AND id != ? AND json_extract(draft, '$.pattern') IS NOT NULL
+      ORDER BY updated_at DESC LIMIT ?`, ownerId, exceptProductId || 0, limit).map((r) => r.pt).filter((x) => PATTERNS[x]);
+}
+/** 프롬프트 블록: 패턴 고르기 + 카피 원칙 (클릭은 낚시가 아니라 궁금증과 구체적인 이득으로) */
+function patternPrompt({ hasPrice, recent = [], shape, tone }) {
+  return [
+    '[클릭을 부르는 본문 — 아래 5가지 중 이 상품에 가장 잘 맞는 패턴 하나를 골라 pattern 에 적고, 그 구조로 쓰기]',
+    ...Object.entries(PATTERNS).map(([id, x]) => `- ${id} (${x.label}): ${x.how} 예) "${x.ex}"${x.needsPrice && !hasPrice ? ' ← 가격 정보가 없어서 이번엔 고르지 마세요' : ''}`),
+    recent.length ? `이 계정 최근 글 패턴(최신순): ${recent.map((x) => PATTERNS[x].label).join(', ')}. 바로 앞 글과 같은 패턴은 피하고, 상품에 잘 맞으면 덜 쓴 패턴을 우선하세요.` : '',
+    `구성: ${shape.lines}줄 중 1~${shape.lines - 1}줄은 고른 패턴, 마지막 줄은 댓글을 열어볼 이유를 주는 한마디. (예시는 구조만 참고하고 말투는 설정대로)`,
+    '',
+    '[카피 원칙 — 사람들이 댓글과 링크를 눌러 보게]',
+    '- 첫 줄 하나로 스크롤을 멈추게: 설명 대신 장면·반전·놀라움·구체적인 디테일 하나. 관심을 끄는 말을 문장 앞쪽에.',
+    '- 정보 공백 남기기: 무엇을 해 주는 물건인지는 분명히 보여주되, 상품명·가격·파는 곳은 본문에 다 밝히지 말고 댓글에서 확인하게.',
+    '- 독자 이득은 하나를 구체적으로(아끼는 시간·덜어지는 수고·생기는 공간·바뀌는 분위기). 확인된 특징 범위 안에서만 쓰고, 본문이 약속한 건 상품 페이지에서 그대로 확인돼야 해요(낚시·과장 금지).',
+    `- 마지막 줄은 재촉·명령("지금 클릭", "링크 확인하세요", "놓치지 마세요") 대신 궁금한 사람이 스스로 댓글을 열고 싶게: 예) ${humanize.endingExamples(tone)} 같은 결로(설정한 말투로). 최근 마무리와 겹치지 않게 새로 쓰기.`,
+    '- 짧게 끊고 리듬 섞기: 마침표로 끝나는 짧은 문장과 말하듯 끝나는 문장을 섞어, 광고 문구가 아니라 사람이 툭 적은 메모처럼.',
+  ].filter(Boolean);
+}
+
+// 자연스러운 줄바꿈 자리 (앞쪽일수록 우선): 문장 끝 → 쉼표 → 연결 어미 뒤
+const BREAKS = [
+  /(?:[.!?…~]+|ㅋ{2,}|ㅎ{2,}|ㅠ{2,}|\p{Extended_Pictographic}\uFE0F?)(?=\s)/gu,
+  /,(?=\s)/g,
+  /(?:더라고|더라|잖아|거든|던데|이야|네요|어요|아요|에요|예요|해요|했어|였어|겠어|했지|(?<=[가-힣])네|있다|없다|같다|좋다|싶다|했다|됐다|었다|았다|였다|한다|된다|이다|겠다)(?=\s)/g,
+  /(?:는데|은데|인데|니까|으니|어서|아서|해서|지만|더니|면서|라서|이라|이고|하고|오고|되고)(?=\s)/g,
+];
+/** 한 덩어리를 가운데 가까운 자연스러운 자리에서 둘로 */
+function splitNatural(s) {
+  const L = s.length;
+  for (const re of BREAKS) {
+    let best = null;
+    for (const m of s.matchAll(re)) {
+      const cut = m.index + m[0].length;
+      const a = s.slice(0, cut).trim(); const b = s.slice(cut).trim();
+      if (a.length < 6 || b.length < 6) continue;
+      const d = Math.abs(cut - L / 2);
+      if (!best || d < best.d) best = { a, b, d };
+    }
+    if (best && best.d <= L * 0.3) return [best.a, best.b];
+  }
+  const sp = [...s.matchAll(/\s/g)].map((m) => m.index).filter((i) => i >= 6 && L - i >= 6);
+  if (!sp.length) return null;
+  const at = sp.reduce((x, i) => (Math.abs(i - L / 2) < Math.abs(x - L / 2) ? i : x));
+  return [s.slice(0, at).trim(), s.slice(at).trim()];
+}
+/** 글자 수 상한에 맞게 자연스럽게 끝나는 자리까지 줄임 (말줄임표 없이) */
+function trimNatural(s, max) {
+  const arr = [...s];
+  if (arr.length <= max) return s;
+  const head = arr.slice(0, max).join('');
+  let cut = -1;
+  for (const re of BREAKS) { for (const m of head.matchAll(re)) cut = Math.max(cut, m.index + m[0].length); if (cut >= head.length * 0.5) break; }
+  if (cut < head.length * 0.5) { const sp = head.lastIndexOf(' '); cut = sp >= head.length * 0.5 ? sp : head.length; }
+  return head.slice(0, cut).trim();
+}
+/**
+ * 마지막 안전장치(AI 재작성 후에도 모양이 다를 때): 빈 줄 제거 → 글자 수 맞추기 → 정확히 N줄로.
+ * 첫 줄(훅)과 마지막 줄(마무리)은 살리고 가운데부터 줄이며, 줄이 많으면 짧은 이웃 줄끼리 잇고, 적으면 긴 줄을 자연스러운 자리에서 나눈다.
+ */
+function fitShape(text, shape = postShape()) {
+  let units = bodyLines(text);
+  const len = (u) => [...u].length;
+  const total = () => len(units.join(''));
+  // 1) 글자 수 초과 + 줄이 많음: 첫 줄(훅)·마지막 줄(마무리)은 두고 마무리 바로 앞 줄부터 통째로 뺌 (문장 중간을 자르지 않음)
+  while (total() > shape.max && units.length > Math.max(2, shape.lines)) units.splice(units.length - 2, 1);
+  // 2) 그래도 넘으면 가장 긴 줄을 자연스럽게 끝나는 자리까지 줄임
+  let guard = 0;
+  while (total() > shape.max && guard++ < 8) {
+    let i = 0;
+    for (let k = 1; k < units.length; k++) if (len(units[k]) > len(units[i])) i = k;
+    const keep = len(units[i]) - (total() - shape.max);
+    if (keep >= 8) units[i] = trimNatural(units[i], keep);
+    else if (units.length > 1) units.splice(i, 1);
+    else { units = [trimNatural(units[0], shape.max)]; break; }
+  }
+  // 3) 줄이 많으면 이어 읽히는 이웃 줄끼리 잇기 (연결 어미로 끝나는 줄 우선, 짧은 쌍 우선)
+  const CONT = /(니까|는데|은데|인데|고|서|면|며|지만|더니|라서)$/;
+  while (units.length > shape.lines) {
+    let k = 0; let best = Infinity;
+    for (let i = 0; i < units.length - 1; i++) { const sc = len(units[i]) + len(units[i + 1]) - (CONT.test(units[i]) ? 15 : 0); if (sc < best) { best = sc; k = i; } }
+    units.splice(k, 2, `${units[k]} ${units[k + 1]}`);
+  }
+  // 4) 줄이 적으면 긴 줄을 자연스러운 자리에서 나누기
+  guard = 0;
+  while (units.length < shape.lines && guard++ < 10) {
+    let i = 0;
+    for (let k = 1; k < units.length; k++) if (len(units[k]) > len(units[i])) i = k;
+    const parts = splitNatural(units[i]);
+    if (!parts) break;
+    units.splice(i, 1, ...parts);
+  }
+  return units.join('\n');
+}
 
 /**
  * 첫 댓글 양식
@@ -215,8 +341,9 @@ async function callWriter(ownerId, provider, { system, prompt }) {
     const r = await claude.generateJSON({
       ownerId, system, prompt,
       schema: {
-        type: 'object', additionalProperties: false, required: ['benchmark', 'post_text', 'topic', 'comment_hook', 'comment_uses'],
+        type: 'object', additionalProperties: false, required: ['benchmark', 'pattern', 'post_text', 'topic', 'comment_hook', 'comment_uses'],
         properties: {
+          pattern: { type: 'string', enum: Object.keys(PATTERNS), description: '고른 클릭 유도 패턴' },
           benchmark: { type: 'object', additionalProperties: false, required: Object.keys(BENCHMARK_FIELDS), properties: Object.fromEntries(Object.entries(BENCHMARK_FIELDS).map(([k, d]) => [k, { type: 'string', description: d }])) },
           post_text: { type: 'string' }, topic: { type: 'string' },
           comment_hook: { type: 'string', description: '이 상품이 뭘 하는 물건인지 한 줄 (25자 이내, 본문과 같은 말투, 이모지 없이)' },
@@ -229,8 +356,9 @@ async function callWriter(ownerId, provider, { system, prompt }) {
   const r = await gemini.generateJSON({
     ownerId, parts: [{ text: prompt }], system, temperature: 0.8,
     schema: {
-      type: 'OBJECT', required: ['benchmark', 'post_text', 'topic', 'comment_hook', 'comment_uses'],
+      type: 'OBJECT', required: ['benchmark', 'pattern', 'post_text', 'topic', 'comment_hook', 'comment_uses'],
       properties: {
+        pattern: { type: 'STRING', enum: Object.keys(PATTERNS) },
         benchmark: { type: 'OBJECT', required: Object.keys(BENCHMARK_FIELDS), properties: Object.fromEntries(Object.keys(BENCHMARK_FIELDS).map((k) => [k, { type: 'STRING' }])) },
         post_text: { type: 'STRING' }, topic: { type: 'STRING' },
         comment_hook: { type: 'STRING' }, comment_uses: { type: 'ARRAY', items: { type: 'STRING' } },
@@ -253,6 +381,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   const a = analysisSvc.latest(productId)?.analysis;
   const info = db.J(p.attributes, {}).product_info || null;
   const f = productFacts(p);
+  const shape = postShape(pub);
   const hasAi = !!db.one("SELECT id FROM media_assets WHERE product_id = ? AND ai_generated = 1 AND include_in_post = 1 AND deleted_at IS NULL LIMIT 1", productId);
   const parts = [{
     text: [
@@ -269,7 +398,9 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
       `확인되지 않은 특징(단정 금지): ${(a?.unverified_features || []).join(' / ')}`,
       a?.usage_environment ? `사용 환경: ${a.usage_environment}` : '',
       actually_used ? '작성자는 실제로 사용해 봤습니다.' : '작성자는 이 상품을 직접 사용하지 않았습니다. "써보니", "내돈내산", "직접 사용" 등 실사용 후기 표현을 절대 쓰지 마세요.',
-      '과장·허위 효능·최상급 단정·가격 단정 금지. 본문은 300자 이내. 해시태그는 1개 이하. 링크와 광고 고지는 넣지 마세요(서버가 삽입).',
+      '과장·허위 효능·최상급 단정·가격 단정 금지. 해시태그는 1개 이하. 링크와 광고 고지는 넣지 마세요(서버가 삽입).',
+      `[본문 길이 — 반드시 지키기] 빈 줄 없이 딱 ${shape.lines}줄, 공백 포함 ${shape.max}자 이내(줄바꿈 제외). 한 줄은 한 호흡(약 ${Math.round(shape.max / shape.lines * 0.7)}~${Math.min(40, Math.round(shape.max / shape.lines) + 3)}자)으로, 문장이나 구절이 끝나는 자연스러운 곳에서만 줄을 바꾸세요(단어·구절 중간에서 끊지 않기).`,
+      '형식 예) "세상에, 이거 진짜 대박 아이템 발견했어 ㅋㅋ⏎한 손에 쏙 들어오는 미니 미싱인데 성능이 아주 야무지네⏎바느질 할 일 있을 때 이제 집에서 간편하게 해결해야겠어!" (⏎ = 줄바꿈. 줄 수·길이·줄바꿈 위치만 참고하고 말투·내용은 이 글의 설정을 따르기)',
       extra ? `추가 요청: ${extra}` : '',
     ].filter(Boolean).join('\n'),
   }];
@@ -278,6 +409,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   try { creative = await creativeSvc.ensure(ownerId, productId); } catch { creative = null; }
   const recentFirst = creativeSvc.recentFirstLines(ownerId, productId, 10);
   const recentLast = creativeSvc.recentLastLines(ownerId, productId, 8);
+  const recentPats = recentPatterns(ownerId, productId, 3);
   const refTexts = refs.map((r) => r.text);
   const prompt = [
     parts[0].text,
@@ -286,8 +418,8 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
       '[이번 글의 후킹 콘셉트 — 이미지와 같은 이야기]',
       `콘셉트: ${creative.label} — ${creative.text_guide}`,
       `이미지 장면: ${creative.scene_ko || creative.scene}`,
-      creative.hook_idea ? `첫 줄 아이디어(그대로 쓰지 말고 더 자연스럽게, 말투는 위 설정으로 바꿔서): ${creative.hook_idea}` : '',
-      creative.structure ? `전개: ${creative.structure}` : '',
+      creative.hook_idea ? `첫 줄 아이디어(그대로 쓰지 말고 더 자연스럽게, 말투는 위 설정으로 바꿔서. 구조는 아래에서 고른 패턴을 따르기): ${creative.hook_idea}` : '',
+      creative.structure ? `전개: ${creative.structure} (${shape.lines}줄 안에 압축)` : '',
       `시즌: ${creative.season}${creative.trend_words?.length ? ` · 요즘 키워드: ${creative.trend_words.join(', ')}` : ''} (자연스러울 때만 활용)`,
       `게시 이미지: ① 위 후킹 장면 ② 상품을 실제로 쓰는 느낌의 사진${creative?.effect_scenes?.length ? ` ③④ 상품이 가져오는 효과 장면(${creative.effect_scenes.map((x) => x.scene_ko).join(' / ')})` : ''}.`,
       '본문은 이 콘셉트와 이미지에 어울리게 쓰세요(첫 줄은 ①과 연결, 중간에 실제 쓰는 모습 ②와 연결). 상품의 확인된 특징·장점이 콘셉트 안에서 드러나야 해요.',
@@ -295,6 +427,8 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
     ].filter(Boolean) : []),
     ...(recentFirst.length ? ['[이 계정 최근 글의 첫 줄 — 시작 방식·단어·리듬을 겹치지 않게 다르게 쓰세요]', ...recentFirst.map((x) => `- ${x}`), ''] : []),
     ...(recentLast.length ? ['[이 계정 최근 글의 마무리 — 같은 마무리를 반복하지 마세요]', ...recentLast.map((x) => `- ${x}`), ''] : []),
+    ...patternPrompt({ hasPrice: !!f.price, recent: recentPats, shape, tone: per.tone }),
+    '',
     '[필수 규칙 — AI가 쓴 티가 나지 않게]',
     ...humanize.rulesFor(per.tone).map((x) => `- ${x}`),
     ...(refs.length ? [
@@ -305,12 +439,13 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
       '작성 순서:',
       '1단계) 참고 글들이 왜 반응이 좋았는지 분석해 benchmark 에 적으세요: 첫 줄 훅 방식(hook), 줄 수·호흡·전개(structure), 말투·어휘(tone), 마무리 방식(ending). 참고 글의 말투가 설정과 달라도 이 글의 말투는 설정을 따릅니다.',
       '2단계) 그 패턴을 이 상품에 맞게 적용해 완전히 새로운 글을 쓰세요. 구조와 리듬은 따라 하되 문장·표현은 베끼지 말고(같은 문장 12자 이상 금지), 참고 글의 상품 내용은 절대 섞지 마세요.',
+      `참고 글이 길어도 이 글의 길이는 위 기준(빈 줄 없이 ${shape.lines}줄 · ${shape.max}자 이내)을 따릅니다.`,
     ] : [
       '',
       '참고할 인기 글이 없으니 benchmark 에는 이 글에 적용한 훅·구조·말투·마무리 전략을 적으세요.',
     ]),
     '',
-    'post_text 에는 게시물 본문만, topic 에는 이 글의 주제를 10자 이내로 넣으세요.',
+    `post_text 에는 게시물 본문만(빈 줄 없이 ${shape.lines}줄 · ${shape.max}자 이내), pattern 에는 고른 패턴 id, topic 에는 이 글의 주제를 10자 이내로 넣으세요.`,
     '',
     '[첫 댓글용 문장 — 링크·광고 문구는 서버가 넣어요]',
     `- comment_hook: 이 상품이 뭘 하는 물건인지 한 줄. 25자 이내, 본문과 같은 말투(${per.tone}), 이모지 없이. 예) ${{ banmal: '"방충망 구석에 낀 묵은 때 밀어내는 솔이야"', haeyo: '"방충망 구석에 낀 묵은 때를 밀어내는 솔이에요"', plain: '"방충망 구석 묵은 때 제거용 솔"' }[humanize.toneOf(per.tone).register]}`,
@@ -331,7 +466,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   // 첫 댓글 소개 문장도 본문과 같은 말투인지 함께 확인
   const hookTone = (j) => humanize.toneIssues(j?.comment_hook || '', per.tone).map((i) => ({ ...i, message: `첫 댓글 소개 문장(comment_hook): ${i.message}` }));
   let check = humanize.detect(r.json.post_text, humanOpts);
-  const hookIssues = hookTone(r.json);
+  const hookIssues = [...hookTone(r.json), ...shapeIssues(r.json.post_text, shape)];
   if (hookIssues.length) check = { ok: false, issues: [...check.issues, ...hookIssues] };
   let revised = false;
   const leftAfter = budget.productSpent(productId).remaining - (costs[0].cost.krw || 0);
@@ -343,12 +478,27 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
     if (fix?.json?.post_text) { costs.push(fix); r = { ...fix, json: { ...fix.json, benchmark: fix.json.benchmark || r.json.benchmark } }; revised = true; }
   }
   // 남은 기계적 문제(이모지·느낌표·대시 등)는 서버에서 정리
-  const cleaned = humanize.cleanup(r.json.post_text);
+  let cleaned = humanize.cleanup(r.json.post_text);
+  // 재작성 후에도 줄 수·글자 수가 다르면: 저가 모델로 모양만 다듬기(약 2원) → 그래도 다르면 자연스러운 자리에서 서버가 맞춤
+  let shaped = null;
+  if (shapeIssues(cleaned, shape).length) {
+    const gemKrw = settings.getSection('budget').gemini_call_krw || 0;
+    const spentNow = costs.reduce((x, c) => x + (c.cost.krw || 0), 0);
+    if (require('../credentials').resolve(ownerId, 'gemini', { required: false }) && budget.productSpent(productId).remaining - spentNow >= gemKrw) {
+      const g = await reshapeWithModel(ownerId, cleaned, shape, per.tone).catch(() => null);
+      if (g) {
+        costs.push({ model: g.model, cost: { krw: gemKrw, status: 'estimated', provider: 'gemini' }, reshape: true });
+        const t = humanize.cleanup(g.text);
+        if (t && !shapeIssues(t, shape).length) { cleaned = t; shaped = 'model'; }
+      }
+    }
+    if (shapeIssues(cleaned, shape).length) { cleaned = fitShape(cleaned, shape); shaped = 'server'; }
+  }
   check = humanize.detect(cleaned, humanOpts);
   const totalKrw = costs.reduce((acc, c) => acc + (c.cost.krw || 0), 0);
   costs.forEach((c, i) => {
     if (c.cost.krw > 0) {
-      budget.recordSpent({ ownerId, productId, provider: c.cost.provider, modelId: c.model, krw: c.cost.krw, status: c.cost.status, note: `글 작성${i ? ' (AI 느낌 보정)' : ''} · 상품 #${productId}` });
+      budget.recordSpent({ ownerId, productId, provider: c.cost.provider, modelId: c.model, krw: c.cost.krw, status: c.cost.status, note: `글 작성${c.reshape ? ' (3줄·글자 수 맞춤)' : i ? ' (AI 느낌 보정)' : ''} · 상품 #${productId}` });
     }
   });
   r.json.post_text = cleaned;
@@ -356,11 +506,28 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   const commentParts = normalizeCommentParts({ hook: r.json.comment_hook, uses: r.json.comment_uses, register: humanize.toneOf(per.tone).register });
   const d = assemble({ post: r.json.post_text, comment: buildComment(p, tpl, commentParts), link: aff.shorten_url, hasAi, pub, commentHasLink: true });
   const v = validateDraft({ ...d, actually_used, link_url: aff.shorten_url, hasAiMedia: hasAi });
-  const draft = { ...d, actually_used, style: style || per.style, comment_template: tpl, topic: r.json.topic, generated_by: r.model, generated_at: db.now(), cost_krw: totalKrw, benchmark: r.json.benchmark || null, creative: creative ? { angle_id: creative.angle_id, label: creative.label, reason: creative.reason } : null, comment_parts: commentParts,
+  const pattern = PATTERNS[r.json.pattern] ? r.json.pattern : null;
+  const draft = { ...d, actually_used, style: style || per.style, pattern, pattern_label: pattern ? PATTERNS[pattern].label : null, comment_template: tpl, topic: r.json.topic, generated_by: r.model, generated_at: db.now(), cost_krw: totalKrw, benchmark: r.json.benchmark || null, creative: creative ? { angle_id: creative.angle_id, label: creative.label, reason: creative.reason } : null, comment_parts: commentParts,
     references: refs.map((x) => ({ id: x.id, username: x.username, like_count: x.like_count })), reference_posts: refs.length,
-    human_check: { ok: check.ok, revised, issues: check.issues }, validation: v };
+    human_check: { ok: check.ok, revised, issues: check.issues }, shape: { ...shape, fixed_by: shaped }, validation: v };
   products.patch(ownerId, productId, { draft, stage: 'write' });
   return draft;
+}
+
+/** 본문 모양만 다듬기 (Gemini 1회): 뜻·말투·첫 줄 훅은 살리고 빈 줄 없이 N줄 · M자 이내로 */
+async function reshapeWithModel(ownerId, text, shape, tone) {
+  const r = await gemini.generateJSON({
+    ownerId, temperature: 0.4,
+    system: '당신은 Threads 쇼핑 글을 다듬는 편집자입니다. 내용을 새로 지어내지 않고 주어진 글을 줄이고 줄바꿈만 다듬습니다.',
+    parts: [{ text: [
+      `아래 글을 빈 줄 없이 딱 ${shape.lines}줄, 공백 포함 ${shape.max}자 이내(줄바꿈 제외)로 다듬어 주세요.`,
+      `- 말투(${tone || '원문 그대로'})·핵심 내용·첫 줄의 훅은 살리고, 덜 중요한 말을 빼서 줄이세요. 새로운 사실을 더하지 마세요.`,
+      '- 문장이나 구절이 끝나는 자연스러운 곳에서만 줄을 바꾸고, 각 줄 길이는 비슷하게.',
+      '', '[원문]', text,
+    ].join('\n') }],
+    schema: { type: 'OBJECT', required: ['post_text'], properties: { post_text: { type: 'STRING' } } },
+  });
+  return { text: r.json?.post_text || '', model: r.model };
 }
 
 /** 서버측 조립: 고지 문구·AI 표시·링크 위치 정책 적용 */
@@ -380,4 +547,4 @@ function assemble({ post, comment, link, hasAi, pub = settings.getSection('publi
   return { post_text: body, comment_text: cmt };
 }
 
-module.exports = { generate, references, assemble, validateDraft, findFakeReview, hasDisclosure, buildComment, getPersona, savePersona, STYLES, COMMENT_TEMPLATES, MAX_POST };
+module.exports = { PATTERNS, recentPatterns, postShape, shapeIssues, fitShape, splitNatural, generate, references, assemble, validateDraft, findFakeReview, hasDisclosure, buildComment, getPersona, savePersona, STYLES, COMMENT_TEMPLATES, MAX_POST };

@@ -1179,7 +1179,17 @@ async function stepWrite(env) {
       <div id="val" style="margin-top:10px"></div></div>`;
   const post = body.querySelector('#post'); const cmt = body.querySelector('#cmt'); const used = body.querySelector('#used');
   const personaVal = () => Object.fromEntries([...body.querySelectorAll('#persona .pchip.on')].map((b) => [b.dataset.p, b.dataset.v]));
-  const sync = () => { preview.text = post.value; preview.comment = cmt.value; env.drawPreview(); body.querySelector('#cnt').textContent = `${[...post.value].length} / 500자`; };
+  // 본문 기준: 빈 줄 없이 3줄 · 공백 포함 100자 이내(줄바꿈 제외)
+  const shape = { lines: d.shape?.lines || 3, max: d.shape?.max || 100 };
+  const sync = () => {
+    preview.text = post.value; preview.comment = cmt.value; env.drawPreview();
+    const lines = post.value.split('\n').map((l) => l.trim()).filter(Boolean);
+    const n = [...lines.join('')].length;
+    const off = lines.length !== shape.lines || n > shape.max || /\n[ \t]*\n/.test(post.value.trim());
+    const c = body.querySelector('#cnt');
+    c.textContent = `${n}자 · ${lines.length}줄 (기준 ${shape.lines}줄 · ${shape.max}자)`;
+    c.style.color = off ? 'var(--warn)' : '';
+  };
   const drawVal = () => {
     const v = validation;
     body.querySelector('#val').innerHTML = (!v ? '' : v.ok ? '<div class="alert ok">✓ 검사 통과: 광고 고지·링크·표현 기준을 충족해요.</div>' : `<div class="alert bad"><b>수정이 필요해요</b><ul>${v.issues.map((i) => `<li>${esc(i.message)}</li>`).join('')}</ul></div>`)
@@ -1215,7 +1225,7 @@ async function stepWrite(env) {
       ${bm ? `<div class="alert info" style="margin-top:10px"><b>벤치마킹 포인트${dr.reference_posts ? ` (인기 글 ${dr.reference_posts}개 분석)` : ''}</b><ul style="margin:6px 0 0">
         <li>훅: ${esc(bm.hook)}</li><li>구조: ${esc(bm.structure)}</li><li>말투: ${esc(bm.tone)}</li><li>마무리: ${esc(bm.ending)}</li></ul></div>` : ''}
       ${hc ? `<div class="hint" style="margin-top:8px">${hc.ok ? '✓ AI 느낌 검사 통과' : '⚠ AI 느낌 검사: 아래 경고를 확인하세요'}${hc.revised ? ' · AI 티 나는 표현을 자동으로 고쳐 다시 썼어요' : ''}</div>` : ''}
-      <div class="hint" style="margin-top:4px">작성 모델 ${esc(dr.generated_by || '')}${dr.cost_krw != null ? ` · 비용 약 ${dr.cost_krw}원` : ''}</div>`;
+      <div class="hint" style="margin-top:4px">${dr.pattern_label ? `글 패턴 ${esc(dr.pattern_label)} · ` : ''}작성 모델 ${esc(dr.generated_by || '')}${dr.cost_krw != null ? ` · 비용 약 ${dr.cost_krw}원` : ''}</div>`;
   };
   if (d.post_text && (d.benchmark || d.human_check)) showGen(d);
   body.querySelector('#gen').onclick = (e) => busy(e.currentTarget, async () => {

@@ -1075,4 +1075,70 @@ async function runProbeProj(runId) {
   log(`probeproj ${runId} 끝 이미지 비용 ${spent}원 · 작업 결과 ${short(JSON.stringify(db.J(db.one('SELECT outcomes FROM generation_jobs WHERE id = ?', job.job.id).outcomes, {}).result || null), 300)}`);
 }
 
-module.exports = { runProbeProj, runProbeStats, runProbeOptics, runProbeWm, runProbePrompt, runProbeSet, runProbeClip, runProbeCost, runProbeJob, runProbeCp, runProbeImg, runProbeVid, run, run3, runImages, runFix, runProbe, runProbeIg, runProbeIg2, runProbeNaver, runProbeDisc, runProbeDisc2 };
+/**
+ * probeproj2[:#pid]: 시간 투사 합성 실제 확인 (스레드 한도와 별도인 운영 점검, 이미지 1장 ≈ 82원 + Gemini 2회).
+ * 실제 제작과 같은 방식으로 후킹 지시문을 만들어 이미지 1장 → 렌즈 찾기 → 합성 → 검수(저장).
+ * 결과는 상품 이미지 목록에 남기되 게시에는 넣지 않음. 합성 전·후 비교 이미지는 5분 뒤 자동 삭제.
+ */
+async function runProbeProj2(runId) {
+  let pid = Number((/#(\d+)/.exec(runId) || [])[1]);
+  if (!db.one('SELECT id FROM products WHERE id = ? AND archived = 0', pid)) pid = db.one("SELECT id FROM products WHERE archived = 0 AND (title LIKE '%시계%' OR title LIKE '%프로젝션%') ORDER BY id DESC LIMIT 1")?.id;
+  const p = pid && db.one('SELECT owner_id, title FROM products WHERE id = ?', pid);
+  if (!p) { log('probeproj2 상품 없음'); return; }
+  const owner = p.owner_id;
+  const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
+  const fal = require('./providers/fal');
+  const assets = require('./services/assets');
+  const an = require('./services/analysis');
+  const cr = require('./services/creative');
+  const ss = require('./services/sourcescene');
+  const projection = require('./services/projection');
+  const budget = require('./services/budget');
+  const optics = await cr.ensureOptics(owner, pid);
+  if (!projection.active(optics)) { log(`probeproj2 합성 대상 아님 ${short(JSON.stringify(optics), 300)}`); return; }
+  let creative = await cr.ensure(owner, pid).catch(() => null);
+  const d = await cr.ensureDesign(owner, pid, { effects: false }).catch(() => ({}));
+  creative = { ...(creative || {}), physical: d.physical, operation: d.operation, look: d.look || null, optics };
+  const source = ss.get(pid);
+  const refs = an.referenceImages(pid, owner).slice(0, 3);
+  const variety = require('./services/variety').pick(owner, 'hook', []);
+  const prompt = an.buildImagePrompt(an.latest(pid)?.analysis, null, creative, 'hook', variety, 0, { source, single: false, prevFrameIndex: 0, physical: creative.physical, operation: creative.operation, look: creative.look, optics, usageRefIndex: 0, person: {} });
+  log(`probeproj2 ${runId} 시작 #${pid} refs=${refs.map((r) => r.id).join(',')} 지시문 ${short(prompt, 3000)}`);
+  const model = 'fal-ai/flux-2-pro/edit';
+  const cfg = settings.getSection('models').image[model] || {};
+  const gk = settings.getSection('budget').gemini_call_krw || 0;
+  let buf;
+  try {
+    const sub = await fal.submit(owner, model, { prompt, image_urls: refs.map((r) => mediaUrl(r.id)), num_images: 1, ...(cfg.extra_input || {}) });
+    let st = {};
+    for (let i = 0; i < 90 && st.status !== 'COMPLETED'; i++) { await new Promise((ok) => setTimeout(ok, 4000)); try { st = await fal.status(owner, model, sub); } catch { /* 다시 */ } }
+    const res = await fal.result(owner, model, sub);
+    buf = await fal.download(owner, res.images?.[0]?.url || res.image?.url);
+  } catch (e) { log(`probeproj2 생성 실패 ${e.code || ''} ${short(e.detail || e.message, 300)}`); return; }
+  budget.recordSpent({ ownerId: owner, provider: 'fal', modelId: model, krw: budget.imageAttemptKrw(model) - gk, note: `운영 점검: 투사 합성 시험 이미지 1장 · 상품 #${pid} (스레드 한도와 별도)` });
+  let comp;
+  try { comp = await projection.apply(owner, buf, 'image/jpeg', optics, { seed: 7 }); } catch (e) { log(`probeproj2 합성 실패 ${short(e.message, 300)}`); comp = { buffer: buf, info: { applied: false, reason: 'error' } }; }
+  log(`probeproj2 합성 ${short(JSON.stringify(comp.info), 1200)}`);
+  const asset = await assets.saveBuffer({ ownerId: owner, productId: pid, buffer: comp.buffer, kind: 'ai_image', sourceType: 'ai_generation', rights: 'ai_from_verified', rightsNote: '운영 점검 · 투사 합성 시험', aiGenerated: true, model, allowDuplicate: true });
+  db.run('UPDATE media_assets SET include_in_post = 0 WHERE id = ?', asset.id);
+  const mustShow = ss.usable(source) ? (source.must_show_ko || source.key_moment_ko || '') : '';
+  let rv = null;
+  try { rv = await require('./services/review').reviewImage(owner, db.one('SELECT * FROM media_assets WHERE id = ?', asset.id), refs, { physical: creative.physical, operation: creative.operation, optics, projection: comp.info, usageRefs: [], sceneNote: ss.reviewNote(source), mustShow }); } catch (e) { log(`probeproj2 검수 실패 ${e.code || ''} ${short(e.message, 200)}`); }
+  if (gk) budget.recordSpent({ ownerId: owner, provider: 'gemini', modelId: 'review', krw: gk * (2 + (rv?.extra_calls || 0)), note: `운영 점검: 투사 합성 시험 렌즈 찾기·검수 · 상품 #${pid}` });
+  const q = db.one('SELECT review_status, total_score, failure_reasons, critical_failures, uncertain_items FROM quality_reviews WHERE asset_id = ? ORDER BY id DESC LIMIT 1', asset.id);
+  log(`probeproj2 결과 #${asset.id} ${q?.review_status || '-'} ${q?.total_score ?? '-'} 이유=${short(q?.failure_reasons || '', 500)} 즉시탈락=${short(q?.critical_failures || '', 300)} 불확실=${short(q?.uncertain_items || '', 300)}`);
+  log(`probeproj2 주소 결과 #${asset.id} ${mediaUrl(asset.id)}`);
+  // 합성 전·후 비교 (운영 점검용, 5분 뒤 삭제)
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pp2-'));
+  try {
+    fs.writeFileSync(path.join(tmp, 'a.jpg'), buf); fs.writeFileSync(path.join(tmp, 'b.jpg'), comp.buffer);
+    await require('./services/ffmpeg').ff(['-i', path.join(tmp, 'a.jpg'), '-i', path.join(tmp, 'b.jpg'), '-filter_complex', '[0]scale=768:1024[a];[1]scale=768:1024[b];[a][b]hstack', '-q:v', '3', path.join(tmp, 'pair.jpg')]);
+    const pair = await assets.saveBuffer({ ownerId: owner, productId: pid, buffer: fs.readFileSync(path.join(tmp, 'pair.jpg')), kind: 'ai_image', sourceType: 'ai_generation', rights: 'ai_from_verified', rightsNote: '운영 점검 비교(자동 삭제)', aiGenerated: true, model: 'probe', allowDuplicate: true });
+    db.run('UPDATE media_assets SET include_in_post = 0, validation_status = ? WHERE id = ?', 'fail', pair.id);
+    log(`probeproj2 주소 비교 #${pair.id} ${mediaUrl(pair.id)}`);
+    setTimeout(() => { try { db.run('UPDATE media_assets SET deleted_at = ? WHERE id = ?', db.now(), pair.id); log(`probeproj2 비교 이미지 #${pair.id} 삭제`); } catch { /* 무시 */ } }, 5 * 60 * 1000);
+  } catch (e) { log(`probeproj2 비교 실패 ${short(e.message, 200)}`); } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+  log(`probeproj2 ${runId} 끝`);
+}
+
+module.exports = { runProbeProj2, runProbeProj, runProbeStats, runProbeOptics, runProbeWm, runProbePrompt, runProbeSet, runProbeClip, runProbeCost, runProbeJob, runProbeCp, runProbeImg, runProbeVid, run, run3, runImages, runFix, runProbe, runProbeIg, runProbeIg2, runProbeNaver, runProbeDisc, runProbeDisc2 };

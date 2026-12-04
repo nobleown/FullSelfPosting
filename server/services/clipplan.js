@@ -11,14 +11,15 @@ const settings = require('../settings');
  * - 단열·방풍·보온·향·소음처럼 눈에 안 보이는 효과는 그래픽이 아니라 보이는 결과(빛이 막힘 등)로만 표현한다.
  * 이미지마다 한 번 만들어 상품 속성(clip_plans)에 저장하고 재사용한다 (Gemini 1회, 약 2원).
  */
-const PLAN_VERSION = 4; // 4: 이 장면 움직이기 5초 고정 / 2: 판매 옵션 사진으로 색 기준, 쇼츠 첫 장면에 상품 필수 / 3: 쇼츠 동작은 손 동작 하나, 가리는 상품은 빛이 비치지 않게
+const PLAN_VERSION = 5; // 5: 숫자·글자 화면이 있는 상품은 화면 내용을 그대로 고정(시계 12:00 → 12:13 변형 방지) // 4: 이 장면 움직이기 5초 고정 / 2: 판매 옵션 사진으로 색 기준, 쇼츠 첫 장면에 상품 필수 / 3: 쇼츠 동작은 손 동작 하나, 가리는 상품은 빛이 비치지 않게
 const KEEP = 6; // 상품마다 최근 이미지 몇 장의 계획만 보관
 
 const S = { type: 'STRING' };
 const SCHEMA = {
   type: 'OBJECT',
-  required: ['product_look_en', 'action_en', 'action_ko', 'result_en', 'end_en', 'seconds', 'before_en', 'before_ko', 'shorts_start_en', 'shorts_start_ko', 'shorts_action_en', 'shorts_action_ko', 'invisible_benefit'],
+  required: ['product_look_en', 'action_en', 'action_ko', 'result_en', 'end_en', 'seconds', 'before_en', 'before_ko', 'shorts_start_en', 'shorts_start_ko', 'shorts_action_en', 'shorts_action_ko', 'invisible_benefit', 'has_display', 'display_text_en'],
   properties: {
+    has_display: { type: 'BOOLEAN' }, display_text_en: S,
     product_look_en: S, action_en: S, action_ko: S, result_en: S, result_ko: S, end_en: S, seconds: { type: 'INTEGER' },
     before_en: S, before_ko: S, shorts_start_en: S, shorts_start_ko: S, shorts_action_en: S, shorts_action_ko: S,
     invisible_benefit: { type: 'BOOLEAN' },
@@ -38,8 +39,10 @@ function clean(j) {
     end_en: en(j.end_en, 200), seconds: Math.max(3, Math.min(5, Math.round(Number(j.seconds) || 4))),
     before_en: en(j.before_en), before_ko: ko(j.before_ko), shorts_start_en: en(j.shorts_start_en), shorts_start_ko: ko(j.shorts_start_ko),
     shorts_action_en: en(j.shorts_action_en), shorts_action_ko: ko(j.shorts_action_ko), invisible_benefit: !!j.invisible_benefit,
+    display_text_en: j.has_display ? en(j.display_text_en, 200) : '',
     created_at: db.now(),
   };
+  out.has_display = !!out.display_text_en;
   return out.action_en ? out : null;
 }
 
@@ -102,7 +105,10 @@ async function ensure(ownerId, asset) {
       '6) before_en: 같은 사진의 몇 초 전, 동작을 시작하기 직전 모습(영어 한 문장). before_ko: 한국어 한 줄.',
       '7) shorts_start_en: 쇼츠 광고처럼 사람이 상품을 막 쓰려는 순간의 첫 장면(영어 1~2문장). 같은 상품·비슷한 방, 얼굴은 보이지 않게(뒷모습이나 손만). 상품이 첫 장면에 반드시 크고 또렷하게 보여야 합니다(사람이 손에 들고 있거나 막 대려는 상태, product_look_en 의 생김새 그대로). 상품이 없는 장면, 동작 중에 상품이 갑자기 나타나는 구성은 안 됩니다. 예: a woman seen from behind stands at the window holding the curtain up by its two lower corners, not attached yet, daylight still coming in. shorts_start_ko: 한국어 한 줄.',
       '   shorts_action_en: 첫 장면에서 이미 들고 있는 그 상품으로 하는 작은 손 동작 하나(영어, 30단어 이내). 상품의 한 부분(한쪽 모서리·한 변)만 손으로 누르거나 펴는 정도로, 팔을 크게 들거나 상품 전체를 옮기거나 몸을 크게 움직이지 않습니다(큰 동작은 영상에서 상품 모양이 뭉개짐). 갑자기·순식간에 같은 표현 금지. shorts_action_ko: 한국어 한 줄.',
-      '모든 _en 문장에는 글자·자막·로고·화면·앱·아이콘·그래픽·숫자에 관한 단어를 쓰지 마세요. 사진에 없는 효과·과장·비교 연출도 쓰지 마세요.',
+      '8) has_display / display_text_en: 상품 자체에 숫자·글자를 보여주는 화면·LED·투사(프로젝션)가 있으면(시계·온도계·체중계·타이머·프로젝터 등) has_display=true, display_text_en 에 [고른 이미지]에서 보이는 숫자·글자를 위치와 함께 보이는 그대로 영어로(예: front LED display: 12:00 with a small PM; projection on the wall: PM 12:00). 없으면 false 와 빈 문자열.',
+      '   화면이 있는 상품: 영상 모델은 화면 숫자를 프레임마다 다시 그리다 틀리게 그려요(12:00 → 12:13, 획이 빠진 숫자, 투사만 다른 숫자). 그래서 action_en·result_en·end_en·before_en·shorts_start_en·shorts_action_en 모두에서 화면과 투사는 처음부터 끝까지 [고른 이미지]와 똑같이 켜진 채, 같은 숫자·같은 위치로 둡니다.',
+      '   숫자가 바뀌거나, 화면·투사가 켜지거나 꺼지거나, 투사 위치·초점이 바뀌는 동작은 쓰지 마세요. 대신 숫자와 상관없는 변화로 장점을 보여주세요(예: the room light slowly dims and the projected time on the wall looks brighter and clearer / a hand reaches in, lightly rests next to the clock and moves away).',
+      '모든 _en 문장(display_text_en 제외)에는 글자·자막·로고·앱·아이콘·그래픽에 관한 단어와 숫자를 쓰지 마세요. 상품 자체 화면은 the display, the projected time 처럼만 부르세요. 사진에 없는 효과·과장·비교 연출도 쓰지 마세요.',
     ].join('\n') },
   ];
   try {

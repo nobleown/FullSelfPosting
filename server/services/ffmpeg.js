@@ -195,4 +195,4 @@ function validateOutputSpec(info, { minW = 540, minH = 720, minSeconds = 4.9 } =
   return { ok: issues.length === 0, issues };
 }
 
-module.exports = { available, probe, dhash, hamming, thumbnail, decideFraming, framingFilter, normalizeClip, imageMotion, concat, extractFrames, validateOutputSpec, ff };
+module.exports = { available, probe, dhash, hamming, thumbnail, decideFraming, framingFilter, normalizeClip, imageMotion, concat, extractFrames, validateOutputSpec, ff, ENC };

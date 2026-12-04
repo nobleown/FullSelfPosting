@@ -19,6 +19,7 @@ const budget = require('./budget');
 const review = require('./review');
 const templates = require('./templates');
 const ffmpeg = require('./ffmpeg');
+const watermark = require('./watermark');
 const products = require('./products');
 const { AppError } = require('../errors');
 const { logError } = require('./logs');
@@ -217,6 +218,7 @@ const demotedModel = (st) => !!st && st.tries >= 2 && st.passes / st.tries < 0.5
 
 /** 지난 검수 사유 → 다음 영상 지시문에 넣을 짧은 영어 (글자·그래픽 같은 단어는 넣지 않음: 그 단어가 오히려 그림을 부름) */
 const FIX_EN = [
+  [/화면 숫자|숫자가 바뀜|숫자·글자 변형|디스플레이/, 'the display keeps exactly the same digits in every frame, and nothing turns on, off or moves'],
   [/색상|색이|색깔/, 'keep the exact product color and pattern from the photo'],
   [/형태|변형|구조|모양/, 'the product keeps exactly its shape the whole time'],
   [/AI 생성 티|부자연/, 'it must look like ordinary real phone footage'],
@@ -278,12 +280,14 @@ async function videoFromImage(ownerId, assetId, opts = {}) {
   const startModelId = START_FRAME_MODELS.find((id) => m.image[id] && imageModel.usableModel(id)) || null;
   const changeProduct = srcOk && (ss.has_transformation || (ss.process_steps || []).length > 1);
   const modes = { motion: !!i2v.length, shorts: !!i2v.length, demo: !!flf.length };
-  const suggested = changeProduct && modes.demo ? 'demo' : modes.motion ? 'motion' : 'demo';
+  // 쇼츠형 동작 계획 (이미지마다 한 번, 약 2원). 없으면 원문 영상 분석 문구로
+  const cp = await require('./clipplan').ensure(ownerId, asset).catch(() => null);
+  // 숫자·글자 화면이 있는 상품(시계 등): 화면 내용은 영상 내내 고정. "화면이 켜지는 변화"는 영상 모델이 숫자를 틀리게 그려서 변화 과정 방식을 추천하지 않음
+  const display = cp?.has_display ? cp.display_text_en || '' : '';
+  const suggested = changeProduct && modes.demo && !display ? 'demo' : modes.motion ? 'motion' : 'demo';
   const mode = CLIP_MODES.includes(opts.mode) && modes[opts.mode] ? opts.mode : suggested;
   const needsStart = mode !== 'motion';
   const startModel = needsStart ? startModelId : null;
-  // 쇼츠형 동작 계획 (이미지마다 한 번, 약 2원). 없으면 원문 영상 분석 문구로
-  const cp = await require('./clipplan').ensure(ownerId, asset).catch(() => null);
   const fixedSec = mode === 'motion' ? MOTION_SECONDS : null;
   const want = fixedSec || Math.max(3, Math.min(8, Number(opts.seconds) || cp?.seconds || 4)); // 쇼츠·변화 과정: 3~5초, 동작 길이에 맞춤
   const stats = clipModelStats();
@@ -317,8 +321,10 @@ async function videoFromImage(ownerId, assetId, opts = {}) {
   const dflt = {
     motion: { start_ko: '', start_en: null, motion_ko: cp?.action_ko || (srcOk && ss.video_motion_ko) || '', motion_en: cp?.action_en || (srcOk && ss.video_motion) || null },
     shorts: { start_ko: cp?.shorts_start_ko || '', start_en: cp?.shorts_start_en || null, motion_ko: cp?.shorts_action_ko || '', motion_en: cp?.shorts_action_en || null },
-    demo: { start_ko: (srcOk && ss.before_state_ko) || cp?.before_ko || '', start_en: (srcOk && ss.before_state) || cp?.before_en || null,
-      motion_ko: (srcOk && (ss.video_motion_ko || ss.process_ko)) || cp?.action_ko || '', motion_en: (srcOk && ss.video_motion) || cp?.action_en || null },
+    // 화면이 있는 상품은 원문 영상의 "화면이 켜지는" 문구 대신 화면을 그대로 두는 동작 계획을 먼저
+    demo: display && cp?.before_en ? { start_ko: cp.before_ko || '', start_en: cp.before_en, motion_ko: cp.action_ko || '', motion_en: cp.action_en || null }
+      : { start_ko: (srcOk && ss.before_state_ko) || cp?.before_ko || '', start_en: (srcOk && ss.before_state) || cp?.before_en || null,
+        motion_ko: (srcOk && (ss.video_motion_ko || ss.process_ko)) || cp?.action_ko || '', motion_en: (srcOk && ss.video_motion) || cp?.action_en || null },
   }[mode];
   const last = lastClipFailure(asset.id);
   const info = {
@@ -331,7 +337,7 @@ async function videoFromImage(ownerId, assetId, opts = {}) {
       auto: t.auto, manual_only: t.cfg.clip_auto === false, demoted: demotedModel(t.st), tries: t.st.tries, passes: t.st.passes })),
     start_model: startModel ? { id: startModel, label: m.image[startModel].label } : null,
     start_ko: dflt.start_ko, motion_ko: dflt.motion_ko,
-    planned: !!cp, plan_seconds: cp?.seconds || null, result_ko: cp?.result_ko || null, invisible_benefit: !!cp?.invisible_benefit,
+    planned: !!cp, plan_seconds: cp?.seconds || null, result_ko: cp?.result_ko || null, invisible_benefit: !!cp?.invisible_benefit, display: display || null,
     last_failure: last ? { reasons_ko: last.reasons_ko } : null,
     recommended: srcOk ? !!ss.video_recommended || !!ss.has_transformation : null, reason: srcOk ? ss.video_reason_ko || ss.selling_point_ko || null : null,
     motion: dflt.motion_en || null, source_summary: ss?.status === 'ok' ? ss.summary_ko : null,
@@ -345,7 +351,7 @@ async function videoFromImage(ownerId, assetId, opts = {}) {
   const motionEn = motionKo && motionKo !== dflt.motion_ko ? await creativeSvc.toEnglish(ownerId, asset.product_id, motionKo) : dflt.motion_en;
   const secs = fixedSec ? Math.min(fixedSec, chosen.opt.gen_seconds) : Math.round(chosen.opt.gen_seconds * 100) / 100;
   // result_en 은 "이 장면 움직이기" 동작의 결과 → 쇼츠(다른 첫 장면·동작)에는 넣지 않음 (서로 다른 동작을 지시하면 영상이 뭉개짐)
-  const clip = { look: cp?.product_look_en || null, result: mode === 'motion' ? cp?.result_en || null : null, end: mode === 'demo' ? null : cp?.end_en || null, fix: last?.fix_en || null };
+  const clip = { look: cp?.product_look_en || null, result: mode === 'motion' ? cp?.result_en || null : null, end: mode === 'demo' ? null : cp?.end_en || null, fix: last?.fix_en || null, display: display || null };
   const summary = { motion: `${Math.round(secs)}초 영상: 고른 이미지에서 동작 하나`, shorts: `${Math.round(secs)}초 쇼츠: 새 첫 장면 → 동작 하나`, demo: `${Math.round(secs)}초 시연 영상: 시작 장면(변화 전) → 고른 이미지로 끝남` }[mode];
   const plan = {
     options: { ai_image: needsStart, ai_video: true, use_real_video: false },
@@ -362,7 +368,7 @@ async function videoFromImage(ownerId, assetId, opts = {}) {
         VALUES (?,?,?,?, 'queued', ?,?,?,?,?,?)`, ownerId, asset.product_id, db.S(plan.options), db.S(plan), chosen.id, asset.id, analysisSvc.PROMPT_VERSION, `i2v:${asset.id}:${Date.now()}`, room, chosen.est.total_krw).lastInsertRowid);
     if (needsStart) {
       db.run(`INSERT INTO generation_scenes (job_id, scene_order, scene_type, purpose, template_id, duration, model_id, extra) VALUES (?, 1, 'ai_image', ?, NULL, 0, ?, ?)`,
-        id, plan.ai_images[0].purpose, startModel, db.S({ attempts: 0, role: 'before', start_kind: mode === 'shorts' ? 'shorts' : 'before', from_asset_id: asset.id, start_en: startEn, start_ko: startKo || null, look: clip.look }));
+        id, plan.ai_images[0].purpose, startModel, db.S({ attempts: 0, role: 'before', start_kind: mode === 'shorts' ? 'shorts' : 'before', from_asset_id: asset.id, start_en: startEn, start_ko: startKo || null, look: clip.look, display: clip.display }));
     }
     db.run(`INSERT INTO generation_scenes (job_id, scene_order, scene_type, purpose, duration, model_id, extra) VALUES (?, ?, 'ai_video', ?, ?, ?, ?)`,
       id, needsStart ? 2 : 1, { motion: '고른 이미지로 영상', shorts: '쇼츠 첫 장면 → 동작', demo: '시작 장면 → 고른 이미지 시연 영상' }[mode], chosen.opt.gen_seconds, chosen.id,
@@ -676,7 +682,7 @@ async function stepAiImages(job) {
       const usageIdx = sceneRefs.length > refs.length ? sceneRefs.length : 0;
       if (prevFrame && !s.extra.safe_retry) sceneRefs.push(prevFrame);
       const extras = { source: sourceScene, single, prevFrameIndex: prevFrame && !s.extra.safe_retry ? sceneRefs.length : 0, physical: creative?.physical, operation: creative?.operation, look: creative?.look, usageRefIndex: usageIdx, sceneOverride: s.extra.scene_override, instruction: s.extra.instruction_en, person, request: oc.image_request_en, fixNotes: s.extra.fix_notes };
-      const prompt = isBefore ? (s.extra.start_kind === 'shorts' ? analysisSvc.buildStartScenePrompt(analysis, s.extra.start_en, s.extra.look) : analysisSvc.buildBeforeFramePrompt(analysis, sourceScene, s.extra.start_en))
+      const prompt = isBefore ? (s.extra.start_kind === 'shorts' ? analysisSvc.buildStartScenePrompt(analysis, s.extra.start_en, s.extra.look, s.extra.display) : analysisSvc.buildBeforeFramePrompt(analysis, sourceScene, s.extra.start_en, s.extra.display))
         : s.extra.safe_retry || s.extra.qa_retry ? analysisSvc.buildImagePrompt(analysis, null, null, 'plain', null, 0, { physical: creative?.physical, operation: creative?.operation, look: creative?.look, fixNotes: s.extra.fix_notes, attempt: (Number(s.extra.qa_tries) || 1) + 1, person })
         : analysisSvc.buildImagePrompt(analysis, tpl, creative, role, s.extra.variety, effIdx, extras);
       sceneUpdate(s.id, { submit_state: 'submitting', generation_prompt: prompt, extra: s.extra });
@@ -1005,7 +1011,7 @@ async function stepAiVideo(job) {
     const pr = firstLast
       ? analysisSvc.buildDemoMotionPrompt(analysis, ssNow, s.extra.motion, s.extra.billed_seconds, vcfg.supports_negative_prompt, cx || {})
       : cx
-        ? analysisSvc.buildClipPrompt({ action: s.extra.motion, result: cx.result, end: cx.end, look: cx.look, fix: cx.fix, seconds: s.extra.billed_seconds,
+        ? analysisSvc.buildClipPrompt({ action: s.extra.motion, result: cx.result, end: cx.end, look: cx.look, fix: cx.fix, display: cx.display, seconds: s.extra.billed_seconds,
           people: s.extra.start_from_before ? 'only the person and hands already in the first frame' : undefined }, vcfg.supports_negative_prompt)
         : s.extra.from_asset_id
           ? analysisSvc.buildMotionPrompt(analysis, ssNow, s.extra.motion, vcfg.supports_negative_prompt)
@@ -1105,7 +1111,7 @@ async function stepEdit(job) {
           // 쇼츠·시연 영상: 0.5초마다 "실제 원본 영상"인지 확인 → 중간부터 그래픽·글자가 생기면 앞부분만 쓰거나 불합격
           if (plan.clip_mode) {
             if (!o.overlay) {
-              try { geminiCall(job); o.overlay = await review.overlayCheck(job.owner_id, assets.absPath(aiAsset.storage_key), aiAsset.duration || dur); } catch (e) { o.overlay = { error: e.message }; }
+              try { geminiCall(job); o.overlay = await review.overlayCheck(job.owner_id, assets.absPath(aiAsset.storage_key), aiAsset.duration || dur, { display: aiScene.extra?.clip?.display || '' }); } catch (e) { o.overlay = { error: e.message }; }
               const fr = outcomesOf(job); fr.overlay = o.overlay; saveOutcomes(job.id, fr);
             }
             if (o.overlay?.bad_at != null) {
@@ -1124,6 +1130,19 @@ async function stepEdit(job) {
       }
       const final = path.join(tmp, 'final.mp4');
       await ffmpeg.concat(clips, final, { maxDuration: Math.min(10, f.target_seconds + 0.05) });
+      // 워터마크: 계정 설정이 켜져 있을 때만. 실패해도 영상은 살리고 결과에 남긴다
+      let wmInfo = null;
+      const wm = watermark.get(job.owner_id);
+      if (wm.enabled && wm.text) {
+        const marked = path.join(tmp, 'final_wm.mp4');
+        try {
+          wmInfo = await watermark.apply(final, marked, wm, { width: out.width, height: out.height });
+          fs.renameSync(marked, final);
+        } catch (e) {
+          wmInfo = { error: `${e.message}${e.detail ? ` (${e.detail})` : ''}`, text: wm.text };
+          logError(job.owner_id, 'watermark', e, { job_id: job.id, final: f.key });
+        }
+      }
       const info = await ffmpeg.probe(final);
       const v = ffmpeg.validateOutputSpec(info, { minSeconds: plan.clip_mode ? 2.9 : 4.9 }); // 시연 영상은 3~6초
       if (!v.ok) throw new AppError('FILE_CORRUPT', { detail: v.issues.join(', ') });
@@ -1132,7 +1151,7 @@ async function stepEdit(job) {
       const saved = await assets.saveBuffer({ ownerId: job.owner_id, productId: job.product_id, buffer: fs.readFileSync(final), kind: 'final_video', sourceType: 'edit',
         rights: needsAi ? 'ai_from_verified' : (realRights[0] || 'owned'), rightsNote: `${f.label} · ${plan.composition_summary?.find((x) => x.startsWith(f.label)) || ''}`,
         aiGenerated: needsAi, model: needsAi ? aiScene.model_id : null, jobId: job.id, allowDuplicate: true, sourceMeta: srcMeta });
-      o.finals[f.key] = { status: 'edited', asset_id: saved.id, label: f.label, duration: info.duration, framing: framingNote, ...(trimmed ? { trimmed } : {}), ...(overlayFail ? { overlay_fail: overlayFail } : {}) };
+      o.finals[f.key] = { status: 'edited', asset_id: saved.id, label: f.label, duration: info.duration, framing: framingNote, ...(trimmed ? { trimmed } : {}), ...(overlayFail ? { overlay_fail: overlayFail } : {}), ...(wmInfo ? { watermark: wmInfo } : {}) };
     } catch (e) {
       o.finals[f.key] = { status: 'failed', error: `${e.message}${e.detail ? ` (${e.detail})` : ''}`, code: e.code || 'ENCODE_FAILED' };
       logError(job.owner_id, 'edit', e, { job_id: job.id, final: f.key });
@@ -1158,7 +1177,7 @@ async function stepReview(job) {
       if (f.overlay_fail) r = review.storeOverlayFail(a.id, f.overlay_fail); // 쓸 수 있는 앞부분이 3초 미만: 전체 검수 없이 불합격
       else {
         if (a.ai_generated) geminiCall(job);
-        r = await review.reviewVideo(job.owner_id, a, refs, { sceneNote: require('./sourcescene').reviewNote(require('./sourcescene').get(job.product_id)) });
+        r = await review.reviewVideo(job.owner_id, a, refs, { sceneNote: require('./sourcescene').reviewNote(require('./sourcescene').get(job.product_id)), display: scenesOf(job.id, 'ai_video')[0]?.extra?.clip?.display || '', watermark: f.watermark });
       }
       f.review = r.status;
       f.score = r.total;

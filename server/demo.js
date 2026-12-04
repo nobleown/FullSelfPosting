@@ -650,6 +650,52 @@ async function runProbeCost(runId) {
 }
 
 /** probejob:<검색어> — 최근 영상(시연 클립) 작업이 어떤 모델·지시문으로 만들어졌고 왜 불합격했는지 */
+/**
+ * probewm — 워터마크 점검(비용 없음): 운영 이미지의 한글 글꼴로 테스트 영상에 문구를 넣고 규격 확인 (계정 설정은 건드리지 않음)
+ * probewm:#<상품 번호> — 추가로 그 상품의 최근 시연 영상 기준 이미지로 동작 계획을 새로 만들어(Gemini 1회, 약 2원) 화면 숫자 감지·고정 지시문 확인 (영상은 만들지 않음)
+ */
+async function runProbeWm(runId) {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const ffmpeg = require('./services/ffmpeg');
+  const wm = require('./services/watermark');
+  log(`probewm ${runId} 시작 font=${wm.fontFile()}`);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'probewm-'));
+  try {
+    const src = path.join(dir, 'src.mp4');
+    await ffmpeg.ff(['-f', 'lavfi', '-i', 'testsrc2=size=720x960:rate=24:duration=4', ...ffmpeg.ENC, src]);
+    for (const [position, size] of [['auto', 'small'], ['top_right', 'medium'], ['bottom_center', 'large']]) {
+      const out = path.join(dir, `wm-${position}.mp4`);
+      const t = Date.now();
+      try {
+        const r = await wm.apply(src, out, { enabled: true, text: '@워터마크 점검 Test', position, size }, { width: 720, height: 960 });
+        const info = await ffmpeg.probe(out);
+        const frame = await ffmpeg.ff(['-ss', '1', '-i', out, '-frames:v', '1', '-vf', 'scale=180:-2', '-f', 'image2pipe', '-vcodec', 'mjpeg', 'pipe:1'], { binary: true });
+        log(`probewm ${position}/${size} → ${JSON.stringify(r)} ${Date.now() - t}ms spec=${JSON.stringify(ffmpeg.validateOutputSpec(info, { minSeconds: 2.9 }))} frame_bytes=${frame.length}`);
+      } catch (e) { log(`probewm ${position} 실패 ${e.code || ''} ${short(e.message, 200)} ${short(e.detail, 300)}`); }
+    }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  const m = /^probewm:#(\d+)$/.exec(runId);
+  if (m) {
+    const pid = Number(m[1]);
+    const job = db.all('SELECT id, owner_id, plan FROM generation_jobs WHERE product_id = ? ORDER BY id DESC LIMIT 10', pid).find((j) => db.J(j.plan, {}).clip_mode);
+    const ref = job ? db.J(job.plan, {}).reference_asset_id : null;
+    const asset = ref ? db.one('SELECT * FROM media_assets WHERE id = ?', ref) : null;
+    log(`probewm 상품 #${pid} 최근 시연 작업 #${job?.id || '-'} 기준 이미지 #${asset?.id || '-'}`);
+    if (asset) {
+      const cp = await require('./services/clipplan').ensure(job.owner_id, asset).catch((e) => { log(`probewm 계획 실패 ${e.code || ''} ${short(e.message, 200)}`); return null; });
+      log(`probewm 계획 v${cp?.version} has_display=${cp?.has_display} display="${short(cp?.display_text_en, 300)}"`);
+      log(`probewm 계획 action="${short(cp?.action_en, 400)}" result="${short(cp?.result_en, 300)}" end="${short(cp?.end_en, 300)}" before="${short(cp?.before_en, 300)}"`);
+      const v = await require('./services/production').videoFromImage(job.owner_id, asset.id, { preview: true }).catch((e) => ({ error: e.message }));
+      log(`probewm 미리보기 mode=${v.mode} 추천=${v.suggested_mode} display=${short(v.display, 200)} 예상=${v.estimated_krw}원 막힘=${short(JSON.stringify(v.blockers || v.error), 300)}`);
+      const an = require('./services/analysis');
+      if (cp) log(`probewm 영상 지시문 ${short(an.buildClipPrompt({ action: cp.action_en, result: cp.result_en, end: cp.end_en, look: cp.product_look_en, display: cp.display_text_en, seconds: 5 }, true).prompt, 2000)}`);
+    }
+  }
+  log(`probewm ${runId} 끝`);
+}
+
 async function runProbeJob(runId) {
   const kw = runId.split(':')[1] || '커튼';
   log(`probejob ${runId} 시작`);
@@ -881,4 +927,4 @@ async function runProbeCp(runId) {
   log(`probecp ${runId} 끝`);
 }
 
-module.exports = { runProbePrompt, runProbeSet, runProbeClip, runProbeCost, runProbeJob, runProbeCp, runProbeImg, runProbeVid, run, run3, runImages, runFix, runProbe, runProbeIg, runProbeIg2, runProbeNaver, runProbeDisc, runProbeDisc2 };
+module.exports = { runProbeWm, runProbePrompt, runProbeSet, runProbeClip, runProbeCost, runProbeJob, runProbeCp, runProbeImg, runProbeVid, run, run3, runImages, runFix, runProbe, runProbeIg, runProbeIg2, runProbeNaver, runProbeDisc, runProbeDisc2 };

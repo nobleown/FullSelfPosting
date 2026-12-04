@@ -1,5 +1,6 @@
 // 쇼핑 스레드 만들기 — 상품 발견 → 쿠팡 매칭 → 이미지 생성(AI 실사 이미지) → 글 작성 → 발행
 import { api, esc, dt, ago, n, won, errorBox, busy, toast, modal, confirmBox, debounce, empty, icon, statusBadge, toKstInput, fromKstInput } from '../core.js';
+import { watermarkPanel, watermarkNote } from '../watermark.js';
 
 const STEPS = [
   { id: 'discover', label: '상품 발견' },
@@ -796,7 +797,7 @@ async function stepMedia(env) {
       ${job.error_message ? errorBox({ message: job.error_message, code: job.error_code, hint: job.error_code === 'PROVIDER_PAYMENT_REQUIRED' || /balance|잔액/i.test(job.error_message) ? '공급자 대시보드에서 크레딧을 충전한 뒤 “실패한 것만 다시 생성”을 누르세요. 실패한 요청은 과금되지 않았어요. (fal.ai: fal.ai/dashboard/billing)' : undefined }) : ''}
       <ul class="steps-list">${sc.map((s) => `<li><span class="ic ${s.scene_status === 'done' ? 'ok' : s.scene_status === 'failed' ? 'bad' : s.scene_status === 'running' ? 'run' : ''}">${s.scene_status === 'done' ? '✓' : s.scene_status === 'failed' ? '!' : '…'}</span>
         <div><b>${s.scene_type === 'ai_image' ? 'AI 실사 이미지' : 'AI 영상'}</b>${s.scene_status === 'running' ? ` <span class="hint">${esc(({ IN_QUEUE: `fal.ai 대기열에서 순서 기다리는 중${s.extra.queue_position != null ? ` (${s.extra.queue_position}번째)` : ''}`, IN_PROGRESS: '생성 중', COMPLETED: '마무리 중' })[s.extra.provider_status] || s.extra.provider_status || '생성 중')}</span>` : ''}${s.validation_status && s.validation_status !== 'unchecked' ? ` <span class="hint">· 검수 ${esc(s.validation_status)}</span>` : ''}${s.actual_cost ? ` <span class="hint">· ${won(s.actual_cost)}</span>` : ''}${s.error_message ? `<div class="hint" style="color:var(--bad)">${esc(s.error_message)}</div>` : ''}</div></li>`).join('')}
-        ${finals.map((f) => `<li><span class="ic ${f.review === 'PASS' ? 'ok' : f.status === 'failed' || f.review === 'FAIL' ? 'bad' : 'run'}">${f.review === 'PASS' ? '✓' : f.status === 'failed' || f.review === 'FAIL' ? '!' : '…'}</span><div><b>${esc(f.label || '최종 영상')}</b> <span class="hint">${f.duration ? `${f.duration.toFixed(1)}초` : ''}${f.score != null ? ` · ${f.score}점` : ''}</span>${f.error ? `<div class="hint" style="color:var(--bad)">${esc(f.error)}</div>` : ''}</div></li>`).join('')}</ul>
+        ${finals.map((f) => `<li><span class="ic ${f.review === 'PASS' ? 'ok' : f.status === 'failed' || f.review === 'FAIL' ? 'bad' : 'run'}">${f.review === 'PASS' ? '✓' : f.status === 'failed' || f.review === 'FAIL' ? '!' : '…'}</span><div><b>${esc(f.label || '최종 영상')}</b> <span class="hint">${f.duration ? `${f.duration.toFixed(1)}초` : ''}${f.score != null ? ` · ${f.score}점` : ''}</span>${f.error ? `<div class="hint" style="color:var(--bad)">${esc(f.error)}</div>` : ''}${watermarkNote(f.watermark)}</div></li>`).join('')}</ul>
       <div class="row between" style="margin-top:10px"><span class="hint">사용 ${won(job.totals.spent)}${job.totals.reserved ? ` · 예약 ${won(job.totals.reserved)}` : ''}${job.totals.pending ? ` · 정산 대기 ${won(job.totals.pending)}` : ''} / 최대 ${won(job.budget_cap_krw)}</span>
         <div class="row">${canRetry ? '<button class="btn sm" id="retryJob" data-busy="요청 중…">실패한 것만 다시 생성</button>' : ''}</div></div><div id="jobOut"></div></div>`;
     drawTasks();
@@ -867,7 +868,7 @@ async function stepMedia(env) {
   async function videoModal(assetId) {
     const a = env.assets.find((x) => x.id === assetId);
     const m = modal(`<h2 style="margin:0 0 4px">이 이미지로 쇼츠 영상 만들기</h2><div id="vdBody"><p class="hint">이 이미지에 맞는 동작을 정하고 예상 비용을 계산하는 중… (처음 한 번은 10초쯤 걸려요)</p></div>`);
-    const st = { mode: null, seconds: null, model_id: null, start_ko: null, motion_ko: null };
+    const st = { mode: null, seconds: null, model_id: null, start_ko: null, motion_ko: null, wmOpen: false };
     const load = async () => {
       const q = new URLSearchParams(Object.entries({ mode: st.mode, seconds: st.seconds, model_id: st.model_id }).filter(([, v]) => v != null));
       return api.get(`/media/assets/${assetId}/video${q.toString() ? `?${q}` : ''}`);
@@ -901,7 +902,9 @@ async function stepMedia(env) {
         ${demo || shorts ? `<div class="field"><label>${shorts ? '첫 장면' : '시작 장면 (변화 전)'}</label><textarea class="input" id="vdStart" rows="2" maxlength="300" placeholder="${shorts ? '예: 뒤돌아 선 사람이 커튼 아래 양쪽 모서리를 잡고 창 앞에 들고 있음' : '예: 공룡 스케치 위에 매직펜으로 색을 칠하는 중, 그림은 아직 납작함'}">${esc(st.start_ko)}</textarea></div>` : ''}
         <div class="field"><label>영상 속 동작 (하나만)</label><textarea class="input" id="vdMotion" rows="2" maxlength="300" placeholder="예: 들린 커튼 모서리를 창틀에 눌러 붙이자 새던 빛이 사라짐">${esc(st.motion_ko)}</textarea>
           <div class="hint">${info.planned ? `AI가 이 이미지에 맞는 동작 하나를 정했어요${info.plan_seconds ? ` (약 ${info.plan_seconds}초)` : ''}.` : '원문 영상 분석으로 채웠어요.'} 고치면 그대로 반영해요. 동작이 끝나면 영상 끝까지 그대로 멈춰요.${info.result_ko ? `<br>보이는 결과: ${esc(info.result_ko)}` : ''}${info.invisible_benefit ? '<br>단열·보온처럼 눈에 안 보이는 효과는 글자·그래픽 없이 보이는 결과로만 보여줘요.' : ''}</div></div>
+        ${info.display ? `<div class="alert info" style="margin-bottom:8px"><b>화면 숫자 고정</b> 이 상품은 자체 화면·투사 숫자가 있어서(${esc(info.display)}) 영상 내내 같은 숫자로 고정하도록 지시하고, 숫자가 바뀌거나 깨지면 그 앞부분만 쓰거나 불합격으로 알려줘요.${info.modes?.demo ? ' 숫자가 새로 나타나는 변화 과정 방식은 숫자가 틀어지기 쉬워 추천하지 않아요.' : ''}</div>` : ''}
         ${info.blockers.map((b) => `<div class="alert warn" style="margin-bottom:8px">${esc(b.message)}${b.hint ? `<div class="hint">${esc(b.hint)}</div>` : ''}</div>`).join('')}
+        <details id="vdWmBox" style="margin:0 0 10px" ${st.wmOpen ? 'open' : ''}><summary><b>워터마크</b> <span class="hint" id="vdWmSum"></span></summary><div id="vdWm" style="margin-top:8px"></div></details>
         <p class="hint" style="margin:0">글자·로고·그래픽 없이 실제 촬영 영상처럼 만들어요. 중간부터 화면이 이상해지면 깨끗한 앞부분(3초 이상)만 잘라 쓰고, 그보다 짧으면 불합격으로 알려줘요. 만든 영상은 아래 목록에 추가되고, 게시할지는 직접 골라요.</p>
         <div id="vdOut"></div>
         <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn" data-close>닫기</button><button class="btn primary" id="vdGo" ${info.ok ? '' : 'disabled'} data-busy="요청 중…">🎬 만들기 (${cost})</button></div>`;
@@ -920,6 +923,12 @@ async function stepMedia(env) {
           paint();
         } catch (x) { m.el.querySelector('#vdOut').innerHTML = errorBox(x); }
       };
+      // 워터마크: 계정 설정 (켜면 이 영상과 앞으로 만드는 영상에 들어감)
+      const wmBox = m.el.querySelector('#vdWmBox');
+      const wmSum = (w) => { const el = m.el.querySelector('#vdWmSum'); if (el) el.textContent = w ? (w.enabled ? `켜짐 · "${w.text}"` : '꺼짐') : ''; };
+      wmBox.ontoggle = () => { st.wmOpen = wmBox.open; };
+      watermarkPanel(m.el.querySelector('#vdWm'), { thumb: a?.thumb_url }).then((p) => { if (p) wmSum(p.get()); });
+      m.el.querySelector('#vdWm').addEventListener('change', () => setTimeout(() => api.get('/watermark').then((r) => wmSum(r.watermark)).catch(() => {}), 900));
       m.el.querySelectorAll('[data-mode]').forEach((b) => { b.onclick = () => reload({ mode: b.dataset.mode, seconds: null, model_id: null }, true); });
       m.el.querySelectorAll('[data-model]').forEach((b) => { b.onclick = () => reload({ mode: info.mode, model_id: b.dataset.model }); });
       m.el.querySelectorAll('[data-sec]').forEach((b) => { b.onclick = () => reload({ mode: info.mode, model_id: info.model_id, seconds: Number(b.dataset.sec) }); });

@@ -1,5 +1,6 @@
 import { api, esc, dt, errorBox, busy, toast } from '../core.js';
 import { pwChecks } from './auth.js';
+import { watermarkPanel } from '../watermark.js';
 
 export async function render({ el, setTitle, user, refreshUser }) {
   setTitle('내 정보');
@@ -24,7 +25,9 @@ export async function render({ el, setTitle, user, refreshUser }) {
           <div class="field"><label>새 비밀번호 확인</label><input class="input" id="np2" type="password" autocomplete="new-password" required></div>
           <div id="po"></div><button class="btn primary">비밀번호 변경</button>
           <p class="hint" style="margin:0">변경하면 다른 기기의 로그인은 모두 해제됩니다.</p></form></div>
+      <div class="card"><div class="card-head"><h2>영상 워터마크</h2></div><div id="wmPanel"></div></div>
     </div>`;
+  watermarkPanel(el.querySelector('#wmPanel'));
   el.querySelector('#np').oninput = (e) => { el.querySelector('#pwc').innerHTML = pwChecks(e.target.value); };
   el.querySelector('#nameF').onsubmit = (e) => { e.preventDefault(); busy(e.submitter, async () => { await api.post('/auth/me/name', { name: el.querySelector('#name').value }); await refreshUser(); toast('이름을 변경했습니다.'); }); };
   el.querySelector('#emailF').onsubmit = (e) => {

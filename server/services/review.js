@@ -13,7 +13,7 @@ const ffmpeg = require('./ffmpeg');
 const REVIEW_VERSION = 'review-v1';
 const WEIGHTS = { identity: 35, realism: 25, consistency: 15, interaction: 10, camera: 10, clarity: 5 };
 const CRITICAL = ['다른 상품 등장', '상품 형태 심각한 변형', '버튼·주요 구조 변경', '브랜드·로고 왜곡', '판매 옵션과 다른 색상', '존재하지 않는 기능 표현', '실제와 다른 설치 방법', '허위 작동·시연', '심각한 손가락·인체 왜곡', '동일 상품 확인 불가',
-  '잘못된 사용 방법(잡는 위치·작동 부위·나오는 위치나 방향)', '크기·비율 비현실적', 'AI 생성 티가 뚜렷함', '첫 장 핵심 장면 누락'];
+  '잘못된 사용 방법(잡는 위치·작동 부위·나오는 위치나 방향)', '크기·비율 비현실적', 'AI 생성 티가 뚜렷함', '첫 장 핵심 장면 누락', '화면 숫자·글자 변형'];
 
 const SCORE = { type: 'INTEGER' };
 const REVIEW_SCHEMA = {
@@ -110,7 +110,7 @@ async function reviewImage(ownerId, asset, refs, { physical, operation, usageRef
   return store(asset.id, r.model, s, total, st, fixEn && !/[가-힣]/.test(fixEn) && st !== 'PASS' ? { fix_en: fixEn } : {});
 }
 
-async function reviewVideo(ownerId, asset, refs, { sceneNote = '' } = {}) {
+async function reviewVideo(ownerId, asset, refs, { sceneNote = '', display = '', watermark = null } = {}) {
   const passScore = settings.getSection('production').qa_pass_score;
   const file = assets.absPath(asset.storage_key);
   const info = await ffmpeg.probe(file);
@@ -126,7 +126,7 @@ async function reviewVideo(ownerId, asset, refs, { sceneNote = '' } = {}) {
     return store(asset.id, 'ffprobe', s, 100, 'PASS', { ...tech, info, note: '실제 영상 편집본: 규격 검증만 수행' });
   }
   const frames = await ffmpeg.extractFrames(file, info.duration);
-  const r = await gem(ownerId, `${INTRO('영상의 시작·25%·50%·75%·마지막 프레임')}\n시간에 따라 상품 형태가 변하면 consistency 를 낮게 주세요. 이미지 모션 구간은 실제 작동처럼 보이면 안 됩니다.${sceneNote || ''}`, refs, frames);
+  const r = await gem(ownerId, `${INTRO('영상의 시작·25%·50%·75%·마지막 프레임')}\n시간에 따라 상품 형태가 변하면 consistency 를 낮게 주세요. 이미지 모션 구간은 실제 작동처럼 보이면 안 됩니다.${sceneNote || ''}${display ? `\n상품 자체 화면·투사된 숫자·글자(기준: ${display})는 모든 프레임에서 같아야 합니다. 숫자가 바뀌거나, 화면과 투사의 숫자가 다르거나, 획이 빠지거나 뭉개지면 consistency 를 낮게 주고 critical_failures 에 '화면 숫자·글자 변형'을 넣으세요.` : ''}${require('./watermark').reviewNote(watermark)}`, refs, frames);
   const s = r.json;
   const total = computeScore(s);
   const st = classify(total, (s.critical_failures || []).length > 0, passScore);
@@ -140,9 +140,22 @@ async function reviewVideo(ownerId, asset, refs, { sceneNote = '' } = {}) {
  */
 const OVERLAY_SCHEMA = {
   type: 'OBJECT', required: ['frames'],
-  properties: { frames: { type: 'ARRAY', items: { type: 'OBJECT', required: ['index', 'clean'], properties: { index: { type: 'INTEGER' }, clean: { type: 'BOOLEAN' }, issue: { type: 'STRING' } } } } },
+  properties: { frames: { type: 'ARRAY', items: { type: 'OBJECT', required: ['index', 'clean'], properties: { index: { type: 'INTEGER' }, clean: { type: 'BOOLEAN' }, issue: { type: 'STRING' }, display_read: { type: 'STRING' } } } } },
 };
-async function overlayCheck(ownerId, file, duration) {
+/**
+ * 숫자·글자 화면이 있는 상품(시계·온도계·체중계·프로젝터 등)의 검사 기준.
+ * 영상 모델은 화면 숫자를 프레임마다 다시 그리다 틀리게 그린다(12:00 → 12:13, 획이 빠진 숫자, 투사만 다른 숫자).
+ */
+function displayRule(display) {
+  if (!display) return '';
+  return [
+    `이 상품에는 자체 화면(숫자·글자 표시·투사)이 있어요. 기준: ${display}`,
+    '각 장면에서 상품 화면과 투사된 숫자·글자를 읽어 display_read 에 그대로 적으세요.',
+    '기준과 다른 숫자·글자가 보이거나(예: 12:00 → 12:13), 화면과 투사의 숫자가 서로 다르거나, 획이 빠지거나 뭉개져 제대로 읽을 수 없거나, 켜져 있던 화면·투사가 꺼지거나 사라지면 clean=false 이고 issue 에 "상품 화면 숫자가 바뀜(12:00 → 12:13)"처럼 쓰세요.',
+    '손이 화면을 잠깐 가린 것은 괜찮아요.',
+  ].join('\n');
+}
+async function overlayCheck(ownerId, file, duration, { display = '' } = {}) {
   const times = [];
   for (let t = 0.25; t < duration - 0.05 && times.length < 12; t += 0.5) times.push(t);
   if (!times.length) times.push(Math.max(0, duration / 2));
@@ -153,6 +166,7 @@ async function overlayCheck(ownerId, file, duration) {
     'clean=false: 화면 위에 덧씌운 글자·자막·로고·앱 화면·아이콘·스티커·그래픽·계기판·숫자·화살표·말풍선이 있음, 화면이 분할되거나 작은 화면이 겹침, 갑자기 다른 장면으로 바뀜, 새 사람이 나타남, 상품이 다른 물건으로 바뀜.',
     'clean=true: 상품 자체에 원래 인쇄된 글자, 방에 원래 있는 물건(책 표지·콘센트 등)은 괜찮습니다.',
     'issue 는 clean=false 일 때 무엇이 보이는지 한국어 짧게(예: 화면 위에 앱 화면·글자가 겹침).',
+    ...(display ? [displayRule(display)] : []),
   ].join('\n') }];
   frames.forEach((f, i) => { parts.push({ text: `[장면 ${i + 1} · ${f.at}초]` }); parts.push(gemini.imagePart(f.buffer, f.mime)); });
   const r = await gemini.generateJSON({ ownerId, parts, schema: OVERLAY_SCHEMA, temperature: 0, system: '당신은 엄격한 영상 품질 검수자입니다.' });
@@ -190,4 +204,4 @@ async function framingBox(ownerId, file, duration) {
   return b;
 }
 
-module.exports = { overlayCheck, storeOverlayFail, computeScore, classify, reviewImage, reviewVideo, framingBox, WEIGHTS, CRITICAL, REVIEW_SCHEMA };
+module.exports = { displayRule, overlayCheck, storeOverlayFail, computeScore, classify, reviewImage, reviewVideo, framingBox, WEIGHTS, CRITICAL, REVIEW_SCHEMA };

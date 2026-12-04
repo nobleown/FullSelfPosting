@@ -2529,3 +2529,166 @@ test('이미지 지시문: 영어 상품 신분증을 맨 앞에, 고칠 점·�
   assert.deepEqual(lk.forbidden, ['pleats']);
   assert.equal(creative.lookOf({ name: 'x' }), null, '모양·색이 없으면 신분증 없음');
 });
+
+// 시계(천장 투사 LED 알람시계) 실제 사례: 12:00 이 영상 중간에 12:13 으로 바뀌고 투사 숫자는 그대로 → 검수 93점 통과
+test('화면·투사 숫자가 있는 상품: 동작 계획이 화면 숫자를 읽어 모든 지시문에 고정, 변화 과정 추천 안 함, 0.5초 검사에서 숫자가 바뀌면 그 앞까지만', async () => {
+  settings.saveSection('production', { feature_ai_clip: true });
+  settings.saveSection('budget', { clip_cap_krw: 600 });
+  const pid = Number(db.run("INSERT INTO products (owner_id, title, stage) VALUES (?, '천장 투사 LED 디지털 알람시계', 'produce')", OWNER).lastInsertRowid);
+  const img = await assets.saveBuffer({ ownerId: OWNER, productId: pid, buffer: makeImage(dir, 'clock-ai.jpg', 'navy', '768x1024'), kind: 'ai_image', sourceType: 'ai_generation', rights: 'ai_from_verified', aiGenerated: true, model: 'fal-ai/flux-2-pro/edit' });
+  db.run("UPDATE media_assets SET validation_status = 'pass' WHERE id = ?", img.id);
+  const DISPLAY = 'front LED display: 12:00 with a small PM; projection on the ceiling: PM 12:00';
+  const PLAN = {
+    has_display: true, display_text_en: DISPLAY,
+    product_look_en: 'small white rounded alarm clock with a red LED display and a projector lens on top',
+    action_en: 'a hand reaches in, rests next to the clock for a moment and moves away',
+    action_ko: '손이 시계 옆에 잠깐 머물다 빠져요', result_en: 'the room light dims slightly so the projected time on the ceiling looks clearer', result_ko: '방이 조금 어두워져 천장 시간이 또렷해져요',
+    end_en: 'everything stays still, the display and the projected time unchanged', seconds: 4,
+    before_en: 'the same bedroom a moment earlier with the room light a little brighter, the display and projection exactly the same', before_ko: '조금 더 밝은 방',
+    shorts_start_en: 'a person seen from behind lies in bed looking up at the ceiling', shorts_start_ko: '침대에 누워 천장을 보는 뒷모습',
+    shorts_action_en: 'the person reaches over and rests a hand next to the clock', shorts_action_ko: '손을 시계 옆에 둬요', invisible_benefit: false,
+  };
+  let overlayPrompt = '';
+  let finalReviewPrompt = '';
+  let planAsk = '';
+  let changeFrom = 8; // 8번째 장면(3.75초)부터 숫자가 12:13 으로 바뀜
+  const subs = [];
+  const gemText = (o) => JSON.parse(o.body).contents[0].parts[0].text || '';
+  const mk = apiMock([
+    [(u, o) => /generativelanguage/.test(u) && gemText(o).startsWith('[고른 이미지]'), (u, o) => {
+      planAsk = JSON.parse(o.body).contents[0].parts.map((x) => x.text || '').join('\n');
+      return geminiReply(PLAN);
+    }],
+    [(u, o) => /generativelanguage/.test(u) && gemText(o).includes('0.5초마다 뽑은 장면'), (u, o) => {
+      overlayPrompt = gemText(o);
+      const n = JSON.parse(o.body).contents[0].parts.filter((p) => p.inlineData).length;
+      return geminiReply({ frames: Array.from({ length: n }, (_, i) => (i + 1 < changeFrom
+        ? { index: i + 1, clean: true, issue: '', display_read: '12:00 / PM 12:00' }
+        : { index: i + 1, clean: false, issue: '상품 화면 숫자가 바뀜(12:00 → 12:13)', display_read: '12:13 / PM 12:00' })) });
+    }],
+    [(u, o) => /generativelanguage/.test(u) && gemText(o).includes('영상의 시작·25%'), (u, o) => { finalReviewPrompt = gemText(o); return geminiReply(PASS_REVIEW); }],
+    [(u, o) => /queue\.fal\.run\/fal-ai\/bytedance\/seedance\/v1\/lite\/image-to-video$/.test(u) && o.method === 'POST', (u, o) => { subs.push(JSON.parse(o.body)); const k = `dp-vid-${subs.length}`; return json(200, { request_id: k, status_url: `https://queue.fal.run/fal-ai/bytedance/requests/${k}/status`, response_url: `https://queue.fal.run/fal-ai/bytedance/requests/${k}` }); }],
+    [/requests\/dp-vid-\d+\/status/, () => json(200, { status: 'COMPLETED' })],
+    [/requests\/dp-vid-\d+$/, () => json(200, { video: { url: 'https://fal.media/out/ai.mp4' } })],
+  ]);
+  try {
+    const v = await production.videoFromImage(OWNER, img.id, { preview: true });
+    assert.equal(v.ok, true, JSON.stringify(v.blockers));
+    assert.match(planAsk, /has_display \/ display_text_en/, '계획 지시문이 화면 숫자를 묻는다');
+    assert.equal(v.display, DISPLAY, '화면 숫자를 미리보기에 알려 줌');
+    assert.notEqual(v.suggested_mode, 'demo', '숫자가 나타나는 변화 과정은 추천하지 않음');
+    const plan = require('../server/services/clipplan').get(pid, img.id);
+    assert.equal(plan.has_display, true);
+    assert.equal(plan.display_text_en, DISPLAY);
+
+    // 워터마크를 켜 두면 최종 편집에 들어가고, 검수자는 감점하지 않음
+    require('../server/services/watermark').save(OWNER, { enabled: true, text: '@clock.pick', position: 'top_left', size: 'small' });
+    const r = await production.videoFromImage(OWNER, img.id, { mode: 'motion' });
+    for (let i = 0; i < 25; i++) { await production.advance(r.job.id); if (production.getJob(r.job.id, OWNER).terminal) break; }
+    require('../server/services/watermark').save(OWNER, { enabled: false });
+    const j = production.getJob(r.job.id, OWNER);
+    assert.deepEqual({ ...j.outcomes.finals.clip.watermark, font_px: 0, tone: '' }, { text: '@clock.pick', position: 'top_left', requested: 'top_left', size: 'small', font_px: 0, tone: '' });
+    assert.match(finalReviewPrompt, /"@clock\.pick"는 판매자가 넣은 워터마크/);
+    const body = subs[0];
+    assert.ok(body, '영상 요청');
+    assert.ok(body.prompt.includes(`DISPLAY LOCK (the product's own built-in display, part of the product): ${DISPLAY}`), '영상 지시문에 화면 숫자 고정');
+    assert.match(body.prompt, /the time never advances/);
+    assert.doesNotMatch(body.prompt, /\b(text|logo|watermark|subtitle|caption|graphic)/i, '글자를 부르는 단어 없음');
+    // 0.5초 검사: 화면 숫자를 프레임마다 읽게 하고, 바뀐 곳(3.75초) 앞까지만 사용
+    assert.ok(overlayPrompt.includes(DISPLAY) && /display_read/.test(overlayPrompt), '프레임 검사가 화면 숫자를 읽음');
+    assert.equal(j.outcomes.overlay.bad_at, 3.75);
+    assert.match(j.outcomes.overlay.issue, /12:00 → 12:13/);
+    assert.equal(j.outcomes.finals.clip.trimmed.from, 3.75);
+    const f = db.one('SELECT duration FROM media_assets WHERE id = ?', j.outcomes.finals.clip.asset_id);
+    assert.ok(f.duration >= 3.4 && f.duration <= 3.5, `숫자가 바뀌기 전까지 ${f.duration}초`);
+    assert.ok(finalReviewPrompt.includes(DISPLAY) && finalReviewPrompt.includes('화면 숫자·글자 변형'), '최종 검수도 숫자를 비교');
+
+    // 숫자가 처음부터 틀어지면 불합격 → 다음 지시문에 숫자 고정 고칠 점
+    changeFrom = 2;
+    const r2 = await production.videoFromImage(OWNER, img.id, { mode: 'motion' });
+    for (let i = 0; i < 25; i++) { await production.advance(r2.job.id); if (production.getJob(r2.job.id, OWNER).terminal) break; }
+    const j2 = production.getJob(r2.job.id, OWNER);
+    assert.equal(j2.outcomes.finals.clip.review, 'FAIL');
+    assert.equal(j2.outcomes.finals.clip.watermark, undefined, '끄면 넣지 않음');
+    const lf = production.lastClipFailure(img.id);
+    assert.match(lf.reasons_ko.join(' '), /12:13/);
+    assert.match(lf.fix_en, /exactly the same digits in every frame/);
+  } finally {
+    mk.restore();
+    settings.saveSection('budget', { clip_cap_krw: 0 });
+    settings.saveSection('production', { feature_ai_clip: false });
+  }
+});
+
+test('화면 숫자 고정 지시문: 시작 장면·변화 전 장면·부정 지시, 화면 없는 상품은 그대로', () => {
+  const D = 'front LED display: 12:00';
+  assert.equal(analysis.displayLock(''), '');
+  assert.equal(analysis.displayLock('앞면 12:00'), '', '한국어는 넣지 않음(글자로 그려짐)');
+  assert.match(analysis.displayLock(D, 'image'), /Keep these exact digits.*do not turn the display or projection off/);
+  const st = analysis.buildStartScenePrompt({ product_name: 'LED clock' }, 'a person in bed', 'white clock', D);
+  assert.ok(st.includes(`PRODUCT DISPLAY (part of the product, not added text): ${D}`));
+  // 이미지 공통 "글자 금지"가 상품 화면 숫자까지 지우지 않게
+  assert.match(st, /its own screen or projected digits\) stay exactly as they are/);
+  const ss = { status: 'ok', has_transformation: true, transformation: 'the blank ceiling lights up with glowing digits', matches_product: true };
+  const before = analysis.buildBeforeFramePrompt({ product_name: 'LED clock' }, ss, 'the room a moment earlier', D);
+  assert.ok(!before.includes('glowing digits'), '숫자가 나타나는 변화를 지시하지 않음');
+  assert.ok(before.includes(D));
+  const clip = analysis.buildClipPrompt({ action: 'a hand rests next to the clock', change: 'digits appear on the ceiling', display: D, seconds: 4 }, true);
+  assert.ok(!clip.prompt.includes('digits appear'), '변화 문장 대신 고정');
+  assert.equal(clip.negative_prompt, analysis.CLIP_NEGATIVE_DISPLAY);
+  assert.doesNotMatch(clip.negative_prompt, /(^|, )(text|letters|words|numbers)(,|$)/, '상품 화면 숫자를 지우는 금지어 없음');
+  assert.match(clip.negative_prompt, /changing digits/);
+  const plain = analysis.buildClipPrompt({ action: 'a hand presses the curtain', change: 'light disappears', seconds: 4 }, true);
+  assert.ok(plain.prompt.includes('REAL CHANGE') && !plain.prompt.includes('DISPLAY LOCK'));
+  assert.equal(plain.negative_prompt, analysis.CLIP_NEGATIVE);
+  const review = require('../server/services/review');
+  assert.equal(review.displayRule(''), '');
+  assert.match(review.displayRule(D), /display_read/);
+});
+
+test('영상 워터마크: 계정별 저장·검증, 켜면 최종 영상에 반투명 문구(자동 위치는 가장 빈 모서리, 오른쪽 아래는 감점), 끄면 그대로', async () => {
+  const wm = require('../server/services/watermark');
+  const OTHER = 2;
+  db.run("DELETE FROM settings WHERE key LIKE 'watermark:%'"); // 앞선 테스트에서 켰던 설정 지움
+  assert.deepEqual(wm.get(OWNER), { enabled: false, text: '', position: 'auto', size: 'small' }, '기본은 꺼짐');
+  assert.throws(() => wm.save(OWNER, { enabled: true, text: '   ' }), /문구를 입력/);
+  assert.throws(() => wm.save(OWNER, { enabled: true, text: '가'.repeat(wm.MAX_LEN + 1) }), /24자까지/);
+  assert.throws(() => wm.save(OWNER, { position: 'middle' }), /위치/);
+  assert.throws(() => wm.save(OWNER, { size: 'huge' }), /크기/);
+  let s = wm.save(OWNER, { enabled: true, text: ' @풀셀프 \n포스팅 😀 ', position: 'top_right', size: 'medium' });
+  assert.deepEqual(s, { enabled: true, text: '@풀셀프 포스팅', position: 'top_right', size: 'medium' }, '줄바꿈·이모지 정리');
+  s = wm.save(OWNER, { position: 'auto' });
+  assert.equal(s.text, '@풀셀프 포스팅', '보낸 항목만 바뀜');
+  assert.equal(s.position, 'auto');
+  assert.equal(wm.get(OTHER).enabled, false, '다른 계정에는 영향 없음');
+
+  // 배치: 여백 안쪽, 긴 문구는 가로 60% 안으로 줄임
+  const L = wm.layout('bottom_right', 'FullSelfPosting', 'large', 720, 960);
+  assert.equal(L.xExpr, `w-tw-${Math.round(720 * 0.045)}`);
+  assert.equal(L.yExpr, `h-th-${Math.round(960 * 0.05)}`);
+  const long = wm.fontPx('가'.repeat(24), 'large', 720, 960);
+  assert.ok(long * 24 <= 720 * 0.6 + 1 && long >= 15, `긴 문구 글자 크기 ${long}`);
+  assert.ok(wm.fontPx('abc', 'small', 720, 960) < wm.fontPx('abc', 'large', 720, 960));
+
+  // 자동 위치: 가장 덜 복잡한 모서리. 같으면 오른쪽 아래(스레드 음소거 버튼)는 피함
+  assert.equal(wm.pickAuto({ top_left: { busy: 9 }, top_right: { busy: 2 }, bottom_left: { busy: 5 }, bottom_right: { busy: 1 } }), 'bottom_right', '확실히 비어 있으면 오른쪽 아래도');
+  assert.equal(wm.pickAuto({ top_left: { busy: 3 }, top_right: { busy: 3 }, bottom_left: { busy: 3 }, bottom_right: { busy: 2.5 } }), 'top_left');
+
+  // 실제 합성: 위쪽이 복잡하고 아래 왼쪽이 밝고 평평한 영상 → 아래 왼쪽, 밝은 배경이라 어두운 글자
+  const src = `${dir}/wm-src.mp4`;
+  require('node:child_process').execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=720x960:rate=24:duration=3',
+    '-vf', 'drawbox=x=0:y=480:w=360:h=480:color=white@1:t=fill,drawbox=x=360:y=480:w=360:h=480:color=gray@1:t=fill,noise=alls=40:allf=t', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', src]);
+  const out = `${dir}/wm-out.mp4`;
+  const info = await wm.apply(src, out, wm.get(OWNER));
+  assert.equal(info.requested, 'auto');
+  assert.ok(['bottom_left', 'bottom_right'].includes(info.position), `복잡한 위쪽을 피함: ${info.position}`);
+  assert.equal(info.text, '@풀셀프 포스팅');
+  const p = await ffmpeg.probe(out);
+  assert.equal(ffmpeg.validateOutputSpec(p, { minSeconds: 2.9 }).ok, true, '규격(3:4·H.264·무음) 유지');
+  assert.ok(Math.abs(p.duration - 3) < 0.1);
+  assert.equal(await wm.apply(src, `${dir}/wm-off.mp4`, { ...wm.get(OWNER), enabled: false }), null, '꺼져 있으면 넣지 않음');
+  assert.equal(fs.existsSync(`${dir}/wm-off.mp4`), false);
+  assert.match(wm.reviewNote(info), /워터마크.*감점하거나/);
+  assert.equal(wm.reviewNote({ error: 'x' }), '');
+  wm.save(OWNER, { enabled: false });
+});

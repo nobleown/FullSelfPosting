@@ -165,7 +165,19 @@ const VIDEO_STILL = 'PHOTO STYLE: a still frame grabbed from a vertical smartpho
 const ANTI_AI = 'MUST NOT LOOK AI-GENERATED: realistic skin with pores, small wrinkles, natural nails and uneven tone on hands; exactly five fingers with correct joints; physically correct reflections and shadows; real-world clutter and wear; no glossy plastic surfaces, no waxy skin, no perfect symmetry, no oversaturated or HDR colors, no dreamy bokeh, no floating objects, no warped background lines, no gibberish text.';
 
 /** 이미지 속 글자 금지 (모델이 "After (Puffed!)" 같은 설명 글자·라벨을 지어내는 문제) */
-const NO_TEXT = 'NO ADDED TEXT ANYWHERE: no captions, titles, labels, arrows, numbers, words like "Before" or "After", stickers, speech bubbles, price tags, phone-screen UI or watermarks drawn into the image; never split the image into panels. Text already printed on the product itself in the reference stays as it is; paper, cards and screens in the scene stay blank or show only drawings.';
+const NO_TEXT = 'NO ADDED TEXT ANYWHERE: no captions, titles, labels, arrows, numbers, words like "Before" or "After", stickers, speech bubbles, price tags, phone-screen UI or watermarks drawn into the image; never split the image into panels. Text, digits and lit displays that are part of the product itself in the reference (printed labels, its own screen or projected digits) stay exactly as they are; other paper, cards and screens in the scene stay blank or show only drawings.';
+
+/**
+ * 숫자·글자 화면이 있는 상품(시계·온도계·체중계·프로젝터 등): 화면 내용 고정.
+ * 영상·편집 모델은 화면 숫자를 다시 그리다 틀리게 그린다(12:00 → 12:13, 획이 빠진 숫자, 투사만 다른 숫자).
+ */
+function displayLock(display, kind = 'video') {
+  const d = display && !/[가-힣]/.test(display) ? String(display).trim() : '';
+  if (!d) return '';
+  return kind === 'video'
+    ? `DISPLAY LOCK (the product's own built-in display, part of the product): ${d}. These exact digits and letters stay identical, fully lit, sharp and in the same place in every frame from the first to the last; the time never advances; no digit changes, flickers, blurs, morphs or loses segments, and no display or projection turns on, off or moves.`
+    : `PRODUCT DISPLAY (part of the product, not added text): ${d}. Keep these exact digits and letters, lit, sharp and in the same place as in the reference image; do not turn the display or projection off, dim it, blank it or change any digit.`;
+}
 
 const EFFECT_SHOT = 'IMAGE ROLE: real-life benefit photo (shows what the product brings to daily life, like a genuine user\'s photo). For this image a real adult person MAY appear, overriding the no-people rule above: natural healthy body with realistic anatomy, at most two hands, the face out of frame, turned away or cropped below the chin (no identifiable face, no celebrity). The product must stay exactly as in the reference (shape, color, parts) and be clearly visible in the scene. No before/after comparison, no exaggerated or medical results, no text, no logos added.';
 
@@ -314,7 +326,7 @@ function buildMotionPrompt(analysis, ss, motion, supportsNegative, extra = {}) {
   const pm = ss ? require('./sourcescene').permissions(ss) : {};
   return buildClipPrompt({
     action: motion || (pm.transform || pm.dark ? ss.video_motion : '') || '', change: pm.transform ? ss.transformation : '',
-    result: extra.result, end: extra.end, look: extra.look, fix: extra.fix, seconds: extra.seconds || 4,
+    result: extra.result, end: extra.end, look: extra.look, fix: extra.fix, seconds: extra.seconds || 4, display: extra.display,
     light: pm.dark ? `keep the dim room lit only by the product's own light (${ss.function_shown}); that light changes only the way the real product does` : '',
   }, supportsNegative);
 }
@@ -323,7 +335,7 @@ function buildMotionPrompt(analysis, ss, motion, supportsNegative, extra = {}) {
  * 시연 영상의 시작 장면: 고른 이미지(끝 장면)를 "변화가 일어나기 직전"으로 고친다.
  * 같은 사진의 몇 초 전 모습이어야 영상이 자연스럽게 이어진다 (구도·빛·배경·손·상품 그대로, 바뀌는 것은 상태뿐).
  */
-function buildBeforeFramePrompt(analysis, ss, startEn) {
+function buildBeforeFramePrompt(analysis, ss, startEn, display = '') {
   const a = analysis || {};
   const usable = ss && require('./sourcescene').usable(ss);
   const start = startEn || (usable && ss.before_state) || 'the same moment a few seconds earlier, just before the product is used and before any visible change';
@@ -331,7 +343,9 @@ function buildBeforeFramePrompt(analysis, ss, startEn) {
     'Edit reference image 1: show the SAME photo a few seconds EARLIER, as the first frame of a short demo video that ends exactly on reference image 1.',
     'KEEP IDENTICAL: camera position, angle, framing, lens, background, furniture, lighting, color grading, the hands and sleeves, and the position of every object. Only the state described below changes.',
     `START STATE (the only change): ${start}`,
-    ...(usable && ss.has_transformation && ss.transformation ? [`The change that will happen later in the video (it has NOT happened yet in this frame): ${ss.transformation}`] : []),
+    // 화면이 있는 상품은 "화면이 켜지는 변화"를 만들지 않음 (영상이 숫자를 새로 그리다 틀림)
+    ...(usable && ss.has_transformation && ss.transformation && !displayLock(display) ? [`The change that will happen later in the video (it has NOT happened yet in this frame): ${ss.transformation}`] : []),
+    ...(displayLock(display, 'image') ? [displayLock(display, 'image')] : []),
     ...(usable && ss.process_steps?.length ? [`HOW IT IS REALLY USED (full process, in order): ${ss.process_steps.join(' -> ')}`] : []),
     ...(usable && ss.required_props?.length ? [`TOOLS THAT MAY APPEAR (ordinary, plain, unbranded, realistic size): ${ss.required_props.join('; ')}`] : []),
     `PRODUCT IDENTITY: Preserve the exact product (${a.product_name || 'the product'}) as in the reference: same geometry, color, materials, branding and parts. Do not change its color or shape.`,
@@ -348,6 +362,8 @@ function buildBeforeFramePrompt(analysis, ss, startEn) {
  * 부정 지시를 못 받는 모델(시드댄스 등)에 "글자·로고 금지"를 본문으로 쓰면 오히려 그 단어가 그림을 부른다.
  */
 const CLIP_NEGATIVE = 'text, letters, words, captions, subtitles, logo, watermark, user interface, app screen, phone screen overlay, icons, stickers, graphics, infographic, chart, gauge, thermometer, numbers, arrows, split screen, picture-in-picture, frame borders, new people appearing, extra hands, extra fingers, deformed hands, the product changing shape, color or pattern, morphing, flicker, cartoon, CGI look';
+/** 화면이 있는 상품: "글자·숫자" 금지어는 상품 화면까지 지우므로 빼고, 화면 숫자 변형을 금지 */
+const CLIP_NEGATIVE_DISPLAY = 'captions, subtitles, added text overlays, logo, watermark, user interface, app screen, phone screen overlay, icons, stickers, graphics, infographic, chart, arrows, split screen, picture-in-picture, frame borders, changing digits, numbers changing over time, garbled or missing display segments, display turning on or off, flickering display, moving projection, new people appearing, extra hands, extra fingers, deformed hands, the product changing shape, color or pattern, morphing, flicker, cartoon, CGI look';
 
 /**
  * 쇼츠형 "동작 한 개" 영상 지시문: 짧고 구체적인 영어만 (기능 목록·한국어 없음).
@@ -359,8 +375,10 @@ function buildClipPrompt(c, supportsNegative) {
   const lines = [
     `Raw vertical smartphone video, one continuous ${c.seconds || 4}-second shot ${c.firstLast ? 'that starts exactly on the first frame and ends exactly on the last frame' : 'that starts exactly on the given photo'}.`,
     `ACTION: ${ok(c.action) || 'the hand already in the photo uses the product once, slowly and naturally, exactly the way it is really used'}`,
-    ...(ok(c.change) ? [`REAL CHANGE (the product's verified function, seen in a real video): it happens gradually and physically plausibly, spreading from exactly where the action is working: ${ok(c.change)}`] : []),
-    ...(ok(c.changeLook) ? [`THE CHANGED PARTS LOOK LIKE: ${ok(c.changeLook)}`] : []),
+    ...(displayLock(c.display) ? [displayLock(c.display)] : []),
+    // 화면이 있는 상품은 "화면이 켜지거나 숫자가 나타나는 변화"를 지시하지 않음
+    ...(ok(c.change) && !displayLock(c.display) ? [`REAL CHANGE (the product's verified function, seen in a real video): it happens gradually and physically plausibly, spreading from exactly where the action is working: ${ok(c.change)}`] : []),
+    ...(ok(c.changeLook) && !displayLock(c.display) ? [`THE CHANGED PARTS LOOK LIKE: ${ok(c.changeLook)}`] : []),
     ...(ok(c.result) ? [`VISIBLE RESULT: ${ok(c.result)}`] : []),
     `ENDING: ${ok(c.end) || 'after the action the hands rest and everything stays still until the clip ends'}. Nothing else happens until the end.`,
     `PRODUCT IDENTITY: Preserve the exact product${ok(c.look) ? ` (${ok(c.look)})` : ''}: same geometry, color, pattern, branding and parts in every frame.`,
@@ -373,7 +391,7 @@ function buildClipPrompt(c, supportsNegative) {
   ];
   const prompt = lines.join('\n');
   assertPreserved(prompt);
-  return { prompt, negative_prompt: supportsNegative ? CLIP_NEGATIVE : null };
+  return { prompt, negative_prompt: supportsNegative ? (displayLock(c.display) ? CLIP_NEGATIVE_DISPLAY : CLIP_NEGATIVE) : null };
 }
 
 /**
@@ -385,19 +403,20 @@ function buildDemoMotionPrompt(analysis, ss, motionEn, seconds, supportsNegative
   const change = usable && ss.has_transformation ? ss.transformation : '';
   return buildClipPrompt({
     action: motionEn || (usable && ss.video_motion) || '', change, changeLook: change ? ss.result_look : '',
-    result: extra.result, end: extra.end || 'the clip ends exactly on the last frame and holds it still', look: extra.look, fix: extra.fix,
+    result: extra.result, end: extra.end || 'the clip ends exactly on the last frame and holds it still', look: extra.look, fix: extra.fix, display: extra.display,
     seconds: seconds || 4, firstLast: true, people: 'only the hands already in the frames',
   }, supportsNegative);
 }
 
 /** 쇼츠형 첫 장면: 고른 이미지의 상품·방을 그대로 두고, 사람이 상품을 막 쓰려는 순간으로 새로 구성 */
-function buildStartScenePrompt(analysis, startEn, look) {
+function buildStartScenePrompt(analysis, startEn, look, display = '') {
   const a = analysis || {};
   const lines = [
     `Edit reference image 1 into the FIRST FRAME of a short real-life smartphone video: ${startEn || 'a person is just about to use the product, seen from behind, in the same room'}`,
     `Use the exact same product as in reference image 1${look && !/[가-힣]/.test(look) ? ` (${look})` : ''}, at its true real-world size, in the same kind of room and light.`,
     `PRODUCT IDENTITY: Preserve the exact product (${/[가-힣]/.test(a.product_name || '') ? 'the product in reference image 1' : a.product_name || 'the product'}): same geometry, color, materials, branding and parts. Do not change its color or shape.`,
     'PEOPLE: natural adult anatomy, face not shown (seen from behind or out of frame), at most two hands, five fingers each.',
+    ...(displayLock(display, 'image') ? [displayLock(display, 'image')] : []),
     'Do not invent product functions, accessories or results.',
     NO_TEXT,
   ];
@@ -412,4 +431,4 @@ function assertPreserved(prompt) {
   if (missing.length) throw new AppError('GEMINI_SCHEMA_INVALID', { message: '프롬프트에 상품 보존 조건이 누락되었습니다.', detail: missing.join(',') });
 }
 
-module.exports = { FINAL_CHECK, isPlaced, fixNotesEn, usageRefs, ANALYSIS_SCHEMA, ANALYSIS_VERSION, PROMPT_VERSION, validate, analyze, latest, referenceImages, buildImagePrompt, buildVideoPrompt, buildMotionPrompt, buildBeforeFramePrompt, buildDemoMotionPrompt, buildClipPrompt, buildStartScenePrompt, CLIP_NEGATIVE, NEGATIVE, RISK };
+module.exports = { displayLock, CLIP_NEGATIVE_DISPLAY, FINAL_CHECK, isPlaced, fixNotesEn, usageRefs, ANALYSIS_SCHEMA, ANALYSIS_VERSION, PROMPT_VERSION, validate, analyze, latest, referenceImages, buildImagePrompt, buildVideoPrompt, buildMotionPrompt, buildBeforeFramePrompt, buildDemoMotionPrompt, buildClipPrompt, buildStartScenePrompt, CLIP_NEGATIVE, NEGATIVE, RISK };

@@ -252,3 +252,24 @@ test('추적 계정: 프로필 주소·@아이디로 추가, 삭제한 계정은
   discovery.seedWatchlist(U, settings.getSection('discovery'), { threads: true, instagram: true });
   assert.ok(!discovery.listWatch(U).some((x) => x.username === 'curator'), '삭제한 계정은 다시 추가 안 됨');
 });
+
+test('댓글 확인 대상: 상품당 이미 확인한 글이 2개면 건너뛰고, 다른 사용자의 글은 세지 않음', async () => {
+  db.run("INSERT INTO users (id, email, name, password_hash, role) VALUES (7, 'c7@x.co', 'c7', 'x', 'member')");
+  db.run("INSERT INTO users (id, email, name, password_hash, role) VALUES (8, 'c8@x.co', 'c8', 'x', 'member')");
+  creds.save(7, 'tikhub', { api_key: 't-key-777777777' });
+  const prod = (id, owner) => db.run("INSERT INTO discovery_products (id, owner_id, name, name_key, status, total_score, qualified) VALUES (?, ?, ?, ?, 'new', 60, 0)", id, owner, `p${id}`, `k${id}`);
+  prod(9101, 7); prod(9102, 7);
+  let n = 0;
+  const post = (owner, did, checked) => db.run(`INSERT INTO threads_posts (owner_id, remote_id, username, text, media, posted_at, observed_at, reply_count, status, provider, platform, discovery_id, comments_checked_at)
+    VALUES (?, ?, 'u', 't', '[]', ?, ?, 20, 'accepted', 'tikhub', 'threads', ?, ?)`, owner, `cc${n += 1}`, ago(1), db.now(), did, checked ? db.now() : null);
+  post(7, 9101, true); post(7, 9101, true); post(7, 9101, false); // 이미 2개 확인 → 제외
+  post(7, 9102, true); post(7, 9102, false); post(7, 9102, false); // 1개 확인 → 대상
+  post(8, 9102, true); post(8, 9102, true); // 다른 사용자의 확인 기록은 세지 않음
+  const mk = mockFetch([[/fetch_post_comments/, () => json(200, { code: 200, data: { comments: [{ pk: 'r1', caption: { text: '어디서 사요?' }, taken_at: 1, user: { username: 'x' } }] } })]]);
+  const stats = { tikhub: 0, comments: 0 };
+  await discovery.checkComments(7, {}, stats);
+  mk.restore();
+  const done = db.all('SELECT discovery_id, intent_count FROM threads_posts WHERE owner_id = 7 AND comments_checked IS NOT NULL');
+  assert.deepEqual(done.map((r) => r.discovery_id), [9102, 9102]);
+  assert.equal(stats.comments, 2);
+});

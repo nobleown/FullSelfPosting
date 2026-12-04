@@ -327,10 +327,14 @@ async function fetchComments(ownerId, p) {
 }
 /** 점수가 어느 정도 나온 상품의 글만, 상품당 최대 2개, 한 번에 6개까지 (TikHub 호출량 제한) */
 async function checkComments(ownerId, cfg, stats, { max = 6 } = {}) {
+  // 상품별 '이미 확인한 글 수'는 한 번에 미리 세어 붙인다. (후보 글마다 상관 서브쿼리로 세면
+  // owner_id 인덱스를 못 타 글 수만큼 전체 스캔 → 운영에서 16초 동안 서버가 멈췄음)
   const rows = db.all(`SELECT p.* FROM threads_posts p JOIN discovery_products d ON d.id = p.discovery_id
+    LEFT JOIN (SELECT discovery_id, COUNT(*) AS n FROM threads_posts
+      WHERE owner_id = ? AND discovery_id IS NOT NULL AND comments_checked_at IS NOT NULL GROUP BY discovery_id) c ON c.discovery_id = p.discovery_id
     WHERE p.owner_id = ? AND p.comments_checked_at IS NULL AND COALESCE(p.reply_count, 0) >= 5 AND d.status = 'new' AND d.total_score >= 30
-      AND (SELECT COUNT(*) FROM threads_posts q WHERE q.discovery_id = p.discovery_id AND q.comments_checked_at IS NOT NULL) < 2
-    ORDER BY d.qualified DESC, d.total_score DESC, p.reply_count DESC LIMIT ?`, ownerId, max);
+      AND COALESCE(c.n, 0) < 2
+    ORDER BY d.qualified DESC, d.total_score DESC, p.reply_count DESC LIMIT ?`, ownerId, ownerId, max);
   for (const p of rows) {
     try {
       const list = (await fetchComments(ownerId, p)).slice(0, 60);

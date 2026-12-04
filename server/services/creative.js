@@ -350,7 +350,7 @@ function get(ownerId, productId) {
  * 나오는 부위·향하는 방향·실제로 맺히는 면·그걸 함께 담는 구도를 사진 근거로 정해 생성·검수에 같이 쓴다.
  */
 /** 시간 투사 상품(합성 대상)의 장면 쓰기 규칙: 투사된 시간은 나중에 렌즈 바로 위 빈 벽에 그려 넣으므로, 그 자리를 비운 구도로 */
-const COMPOSITE_SCENE_KO = '   투사된 시간은 나중에 렌즈 위치에 맞춰 그려 넣어요. scene 은 밤의 어두운 방, 벽 가까이 놓인 상품과 그 바로 위의 아무것도 없는 빈 벽이 함께 보이는 구도로 쓰고(투사부는 벽 쪽으로 돌린 모습), 투사된 숫자·빛줄기는 scene 에 쓰지 마세요.';
+const COMPOSITE_SCENE_KO = '   투사된 시간은 나중에 렌즈 위치에 맞춰 그려 넣어요. scene 은 밤의 어두운 방, 벽 가까이 놓인 상품과 그 바로 위의 아무것도 없는 빈 벽이 함께 보이는 구도로 쓰고(상품 모양·투사부는 기준 사진 그대로), 투사된 숫자·빛줄기는 scene 에 쓰지 마세요.';
 const OPTICS_VERSION = 2; // 2: 투사 내용(시간)·색 → 시간 투사는 코드로 합성
 const OPTICS_HINT_RE = /프로젝션|프로젝터|투사|투영|빔|레이저|무드등|조명|램프|라이트|전등|랜턴|별빛|오로라|선셋|노을등|LED|led|미스트|분사|분무|스프레이|가습|디퓨저|선풍기|서큘레이터|드라이기|노즐|\b(?:projection|projector|beam|laser|lamp|light|lantern|glow|mist|spray|humidifier|diffuser|fan|nozzle)s?\b/i;
 const OPTICS_SCHEMA = { type: 'OBJECT', required: ['emits', 'kind', 'emitter', 'aim', 'adjustable', 'lands_on', 'framing', 'wrong', 'summary_ko', 'evidence'], properties: {

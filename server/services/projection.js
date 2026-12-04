@@ -133,7 +133,9 @@ function toPx(read, W, H) {
  * 투사부를 벽 쪽으로 기울인 실제 모습: 렌즈에서 위·뒤로 나간 빛이 렌즈 위쪽 벽에 맺힘 (사진에서는 렌즈 바로 위).
  */
 function place(px, W, H, lay) {
-  const { lens, product, wall } = px;
+  const { lens, product } = px;
+  // 화면 가장자리에 붙지 않게 좌우 3% 여백
+  const wall = px.wall && { ...px.wall, x0: Math.max(px.wall.x0, Math.round(W * 0.03)), x1: Math.min(px.wall.x1, Math.round(W * 0.97)) };
   if (!lens || !product || product.x1 - product.x0 < W * 0.05 || product.y1 - product.y0 < H * 0.02) return { skip: 'not_found' };
   const padX = (product.x1 - product.x0) * 0.25; const padY = (product.y1 - product.y0) * 0.6;
   if (lens.x < product.x0 - padX || lens.x > product.x1 + padX || lens.y < product.y0 - padY || lens.y > product.y1 + padY) return { skip: 'lens_off_product' };

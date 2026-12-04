@@ -2802,6 +2802,8 @@ test('시간 투사(프로젝션 시계): AI는 투사를 끈 방만 그리고, 
   // 지시문: 투사를 끈 방 + 렌즈 위 빈 벽 (기존 "OUTPUT PHYSICS" 대신)
   const pr = analysis.buildImagePrompt({ product_name: 'clock' }, null, { scene: 'red digits projected on the ceiling' }, 'hook', null, 0, { optics: o });
   assert.ok(pr.includes('PROJECTION SWITCHED OFF') && pr.includes('no light beam') && pr.includes('plain, flat and completely empty') && !pr.includes('OUTPUT PHYSICS'));
+  // 투사부 자세를 바꾸라고 하면 모델이 모양까지 바꿈(원통형으로 길어짐) → 기준 사진 그대로 유지
+  assert.ok(pr.includes(`Keep ${o.emitter} exactly as in reference image 1`) && !/turned up and back/.test(pr));
   assert.ok(pr.indexOf('PROJECTION SWITCHED OFF') < pr.indexOf('SCENE CONCEPT'), '장면 콘셉트보다 앞(우선)');
   assert.match(pr, /Also rejected: any projected digits/);
   assert.ok(analysis.buildImagePrompt({ product_name: 'clock' }, null, null, 'plain', null, 0, { optics: o }).includes('PROJECTION SWITCHED OFF'), '탈락 뒤 안전한 지시문에도');
@@ -2813,6 +2815,9 @@ test('시간 투사(프로젝션 시계): AI는 투사를 끈 방만 그리고, 
   const px = projection.toPx({ lens: [600, 700], product_box: [590, 200, 780, 740], wall_box: [20, 30, 560, 1000] }, 768, 1024);
   const pl = projection.place(px, 768, 1024, lay);
   assert.ok(!pl.skip && Math.abs(pl.cx - px.lens.x) <= 768 * 0.1 + 1 && pl.y1 < px.product.y0, JSON.stringify(pl));
+  // 화면 가장자리에 붙지 않음 (실제 확인: 렌즈가 오른쪽에 있을 때 오른쪽 끝에 닿았음)
+  const edge = projection.place(projection.toPx({ lens: [395, 818], product_box: [369, 104, 734, 910], wall_box: [0, 0, 369, 1000] }, 768, 1024), 768, 1024, lay);
+  assert.ok(!edge.skip && edge.cx + (edge.pw * edge.key) / 2 <= 768 * 0.97 + 1, JSON.stringify(edge));
   assert.equal(projection.place(projection.toPx({ lens: [600, 700], product_box: [590, 200, 780, 740], wall_box: [0, 0, 0, 0] }, 768, 1024), 768, 1024, lay).skip, 'no_wall_space');
   assert.equal(projection.place(projection.toPx({ lens: [100, 100], product_box: [590, 200, 780, 740], wall_box: [20, 30, 560, 1000] }, 768, 1024), 768, 1024, lay).skip, 'lens_off_product');
   assert.equal(projection.place(projection.toPx({ lens: [600, 980], product_box: [590, 700, 780, 990], wall_box: [20, 0, 560, 400] }, 768, 1024), 768, 1024, lay).skip, 'no_wall_above_lens', '렌즈에서 옆으로 멀리 떨어진 벽에는 그리지 않음');

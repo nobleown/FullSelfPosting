@@ -251,7 +251,7 @@ function opticsLine(o) {
   if (o.composite) {
     return [`PROJECTION SWITCHED OFF (overrides the scene concept, key moment and variation lines): in this photo the projection is turned off.`,
       `Draw no projected digits, text, numbers or image on any wall, ceiling or object, no light beam or ray in the air, and no glow at ${o.emitter}; only the product's own display is lit.`,
-      `${o.emitter} is turned up and back toward the wall behind the product.`,
+      `Keep ${o.emitter} exactly as in reference image 1: the same size, shape, color and position on the product; do not enlarge, lengthen, rotate or redesign it.`,
       'The product stands on its usual surface close to a wall; the wall directly above and behind the product, including the area right above the projector part, is plain, flat and completely empty (no headboard, picture, shelf, lamp, window or curtain there) and fills the upper part of the frame.',
       'The room is dim, at night, lit softly by the product\'s own display and a little ambient light.'].join(' ');
   }

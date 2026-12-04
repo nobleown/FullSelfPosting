@@ -54,8 +54,15 @@ async function request(provider, url, { method = 'GET', headers = {}, body, time
   }
   if (!res.ok) {
     let code = classifyStatus(res.status);
-    const oauth = parsed && typeof parsed === 'object' && (parsed.error?.type === 'OAuthException' || parsed.error?.code === 190);
-    if (oauth && [400, 401, 403].includes(res.status)) code = 'PROVIDER_AUTH_FAILED';
+    // Meta(Threads·Instagram)는 거의 모든 오류를 OAuthException 으로 준다. 토큰 문제(190·102·401)만 인증 실패,
+    // 권한 부족(#10·#200~299)은 권한 없음, 나머지(#100 "대상 없음"·#24 등)는 상태 코드 그대로 (예: 400 → 잘못된 요청)
+    const me = parsed && typeof parsed === 'object' ? parsed.error : null;
+    const oauth = !!me && (me.type === 'OAuthException' || me.code === 190);
+    if (oauth && [400, 401, 403].includes(res.status)) {
+      const c = Number(me.code);
+      if (res.status === 401 || c === 190 || c === 102 || [458, 459, 460, 463, 464, 467].includes(Number(me.error_subcode))) code = 'PROVIDER_AUTH_FAILED';
+      else if (c === 10 || (c >= 200 && c < 300)) code = 'PROVIDER_FORBIDDEN';
+    }
     const msg = extractMessage(parsed);
     // 잔액 소진을 403·400 등으로 돌려주는 공급자(fal.ai: "User is locked. Reason: Exhausted balance")
     const noBalance = /exhausted balance|insufficient (balance|credit|funds)|top up your balance|credit balance is too low|out of credits/i.test(String(msg));

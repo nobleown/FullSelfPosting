@@ -359,7 +359,14 @@ test('T22~T24 게시글 생성 → 혼합 캐러셀 게시 → 자동 댓글 →
   await publisher.tick(); // 컨테이너 3개 생성, 영상 처리 중 → 대기
   let p = publisher.getOwned(OWNER, pub.id);
   assert.equal(p.publication_status, 'waiting_media');
-  await publisher.tick(); // 처리 완료 → 캐러셀 → 게시 → 댓글
+  const W = { ...publisher.COMMENT };
+  Object.assign(publisher.COMMENT, { waitMs: 0, checkMs: 0 });
+  await publisher.tick(); // 처리 완료 → 캐러셀 → 게시 → 댓글 컨테이너 (바로 게시하지 않음)
+  p = publisher.getOwned(OWNER, pub.id);
+  assert.equal(p.publication_status, 'publishing', '댓글 컨테이너 처리 대기');
+  assert.equal(p.comment_id, null);
+  await publisher.tick(); // 댓글 컨테이너 FINISHED 확인 → 댓글 게시
+  Object.assign(publisher.COMMENT, W);
   th.restore();
   p = publisher.getOwned(OWNER, pub.id);
   assert.equal(p.publication_status, 'published', p.last_error_message);
@@ -1080,7 +1087,11 @@ test('Threads 다중 계정: 로그인 1개에 계정 여러 개 연결, 고른 
   const disc = settings.getSection('publishing').disclosure_text;
   const pub = publisher.schedule(U, pid, { post_text: '정리 고민 끝난 이야기', comment_text: `[광고] ${disc}\nhttps://link.coupang.com/a/M1`, account_id: a2.id });
   assert.equal(pub.account_id, a2.id);
-  await publisher.process(pub.id);
+  const W = { ...publisher.COMMENT };
+  Object.assign(publisher.COMMENT, { waitMs: 0, checkMs: 0 });
+  await publisher.process(pub.id); // 본문 게시 → 댓글 컨테이너
+  await publisher.process(pub.id); // 댓글 컨테이너 처리 확인 → 댓글 게시
+  Object.assign(publisher.COMMENT, W);
   const done = publisher.getOwned(U, pub.id);
   assert.equal(done.publication_status, 'published', JSON.stringify(done));
   const posting = calls.filter((c) => c.method === 'POST');
@@ -3296,4 +3307,80 @@ test('이 스레드 한도 올리기: 이미 쓴 금액 때문에 막힌 제작�
   assert.throws(() => production.raiseRoom(OWNER, pid, 0, opts), (e) => e.code === 'VALIDATION');
   assert.throws(() => production.raiseRoom(OWNER, pid, budget.MAX_THREAD_CAP_KRW, opts), (e) => e.code === 'BUDGET_EXCEEDED' && /최대 1500원/.test(e.message), '스레드 1개 최대 한도는 넘지 않음');
   assert.throws(() => production.raiseRoom(OWNER + 999, pid, 120, opts), '남의 상품은 못 올림');
+});
+
+// 실제 사례: 본문은 올라갔는데 첫 댓글(파트너스 링크)이 "The requested resource does not exist"(400)로 거부 → "인증 실패(401)"로 잘못 표시되고 같은 컨테이너만 반복
+test('첫 댓글: 바로 게시하지 않고 기다렸다 처리 완료 확인, "대상 없음"은 인증 실패가 아니라 새 컨테이너로 자동 재시도, 이미 게시된 댓글은 중복 게시 안 함', async () => {
+  const http = require('../server/providers/http');
+  // Meta 오류 분류: 대상 없음(#100·#24) ≠ 인증 실패, 권한(#10) = 권한 없음, 토큰(#190) = 인증 실패
+  for (const [body, status, want] of [
+    [{ message: 'The requested resource does not exist', type: 'OAuthException', code: 24, error_subcode: 4279009 }, 400, 'PROVIDER_BAD_REQUEST'],
+    [{ message: 'Unsupported post request', type: 'OAuthException', code: 100, error_subcode: 33 }, 400, 'PROVIDER_BAD_REQUEST'],
+    [{ message: '(#10) Application does not have permission for this action', type: 'OAuthException', code: 10 }, 400, 'PROVIDER_FORBIDDEN'],
+    [{ message: 'Error validating access token: Session has expired', type: 'OAuthException', code: 190, error_subcode: 463 }, 400, 'PROVIDER_AUTH_FAILED'],
+    [{ message: 'Invalid token', type: 'OAuthException', code: 1 }, 401, 'PROVIDER_AUTH_FAILED'],
+  ]) {
+    const m = mockFetch([[/graph\.threads\.net/, () => json(status, { error: body })]]);
+    await assert.rejects(http.request('threads', 'https://graph.threads.net/v1.0/x'), (e) => e.code === want, `${body.code} → ${want}`);
+    m.restore();
+  }
+
+  const pid = Number(db.run("INSERT INTO products (owner_id, title, stage) VALUES (?, '댓글 재시도', 'done')", OWNER).lastInsertRowid);
+  const jid = Number(db.run(`INSERT INTO publication_jobs (product_id, owner_id, media_asset_ids, post_text, comment_text, scheduled_at, dedupe_key, publication_status, platform_post_id, published_at, platform_container_ids)
+    VALUES (?, ?, '[]', '본문', '첫 댓글 https://link.coupang.com/a/X', ?, ?, 'publishing', 'POSTX', ?, ?)`, pid, OWNER, db.now(), `cm-${pid}`, db.now(), JSON.stringify({ comment: 'OLD1' })).lastInsertRowid);
+  const W = { ...publisher.COMMENT };
+  Object.assign(publisher.COMMENT, { waitMs: 0, checkMs: 0, backoffMin: [0, 0, 0, 0, 0] });
+  let n = 0; let publishCalls = 0; let failNext = 1;
+  const th = mockFetch([
+    [/OLD1\?fields=id%2Cstatus/, () => json(400, { error: { message: 'The requested resource does not exist', type: 'OAuthException', code: 24, error_subcode: 4279009 } })],
+    [(u, o) => /\/777\/threads\?/.test(u) && o.method === 'POST', (u) => { assert.equal(new URL(u).searchParams.get('reply_to_id'), 'POSTX'); return json(200, { id: `R${++n}` }); }],
+    [/R\d+\?fields=id%2Cstatus/, () => json(200, { status: 'FINISHED' })],
+    [/threads_publish\?creation_id=R/, () => { publishCalls++; if (failNext-- > 0) return json(400, { error: { message: 'The requested resource does not exist', type: 'OAuthException', code: 24, error_subcode: 4279009 } }); return json(200, { id: 'REPLY_OK' }); }],
+  ]);
+  const step = async () => { await publisher.tick(); return publisher.getOwned(OWNER, jid); };
+  let p = await step(); // 사라진 옛 컨테이너(OLD1) → 새 컨테이너 R1 (바로 게시하지 않음)
+  assert.equal(p.publication_status, 'publishing');
+  assert.equal(p.platform_container_ids.comment, 'R1');
+  p = await step(); // R1 처리 완료 → 게시 거부(대상 없음) → 인증 실패가 아니라 자동 재시도 예정
+  assert.equal(p.publication_status, 'publishing', p.last_error_message);
+  assert.equal(p.last_error_code, 'PROVIDER_BAD_REQUEST');
+  assert.match(p.last_error_message, /자동으로 다시 시도/);
+  assert.equal(p.platform_container_ids.comment, undefined, '거부된 컨테이너는 버리고 새로');
+  p = await step(); // 새 컨테이너 R2
+  assert.equal(p.platform_container_ids.comment, 'R2');
+  p = await step(); // R2 게시 성공
+  assert.equal(p.publication_status, 'published', p.last_error_message);
+  assert.equal(p.comment_id, 'REPLY_OK');
+  assert.equal(p.last_error_message, null);
+  assert.equal(publishCalls, 2);
+  th.restore();
+
+  // 응답을 못 받았지만 실제로는 이미 게시된 댓글 컨테이너 → 다시 게시하지 않음
+  const jid2 = Number(db.run(`INSERT INTO publication_jobs (product_id, owner_id, media_asset_ids, post_text, comment_text, scheduled_at, dedupe_key, publication_status, platform_post_id, published_at, platform_container_ids)
+    VALUES (?, ?, '[]', '본문', '첫 댓글', ?, ?, 'publishing', 'POSTY', ?, ?)`, pid, OWNER, db.now(), `cm2-${pid}`, db.now(), JSON.stringify({ comment: 'DONE1' })).lastInsertRowid);
+  let pubs = 0;
+  const th2 = mockFetch([
+    [/DONE1\?fields=id%2Cstatus/, () => json(200, { status: 'PUBLISHED' })],
+    [/threads_publish/, () => { pubs++; return json(200, { id: 'DUP' }); }],
+  ]);
+  await publisher.tick();
+  th2.restore();
+  const p2 = publisher.getOwned(OWNER, jid2);
+  assert.equal(p2.publication_status, 'published');
+  assert.equal(pubs, 0, '중복 댓글 없음');
+
+  // 재시도 한도를 넘으면 댓글 실패로 멈추고, 사용자가 다시 시도하면 횟수를 새로 셈
+  const jid3 = Number(db.run(`INSERT INTO publication_jobs (product_id, owner_id, media_asset_ids, post_text, comment_text, scheduled_at, dedupe_key, publication_status, platform_post_id, published_at, platform_container_ids)
+    VALUES (?, ?, '[]', '본문', '첫 댓글', ?, ?, 'publishing', 'POSTZ', ?, ?)`, pid, OWNER, db.now(), `cm3-${pid}`, db.now(), JSON.stringify({ comment_tries: publisher.COMMENT.tries - 1 })).lastInsertRowid);
+  const th3 = mockFetch([[(u, o) => /\/777\/threads\?/.test(u) && o.method === 'POST', () => json(500, { error: { message: 'Service temporarily unavailable', type: 'OAuthException', code: 2 } })]]);
+  await publisher.tick();
+  th3.restore();
+  let p3 = publisher.getOwned(OWNER, jid3);
+  assert.equal(p3.publication_status, 'comment_failed');
+  assert.match(p3.last_error_message, /^댓글 등록 실패/);
+  p3 = publisher.retry(OWNER, jid3);
+  assert.equal(p3.publication_status, 'publishing');
+  assert.equal(p3.platform_container_ids.comment_tries, undefined);
+  db.run("UPDATE publication_jobs SET publication_status = 'cancelled' WHERE id = ?", jid3);
+  Object.assign(publisher.COMMENT, W);
 });

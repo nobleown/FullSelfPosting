@@ -29,7 +29,7 @@ function mediaUrl(assetId) {
 function decorate(p) {
   return p && {
     ...p,
-    status_label: STATUS_LABEL[p.publication_status] || p.publication_status,
+    status_label: p.publication_status === 'publishing' && p.platform_post_id ? '게시 완료·댓글 등록 중' : STATUS_LABEL[p.publication_status] || p.publication_status,
     media_asset_ids: db.J(p.media_asset_ids, []),
     platform_container_ids: db.J(p.platform_container_ids, {}),
   };
@@ -167,6 +167,12 @@ async function process(pubId) {
     try { permalink = (await threads.getPost(owner, postId, acct)).permalink || null; } catch { permalink = null; }
     setState(p.id, { platform_post_id: postId, permalink, published_at: db.now(), last_error_code: null, last_error_message: null });
     products.patch(owner, p.product_id, { stage: 'done' });
+    // 방금 올린 글은 바로 답글 대상으로 준비되지 않을 수 있어 잠시 뒤 댓글 (다음 차례에 이어서)
+    if (p.comment_text) {
+      const c2 = decorate(db.one('SELECT * FROM publication_jobs WHERE id = ?', p.id)).platform_container_ids;
+      c2.comment_next = later(COMMENT.waitMs);
+      setState(p.id, { platform_container_ids: c2 });
+    }
     await doComment({ ...decorate(db.one('SELECT * FROM publication_jobs WHERE id = ?', p.id)), acct });
   } catch (e) {
     logError(owner, 'publish', e, { publication_id: p.id });
@@ -174,27 +180,70 @@ async function process(pubId) {
   }
 }
 
+/**
+ * 첫 댓글(파트너스 링크) 타이밍. Threads 는 방금 올린 글·방금 만든 컨테이너가 바로 준비되지 않아
+ * 곧바로 게시하면 "The requested resource does not exist" 로 거부한다 (공식 권장: 컨테이너 생성 후 평균 30초 대기).
+ * → 본문 게시 후 기다렸다 댓글 컨테이너를 만들고, 처리 완료(FINISHED)를 확인한 뒤 게시. 일시적 실패는 간격을 늘려 자동 재시도.
+ */
+const COMMENT = { waitMs: 30000, checkMs: 10000, tries: 6, backoffMin: [1, 2, 5, 10, 30] };
+const COMMENT_RETRYABLE = ['PROVIDER_BAD_REQUEST', 'PROVIDER_UNAVAILABLE', 'PROVIDER_TIMEOUT', 'PROVIDER_NETWORK', 'PROVIDER_RATE_LIMITED', 'PROVIDER_BAD_RESPONSE', 'PUBLISH_FAILED'];
+const notFound = (e) => /does not exist|not exist|cannot be loaded|not found|unknown path/i.test(String(e?.detail || e?.message || ''));
+const later = (ms) => new Date(Date.now() + ms).toISOString();
+
 async function doComment(p) {
   if (!p.comment_text || p.comment_id) { setState(p.id, { publication_status: 'published' }); return; }
   const c = p.platform_container_ids;
+  // 다음 단계 시각 전이면 아무것도 하지 않음 (본문 게시 직후 대기 · 컨테이너 처리 대기 · 재시도 간격)
+  if (c.comment_next && Date.now() < Date.parse(c.comment_next)) return;
   try {
     const acct = p.acct !== undefined ? p.acct : (p.account_id ? accounts.resolve(p.owner_id, p.account_id) : null);
+    if (c.comment) {
+      // 이미 만든 댓글 컨테이너: 처리 상태 확인 (오류·만료·사라졌으면 새로 만들고, 이미 게시됐으면 중복 게시하지 않음)
+      let st = null;
+      try { st = await threads.containerStatus(p.owner_id, c.comment, acct); } catch (e) { if (!notFound(e)) throw e; }
+      if (st?.status === 'PUBLISHED') {
+        setState(p.id, { comment_id: c.comment, publication_status: 'published', last_error_code: null, last_error_message: null });
+        return;
+      }
+      if (!st || st.status === 'ERROR' || st.status === 'EXPIRED') {
+        delete c.comment;
+      } else if (st.status !== 'FINISHED') {
+        c.comment_next = later(COMMENT.checkMs);
+        setState(p.id, { platform_container_ids: c, publication_status: 'publishing' });
+        return;
+      }
+    }
     if (!c.comment) {
       c.comment = await threads.createContainer(p.owner_id, { media_type: 'TEXT', text: p.comment_text, reply_to_id: p.platform_post_id }, acct);
-      setState(p.id, { platform_container_ids: c });
+      c.comment_next = later(COMMENT.checkMs); // 처리될 시간을 두고 다음 차례에 상태 확인 후 게시
+      setState(p.id, { platform_container_ids: c, publication_status: 'publishing' });
+      return;
     }
     const commentId = await threads.publish(p.owner_id, c.comment, acct);
     setState(p.id, { comment_id: commentId, publication_status: 'published', last_error_code: null, last_error_message: null });
   } catch (e) {
-    logError(p.owner_id, 'publish', e, { publication_id: p.id, step: 'comment' });
-    setState(p.id, { publication_status: 'comment_failed', last_error_code: e.code, last_error_message: `댓글 등록 실패: ${e.message}${e.detail ? ` (${e.detail})` : ''}` });
+    logError(p.owner_id, 'publish', e, { publication_id: p.id, step: 'comment', tries: (c.comment_tries || 0) + 1 });
+    c.comment_tries = (c.comment_tries || 0) + 1;
+    const detail = `${e.message}${e.detail ? ` (${e.detail})` : ''}`;
+    if (COMMENT_RETRYABLE.includes(e.code) && c.comment_tries < COMMENT.tries) {
+      if (notFound(e)) delete c.comment; // 컨테이너가 준비되지 않았거나 사라짐 → 다음에 새로 만듦
+      const min = COMMENT.backoffMin[Math.min(c.comment_tries - 1, COMMENT.backoffMin.length - 1)];
+      c.comment_next = later(min * 60000);
+      setState(p.id, { platform_container_ids: c, publication_status: 'publishing', last_error_code: e.code, last_error_message: `댓글 등록 대기 중: ${min}분 뒤 자동으로 다시 시도해요 (${c.comment_tries}/${COMMENT.tries - 1}회). 마지막 응답: ${detail}` });
+      return;
+    }
+    setState(p.id, { platform_container_ids: c, publication_status: 'comment_failed', last_error_code: e.code, last_error_message: `댓글 등록 실패: ${detail}` });
   }
 }
 
 function retry(ownerId, id) {
   const p = getOwned(ownerId, id);
   if (p.publication_status === 'failed') setState(id, { publication_status: 'scheduled', scheduled_at: db.now() });
-  else if (p.publication_status === 'comment_failed') setState(id, { publication_status: 'publishing', scheduled_at: db.now() });
+  else if (p.publication_status === 'comment_failed') {
+    const c = p.platform_container_ids;
+    delete c.comment_tries; delete c.comment_next;
+    setState(id, { publication_status: 'publishing', platform_container_ids: c });
+  }
   else throw new AppError('CONFLICT', { message: '재시도할 수 없는 상태입니다.' });
   return decorate(db.one('SELECT * FROM publication_jobs WHERE id = ?', id));
 }
@@ -250,4 +299,4 @@ async function tick() {
   }
 }
 
-module.exports = { videoFirst, schedule, process, retry, resolveVerify, cancel, reschedule, list, getOwned, tick, STATUS_LABEL, decorate };
+module.exports = { COMMENT, videoFirst, schedule, process, retry, resolveVerify, cancel, reschedule, list, getOwned, tick, STATUS_LABEL, decorate };

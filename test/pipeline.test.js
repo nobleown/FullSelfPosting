@@ -2613,6 +2613,14 @@ test('화면·투사 숫자가 있는 상품: 동작 계획이 화면 숫자를 
     const lf = production.lastClipFailure(img.id);
     assert.match(lf.reasons_ko.join(' '), /12:13/);
     assert.match(lf.fix_en, /exactly the same digits in every frame/);
+    // AI 시연 영상이 불합격이면 합격한 이미지로 사진 움직임 영상을 자동으로 (비용 0원) → 발행할 영상이 남음
+    const fb = j2.outcomes.fallback;
+    assert.ok(fb?.asset_id, JSON.stringify(fb));
+    assert.equal(fb.sources[0], img.id, '고른 이미지부터');
+    const pv = db.one('SELECT * FROM media_assets WHERE id = ?', fb.asset_id);
+    assert.deepEqual([pv.kind, pv.generation_model, pv.validation_status, pv.include_in_post, pv.ai_generated], ['final_video', 'photo-motion', 'pass', 1, 1]);
+    assert.equal(j2.totals.spent, production.getJob(r2.job.id, OWNER).totals.spent, '대신 만든 영상은 비용 없음');
+    assert.equal(j.outcomes.fallback, undefined, '합격한 AI 영상이 있으면 만들지 않음');
   } finally {
     mk.restore();
     settings.saveSection('budget', { clip_cap_krw: 0 });
@@ -2773,4 +2781,37 @@ test('빛·투사 방향(프로젝션 시계): 렌즈가 향하는 면에만 맺
   assert.equal(review.judgePhysics({ output_visible: true, output_surface: 'wall_behind_product', emitter_faces: 'unclear' }, o).ok, false);
   assert.equal(review.judgePhysics({ output_visible: true, output_surface: 'ceiling', emitter_faces: 'up' }, o).ok, true);
   assert.equal(review.judgePhysics({ output_visible: false, output_surface: 'none', emitter_faces: 'unclear' }, o).ok, true);
+});
+
+test('사진 움직임 영상: 합격·승인 이미지로만(고른 이미지부터), 새로 그린 장면 없이 합격 처리, 게시 가능 / 불합격 이미지는 거부', async () => {
+  const pv = require('../server/services/photovideo');
+  const pid = Number(db.run("INSERT INTO products (owner_id, title, stage) VALUES (?, '사진 영상 테스트 상품', 'edit')", OWNER).lastInsertRowid);
+  const mkImg = async (color, status, order, extra = {}) => {
+    const a = await assets.saveBuffer({ ownerId: OWNER, productId: pid, buffer: makeImage(dir, `pv-${color}.jpg`, color, '768x1024'), kind: 'ai_image', sourceType: 'ai_generation', rights: 'ai_from_verified', aiGenerated: true, model: 'fal-ai/flux-2-pro/edit', allowDuplicate: true, ...extra });
+    db.run('UPDATE media_assets SET validation_status = ?, include_in_post = ?, sort_order = ? WHERE id = ?', status, status === 'fail' ? 0 : 1, order, a.id);
+    return a.id;
+  };
+  await assert.rejects(pv.make(OWNER, pid), (e) => e.code === 'ASSETS_INSUFFICIENT', '합격 이미지가 없으면 만들지 않음');
+  const a1 = await mkImg('red', 'pass', 1);
+  const a2 = await mkImg('green', 'approved', 2);
+  const bad = await mkImg('gray', 'fail', 3);
+  const a3 = await mkImg('blue', 'pass', 4);
+  const r = await pv.make(OWNER, pid, { first: a3 });
+  assert.deepEqual(r.sources, [a3, a1, a2], '고른 이미지부터, 불합격 이미지는 빠짐');
+  assert.ok(r.seconds >= 7 && r.seconds <= 10, `${r.seconds}초`);
+  const v = db.one('SELECT * FROM media_assets WHERE id = ?', r.asset.id);
+  assert.deepEqual([v.kind, v.asset_type, v.validation_status, v.include_in_post, v.rights_status], ['final_video', 'video', 'pass', 1, 'ai_from_verified']);
+  const info = await ffmpeg.probe(assets.absPath(v.storage_key));
+  assert.deepEqual([info.width, info.height], [720, 960]);
+  const q = db.one('SELECT review_model, review_status FROM quality_reviews WHERE asset_id = ?', v.id);
+  assert.deepEqual([q.review_model, q.review_status], ['photo-motion', 'PASS'], '다시 검수하지 않고(비용 0원) 합격 기록');
+  // 불합격 이미지를 직접 고르면 거부
+  await assert.rejects(pv.make(OWNER, pid, { assetIds: [a1, bad] }), (e) => e.code === 'QA_FAILED' && e.message.includes(`#${bad}`));
+  // 게시 검증 통과 (AI 소재지만 합격 처리됨)
+  try {
+    const pub = publisher.schedule(OWNER, pid, { media_asset_ids: [v.id, a1], post_text: '사진 영상 테스트 글이에요. 이건 직접 써 보고 남기는 기록이에요.', comment_text: '', scheduled_at: new Date(Date.now() + 3600000).toISOString() });
+    assert.ok(pub.id);
+  } catch (e) {
+    assert.ok(!['QA_FAILED', 'RIGHTS_UNVERIFIED'].includes(e.code), `게시 소재 검증에서 막히면 안 됨: ${e.code} ${e.message}`);
+  }
 });

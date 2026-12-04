@@ -1197,6 +1197,19 @@ async function stepReview(job) {
     fresh.finals = o.finals;
     saveOutcomes(job.id, fresh);
   }
+  // AI 시연 영상이 불합격이면 합격한 이미지로 사진 움직임 영상을 바로 만든다 (비용 0원) → 발행할 영상이 항상 남게
+  const plan = db.J(job.plan, {});
+  const finalsNow = Object.values(o.finals || {});
+  if (plan.clip_mode && !o.fallback && !finalsNow.some((f) => ['PASS', 'REVIEW'].includes(f.review))) {
+    try {
+      const r = await require('./photovideo').make(job.owner_id, job.product_id, { first: plan.reference_asset_id, reason: 'ai_video_failed' });
+      o.fallback = { asset_id: r.asset.id, seconds: r.seconds, sources: r.sources };
+    } catch (e) {
+      o.fallback = { error: `${e.message}${e.hint ? ` ${e.hint}` : ''}` };
+      logError(job.owner_id, 'photo_video', e, { job_id: job.id });
+    }
+    const fresh = outcomesOf(job); fresh.fallback = o.fallback; saveOutcomes(job.id, fresh);
+  }
   finalize(db.one('SELECT * FROM generation_jobs WHERE id = ?', job.id));
 }
 

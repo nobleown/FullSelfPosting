@@ -182,6 +182,12 @@ async function reviewImage(ownerId, asset, refs, { physical, operation, optics =
   return { ...out, extra_calls: phys ? 1 : 0 };
 }
 
+/** 이미 합격한 이미지로만 만든 영상(사진 움직임): 새로 그린 프레임이 없어 다시 검수하지 않고 합격으로 기록 */
+function storeDerived(assetId, technical = {}) {
+  const s = { identity: 100, realism: 100, consistency: 100, interaction: 100, camera: 100, clarity: 100, hands_present: false, critical_failures: [], failure_reasons: [], uncertain_items: ['합격한 이미지로만 만든 사진 움직임 영상 (새로 그린 장면 없음)'] };
+  return store(assetId, 'photo-motion', s, 100, 'PASS', { ...technical, derived: 'photo_motion' });
+}
+
 async function reviewVideo(ownerId, asset, refs, { sceneNote = '', display = '', watermark = null } = {}) {
   const passScore = settings.getSection('production').qa_pass_score;
   const file = assets.absPath(asset.storage_key);
@@ -276,4 +282,4 @@ async function framingBox(ownerId, file, duration) {
   return b;
 }
 
-module.exports = { physicsNote, judgePhysics, physicsCheck, displayRule, overlayCheck, storeOverlayFail, computeScore, classify, reviewImage, reviewVideo, framingBox, WEIGHTS, CRITICAL, REVIEW_SCHEMA };
+module.exports = { storeDerived, physicsNote, judgePhysics, physicsCheck, displayRule, overlayCheck, storeOverlayFail, computeScore, classify, reviewImage, reviewVideo, framingBox, WEIGHTS, CRITICAL, REVIEW_SCHEMA };

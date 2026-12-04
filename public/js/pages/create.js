@@ -799,7 +799,10 @@ async function stepMedia(env) {
       ${job.error_message ? errorBox({ message: job.error_message, code: job.error_code, hint: job.error_code === 'PROVIDER_PAYMENT_REQUIRED' || /balance|잔액/i.test(job.error_message) ? '공급자 대시보드에서 크레딧을 충전한 뒤 “실패한 것만 다시 생성”을 누르세요. 실패한 요청은 과금되지 않았어요. (fal.ai: fal.ai/dashboard/billing)' : undefined }) : ''}
       <ul class="steps-list">${sc.map((s) => `<li><span class="ic ${s.scene_status === 'done' ? 'ok' : s.scene_status === 'failed' ? 'bad' : s.scene_status === 'running' ? 'run' : ''}">${s.scene_status === 'done' ? '✓' : s.scene_status === 'failed' ? '!' : '…'}</span>
         <div><b>${s.scene_type === 'ai_image' ? 'AI 실사 이미지' : 'AI 영상'}</b>${s.scene_status === 'running' ? ` <span class="hint">${esc(({ IN_QUEUE: `fal.ai 대기열에서 순서 기다리는 중${s.extra.queue_position != null ? ` (${s.extra.queue_position}번째)` : ''}`, IN_PROGRESS: '생성 중', COMPLETED: '마무리 중' })[s.extra.provider_status] || s.extra.provider_status || '생성 중')}</span>` : ''}${s.validation_status && s.validation_status !== 'unchecked' ? ` <span class="hint">· 검수 ${esc(s.validation_status)}</span>` : ''}${s.actual_cost ? ` <span class="hint">· ${won(s.actual_cost)}</span>` : ''}${s.error_message ? `<div class="hint" style="color:var(--bad)">${esc(s.error_message)}</div>` : ''}</div></li>`).join('')}
-        ${finals.map((f) => `<li><span class="ic ${f.review === 'PASS' ? 'ok' : f.status === 'failed' || f.review === 'FAIL' ? 'bad' : 'run'}">${f.review === 'PASS' ? '✓' : f.status === 'failed' || f.review === 'FAIL' ? '!' : '…'}</span><div><b>${esc(f.label || '최종 영상')}</b> <span class="hint">${f.duration ? `${f.duration.toFixed(1)}초` : ''}${f.score != null ? ` · ${f.score}점` : ''}</span>${f.error ? `<div class="hint" style="color:var(--bad)">${esc(f.error)}</div>` : ''}${watermarkNote(f.watermark)}</div></li>`).join('')}</ul>
+        ${finals.map((f) => `<li><span class="ic ${f.review === 'PASS' ? 'ok' : f.status === 'failed' || f.review === 'FAIL' ? 'bad' : 'run'}">${f.review === 'PASS' ? '✓' : f.status === 'failed' || f.review === 'FAIL' ? '!' : '…'}</span><div><b>${esc(f.label || '최종 영상')}</b> <span class="hint">${f.duration ? `${f.duration.toFixed(1)}초` : ''}${f.score != null ? ` · ${f.score}점` : ''}</span>${f.error ? `<div class="hint" style="color:var(--bad)">${esc(f.error)}</div>` : ''}${watermarkNote(f.watermark)}</div></li>`).join('')}
+        ${job.outcomes.fallback ? (job.outcomes.fallback.asset_id
+    ? `<li><span class="ic ok">✓</span><div><b>사진 움직임 영상 (대신 만듦)</b> <span class="hint">${job.outcomes.fallback.seconds}초 · 이미지 ${job.outcomes.fallback.sources.length}장 · 무료</span><div class="hint">AI 영상이 불합격이라 합격한 이미지로만 만든 영상을 게시에 넣어 뒀어요. 새로 그린 장면이 없어 숫자·모양이 틀어지지 않아요. 아래 소재 목록에서 확인하세요.</div></div></li>`
+    : `<li><span class="ic bad">!</span><div><b>사진 움직임 영상</b><div class="hint" style="color:var(--bad)">${esc(job.outcomes.fallback.error)}</div></div></li>`) : ''}</ul>
       <div class="row between" style="margin-top:10px"><span class="hint">사용 ${won(job.totals.spent)}${job.totals.reserved ? ` · 예약 ${won(job.totals.reserved)}` : ''}${job.totals.pending ? ` · 정산 대기 ${won(job.totals.pending)}` : ''} / 최대 ${won(job.budget_cap_krw)}</span>
         <div class="row">${canRetry ? '<button class="btn sm" id="retryJob" data-busy="요청 중…">실패한 것만 다시 생성</button>' : ''}</div></div><div id="jobOut"></div></div>`;
     drawTasks();
@@ -814,12 +817,14 @@ async function stepMedia(env) {
     const list = env.assets.filter((a) => a.kind !== 'ai_video' && a.kind !== 'original_video' && !a.clip_start);
     const included = list.filter((a) => a.include_in_post);
     drawTasks();
-    box.innerHTML = list.length ? `<div class="media-grid">${list.map((a) => {
+    const photoOk = list.some((a) => a.asset_type === 'image' && ((a.kind === 'ai_image' && ['pass', 'approved'].includes(a.validation_status)) || (a.kind === 'original_image' && a.usable && a.rights_status !== 'reference_only' && a.source_type !== 'usage_ref')));
+    const photoBar = photoOk ? `<div class="row between" style="gap:8px;flex-wrap:wrap;margin-bottom:10px"><span class="hint" style="flex:1 1 220px;min-width:0;white-space:normal">🎞 <b>사진 움직임 영상</b>: 합격한 이미지만 이어 붙이고 확대·이동만 줘요. 새로 그리는 장면이 없어 숫자·모양·손이 틀어지지 않고, 무료로 몇 초면 만들어져요.</span><button class="btn sm" id="photoVid" data-busy="만드는 중…">🎞 사진으로 영상 만들기 (무료)</button></div><div id="photoOut"></div>` : '';
+    box.innerHTML = list.length ? `${photoBar}<div class="media-grid">${list.map((a) => {
       const order = included.indexOf(a) + 1;
       const needsApprove = a.ai_generated && !['pass', 'approved', 'fail'].includes(a.validation_status);
       return `<div class="media ${a.include_in_post ? 'picked' : 'excluded'}">
         <div class="frame" data-view="${a.id}" data-type="${a.asset_type}">${a.thumb_url ? `<img src="${a.thumb_url}" alt="" loading="lazy">` : ''}${a.asset_type === 'video' ? '<div class="play"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z" fill="currentColor"/></svg></div>' : ''}${order ? `<span class="order">${order}</span>` : ''}${a.ai_generated ? '<span class="tag badge brand">AI</span>' : ''}</div>
-        <div class="meta"><div class="row"><span class="badge">${a.kind === 'final_video' && a.ai_generated ? 'AI 시연 영상' : KIND[a.kind] || a.kind}</span>${a.validation_status !== 'unchecked' ? statusBadge(a.validation_status, ({ pass: '검수 통과', review: '확인 필요', fail: '불합격', approved: '승인', error: '검수 오류' })[a.validation_status]) : ''}</div>
+        <div class="meta"><div class="row"><span class="badge">${a.generation_model === 'photo-motion' ? '사진 움직임 영상' : a.kind === 'final_video' && a.ai_generated ? 'AI 시연 영상' : KIND[a.kind] || a.kind}</span>${a.validation_status !== 'unchecked' ? statusBadge(a.validation_status, ({ pass: '검수 통과', review: '확인 필요', fail: '불합격', approved: '승인', error: '검수 오류' })[a.validation_status]) : ''}</div>
           ${a.quality_score != null ? `<span class="faint">품질 ${a.quality_score}점${a.cost_krw ? ` · ${won(a.cost_krw)}` : ''}</span>` : ''}
           ${needsApprove ? `<button class="btn sm" data-approve="${a.id}">확인 후 사용 승인</button>` : ''}
           ${a.kind === 'ai_image' ? `<button class="btn sm" data-regen="${a.id}" title="마음에 들지 않으면 다시 만들기">↻ 다시 만들기</button>` : ''}
@@ -833,6 +838,7 @@ async function stepMedia(env) {
     box.querySelectorAll('[data-include]').forEach((b) => { b.onclick = async () => { await api.patch(`/assets/${b.dataset.include}`, { include_in_post: b.dataset.on !== '1' }); await refreshAssets(); drawPick(); }; });
     box.querySelectorAll('[data-regen]').forEach((b) => { b.onclick = () => regen(Number(b.dataset.regen)); });
     box.querySelectorAll('[data-vid]').forEach((b) => { b.onclick = () => videoModal(Number(b.dataset.vid)); });
+    box.querySelector('#photoVid')?.addEventListener('click', (e) => busy(e.currentTarget, () => makePhotoVideo(null, box.querySelector('#photoOut'))));
     box.querySelectorAll('[data-approve]').forEach((b) => { b.onclick = async () => { try { await api.patch(`/assets/${b.dataset.approve}`, { approve: true }); await refreshAssets(); drawPick(); } catch (x) { toast(x.message, 'bad'); } }; });
     box.querySelectorAll('[data-del]').forEach((b) => { b.onclick = async () => { if (await confirmBox('삭제할까요?', { ok: '삭제', danger: true })) { await api.del(`/assets/${b.dataset.del}`); await refreshAssets(); draw(); } }; });
     box.querySelectorAll('[data-move]').forEach((b) => {
@@ -866,6 +872,16 @@ async function stepMedia(env) {
     });
   }
 
+  // 사진 움직임 영상: 합격한 이미지(게시에 넣은 순서, first 가 있으면 그 이미지부터)로만 만든 영상. 비용 0원, 바로 게시에 들어감
+  async function makePhotoVideo(first, outEl) {
+    try {
+      const r = await api.run(`/products/${id}/photo-video`, first ? { first } : {});
+      await refreshAssets(); drawPick();
+      toast(`사진 움직임 영상을 만들었어요 (${r.seconds}초 · 이미지 ${r.sources.length}장 · 무료). 게시에 넣어 뒀어요.`);
+      return r;
+    } catch (x) { if (outEl) outEl.innerHTML = errorBox(x); else toast(x.message, 'bad'); return null; }
+  }
+
   // 고른 AI 이미지 → 3~6초 시연 영상: 방식(변화 과정 / 장면 움직이기)·길이·장면 문구를 고르고, 만들기 전에 예상 비용·남은 금액을 먼저 보여줌
   async function videoModal(assetId) {
     const a = env.assets.find((x) => x.id === assetId);
@@ -895,6 +911,9 @@ async function stepMedia(env) {
             ${info.recommended === true ? '<span class="badge ok">AI 추천: 움직임이 있어야 매력이 보여요</span>' : info.recommended === false ? '<span class="badge">AI 의견: 사진만으로도 충분해요</span>' : ''}
             ${info.reason ? `<div class="hint">${esc(info.reason)}</div>` : ''}
             <dl class="kv"><dt>예상 비용</dt><dd><b>${cost}</b></dd><dt>${info.scope === 'clip' ? '시연 영상 1개 상한' : '이 스레드 남은 금액'}</dt><dd>${won(info.room_krw)}</dd>${info.label ? `<dt>영상</dt><dd>${esc(info.label)}${info.seconds ? ` · ${info.seconds}초` : ''}</dd>` : ''}${(demo || shorts) && info.start_model ? `<dt>${shorts ? '첫 장면' : '시작 장면'}</dt><dd>${esc(info.start_model.label)}</dd>` : ''}</dl></div></div>
+        <div class="alert info" style="margin-bottom:10px"><b>🎞 오류 없는 영상이 필요하면: 사진 움직임 영상 (무료)</b>
+          <div class="hint">이 이미지부터 합격한 이미지들을 이어 붙이고 확대·이동만 줘요. AI가 새로 그리는 장면이 없어서 숫자가 바뀌거나 모양·손이 틀어질 일이 없고, 몇 초면 끝나요. 아래 AI 시연 영상이 불합격해도 이 영상이 자동으로 만들어져요.</div>
+          <div class="row" style="justify-content:flex-end;margin-top:6px"><button class="btn sm" id="vdPhoto" data-busy="만드는 중…">🎞 사진 움직임 영상 바로 만들기</button></div><div id="vdPhotoOut"></div></div>
         ${info.last_failure ? `<div class="alert warn" style="margin-bottom:10px"><b>이 이미지로 만든 지난 영상은 불합격했어요.</b> ${esc(info.last_failure.reasons_ko.join(' · '))}<div class="hint">이번에는 이 점을 피하도록 지시해요.</div></div>` : ''}
         ${modeList.length > 1 ? `<div class="field" style="margin-bottom:10px"><label>영상 방식</label><div class="row" style="gap:6px;flex-wrap:wrap">
           ${modeList.map((k) => `<button class="btn sm ${info.mode === k ? 'primary' : ''}" data-mode="${k}">${esc(info.mode_labels?.[k] || k)}${info.suggested_mode === k ? ' · 추천' : ''}</button>`).join('')}</div>
@@ -931,6 +950,7 @@ async function stepMedia(env) {
       wmBox.ontoggle = () => { st.wmOpen = wmBox.open; };
       watermarkPanel(m.el.querySelector('#vdWm'), { thumb: a?.thumb_url }).then((p) => { if (p) wmSum(p.get()); });
       m.el.querySelector('#vdWm').addEventListener('change', () => setTimeout(() => api.get('/watermark').then((r) => wmSum(r.watermark)).catch(() => {}), 900));
+      m.el.querySelector('#vdPhoto').onclick = (e) => busy(e.currentTarget, async () => { const r = await makePhotoVideo(assetId, m.el.querySelector('#vdPhotoOut')); if (r) m.close(); });
       m.el.querySelectorAll('[data-mode]').forEach((b) => { b.onclick = () => reload({ mode: b.dataset.mode, seconds: null, model_id: null }, true); });
       m.el.querySelectorAll('[data-model]').forEach((b) => { b.onclick = () => reload({ mode: info.mode, model_id: b.dataset.model }); });
       m.el.querySelectorAll('[data-sec]').forEach((b) => { b.onclick = () => reload({ mode: info.mode, model_id: info.model_id, seconds: Number(b.dataset.sec) }); });

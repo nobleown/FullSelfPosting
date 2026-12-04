@@ -483,6 +483,11 @@ r.post('/products/:id/usage-refs', express.raw({ type: () => true, limit: 15 * 1
   const optics = await require('../services/creative').ensureOptics(uid(req), pid).catch(() => null);
   res.json({ asset: assets.decorate(asset), operation: d.operation, optics, usage_count: analysisSvc.usageRefs(pid, uid(req)).length });
 }));
+// 사진 움직임 영상: 합격한 이미지로만 만든 영상 (AI가 새로 그리는 장면 없음, 비용 0원, 몇 초)
+r.post('/products/:id/photo-video', heavy('photo_video', (req) => req.params.id, async (req) => {
+  const ids = Array.isArray(req.body?.asset_ids) ? req.body.asset_ids.map(Number).filter(Number.isFinite).slice(0, 4) : null;
+  return require('../services/photovideo').make(uid(req), int(req.params.id), { assetIds: ids?.length ? ids : null, first: req.body?.first ? int(req.body.first) : null });
+}));
 r.put('/products/:id/design/operation', a(async (req, res) => res.json({ operation: await require('../services/creative').setOperationNote(uid(req), int(req.params.id), req.body?.note) })));
 r.get('/products/:id/references', (req, res) => { products.getOwned(int(req.params.id), uid(req)); res.json({ items: writer.references(uid(req), int(req.params.id), 5) }); });
 r.post('/products/:id/write', auth.requireFeature('publish'), heavy('write', (req) => req.params.id, async (req) => ({ draft: await writer.generate(uid(req), int(req.params.id), req.body || {}) })));

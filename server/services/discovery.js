@@ -591,11 +591,15 @@ async function cycle(ownerId, trigger = 'schedule', { forceOverseas = false } = 
   const runId = db.run('INSERT INTO discovery_runs (owner_id, trigger) VALUES (?, ?)', ownerId, trigger).lastInsertRowid;
   const stats = emptyStats();
   const errors = [];
+  const took = {};
   const step = async (name, fn) => {
+    const lag = require('./lag');
+    lag.mark(`discovery:${name}`);
+    const t = Date.now();
     try { await fn(); } catch (e) {
       errors.push({ step: name, code: e.code || null, message: String(e.message || e).slice(0, 200) });
       logError(ownerId, 'discovery', e, { step: name });
-    }
+    } finally { took[name] = Date.now() - t; lag.mark(`discovery:${name} 끝`); }
   };
   try {
     const cfg = settings.getSection('discovery');
@@ -626,7 +630,7 @@ async function cycle(ownerId, trigger = 'schedule', { forceOverseas = false } = 
   } finally {
     db.run('UPDATE discovery_runs SET finished_at = ?, stats = ?, errors = ? WHERE id = ?', db.now(), db.S(stats), db.S(errors), runId);
     running.delete(ownerId);
-    if (process.env.NODE_ENV !== 'test') console.log(`[discovery] owner=${ownerId} ${Object.entries(stats).filter(([, v]) => v).map(([k, v]) => `${k}=${v}`).join(' ')}${errors.length ? ` errors=${errors.map((e) => e.step).join(',')}` : ''}`);
+    if (process.env.NODE_ENV !== 'test') console.log(`[discovery] owner=${ownerId} ${Object.entries(stats).filter(([, v]) => v).map(([k, v]) => `${k}=${v}`).join(' ')}${errors.length ? ` errors=${errors.map((e) => e.step).join(',')}` : ''} ms=${JSON.stringify(took)}`);
   }
   return { run_id: runId, stats, errors };
 }

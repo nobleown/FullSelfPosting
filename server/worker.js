@@ -56,12 +56,14 @@ function scheduledCollect() {
  *  - 작업 루프(5초): AI 제작, 일상글 생성, 자동 수집, 토큰 갱신, 성과 수집, 자동 만들기.
  */
 async function publishTick() {
+  require('./services/lag').mark('worker:publish');
   try { await publisher.tick(); } catch (e) { logError(null, 'worker', e, { part: 'publisher' }); }
   try { await require('./services/daily').publishDue(); } catch (e) { logError(null, 'worker', e, { part: 'daily_publish' }); }
 }
 
 /** 오래 걸린 구간은 서버 로그에 남긴다 (제작 지연 원인 추적) */
 async function timed(part, fn) {
+  require('./services/lag').mark(`worker:${part}`);
   const t = Date.now();
   try { return await fn(); } finally { const ms = Date.now() - t; if (ms > 15000) console.log(`[worker] ${part} ${Math.round(ms / 1000)}s`); }
 }
@@ -69,7 +71,7 @@ async function workTick() {
   try { await timed('production', () => production.tick()); } catch (e) { logError(null, 'worker', e, { part: 'production' }); }
   try { await timed('daily', () => require('./services/daily').generateDue()); } catch (e) { logError(null, 'worker', e, { part: 'daily_generate' }); }
   try { await timed('token', () => refreshTokens()); } catch (e) { logError(null, 'worker', e, { part: 'token' }); }
-  try { scheduledCollect(); } catch (e) { logError(null, 'worker', e, { part: 'collect' }); }
+  try { require('./services/lag').mark('worker:collect'); scheduledCollect(); } catch (e) { logError(null, 'worker', e, { part: 'collect' }); }
   for (const extra of workTick.extras) { try { await timed(extra.name || 'extra', () => extra()); } catch (e) { logError(null, 'worker', e, { part: extra.name || 'extra' }); } }
 }
 workTick.extras = [];

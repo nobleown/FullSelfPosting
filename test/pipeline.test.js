@@ -3148,12 +3148,17 @@ test('흔적이 남는 동작(그리기): 계획이 도구 끝·새 흔적 양�
   let planAsk = '';
   let overlayPrompt = '';
   let finalReviewPrompt = '';
+  let planCalls = 0;
   let badFrom = 9; // 9번째 장면(4초)부터 펜이 닿지 않은 곳에 점이 생김 (흔적 영상은 0초부터 0.5초마다)
   let ghosts = [];
   const subs = [];
   const gemText = (o) => JSON.parse(o.body).contents[0].parts[0].text || '';
   const mk = apiMock([
-    [(u, o) => /generativelanguage/.test(u) && gemText(o).startsWith('[고른 이미지]'), (u, o) => { planAsk = JSON.parse(o.body).contents[0].parts.map((x) => x.text || '').join('\n'); return geminiReply(PLAN); }],
+    [(u, o) => /generativelanguage/.test(u) && gemText(o).startsWith('[고른 이미지]'), (u, o) => {
+      planAsk = JSON.parse(o.body).contents[0].parts.map((x) => x.text || '').join('\n');
+      planCalls += 1;
+      return planCalls === 1 ? json(200, { candidates: [{ finishReason: 'RECITATION' }] }) : geminiReply(PLAN); // 첫 요청은 Gemini 가 답을 막음 → 1회 재시도
+    }],
     [(u, o) => /generativelanguage/.test(u) && gemText(o).includes('0.5초마다 뽑은 장면'), (u, o) => {
       overlayPrompt = gemText(o);
       const n = JSON.parse(o.body).contents[0].parts.filter((p) => p.inlineData).length;
@@ -3168,6 +3173,7 @@ test('흔적이 남는 동작(그리기): 계획이 도구 끝·새 흔적 양�
     const v = await production.videoFromImage(OWNER, img.id, { preview: true });
     assert.equal(v.ok, true, JSON.stringify(v.blockers));
     assert.match(planAsk, /leaves_marks/, '계획이 흔적 남는 동작인지 묻는다');
+    assert.equal(planCalls, 2, 'Gemini 가 답을 막으면(RECITATION) 한 번 더 시도');
     assert.match(planAsk, /3초 안에 그릴 수 있는 만큼만/);
     assert.notEqual(v.suggested_mode, 'demo', '두 그림을 섞는 처음→끝 방식은 추천하지 않음');
     const plan = require('../server/services/clipplan').get(pid, img.id);

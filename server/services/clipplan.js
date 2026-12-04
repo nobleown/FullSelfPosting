@@ -125,11 +125,21 @@ async function ensure(ownerId, asset) {
       '모든 _en 문장(display_text_en 제외)에는 글자·자막·로고·앱·아이콘·그래픽에 관한 단어와 숫자를 쓰지 마세요. 상품 자체 화면은 the display, the projected time 처럼만 부르세요. 사진에 없는 효과·과장·비교 연출도 쓰지 마세요.',
     ].join('\n') },
   ];
+  const system = '당신은 짧은 상품 시연 영상(쇼츠) 감독입니다. 실제로 찍을 수 있는 단순한 동작 하나로 상품의 쓸모를 보여줍니다.';
+  const cost = settings.getSection('budget').gemini_call_krw || 0;
   try {
-    const r = await gemini.generateJSON({ ownerId, parts, schema: SCHEMA, temperature: 0.4,
-      system: '당신은 짧은 상품 시연 영상(쇼츠) 감독입니다. 실제로 찍을 수 있는 단순한 동작 하나로 상품의 쓸모를 보여줍니다.' });
+    let r;
+    try {
+      r = await gemini.generateJSON({ ownerId, parts, schema: SCHEMA, temperature: 0.4, system });
+    } catch (e) {
+      // Gemini 가 답을 막거나(RECITATION) 시간이 넘으면: 참고 영상 장면을 빼고 한 번 더 (계획이 없으면 원문 영상의 여러 동작 문장으로 만들게 됨)
+      if (!/RECITATION|SAFETY|응답 없음/.test(`${e.detail || ''}${e.message || ''}`) && e.code !== 'PROVIDER_TIMEOUT') throw e;
+      require('./logs').logError(ownerId, 'clip_plan', e, { asset_id: asset.id, retry: true });
+      if (cost) require('./budget').recordSpent({ ownerId, productId: asset.product_id, provider: 'gemini', modelId: 'retry', krw: cost, note: `시연 영상 동작 설계(재시도 전 1회) · 상품 #${asset.product_id}` });
+      const lite = parts.filter((x, i) => !(x.text && x.text.startsWith('[참고 영상 장면')) && !(i > 0 && parts[i - 1].text?.startsWith('[참고 영상 장면')));
+      r = await gemini.generateJSON({ ownerId, parts: lite, schema: SCHEMA, temperature: 0.8, timeoutMs: 120000, system });
+    }
     const plan = clean(r.json);
-    const cost = settings.getSection('budget').gemini_call_krw || 0;
     if (cost) require('./budget').recordSpent({ ownerId, productId: asset.product_id, provider: 'gemini', modelId: r.model, krw: cost, note: `시연 영상 동작 설계 · 상품 #${asset.product_id}` });
     if (plan) save(ownerId, asset.product_id, asset.id, plan);
     return plan;

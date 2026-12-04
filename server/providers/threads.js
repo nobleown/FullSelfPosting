@@ -97,8 +97,8 @@ async function publish(ownerId, creationId, acct) {
   return body.id;
 }
 
-async function getPost(ownerId, id, acct) {
-  return call(ownerId, `/${id}`, { params: { fields: 'id,permalink,timestamp' }, token: acct?.access_token });
+async function getPost(ownerId, id, acct, fields = 'id,permalink,timestamp') {
+  return call(ownerId, `/${id}`, { params: { fields }, token: acct?.access_token });
 }
 
 module.exports = { test, refreshToken, exchangeToken, keywordSearch, createContainer, containerStatus, publish, getPost };

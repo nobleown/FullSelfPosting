@@ -1298,4 +1298,97 @@ async function runProbeProjClean(runId) {
   log(`probeprojclean ${runId} 끝`);
 }
 
-module.exports = { runProbeDraw, runProbeSpend, runProbeSpendFix, runProbeSb, runProbeProjClean, runProbeProj2, runProbeProj, runProbeStats, runProbeOptics, runProbeWm, runProbePrompt, runProbeSet, runProbeClip, runProbeCost, runProbeJob, runProbeCp, runProbeImg, runProbeVid, run, run3, runImages, runFix, runProbe, runProbeIg, runProbeIg2, runProbeNaver, runProbeDisc, runProbeDisc2 };
+/**
+ * probelink|pid,pid — 댓글 속 파트너스 링크 점검 (읽기 전용: 데이터 변경·AI 비용 없음)
+ * 1) 저장된 링크(딥링크 API 결과)와 초안·게시 댓글 속 링크가 같은지
+ * 2) 단축 링크가 쿠팡 어디로 보내는지 (한 단계만 열어 보고 따라가지 않음)
+ * 3) Threads 에 실제로 달린 댓글 글자에 링크가 그대로 있는지
+ * 4) 쿠팡파트너스 리포트(최근 30일)에 subId(ta상품ID)별 클릭·주문이 잡히는지
+ */
+async function runProbeLink(runId) {
+  const ids = String(runId.split('|')[1] || '').split(',').map((x) => Number(String(x).replace('#', ''))).filter(Boolean);
+  const rows = ids.length ? ids.map((id) => db.one('SELECT id, owner_id, title, affiliate, draft, matched_candidate_id FROM products WHERE id = ?', id)).filter(Boolean)
+    : db.all("SELECT id, owner_id, title, affiliate, draft, matched_candidate_id FROM products WHERE json_extract(affiliate, '$.shorten_url') IS NOT NULL ORDER BY id DESC LIMIT 8");
+  const urlsIn = (t) => [...String(t || '').matchAll(/https?:\/\/[^\s)>\]"']+/g)].map((m) => m[0]);
+  const mask = (t) => (t ? `${String(t).slice(0, 4)}…${String(t).slice(-2)}(${String(t).length}자)` : null);
+  const parse = (u) => {
+    try {
+      const x = new URL(u);
+      return { host: x.hostname, path: x.pathname.slice(0, 40), lptag: mask(x.searchParams.get('lptag')), subid: x.searchParams.get('subid') || x.searchParams.get('subId'),
+        product: x.searchParams.get('pageKey') || (/\/products\/(\d+)/.exec(x.pathname) || [])[1] || null, itemId: x.searchParams.get('itemId'), keys: [...x.searchParams.keys()].join(',') };
+    } catch { return null; }
+  };
+  const tags = new Map();
+  let opened = 0;
+  const threads = require('./providers/threads');
+  const accounts = require('./services/accounts');
+  for (const p of rows) {
+    const aff = db.J(p.affiliate, {});
+    const dr = db.J(p.draft, {});
+    const c = p.matched_candidate_id ? db.one('SELECT coupang_product_id, name FROM coupang_candidates WHERE id = ?', p.matched_candidate_id) : null;
+    const L = aff.landing_url ? new URL(aff.landing_url) : null;
+    const tag = L?.searchParams.get('lptag');
+    if (tag) tags.set(tag, [...(tags.get(tag) || []), p.id]);
+    log(`probelink #${p.id} ${short(p.title, 40)} | 매칭 쿠팡상품=${c?.coupang_product_id || '-'} 저장상품=${aff.coupang_product_id || '-'} 같음=${!!c && String(c.coupang_product_id) === String(aff.coupang_product_id)} | via=${aff.via || '-'} sub_id=${aff.sub_id || '-'} 기대=ta${p.id}`);
+    log(`probelink #${p.id} 단축=${aff.shorten_url || '-'} | landing=${JSON.stringify(parse(aff.landing_url))} | original=${JSON.stringify(parse(aff.original_url))} | 검증=${short(JSON.stringify(aff.checks || null), 200)} ${aff.verified_at || ''}`);
+    const du = urlsIn(dr.comment_text);
+    log(`probelink #${p.id} 초안 댓글 링크 ${du.length}개 · 전부 저장 링크와 같음=${du.length > 0 && du.every((u) => u === aff.shorten_url)} · 종류 ${JSON.stringify([...new Set(du)])}`);
+    for (const j of db.all('SELECT id, owner_id, account_id, publication_status AS s, comment_text, comment_id, published_at FROM publication_jobs WHERE product_id = ? ORDER BY id DESC LIMIT 3', p.id)) {
+      const ju = urlsIn(j.comment_text);
+      log(`probelink #${p.id} 게시작업 ${j.id} ${j.s} ${j.published_at || ''} 댓글ID=${j.comment_id || '-'} 링크 ${ju.length}개 · 전부 저장 링크와 같음=${ju.length > 0 && ju.every((u) => u === aff.shorten_url)} · 종류 ${JSON.stringify([...new Set(ju)])}`);
+      if (j.comment_id) {
+        try {
+          const acct = j.account_id ? accounts.resolve(j.owner_id, j.account_id) : null;
+          const t = await threads.getPost(j.owner_id, j.comment_id, acct, 'id,text,permalink');
+          const tu = urlsIn(t.text);
+          log(`probelink #${p.id} Threads 실제 댓글 링크 ${tu.length}개 · 전부 저장 링크와 같음=${tu.length > 0 && tu.every((u) => u === aff.shorten_url)} · ${JSON.stringify([...new Set(tu)])} ${t.permalink || ''}`);
+        } catch (e) { log(`probelink #${p.id} Threads 댓글 읽기 실패 ${e.code || ''} ${short(e.message, 160)}`); }
+      }
+    }
+    if (aff.shorten_url && opened < 3) {
+      opened += 1;
+      try {
+        const r = await fetch(aff.shorten_url, { redirect: 'manual', signal: AbortSignal.timeout(15000) });
+        const loc = r.headers.get('location');
+        const to = loc ? new URL(loc, aff.shorten_url).href : null;
+        log(`probelink #${p.id} 단축 링크 열기 → HTTP ${r.status} 이동=${JSON.stringify(parse(to))} · landing 과 같음=${!!to && to === aff.landing_url}`);
+        if (to && to !== aff.landing_url) log(`probelink #${p.id} 이동 주소 원문(태그 가림) ${short(to.replace(/(lptag=)[^&]+/, '$1***'), 400)}`);
+      } catch (e) { log(`probelink #${p.id} 단축 링크 열기 실패 ${short(e.cause?.code || e.message, 160)}`); }
+    }
+  }
+  log(`probelink 파트너스 태그(lptag) ${tags.size}종: ${[...tags].map(([t, ps]) => `${mask(t)}→상품 ${ps.join(',')}`).join(' | ')}`);
+  const owners = [...new Set(rows.map((r) => r.owner_id))];
+  const coupang = require('./providers/coupang');
+  const creds = require('./credentials');
+  const ymd = (ms) => new Date(ms + 9 * 3600000).toISOString().slice(0, 10).replace(/-/g, '');
+  const now = Date.now();
+  const start = ymd(now - 29 * 86400000); const end = ymd(now);
+  for (const o of owners) {
+    if (!creds.resolve(o, 'coupang', { required: false })) { log(`probelink 회원 ${o} 쿠팡 키 없음`); continue; }
+    for (const kind of ['clicks', 'orders', 'commission']) {
+      try {
+        const all = [];
+        for (let page = 0; page < 5; page++) { const rs = await coupang.report(o, kind, start, end, page); all.push(...rs); if (rs.length < 100) break; }
+        log(`probelink 리포트 ${kind} ${start}~${end} ${all.length}행 · 항목=${all[0] ? Object.keys(all[0]).join(',') : '-'}`);
+        const by = new Map();
+        for (const x of all) {
+          const k = x.subId || x.subid || '(subId 없음)';
+          const a = by.get(k) || { n: 0, click: 0, order: 0, gmv: 0, commission: 0, days: new Set() };
+          a.n += 1; a.click += Number(x.click ?? x.clicks ?? x.clickCount ?? 0) || 0; a.order += Number(x.orderCount ?? x.quantity ?? 0) || 0;
+          a.gmv += Number(x.gmv ?? x.orderPrice ?? x.saleAmount ?? 0) || 0; a.commission += Number(x.commission ?? x.commissionAmount ?? 0) || 0;
+          if (x.date) a.days.add(String(x.date));
+          by.set(k, a);
+        }
+        for (const [k, a] of [...by].sort((x, y) => y[1].click - x[1].click || y[1].n - x[1].n).slice(0, 15)) {
+          log(`probelink 리포트 ${kind} ${k}: ${a.n}행 클릭 ${a.click} 주문 ${a.order} 매출 ${a.gmv} 수수료 ${a.commission} 날짜 ${[...a.days].sort().join(',').slice(0, 120)}`);
+        }
+      } catch (e) { log(`probelink 리포트 ${kind} 실패 ${e.code || ''} ${short(e.detail || e.message, 200)}`); }
+    }
+    for (const m of db.all('SELECT sub_id, product_id, clicks, orders, gmv, commission, period, fetched_at FROM coupang_metrics WHERE owner_id = ? ORDER BY clicks DESC, id DESC LIMIT 12', o)) {
+      log(`probelink 저장된 성과 ${m.sub_id} 상품#${m.product_id ?? '-'} 클릭 ${m.clicks} 주문 ${m.orders} 매출 ${m.gmv} 수수료 ${m.commission} ${m.period} 받은때 ${m.fetched_at}`);
+    }
+  }
+  log('probelink 끝');
+}
+
+module.exports = { runProbeLink, runProbeDraw, runProbeSpend, runProbeSpendFix, runProbeSb, runProbeProjClean, runProbeProj2, runProbeProj, runProbeStats, runProbeOptics, runProbeWm, runProbePrompt, runProbeSet, runProbeClip, runProbeCost, runProbeJob, runProbeCp, runProbeImg, runProbeVid, run, run3, runImages, runFix, runProbe, runProbeIg, runProbeIg2, runProbeNaver, runProbeDisc, runProbeDisc2 };

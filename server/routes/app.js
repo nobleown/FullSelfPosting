@@ -464,7 +464,10 @@ r.post('/products/:id/design', heavy('design', (req) => req.params.id, async (re
   products.getOwned(pid, uid(req));
   // 구글 검색으로 실제 사용 사진을 먼저 자동 확보 → 그 사진을 근거로 작동 방식 분석
   const usage = await require('../services/refimages').collectUsageRefs(uid(req), pid).catch(() => null);
-  return { ...(await require('../services/creative').ensureDesign(uid(req), pid, { effects: true })), usage, usage_count: analysisSvc.usageRefs(pid, uid(req)).length };
+  const cr = require('../services/creative');
+  const design = await cr.ensureDesign(uid(req), pid, { effects: true });
+  const optics = await cr.ensureOptics(uid(req), pid).catch(() => null);
+  return { ...design, optics, usage, usage_count: analysisSvc.usageRefs(pid, uid(req)).length };
 }));
 // 실제 사용 방법 사진 올리기 (상세페이지 사용 장면 캡처 등) → 작동 방식 다시 분석. 생성·검수 참고 전용, 게시 안 함
 r.post('/products/:id/usage-refs', express.raw({ type: () => true, limit: 15 * 1024 * 1024 }), a(async (req, res) => {
@@ -477,7 +480,8 @@ r.post('/products/:id/usage-refs', express.raw({ type: () => true, limit: 15 * 1
   // 최근 3장만 유지
   for (const old of db.all("SELECT id FROM media_assets WHERE product_id = ? AND source_type = 'usage_ref' AND deleted_at IS NULL ORDER BY id DESC LIMIT -1 OFFSET 3", pid)) db.run('UPDATE media_assets SET deleted_at = ? WHERE id = ?', db.now(), old.id);
   const d = await require('../services/creative').ensureDesign(uid(req), pid, { effects: true });
-  res.json({ asset: assets.decorate(asset), operation: d.operation, usage_count: analysisSvc.usageRefs(pid, uid(req)).length });
+  const optics = await require('../services/creative').ensureOptics(uid(req), pid).catch(() => null);
+  res.json({ asset: assets.decorate(asset), operation: d.operation, optics, usage_count: analysisSvc.usageRefs(pid, uid(req)).length });
 }));
 r.put('/products/:id/design/operation', a(async (req, res) => res.json({ operation: await require('../services/creative').setOperationNote(uid(req), int(req.params.id), req.body?.note) })));
 r.get('/products/:id/references', (req, res) => { products.getOwned(int(req.params.id), uid(req)); res.json({ items: writer.references(uid(req), int(req.params.id), 5) }); });

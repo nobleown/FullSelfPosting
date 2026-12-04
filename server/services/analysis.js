@@ -162,7 +162,7 @@ const USAGE_SHOT = 'IMAGE ROLE: real-use review photo. Keep the exact silhouette
 
 /** 사용 장면(②③④): 사용 영상의 한 장면을 캡처한 듯한 사진 — 역동적이되 AI 티가 나지 않게 */
 const VIDEO_STILL = 'PHOTO STYLE: a still frame grabbed from a vertical smartphone video that a real user filmed while demonstrating the product (like a TikTok or Reels demo). First-person or over-the-hand view; the hand enters naturally from the edge of the frame and is caught mid-action using the product. Show the verified effect happening right now where it applies (water being wiped away, dust or debris blowing off, a flame lighting, steam, a press sinking in) with natural motion blur only on the moving parts. Video-frame look: slightly soft focus, mild compression, auto exposure, a little noise in shadows, imperfect slightly tilted framing, ordinary uncleaned real background (garage, sink, desk, car, floor). Never studio light, never a posed advertisement.';
-const ANTI_AI = 'MUST NOT LOOK AI-GENERATED: realistic skin with pores, small wrinkles, natural nails and uneven tone on hands; exactly five fingers with correct joints; physically correct reflections and shadows; real-world clutter and wear; no glossy plastic surfaces, no waxy skin, no perfect symmetry, no oversaturated or HDR colors, no dreamy bokeh, no floating objects, no warped background lines, no gibberish text.';
+const ANTI_AI = 'MUST NOT LOOK AI-GENERATED: realistic skin with pores, small wrinkles, natural nails and uneven tone on hands; exactly five fingers with correct joints; physically correct reflections and shadows; every light, glow and projection comes from a visible source in a physically possible direction; real-world clutter and wear; no glossy plastic surfaces, no waxy skin, no perfect symmetry, no oversaturated or HDR colors, no dreamy bokeh, no floating objects, no warped background lines, no gibberish text.';
 
 /** 이미지 속 글자 금지 (모델이 "After (Puffed!)" 같은 설명 글자·라벨을 지어내는 문제) */
 const NO_TEXT = 'NO ADDED TEXT ANYWHERE: no captions, titles, labels, arrows, numbers, words like "Before" or "After", stickers, speech bubbles, price tags, phone-screen UI or watermarks drawn into the image; never split the image into panels. Text, digits and lit displays that are part of the product itself in the reference (printed labels, its own screen or projected digits) stay exactly as they are; other paper, cards and screens in the scene stay blank or show only drawings.';
@@ -184,7 +184,7 @@ const EFFECT_SHOT = 'IMAGE ROLE: real-life benefit photo (shows what the product
 /** role: 'hook' = 첫 장(후킹 콘셉트 장면) / 'usage' = 둘째 장(상품 실사용 느낌 사진) / 'effect' = 3·4장(효과 컨셉, effectIndex 0·1) */
 const PERSON_EN = { gender: { female: 'woman', male: 'man' }, age: { '20s': 'in their 20s', '30s': 'in their 30s', '40s': 'in their 40s', '50s': 'in their 50s or older' } };
 /**
- * extras: { source(원문 장면 분석), prevFrameIndex(③→④ 연속 장면 기준 이미지 번호), physical, operation: {orientation, grip, hand_pose, actuation, output, output_point, direction, wrong, user_note}, usageRefIndex, sceneOverride, instruction, person: {gender, age}, request, fixNotes, attempt(몇 번째 시도), look(영어 상품 신분증: name·form·colors·material·parts·setting·not·forbidden) }
+ * extras: { optics(투사·빛·분사 물리: creative.ensureOptics), source(원문 장면 분석), prevFrameIndex(③→④ 연속 장면 기준 이미지 번호), physical, operation: {orientation, grip, hand_pose, actuation, output, output_point, direction, wrong, user_note}, usageRefIndex, sceneOverride, instruction, person: {gender, age}, request, fixNotes, attempt(몇 번째 시도), look(영어 상품 신분증: name·form·colors·material·parts·setting·not·forbidden) }
  *  physical  = 실제 크기·비율·사용 방법 (원근·크기 왜곡 방지)
  *  sceneOverride = 다시 만들기에서 개선한 장면, instruction = 다시 만들 때 사용자가 쓴 의도(영문), request = 제작 옵션의 이미지 요청사항(영문)
  */
@@ -217,6 +217,7 @@ const IMG_FIX_EN = [
   [/손가락|손이|손 모양|인체|해부|팔이/, 'the hands were wrong: natural hands with five fingers, or no hands at all'],
   [/글자|문구|텍스트|로고|워터마크|자막/, 'there was added text: no added text, labels or logos'],
   [/사용법|사용 방법|잘못된 사용|쓰는 법|작동 방식|설치|부착|잡는/, 'the way it is used or installed was wrong: show it exactly the way the reference images show it'],
+  [/투사|프로젝션|빛 방향|빛줄기|비추는 방향|맺힌|맺혀|그림자 방향|반사 방향|물리적/, 'the projection, light, shadow or reflection was in a physically impossible place: it must land only where the emitting part actually points, in a straight line'],
   [/허위|과장|없는 기능|존재하지 않는/, 'an invented function or result was shown: show only what the reference proves'],
   [/어둡|흐릿|초점|선명|잘 안 보/, 'the product was too dark or unclear: bright, sharp, clearly visible product'],
 ];
@@ -239,8 +240,26 @@ function identityLines(a, look) {
       .filter(([, v]) => v).map(([k, v]) => `- ${k}: ${v}`)];
 }
 
+/**
+ * 투사·빛·분사 물리 (creative.ensureOptics): 나오는 부위가 향하는 쪽에만 맺히게.
+ * 예) 렌즈가 앞·위를 보는 프로젝션 시계 → 시간은 천장이나 시계 앞쪽 벽에. 시계 뒤 벽에 맺히면 불가능한 사진.
+ */
+const OUTPUT_WORD = { projection: 'projected image', beam: 'light beam', light_pattern: 'light pattern', spray_mist: 'spray or mist', airflow: 'airflow' };
+function opticsLine(o) {
+  if (!o || !o.emits || !o.emitter || !o.aim || !o.lands_on) return '';
+  const w = OUTPUT_WORD[o.kind] || 'output';
+  return [`OUTPUT PHYSICS (must be physically correct; overrides the scene concept and variation lines): the ${w} comes only from ${o.emitter}, which points ${o.aim}.`,
+    `It appears only on the surface that this part actually faces: ${o.lands_on}.`,
+    ...(o.adjustable ? [`Adjustable: ${o.adjustable}; if the scene puts the ${w} on another surface, that part must be visibly turned to face it.`] : []),
+    `The visible direction of ${o.emitter} and the place where the ${w} lands must line up in a straight line; it never appears on a surface behind or beside that part.`,
+    ...(o.kind === 'projection' ? ['A real projection is softer and dimmer than the product\'s own display, slightly blurred at the edges, stretched by the angle of the surface, and faint in a bright room.'] : []),
+    ...(o.framing ? [`Framing that shows both correctly: ${o.framing}.`] : []),
+    ...(o.wrong ? [`Never: ${o.wrong}.`] : []),
+    `If the surface it lands on is outside the frame, leave the ${w} out of the frame rather than drawing it anywhere else.`].join(' ');
+}
+
 /** 검수 즉시 탈락 조건을 이미지 모델이 알아듣는 영어 점검표로 (검수와 같은 기준) */
-const FINAL_CHECK = 'FINAL CHECK (the image is rejected if any of these is true): the product shape, parts or proportions differ from reference image 1, or it looks like a different or generic product; its colors, pattern or sheen differ from reference image 1; its size is unrealistic next to the room, furniture or hands; it is installed, held or operated differently from the reference images; a function or result is shown that the references do not prove; a hand has wrong anatomy or extra hands appear; it looks AI-generated, CGI or like an advertisement; any added text, label or watermark appears; the product is small, hidden, cropped or out of focus.';
+const FINAL_CHECK = 'FINAL CHECK (the image is rejected if any of these is true): the product shape, parts or proportions differ from reference image 1, or it looks like a different or generic product; its colors, pattern or sheen differ from reference image 1; its size is unrealistic next to the room, furniture or hands; it is installed, held or operated differently from the reference images; a projection, light, glow, spray, shadow or reflection is in a physically impossible place or direction; a function or result is shown that the references do not prove; a hand has wrong anatomy or extra hands appear; it looks AI-generated, CGI or like an advertisement; any added text, label or watermark appears; the product is small, hidden, cropped or out of focus.';
 
 /** 불합격 뒤 다시 만들 때(연출 없이): 상품이 잘 보이는 정직한 사진 */
 const PLAIN_SHOT = 'IMAGE ROLE: an honest real-use photo of this exact product in its real place of use: the whole product clearly visible and large in the frame, sharp, evenly lit by neutral daylight, an ordinary real home around it. No people unless the product is worn or must be held; no added props on or in front of the product.';
@@ -263,6 +282,7 @@ function buildImagePrompt(analysis, template, creative, role = 'hook', variety =
     // 불합격 뒤 다시 만들 때: 고칠 점을 상품 신분증 바로 뒤에 (지시문이 길면 뒤쪽은 덜 반영됨)
     ...(ex.fixNotes ? [`THE PREVIOUS ATTEMPT WAS REJECTED FOR: ${ex.fixNotes}. Fix exactly these problems in this image${ex.attempt ? ` (attempt ${ex.attempt} of 3)` : ''}.`] : []),
     ...placeLine, ...sizeLine,
+    ...(opticsLine(ex.optics) ? [opticsLine(ex.optics)] : []),
     // 웹에서 모은 참고 이미지에는 다른 색상 옵션이 섞일 수 있음 → 판매 옵션(기준 이미지 1)의 색을 따름
     'PRODUCT COLOR: exactly the colors and pattern of reference image 1 (the option being sold). Other reference images may show other color options of the same product; use them only for shape and details.',
     // 따뜻한 빛·어두운 연출에서 은색·흰색 상품이 금색·갈색으로 바뀌어 "판매 옵션과 다른 색상"으로 탈락하는 것을 막음
@@ -431,4 +451,4 @@ function assertPreserved(prompt) {
   if (missing.length) throw new AppError('GEMINI_SCHEMA_INVALID', { message: '프롬프트에 상품 보존 조건이 누락되었습니다.', detail: missing.join(',') });
 }
 
-module.exports = { displayLock, CLIP_NEGATIVE_DISPLAY, FINAL_CHECK, isPlaced, fixNotesEn, usageRefs, ANALYSIS_SCHEMA, ANALYSIS_VERSION, PROMPT_VERSION, validate, analyze, latest, referenceImages, buildImagePrompt, buildVideoPrompt, buildMotionPrompt, buildBeforeFramePrompt, buildDemoMotionPrompt, buildClipPrompt, buildStartScenePrompt, CLIP_NEGATIVE, NEGATIVE, RISK };
+module.exports = { opticsLine, displayLock, CLIP_NEGATIVE_DISPLAY, FINAL_CHECK, isPlaced, fixNotesEn, usageRefs, ANALYSIS_SCHEMA, ANALYSIS_VERSION, PROMPT_VERSION, validate, analyze, latest, referenceImages, buildImagePrompt, buildVideoPrompt, buildMotionPrompt, buildBeforeFramePrompt, buildDemoMotionPrompt, buildClipPrompt, buildStartScenePrompt, CLIP_NEGATIVE, NEGATIVE, RISK };

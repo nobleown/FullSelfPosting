@@ -166,7 +166,8 @@ async function createRegenJob(ownerId, assetId, { instruction = '' } = {}) {
   const issues = rv ? [...db.J(rv.failure_reasons, []), ...db.J(rv.uncertain_items, [])].map(String) : [];
   if (process.env.NODE_ENV !== 'test') await require('./refimages').collectUsageRefs(ownerId, asset.product_id).catch(() => null);
   const design = await creativeSvc.ensureDesign(ownerId, asset.product_id, { effects: role === 'effect' }).catch(() => ({}));
-  const imp = await creativeSvc.improveScene(ownerId, asset.product_id, { role, prevPrompt: scene?.generation_prompt, issues, instruction: String(instruction || '').trim().slice(0, 300), physical: design.physical, operation: design.operation });
+  const optics = await creativeSvc.ensureOptics(ownerId, asset.product_id).catch(() => null);
+  const imp = await creativeSvc.improveScene(ownerId, asset.product_id, { role, prevPrompt: scene?.generation_prompt, issues, instruction: String(instruction || '').trim().slice(0, 300), physical: design.physical, operation: design.operation, optics });
   const variety = require('./variety').pick(ownerId, role, [sx.variety].filter(Boolean));
   const est = budget.estimate({ aiImages: [{ model_id: model }], geminiCalls: 1, capKrw: Math.max(0, room) });
   const plan = { ...srcPlan, options: { ...(srcPlan.options || {}), ai_image: true, ai_video: false, image_count: 1 }, ai_images: [{ order: 1, model_id: model, role, template_id: scene?.template_id || srcPlan.template_id || null, purpose: `다시 만들기 · ${imp.summary_ko}` }],
@@ -626,6 +627,9 @@ async function stepAiImages(job) {
   // 원문 영상 장면 분석 (상품마다 처음 한 번): 원문의 실제 상황·분위기를 후킹·사용 장면에 반영
   if (process.env.NODE_ENV !== 'test') { try { await slow('source', job.id, () => require('./sourcescene').analyze(job.owner_id, job.product_id)); } catch (e) { logError(job.owner_id, 'sourcescene', e, { job_id: job.id }); } }
   const sourceScene = require('./sourcescene').get(job.product_id);
+  // 투사·빛·분사 방향(상품마다 처음 한 번): 후킹 콘셉트보다 먼저 정해 콘셉트·지시문·검수가 같은 물리를 따르게
+  let optics = null;
+  try { optics = await slow('optics', job.id, () => creativeSvc.ensureOptics(job.owner_id, job.product_id)); } catch { optics = null; }
   let creative = null;
   try { creative = await slow('creative', job.id, () => creativeSvc.ensure(job.owner_id, job.product_id)); } catch { creative = null; }
   // 실제 크기·사용법(원근·비율 왜곡 방지) + ③④ 효과 장면 — 상품마다 처음 한 번만 설계
@@ -635,6 +639,7 @@ async function stepAiImages(job) {
     const d = await slow('design', job.id, () => creativeSvc.ensureDesign(job.owner_id, job.product_id, { effects: needFx }));
     creative = { ...(creative || {}), physical: d.physical, operation: d.operation, look: d.look || null, effect_scenes: d.effect_scenes || creative?.effect_scenes, effect_shared: d.effect_shared || creative?.effect_shared };
   } catch { /* 설계 없이 진행 */ }
+  if (optics?.emits) creative = { ...(creative || {}), optics };
   // 제작 옵션: 인물 성별·연령, 이미지 요청사항(영문 변환은 작업당 1번)
   const opts = plan.options || {};
   const oc = outcomesOf(job);
@@ -681,9 +686,9 @@ async function stepAiImages(job) {
         : usage.length && ['usage', 'effect'].includes(role) && !s.extra.safe_retry ? [...refs, usage[0]] : [...refs];
       const usageIdx = sceneRefs.length > refs.length ? sceneRefs.length : 0;
       if (prevFrame && !s.extra.safe_retry) sceneRefs.push(prevFrame);
-      const extras = { source: sourceScene, single, prevFrameIndex: prevFrame && !s.extra.safe_retry ? sceneRefs.length : 0, physical: creative?.physical, operation: creative?.operation, look: creative?.look, usageRefIndex: usageIdx, sceneOverride: s.extra.scene_override, instruction: s.extra.instruction_en, person, request: oc.image_request_en, fixNotes: s.extra.fix_notes };
+      const extras = { source: sourceScene, single, prevFrameIndex: prevFrame && !s.extra.safe_retry ? sceneRefs.length : 0, physical: creative?.physical, operation: creative?.operation, look: creative?.look, optics: creative?.optics, usageRefIndex: usageIdx, sceneOverride: s.extra.scene_override, instruction: s.extra.instruction_en, person, request: oc.image_request_en, fixNotes: s.extra.fix_notes };
       const prompt = isBefore ? (s.extra.start_kind === 'shorts' ? analysisSvc.buildStartScenePrompt(analysis, s.extra.start_en, s.extra.look, s.extra.display) : analysisSvc.buildBeforeFramePrompt(analysis, sourceScene, s.extra.start_en, s.extra.display))
-        : s.extra.safe_retry || s.extra.qa_retry ? analysisSvc.buildImagePrompt(analysis, null, null, 'plain', null, 0, { physical: creative?.physical, operation: creative?.operation, look: creative?.look, fixNotes: s.extra.fix_notes, attempt: (Number(s.extra.qa_tries) || 1) + 1, person })
+        : s.extra.safe_retry || s.extra.qa_retry ? analysisSvc.buildImagePrompt(analysis, null, null, 'plain', null, 0, { physical: creative?.physical, operation: creative?.operation, look: creative?.look, optics: creative?.optics, fixNotes: s.extra.fix_notes, attempt: (Number(s.extra.qa_tries) || 1) + 1, person })
         : analysisSvc.buildImagePrompt(analysis, tpl, creative, role, s.extra.variety, effIdx, extras);
       sceneUpdate(s.id, { submit_state: 'submitting', generation_prompt: prompt, extra: s.extra });
       if (cfg.provider === 'gemini') {
@@ -810,7 +815,7 @@ async function finishImage(job, s, buf, refs, ref, design = null) {
     const ssNow = require('./sourcescene').get(job.product_id);
     const isHook = (s.extra.role || (s.scene_order === 1 ? 'hook' : '')) === 'hook';
     const mustShow = isHook && require('./sourcescene').usable(ssNow) ? (ssNow.must_show_ko || ssNow.key_moment_ko || '') : '';
-    const r = await review.reviewImage(job.owner_id, asset, refs, { physical: design?.physical, operation: design?.operation, usageRefs: design?.usage || [], sceneNote: require('./sourcescene').reviewNote(ssNow), mustShow });
+    const r = await review.reviewImage(job.owner_id, asset, refs, { physical: design?.physical, operation: design?.operation, optics: design?.optics, usageRefs: design?.usage || [], sceneNote: require('./sourcescene').reviewNote(ssNow), mustShow });
     sceneUpdate(s.id, { validation_status: r.status });
     if (r.status === 'FAIL') {
       // 상품 모양이 바뀐 이미지는 게시에서 빼고, AI 이미지가 하나도 남지 않으면 원문 이미지로 되돌림

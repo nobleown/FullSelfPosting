@@ -588,6 +588,7 @@ async function stepMedia(env) {
   let concept = p().attributes?.creative || null;
   // 실제 작동 방식: AI 이미지가 흔한 비슷한 제품처럼 잘못 그리지 않도록 (잡는 곳·누르는 곳·나오는 곳과 방향)
   let op = p().attributes?.creative?.operation || null;
+  let optics = p().attributes?.optics || null;
   let opBusy = false;
   function drawOp(err) {
     const box = body.querySelector('#opBox');
@@ -604,6 +605,7 @@ async function stepMedia(env) {
       ${op && (op.evidence === 'product_photo_only' || (op.confidence != null && op.confidence < 0.6)) && !op.user_note_ko ? '<div class="alert warn" style="margin-top:8px">구글 검색에서 이 상품을 실제로 쓰는 장면 사진을 찾지 못해 상품 사진과 설명으로 추정했어요. 내용이 틀렸다면 "바로잡기"로 고치거나, 사용 장면 사진이 있으면 "직접 올리기"를 이용하세요.</div>' : ''}
       <div class="hint" style="margin-top:6px;line-height:1.6">${op ? `${esc(op.summary_ko || [op.grip, op.actuation, op.output, op.direction].filter(Boolean).join(' · '))}${op.user_note_ko ? `<br>✏️ 내가 바로잡은 내용(최우선): ${esc(op.user_note_ko)}` : ''}<br><span class="faint">이와 다르게 잡거나·누르거나·분사되는 이미지는 검수에서 탈락시키고 다시 만들어요. 틀렸다면 "바로잡기"로 고쳐 주세요.</span>`
         : (opBusy ? '같은 모델명으로 구글에서 실제 사용 사진을 찾고, 어디를 잡고 무엇을 눌러 어디서 어느 방향으로 나오는지 분석하는 중이에요… (30초~1분)' : '같은 모델명으로 구글에서 실제 사용 사진을 자동으로 찾아, 어디를 잡고 무엇을 눌러 어디서 어느 방향으로 나오는지 분석해요. AI 이미지를 만들기 전에 자동으로 진행돼요.')}</div>
+      ${optics?.emits && optics.summary_ko ? `<div class="hint" style="margin-top:6px;line-height:1.6">💡 빛·투사 방향: ${esc(optics.summary_ko)}<br><span class="faint">투사·빛이 나오는 부위가 향하지 않는 곳(예: 렌즈는 앞을 보는데 뒤 벽)에 맺힌 이미지는 검수에서 탈락시키고 다시 만들어요. 틀렸다면 "바로잡기"에 함께 적어 주세요.</span></div>` : ''}
       ${err ? errorBox(err) : ''}</div>`;
     box.querySelector('#opPhoto')?.addEventListener('change', async (ev) => {
       const files = [...ev.target.files].slice(0, 3);
@@ -612,7 +614,7 @@ async function stepMedia(env) {
       try {
         let r = null;
         for (const f of files) r = await api(`/products/${id}/usage-refs`, { method: 'POST', raw: f, headers: { 'content-type': 'application/octet-stream' } });
-        op = r?.operation || op;
+        op = r?.operation || op; optics = r?.optics || optics;
         await refreshAssets(); opBusy = false; drawOp(); drawPick();
         toast('사용 사진으로 작동 방식을 다시 확인했어요. 다음 이미지부터 그대로 따라 그려요.');
       } catch (x) { opBusy = false; drawOp(x); }
@@ -620,7 +622,7 @@ async function stepMedia(env) {
     box.querySelectorAll('[data-view]').forEach((f) => { f.onclick = () => openMedia(f.dataset.view, 'image'); });
     box.querySelector('#opMake')?.addEventListener('click', async () => {
       opBusy = true; drawOp();
-      try { op = (await api.run(`/products/${id}/design`)).operation; opBusy = false; drawOp(); } catch (x) { opBusy = false; drawOp(x); }
+      try { const r = await api.run(`/products/${id}/design`); op = r.operation; optics = r.optics || optics; opBusy = false; drawOp(); } catch (x) { opBusy = false; drawOp(x); }
     });
     box.querySelector('#opEdit')?.addEventListener('click', () => {
       const m = modal(`<h2 style="margin:0 0 4px">작동 방식 바로잡기</h2><p class="hint" style="margin:0 0 10px">AI가 파악한 내용: ${esc(op.summary_ko || '')}</p>
@@ -636,7 +638,7 @@ async function stepMedia(env) {
   function autoOp() {
     if (opAutoStarted || op || opBusy || !analysis) return;
     opAutoStarted = true; opBusy = true; drawOp();
-    api.run(`/products/${id}/design`).then(async (r) => { op = r.operation; await refreshAssets(); }).catch(() => {}).finally(() => { opBusy = false; drawOp(); drawPick(); });
+    api.run(`/products/${id}/design`).then(async (r) => { op = r.operation; optics = r.optics || optics; await refreshAssets(); }).catch(() => {}).finally(() => { opBusy = false; drawOp(); drawPick(); });
   }
   let conceptBusy = false;
   function drawConcept(err) {

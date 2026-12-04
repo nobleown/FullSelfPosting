@@ -2692,3 +2692,70 @@ test('영상 워터마크: 계정별 저장·검증, 켜면 최종 영상에 반
   assert.equal(wm.reviewNote({ error: 'x' }), '');
   wm.save(OWNER, { enabled: false });
 });
+
+test('빛·투사 방향(프로젝션 시계): 렌즈가 향하는 면에만 맺히게 설계 → 지시문 → 검수 탈락 → 고칠 점 넣어 다시 생성', async () => {
+  const creativeSvc = require('../server/services/creative');
+  const review = require('../server/services/review');
+  // 빛·투사와 관계없는 상품은 분석 호출 없이 '해당 없음'
+  const plainPid = Number(db.run("INSERT INTO products (owner_id, title, stage, attributes) VALUES (?, '원목 도마', 'produce', '{}')", OWNER).lastInsertRowid);
+  let calls = 0;
+  let mk = mockFetch([[/generateContent/, () => { calls++; return json(500, {}); }]]);
+  assert.deepEqual((({ emits }) => ({ emits }))(await creativeSvc.ensureOptics(OWNER, plainPid)), { emits: false });
+  mk.restore();
+  assert.equal(calls, 0, '관계없는 상품은 호출(비용) 없음');
+  // 프로젝션 시계: 사진을 보고 렌즈 방향·맺히는 면을 정함 (한 번만)
+  const pid = Number(db.run("INSERT INTO products (owner_id, title, stage, attributes) VALUES (?, '프로젝션 탁상 시계 LED', 'produce', ?)", OWNER,
+    JSON.stringify({ creative: { angle_id: 'daily_scene', scene: 'A bedside table at night with the clock projecting the time on the wall.', physical: { size: '19 cm wide' } } })).lastInsertRowid);
+  const ref = await assets.saveBuffer({ ownerId: OWNER, productId: pid, buffer: makeImage(dir, 'clock-ref.jpg', 'black'), kind: 'original_image', sourceType: 'coupang', rights: 'supplier' });
+  const OPT = { emits: true, kind: 'projection', emitter: 'the round lens on top of the black projector arm at the right end', aim: 'up and slightly toward the front, the same side as the main display',
+    adjustable: '', lands_on: 'the ceiling above and in front of the clock; never the wall behind the clock', framing: 'from the bed looking up: the clock at the bottom and the projected time on the ceiling',
+    wrong: 'the projected time on the wall behind the clock while the lens faces forward', summary_ko: '렌즈가 위·앞쪽을 향해 시간은 천장에 맺혀요', evidence: 'product_photo_only' };
+  let sawImg = false; calls = 0;
+  mk = mockFetch([[/generateContent/, (u, o) => { calls++; sawImg = JSON.parse(o.body).contents[0].parts.some((x) => x.inlineData); return geminiReply(OPT); }]]);
+  const o = await creativeSvc.ensureOptics(OWNER, pid);
+  await creativeSvc.ensureOptics(OWNER, pid);
+  mk.restore();
+  assert.equal(calls, 1, '상품마다 한 번만');
+  assert.ok(sawImg, '상품 사진을 보고 판단');
+  assert.equal(o.emits, true);
+  assert.equal(db.J(db.one('SELECT attributes FROM products WHERE id = ?', pid).attributes, {}).optics.lands_on, OPT.lands_on, '콘셉트와 별도로 저장');
+  // 지시문: 상품 신분증 다음, 색·장면보다 앞에. 장면 콘셉트("뒤 벽에 투사")보다 우선
+  const pr = analysis.buildImagePrompt({ product_name: 'clock' }, null, { scene: 'time projected on the wall behind' }, 'hook', null, 0, { optics: o });
+  assert.ok(pr.includes('OUTPUT PHYSICS') && pr.includes('overrides the scene concept') && pr.includes(OPT.lands_on) && pr.includes('never appears on a surface behind or beside'));
+  assert.ok(pr.indexOf('OUTPUT PHYSICS') < pr.indexOf('PRODUCT COLOR') && pr.indexOf('OUTPUT PHYSICS') < pr.indexOf('SCENE CONCEPT'));
+  assert.match(pr, /softer and dimmer than the product's own display/);
+  assert.ok(analysis.buildImagePrompt({ product_name: 'clock' }, null, null, 'plain', null, 0, { optics: o }).includes('OUTPUT PHYSICS'), '탈락 뒤 안전한 지시문에도');
+  assert.ok(!analysis.buildImagePrompt({ product_name: 'board' }, null, null, 'hook', null, 0, { optics: { emits: false } }).includes('OUTPUT PHYSICS'));
+  assert.match(analysis.fixNotesEn(['[즉시 탈락] 빛·투사·분사 방향이 물리적으로 불가능']), /land only where the emitting part actually points/);
+  assert.match(review.physicsNote(o), /렌즈가 앞이나 위를 보는데 투사가 상품 뒤 벽에 맺히거나/);
+  assert.ok(review.physicsNote(o).includes(OPT.lands_on));
+  // 제작: 지시문에 물리 고정 → 검수가 "뒤 벽에 맺힘"으로 탈락 → 고칠 점을 넣어 다시 생성 → 통과
+  const jid = Number(db.run("INSERT INTO generation_jobs (owner_id, product_id, generation_options, idempotency_key, budget_cap_krw, job_status, plan) VALUES (?, ?, '{}', 'optics-1', 250, 'generating_ai_image', ?)",
+    OWNER, pid, JSON.stringify({ options: { ai_image: true }, reference_asset_id: ref.id, finals: [], ai_images: [] })).lastInsertRowid);
+  const sid = Number(db.run("INSERT INTO generation_scenes (job_id, scene_order, scene_type, duration, model_id, scene_status, extra) VALUES (?, 1, 'ai_image', 0, 'fal-ai/gpt-image-1.5/edit', 'pending', '{}')", jid).lastInsertRowid);
+  const prompts = []; let reviews = 0; let reviewText = '';
+  mk = apiMock([
+    [(u, o2) => /queue\.fal\.run\/fal-ai\/.+\/edit$/.test(u) && o2.method === 'POST', (u, o2) => { prompts.push(JSON.parse(o2.body).prompt); return json(200, { request_id: `opt-${prompts.length}`, status_url: `https://queue.fal.run/x/requests/opt-${prompts.length}/status`, response_url: `https://queue.fal.run/x/requests/opt-${prompts.length}` }); }],
+    [/requests\/opt-\d\/status/, () => json(200, { status: 'COMPLETED' })], [/requests\/opt-\d$/, () => json(200, { images: [{ url: 'https://fal.media/out/ai.jpg' }] })],
+    [(u, o2) => /generateContent/.test(u) && (JSON.parse(o2.body).contents[0].parts[0].text || '').includes('실제 판매 상품의 기준 이미지'), (u, o2) => {
+      reviews++; reviewText = JSON.parse(o2.body).contents[0].parts[0].text;
+      return geminiReply(reviews === 1 ? { ...PASS_REVIEW, physics_correct: false, physics_issue: '렌즈는 앞·위를 향하는데 시간이 시계 뒤 벽에 비침', fix_en: 'put the projected time on the ceiling above the clock where the lens points, not on the wall behind it' } : { ...PASS_REVIEW, physics_correct: true });
+    }],
+    [/generateContent/, (u, o2) => {
+      const t = JSON.parse(o2.body).contents.flatMap((c) => c.parts).map((x) => x.text || '').join(' ');
+      if (t.includes('사진 디렉터')) return geminiReply({ physical: { size: '19 cm wide', scale: 'fits on a nightstand', handling: 'stands on a nightstand', avoid: 'a wall clock' }, operation: { orientation: 'standing upright', grip: '', hand_pose: '', actuation: 'a button on top', output: 'the projector lens', output_point: 'the lens on the arm', direction: 'up and forward', wrong: '', summary_ko: '', evidence: 'product_photo_only', confidence: 0.5, process_steps: [], tools: [] }, look: { name: 'projection alarm clock', form: 'a long black mirror box', colors: 'black with rainbow digits', material: 'glossy plastic', parts: 'projector arm at the right end', setting: 'a nightstand', not: 'not a wall clock', forbidden: [] }, scenes: [], shared: '' });
+      return json(400, { error: { message: 'unexpected' } });
+    }],
+  ]);
+  for (let i = 0; i < 8; i++) await production.advance(jid);
+  mk.restore();
+  assert.ok(prompts.length >= 2, `탈락 후 다시 생성 (${prompts.length})`);
+  assert.ok(prompts[0].includes('OUTPUT PHYSICS') && prompts[0].includes(OPT.emitter));
+  assert.ok(reviewText.includes('물리 점검') && reviewText.includes(OPT.lands_on), '검수에 이 상품의 빛·투사 기준 전달');
+  assert.ok(prompts[1].includes('REJECTED FOR') && prompts[1].includes('on the ceiling above the clock where the lens points'));
+  assert.ok(prompts[1].includes('OUTPUT PHYSICS'), '다시 만들 때도 물리 고정');
+  const first = db.one("SELECT * FROM quality_reviews WHERE asset_id = (SELECT MIN(id) FROM media_assets WHERE product_id = ? AND kind = 'ai_image')", pid);
+  assert.equal(first.review_status, 'FAIL', '투사가 렌즈 방향과 다르면 점수와 관계없이 탈락');
+  assert.match(first.failure_reasons, /빛·투사·분사 방향이 물리적으로 불가능/);
+  assert.equal(db.one('SELECT validation_status FROM generation_scenes WHERE id = ?', sid).validation_status, 'PASS');
+});

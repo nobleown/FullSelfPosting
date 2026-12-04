@@ -834,6 +834,34 @@ async function runProbeSet(runId) {
 }
 
 /** probeprompt:<상품 번호> — 새 코드로 이미지 지시문만 만들어 보기 (생성·비용 없음): 첫 장 + 불합격 재생성(안전) 지시문 */
+/**
+ * probeoptics:#<pid> — 빛·투사 방향 분석(상품마다 한 번, 이후 제작에서 그대로 씀) + 지시문 확인
+ * + 가장 최근 AI 이미지를 새 물리 검사로 다시 보기(저장 안 함, 이미지 상태 그대로). Gemini 2회.
+ */
+async function runProbeOptics(runId) {
+  const pid = Number((/#(\d+)/.exec(runId) || [])[1]);
+  const p = db.one('SELECT owner_id, title FROM products WHERE id = ?', pid);
+  if (!p) { log(`probeoptics #${pid} 없음`); return; }
+  log(`probeoptics ${runId} 시작 ${short(p.title, 80)}`);
+  const cr = require('./services/creative');
+  const an = require('./services/analysis');
+  let o = null;
+  try { o = await cr.ensureOptics(p.owner_id, pid); log(`probeoptics 분석 ${short(JSON.stringify(o), 1500)}`); } catch (e) { log(`probeoptics 분석 실패 ${e.code || ''} ${short(e.message, 200)}`); }
+  if (o?.emits) log(`probeoptics 지시문 ${short(an.opticsLine(o), 1500)}`);
+  const img = db.one("SELECT * FROM media_assets WHERE product_id = ? AND kind = 'ai_image' AND deleted_at IS NULL ORDER BY id DESC LIMIT 1", pid);
+  if (img) {
+    const refs = an.referenceImages(pid, p.owner_id).slice(0, 3);
+    const c = db.J(db.one('SELECT attributes FROM products WHERE id = ?', pid).attributes, {}).creative || {};
+    try {
+      const r = await require('./services/review').reviewImage(p.owner_id, img, refs, { physical: c.physical, operation: c.operation, optics: o, dry: true });
+      log(`probeoptics 최근 AI 이미지 #${img.id} 다시 검수(저장 안 함) ${short(JSON.stringify(r), 1200)}`);
+    } catch (e) { log(`probeoptics 검수 실패 ${e.code || ''} ${short(e.message, 200)}`); }
+  }
+  const cost = require('./settings').getSection('budget').gemini_call_krw || 0;
+  if (cost && img) require('./services/budget').recordSpent({ ownerId: p.owner_id, productId: pid, provider: 'gemini', modelId: 'review', krw: cost, note: `운영 점검: 빛·투사 물리 다시 검수 · 상품 #${pid}` });
+  log(`probeoptics ${runId} 끝`);
+}
+
 async function runProbePrompt(runId) {
   const pid = Number(runId.split(':')[1]);
   const analysisSvc = require('./services/analysis');
@@ -927,4 +955,4 @@ async function runProbeCp(runId) {
   log(`probecp ${runId} 끝`);
 }
 
-module.exports = { runProbeWm, runProbePrompt, runProbeSet, runProbeClip, runProbeCost, runProbeJob, runProbeCp, runProbeImg, runProbeVid, run, run3, runImages, runFix, runProbe, runProbeIg, runProbeIg2, runProbeNaver, runProbeDisc, runProbeDisc2 };
+module.exports = { runProbeOptics, runProbeWm, runProbePrompt, runProbeSet, runProbeClip, runProbeCost, runProbeJob, runProbeCp, runProbeImg, runProbeVid, run, run3, runImages, runFix, runProbe, runProbeIg, runProbeIg2, runProbeNaver, runProbeDisc, runProbeDisc2 };

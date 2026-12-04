@@ -113,12 +113,14 @@ async function generate(ownerId, productId, { exclude } = {}) {
           ...(a?.product_identity || a?.product_color ? [`실제 상품 모양(사진 분석): ${[a.product_identity, a.product_color, a.product_material].filter(Boolean).join(' / ')}`] : []),
           ...(attrs.creative?.physical?.size || attrs.creative?.physical?.handling ? [`실제 크기·쓰는 법: ${[attrs.creative.physical.size, attrs.creative.physical.scale, attrs.creative.physical.handling].filter(Boolean).join(' / ')}`] : []),
           ...(attrs.creative?.operation?.orientation ? [`설치·사용 상태: ${[attrs.creative.operation.orientation, attrs.creative.operation.direction].filter(Boolean).join(' / ')}`] : []),
+          ...(attrs.optics?.emits ? [`빛·투사·분사 물리(사진 분석, 반드시 지킬 것): ${attrs.optics.summary_ko || ''} / 나오는 부위: ${attrs.optics.emitter} / 향하는 방향: ${attrs.optics.aim} / 실제로 맺히는 곳: ${attrs.optics.lands_on}${attrs.optics.adjustable ? ` / 조절: ${attrs.optics.adjustable}` : ''}`] : []),
           `이 계정이 최근에 쓴 콘셉트(가능하면 피하기): ${avoid.map((id) => BY_ID[id]?.label || id).join(', ') || '없음'}`,
           ...(hints ? [`내 글 실제 성과(최근 60일): 반응이 좋았던 콘셉트 ${hints.best.map((x) => `${x.label}(평균 조회 ${x.avg_views}${x.ctr != null ? `, 클릭률 ${x.ctr}%` : ''})`).join(', ')} / 약했던 콘셉트 ${hints.worst.map((x) => x.label).join(', ')}. 상품에 맞으면 잘 된 콘셉트를 우선 고려하세요.`] : []),
           ...(src ? ['', `원문 영상 장면(가장 중요한 근거): ${src.summary_ko} / 사람들이 반응한 이유: ${src.selling_point_ko || src.key_moment_ko} / 핵심 순간: ${src.key_moment_ko}. 이 순간이 이 상품의 매력이에요. 콘셉트와 첫 줄은 이 순간과 한 이야기가 되게 고르세요.`] : []),
           '', '아래 콘셉트 중 이 상품의 특성·장점·시즌·트렌드에 가장 잘 맞고 클릭을 부를 하나를 고르세요:',
           ...allowed.map((x) => `- ${x.id}: ${x.label} — ${x.text}`),
           '', 'scene: 이미지 생성 모델에 줄 영어 장면 설명(2~3문장). 장소·소품·빛·구도. 상품 자체는 바꾸지 말 것. 글자·로고·사람 얼굴 없이. 손은 꼭 필요할 때 한 손만.',
+          ...(attrs.optics?.emits ? [`   scene 에서 투사·빛·분사는 나오는 부위가 실제로 향하는 면에만 맺히게 쓰고(예: 렌즈가 앞·위를 보는 프로젝션 시계 → 천장이나 시계 앞쪽 벽, 시계 뒤 벽 아님), 상품과 그 면이 함께 보이는 구도로 쓰세요${attrs.optics.framing ? ` (예: ${attrs.optics.framing})` : ''}.`] : []),
           '   scene 에서 상품은 위 "실제 상품 모양·설치 상태" 그대로 묘사하세요(같은 종류의 흔한 다른 모양으로 바꾸지 말 것. 예: 창틀에 평평하게 붙이는 퀼팅 단열 패널을 "커튼봉에 걸린 커튼"으로 쓰지 않음). 빛은 상품 본래 색이 그대로 보이는 밝은 자연광으로(노을·전구색·어두운 조명으로 상품 색을 바꾸지 않음).',
           'scene_ko: 그 장면을 한국어로 한 줄 요약. hook_idea: 본문 첫 줄 아이디어(25자 이내, 반말 구어체). structure: 본문 전개 방식 한 줄. reason: 이 콘셉트를 고른 이유 한 줄.',
         ].join('\n') }],
@@ -311,7 +313,7 @@ async function toEnglish(ownerId, productId, text) {
  * 다시 만들기: 이전 장면·검수 지적·사용자 의도(선택)로 더 나은 장면을 설계한다.
  * 의도가 없으면 검수에서 지적된 문제(비율·모양·어색함)를 고치고 더 실제 사용기다운 장면으로.
  */
-async function improveScene(ownerId, productId, { role, prevPrompt, issues = [], instruction = '', physical = null, operation = null }) {
+async function improveScene(ownerId, productId, { role, prevPrompt, issues = [], instruction = '', physical = null, operation = null, optics = null }) {
   const fallback = { scene: '', instruction_en: '', summary_ko: instruction ? `요청 반영: ${instruction.slice(0, 40)}` : '더 실제 사용기처럼 다시' };
   if (!creds.resolve(ownerId, 'gemini', { required: false })) return { ...fallback, instruction_en: instruction };
   try {
@@ -321,6 +323,7 @@ async function improveScene(ownerId, productId, { role, prevPrompt, issues = [],
         `이미지 역할: ${({ hook: '첫 장 후킹 이미지', usage: '실사용 느낌 사진', effect: '상품 효과 장면(사람 가능, 얼굴 비노출)' })[role] || role}`,
         physical ? `상품 실제 크기·사용법: ${[physical.size, physical.scale, physical.handling].filter(Boolean).join(' / ')}` : '',
         operation ? `실제 작동 방식(반드시 이대로): 잡는 곳 ${operation.grip} / 작동 ${operation.actuation} / 나오는 곳 ${operation.output} / 방향 ${operation.direction} / 금지: ${operation.wrong}` : '',
+        optics?.emits ? `빛·투사·분사 물리(반드시 지킬 것): ${optics.summary_ko || ''} / 나오는 부위 ${optics.emitter} / 향하는 방향 ${optics.aim} / 실제로 맺히는 곳 ${optics.lands_on}${optics.adjustable ? ` / 조절: ${optics.adjustable}` : ''}. scene 에서 투사·빛·분사는 그 부위가 실제로 향하는 면에만 맺히게 쓰고, 그 면과 상품이 함께 보이는 구도를 고르세요${optics.framing ? `(예: ${optics.framing})` : ''}.` : '',
         ...(() => { const ss = require('./sourcescene').get(productId); return require('./sourcescene').usable(ss) ? [`원문 영상의 실제 상황(이 상황과 분위기를 유지하되 새 장소·인물·구도로): ${ss.summary_ko} / 핵심 순간: ${ss.key_moment_ko}`] : []; })(),
         `이전 이미지 지시문(일부): ${String(prevPrompt || '').slice(0, 1500)}`,
         issues.length ? `이전 이미지의 문제(검수): ${issues.slice(0, 6).join(' / ')}` : '',
@@ -340,4 +343,75 @@ function get(ownerId, productId) {
   return db.J(products.getOwned(productId, ownerId).attributes, {}).creative || null;
 }
 
-module.exports = { DESIGN_VERSION, lookOf, setOperationNote, ensureDesign, toEnglish, improveScene, ensureEffects, EFFECT_FALLBACK, ANGLES, generate, ensure, get, recentAngles, recentFirstLines, recentLastLines, currentSeason };
+/**
+ * 투사·빛·분사의 물리 (상품마다 처음 한 번, attributes.optics 에 저장 — 콘셉트를 다시 골라도 유지).
+ * 이미지 모델은 "시간이 벽에 비친 프로젝션 시계"를 그릴 때 렌즈가 어느 쪽을 보는지와 상관없이
+ * 아무 벽(대개 상품 뒤 벽)에 투사를 그린다 → 렌즈는 앞·위를 보는데 시간은 뒤 벽에 맺힌, 실제로는 불가능한 사진.
+ * 나오는 부위·향하는 방향·실제로 맺히는 면·그걸 함께 담는 구도를 사진 근거로 정해 생성·검수에 같이 쓴다.
+ */
+const OPTICS_VERSION = 1;
+const OPTICS_HINT_RE = /프로젝션|프로젝터|투사|투영|빔|레이저|무드등|조명|램프|라이트|전등|랜턴|별빛|오로라|선셋|노을등|LED|led|미스트|분사|분무|스프레이|가습|디퓨저|선풍기|서큘레이터|드라이기|노즐|\b(?:projection|projector|beam|laser|lamp|light|lantern|glow|mist|spray|humidifier|diffuser|fan|nozzle)s?\b/i;
+const OPTICS_SCHEMA = { type: 'OBJECT', required: ['emits', 'kind', 'emitter', 'aim', 'adjustable', 'lands_on', 'framing', 'wrong', 'summary_ko', 'evidence'], properties: {
+  emits: { type: 'BOOLEAN' }, kind: { type: 'STRING', enum: ['projection', 'beam', 'light_pattern', 'spray_mist', 'airflow', 'none'] },
+  emitter: { type: 'STRING' }, aim: { type: 'STRING' }, adjustable: { type: 'STRING' }, lands_on: { type: 'STRING' }, framing: { type: 'STRING' }, wrong: { type: 'STRING' },
+  summary_ko: { type: 'STRING' }, evidence: { type: 'STRING', enum: ['usage_photo', 'post_photo', 'product_photo_only'] } } };
+
+function opticsOf(j) {
+  const en = (v, n) => { const t = String(v || '').replace(/\s+/g, ' ').trim().slice(0, n); return t && !/[가-힣]/.test(t) ? t : ''; };
+  if (!j || !j.emits || j.kind === 'none') return { emits: false };
+  const o = { emits: true, kind: j.kind || 'projection', emitter: en(j.emitter, 200), aim: en(j.aim, 240), adjustable: en(j.adjustable, 200), lands_on: en(j.lands_on, 260),
+    framing: en(j.framing, 260), wrong: en(j.wrong, 240), summary_ko: String(j.summary_ko || '').slice(0, 160), evidence: j.evidence || 'product_photo_only' };
+  return o.emitter && o.aim && o.lands_on ? o : { emits: false };
+}
+
+async function ensureOptics(ownerId, productId) {
+  const p = products.getOwned(productId, ownerId);
+  const attrs = db.J(p.attributes, {});
+  const usage = analysisSvc.usageRefs(productId, ownerId).slice(0, 2);
+  const ss = attrs.source_scene?.status === 'ok' ? attrs.source_scene : null;
+  const key = `${OPTICS_VERSION}|${usage.map((u) => u.id).join(',')}|${ss?.key || ''}`;
+  if (attrs.optics && attrs.optics.key === key) return attrs.optics;
+  const a = analysisSvc.latest(productId)?.analysis || null;
+  const info = attrs.product_info || null;
+  const c = attrs.creative || {};
+  const text = [p.title, a?.product_name, a?.product_identity, ...(a?.verified_features || []), ...(info?.features || []), c.operation?.output, c.operation?.direction, c.look?.name, c.look?.parts].filter(Boolean).join(' ');
+  let out = { emits: false };
+  // 빛·투사·분사와 관계없는 상품은 호출하지 않음 (비용 0)
+  if (OPTICS_HINT_RE.test(text) && creds.resolve(ownerId, 'gemini', { required: false })) {
+    try {
+      const gemini = require('../providers/gemini');
+      const refImgs = analysisSvc.referenceImages(productId, ownerId).slice(0, 2);
+      const srcFrames = require('./sourcescene').storedFrames(productId, 3);
+      const r = await gemini.generateJSON({ ownerId, temperature: 0,
+        system: '당신은 제품 사진의 물리(빛·투사·분사 방향) 감수자입니다. 사진에서 직접 보이는 것과 상품 설명만 근거로 씁니다.',
+        parts: [
+          ...refImgs.flatMap((r, i) => [{ text: `[상품 사진 ${i + 1}]` }, gemini.imagePart(assets.readFile(r), r.mime)]),
+          ...usage.flatMap((r, i) => [{ text: `[실제 사용 사진 ${i + 1} · 가장 믿을 만한 근거]` }, gemini.imagePart(assets.readFile(r), r.mime)]),
+          ...srcFrames.flatMap((f, i) => [{ text: `[원본 영상 장면 ${i + 1} · 실제 사용 모습]` }, gemini.imagePart(f.buffer, f.mime)]),
+          { text: [
+            `상품: ${p.title}`, `생김새: ${a?.product_identity || ''}`, `상품 설명: ${info?.summary || ''} ${(info?.features || []).join(' / ')}`,
+            ...(c.operation?.output ? [`작동 방식(분석): ${[c.operation.output, c.operation.direction].filter(Boolean).join(' / ')}`] : []),
+            '',
+            '이 상품이 투사(시간·그림·별빛)·빛줄기·빛 무늬·분사·미스트·바람처럼 상품 밖의 다른 면이나 공간에 닿는 것을 내보내는지 판단하세요. 상품 자체 화면이 켜지는 것만 있으면 emits=false, kind=none.',
+            '이미지 생성 모델은 이런 상품을 그릴 때 나오는 부위가 어느 쪽을 보는지와 상관없이 아무 벽에 투사·빛을 그려요(예: 렌즈가 앞·위를 보는 프로젝션 시계인데 시간이 시계 뒤쪽 벽에 맺힘). 그걸 막기 위한 정보예요. 모든 값은 짧고 구체적인 영어(summary_ko 만 한국어).',
+            'emitter: 나오는 부위를 사진에서 보이는 기준점으로(예: the round lens on top of the black projector arm at the right end).',
+            'aim: [상품 사진 1] 기준으로 그 부위가 향하는 방향을, 상품의 앞면(주 화면·정면이 보이는 쪽)에 대해 상대적으로(예: up and slightly toward the front, the same side as the main display; it does not face backward). 사진에서 렌즈·노즐 면이 보이는 방향을 근거로.',
+            'adjustable: 상품 설명이나 사진으로 확인된 경우에만 방향 조절 범위(예: the projector arm rotates 180 degrees, so it can be turned to face the wall behind the clock). 확인 안 되면 빈 문자열.',
+            'lands_on: 평소 쓰는 자리에서 그 방향대로 나가면 실제로 맺히는·닿는 면(예: the ceiling above the bed, or a wall that the front of the clock faces; never the wall behind the clock unless the arm is visibly turned toward it).',
+            'framing: 상품과 그 결과(투사·빛·분사)를 함께 물리적으로 맞게 담는 휴대폰 구도 하나(예: from the bed pillow looking up at an angle: the clock on the nightstand at the bottom of the frame and the projected time on the ceiling above it).',
+            'wrong: 이미지 모델이 흔히 잘못 그리는 모습(예: the projected time on the wall behind the clock while the lens faces forward; a light beam coming from the display face).',
+            'summary_ko: 판매자가 확인할 수 있게 한 문장(예: 렌즈가 위·앞쪽을 향해 시간은 천장이나 시계 앞쪽 벽에 맺혀요. 뒤 벽에 비추려면 투사부를 뒤로 돌려야 해요).',
+            'evidence: usage_photo / post_photo(원본 영상 장면 포함) / product_photo_only.',
+          ].join('\n') }],
+        schema: OPTICS_SCHEMA });
+      out = opticsOf(r.json);
+      const cost = require('../settings').getSection('budget').gemini_call_krw || 0;
+      if (cost) require('./budget').recordSpent({ ownerId, productId, provider: 'gemini', modelId: r.model, krw: cost, note: `빛·투사 방향 분석 · 상품 #${productId}` });
+    } catch (e) { logError(ownerId, 'creative', e, { product_id: productId, step: 'optics' }); return attrs.optics || null; } // 실패는 저장하지 않음 (다음에 다시)
+  }
+  const optics = { ...out, key, at: db.now() };
+  products.patch(ownerId, productId, { attributes: { optics } });
+  return optics;
+}
+
+module.exports = { ensureOptics, opticsOf, OPTICS_HINT_RE, DESIGN_VERSION, lookOf, setOperationNote, ensureDesign, toEnglish, improveScene, ensureEffects, EFFECT_FALLBACK, ANGLES, generate, ensure, get, recentAngles, recentFirstLines, recentLastLines, currentSeason };

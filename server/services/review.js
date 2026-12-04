@@ -13,7 +13,8 @@ const ffmpeg = require('./ffmpeg');
 const REVIEW_VERSION = 'review-v1';
 const WEIGHTS = { identity: 35, realism: 25, consistency: 15, interaction: 10, camera: 10, clarity: 5 };
 const CRITICAL = ['다른 상품 등장', '상품 형태 심각한 변형', '버튼·주요 구조 변경', '브랜드·로고 왜곡', '판매 옵션과 다른 색상', '존재하지 않는 기능 표현', '실제와 다른 설치 방법', '허위 작동·시연', '심각한 손가락·인체 왜곡', '동일 상품 확인 불가',
-  '잘못된 사용 방법(잡는 위치·작동 부위·나오는 위치나 방향)', '크기·비율 비현실적', 'AI 생성 티가 뚜렷함', '첫 장 핵심 장면 누락', '화면 숫자·글자 변형'];
+  '잘못된 사용 방법(잡는 위치·작동 부위·나오는 위치나 방향)', '크기·비율 비현실적', 'AI 생성 티가 뚜렷함', '첫 장 핵심 장면 누락', '화면 숫자·글자 변형',
+  '빛·투사·분사 방향이 물리적으로 불가능'];
 
 const SCORE = { type: 'INTEGER' };
 const REVIEW_SCHEMA = {
@@ -29,6 +30,9 @@ const REVIEW_SCHEMA = {
     operation_issue: { type: 'STRING' },
     // 첫 장: 상품의 핵심 순간(예: 드라이기 바람에 그림이 부풀어 오름)이 분명히 보이는지 (첫 장이 아니면 true)
     key_moment_visible: { type: 'BOOLEAN' },
+    // 물리: 투사·빛·분사가 나오는 부위가 실제로 향하는 면에만 맺히는지, 그림자·반사가 광원과 맞는지 (해당 없으면 true)
+    physics_correct: { type: 'BOOLEAN' },
+    physics_issue: { type: 'STRING' },
     // 불합격일 때 다음 생성에서 고칠 점 (이미지 모델에 그대로 넣는 영어 한 문장)
     fix_en: { type: 'STRING' },
   },
@@ -82,7 +86,19 @@ realism 에는 실제 크기·비율·원근이 현실과 맞는지, 상품을 �
 즉시 탈락 조건에 해당하면 critical_failures 에 기록하세요.
 색상은 첫 번째 기준 이미지(판매하는 옵션)와 비교하세요. 다른 기준 이미지는 같은 상품의 다른 색상 옵션일 수 있어요. 첫 번째 기준 이미지와 색·무늬가 다를 때만 '판매 옵션과 다른 색상'입니다.`;
 
-async function reviewImage(ownerId, asset, refs, { physical, operation, usageRefs = [], sceneNote = '', mustShow = '' } = {}) {
+/**
+ * 빛·투사·분사 물리 검사 문구. 예) 렌즈가 앞·위를 보는 프로젝션 시계인데 시간이 시계 뒤 벽에 맺힘 → 실제로는 불가능한 사진.
+ * optics(creative.ensureOptics) 가 있으면 그 상품의 기준을, 없어도 일반 규칙은 항상 본다.
+ */
+function physicsNote(optics) {
+  return ['\n물리 점검(physics_correct): 사진 속 투사된 글자·그림, 빛줄기·빛 무늬, 분사·미스트, 그림자, 반사가 실제로 가능한 위치·방향인지 보세요.',
+    '투사·빛·분사는 나오는 부위(렌즈·노즐 등)가 보이는 방향으로 곧게 나가 그쪽 면에만 맺혀야 해요. 렌즈가 앞이나 위를 보는데 투사가 상품 뒤 벽에 맺히거나, 빛이 나오는 부위가 아닌 곳에서 나오거나, 그림자·반사가 광원과 반대쪽이면 physics_correct=false 이고 physics_issue 에 한국어 한 줄로(예: 렌즈는 앞·위를 향하는데 시간이 시계 뒤 벽에 비침).',
+    ...(optics?.emits ? [`이 상품의 기준: 나오는 부위 ${optics.emitter} / 향하는 방향 ${optics.aim} / 실제로 맺히는 곳 ${optics.lands_on}${optics.adjustable ? ` / 조절 가능: ${optics.adjustable} (조절했다면 그 부위가 사진에서 그 면을 향해 보여야 함)` : ''}${optics.summary_ko ? ` / 요약: ${optics.summary_ko}` : ''}`] : []),
+    '해당하는 것이 없으면 true.'].join('\n');
+}
+
+/** dry: 결과만 돌려주고 저장하지 않음 (운영 점검용 — 이미 만든 이미지의 상태를 바꾸지 않게) */
+async function reviewImage(ownerId, asset, refs, { physical, operation, optics = null, usageRefs = [], sceneNote = '', mustShow = '', dry = false } = {}) {
   const passScore = settings.getSection('production').qa_pass_score;
   const sizeNote = physical && (physical.size || physical.handling) ? `\n상품의 실제 크기·사용 방법: ${[physical.size, physical.scale, physical.handling].filter(Boolean).join(' / ')}` : '';
   const opNote = operation && (operation.grip || operation.output) ? [
@@ -96,7 +112,7 @@ async function reviewImage(ownerId, asset, refs, { physical, operation, usageRef
   const useNote = usageRefs.length ? `\n기준 이미지 중 마지막 ${usageRefs.length}장은 이 상품을 실제로 사용하는 사진입니다. 검수 대상의 잡는 법·누르는 부위·나오는 지점과 방향이 이 사진과 같은지 비교하세요(동일성 점수는 상품 사진 기준).` : '';
   const momentNote = mustShow ? `\n이 이미지는 글의 첫 장입니다. 이 상품의 핵심 순간이 한눈에 분명히 보여야 합니다: ${mustShow}\n분명히 보이면 key_moment_visible=true, 빠졌거나(예: 결과물만 있고 그 변화를 일으키는 도구·동작이 없음) 알아보기 어려우면 false 로 하고 failure_reasons 에 무엇이 빠졌는지 쓰세요.` : '';
   const fixNote = '\n문제가 있으면 fix_en 에 다음에 다시 만들 때 고칠 점을 영어 한 문장으로 쓰세요(기준 이미지의 실제 모양·색·크기·설치·사용 방법 기준으로 무엇을 어떻게 바꿀지. 예: show the silver quilted panel flat over the whole window in neutral daylight, not hanging from a rod). 글자·로고·자막이라는 단어는 쓰지 마세요. 문제가 없으면 빈 문자열.';
-  const r = await gem(ownerId, INTRO('AI 생성 이미지') + sizeNote + opNote + useNote + (sceneNote || '') + momentNote + fixNote, [...refs, ...usageRefs], [{ buffer: assets.readFile(asset), mime: asset.mime }]);
+  const r = await gem(ownerId, INTRO('AI 생성 이미지') + sizeNote + opNote + physicsNote(optics) + useNote + (sceneNote || '') + momentNote + fixNote, [...refs, ...usageRefs], [{ buffer: assets.readFile(asset), mime: asset.mime }]);
   const s = r.json;
   if (s && mustShow && s.key_moment_visible === false) s.critical_failures = [...new Set([...(s.critical_failures || []), '첫 장 핵심 장면 누락'])];
   // 작동 방식이 틀리면 점수와 관계없이 탈락 (예: 하향 분사 제품이 위로 분사, 레버가 아닌 용기를 잡음)
@@ -104,9 +120,15 @@ async function reviewImage(ownerId, asset, refs, { physical, operation, usageRef
     s.critical_failures = [...new Set([...(s.critical_failures || []), '잘못된 사용 방법(잡는 위치·작동 부위·나오는 위치나 방향)'])];
     if (s.operation_issue) s.failure_reasons = [...(s.failure_reasons || []), `작동 방식 오류: ${s.operation_issue}`];
   }
+  // 투사·빛이 나오는 부위가 향하지 않는 곳에 맺히면 실제 사용 사진일 수 없음 → 점수와 관계없이 탈락
+  if (s && s.physics_correct === false) {
+    s.critical_failures = [...new Set([...(s.critical_failures || []), '빛·투사·분사 방향이 물리적으로 불가능'])];
+    if (s.physics_issue) s.failure_reasons = [...(s.failure_reasons || []), `물리 오류: ${s.physics_issue}`];
+  }
   const total = computeScore(s);
   const st = classify(total, (s.critical_failures || []).length > 0, passScore);
   const fixEn = String(s.fix_en || '').replace(/\s+/g, ' ').trim().slice(0, 300);
+  if (dry) return { asset_id: asset.id, total, status: st, critical: s.critical_failures, failure_reasons: s.failure_reasons, physics_correct: s.physics_correct, physics_issue: s.physics_issue, fix_en: fixEn, model: r.model };
   return store(asset.id, r.model, s, total, st, fixEn && !/[가-힣]/.test(fixEn) && st !== 'PASS' ? { fix_en: fixEn } : {});
 }
 
@@ -204,4 +226,4 @@ async function framingBox(ownerId, file, duration) {
   return b;
 }
 
-module.exports = { displayRule, overlayCheck, storeOverlayFail, computeScore, classify, reviewImage, reviewVideo, framingBox, WEIGHTS, CRITICAL, REVIEW_SCHEMA };
+module.exports = { physicsNote, displayRule, overlayCheck, storeOverlayFail, computeScore, classify, reviewImage, reviewVideo, framingBox, WEIGHTS, CRITICAL, REVIEW_SCHEMA };

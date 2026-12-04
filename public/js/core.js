@@ -12,13 +12,24 @@ export class ApiError extends Error {
   }
 }
 
-export async function api(path, { method = 'GET', body, raw, headers = {} } = {}) {
-  const res = await fetch(`/api${path}`, {
-    method,
-    credentials: 'same-origin',
-    headers: { 'x-requested-with': 'thread-autopilot', ...(raw ? {} : body !== undefined ? { 'content-type': 'application/json' } : {}), ...headers },
-    body: raw || (body !== undefined ? JSON.stringify(body) : undefined),
-  });
+export async function api(path, { method = 'GET', body, raw, headers = {}, timeoutMs = 0 } = {}) {
+  // timeoutMs: 응답이 없으면 끝없이 기다리지 않고 연결 오류로 (화면 시작 등)
+  const ctl = timeoutMs ? new AbortController() : null;
+  const timer = ctl ? setTimeout(() => ctl.abort(), timeoutMs) : null;
+  let res;
+  try {
+    res = await fetch(`/api${path}`, {
+      method,
+      credentials: 'same-origin',
+      headers: { 'x-requested-with': 'thread-autopilot', ...(raw ? {} : body !== undefined ? { 'content-type': 'application/json' } : {}), ...headers },
+      body: raw || (body !== undefined ? JSON.stringify(body) : undefined),
+      ...(ctl ? { signal: ctl.signal } : {}),
+    });
+  } catch (e) {
+    throw new ApiError(0, { error: { code: 'NETWORK', message: e?.name === 'AbortError' ? '서버 응답이 너무 늦어요.' : '서버에 연결하지 못했어요.', hint: '인터넷 연결을 확인하고 새로고침하세요.' } });
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
   let data = null;
   try { data = await res.json(); } catch { data = null; }
   // 서버 재시작(배포)·일시 장애: GET 은 잠시 후 1회 자동 재시도

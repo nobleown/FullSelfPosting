@@ -152,10 +152,12 @@ async function route() {
     const root = $('#app');
     root.innerHTML = '';
     mod[pub[1]](root, { onLogin: (u) => { state.user = u; location.hash = '#/'; } });
+    window.__taBooted = true;
     return;
   }
   if (!state.user) { location.hash = '#/login'; return; }
   if (!$('#shell')) { $('#app').innerHTML = shellHtml(); bindShell(); }
+  window.__taBooted = true;
   markActive();
   checkJobs();
   const path = h.split('?')[0];
@@ -191,7 +193,16 @@ async function route() {
 
 async function boot() {
   applyTheme();
-  try { state.user = (await api.get('/auth/me')).user; } catch { state.user = null; }
+  // 로그인 확인: 서버가 응답하지 않으면 빈(검은) 화면으로 멈추지 않고 이유와 다시 시도 버튼
+  let me = null;
+  for (let i = 0; i < 2 && !me; i++) {
+    try { me = await api('/auth/me', { timeoutMs: 12000 }); } catch (e) {
+      if (e.status && e.status < 500) { me = { user: null }; break; } // 4xx: 로그인 안 됨
+      if (i === 1) { window.__taBooted = true; window.__taReport?.('boot_me', e.message, String(e.status)); window.__taBootFail?.(`${esc(e.message)} ${esc(e.hint || '')}`); return; }
+      await new Promise((r) => setTimeout(r, 2500));
+    }
+  }
+  state.user = me.user;
   window.addEventListener('hashchange', route);
   window.addEventListener('ta:jobs', () => checkJobs());
   document.addEventListener('visibilitychange', () => { if (!document.hidden) checkJobs(); });

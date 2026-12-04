@@ -44,6 +44,23 @@ const heavy = (kind, keyOf, fn) => a(async (req, res) => {
 const uid = (req) => req.user.id;
 const int = (v) => Number.parseInt(v, 10);
 
+// 화면 오류 보고 (로그인 전에도): 사용자 화면이 멈춘 원인을 서버 로그에서 찾기 위해. IP 당 10분 20건
+const clientErrHits = new Map();
+r.post('/client-error', (req, res) => {
+  const ip = String(req.ip || '');
+  const now = Date.now();
+  const hits = (clientErrHits.get(ip) || []).filter((t) => now - t < 10 * 60000);
+  if (hits.length < 20) {
+    hits.push(now);
+    clientErrHits.set(ip, hits);
+    if (clientErrHits.size > 500) clientErrHits.clear();
+    const b = req.body || {};
+    const s = (v, n) => String(v ?? '').replace(/[\r\n]+/g, ' ').slice(0, n);
+    console.log(`[client-error] user=${req.user?.id || '-'} kind=${s(b.kind, 20)} booted=${b.booted ? 1 : 0} hash=${s(b.hash, 80)} msg=${s(b.message, 300)} src=${s(b.source, 300)} ua=${s(req.headers['user-agent'], 160)}`);
+  }
+  res.json({ ok: true });
+});
+
 r.use(auth.requireUser);
 
 // ---------------- 대시보드 ----------------

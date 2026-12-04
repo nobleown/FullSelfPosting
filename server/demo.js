@@ -1391,4 +1391,19 @@ async function runProbeLink(runId) {
   log('probelink 끝');
 }
 
-module.exports = { runProbeLink, runProbeDraw, runProbeSpend, runProbeSpendFix, runProbeSb, runProbeProjClean, runProbeProj2, runProbeProj, runProbeStats, runProbeOptics, runProbeWm, runProbePrompt, runProbeSet, runProbeClip, runProbeCost, runProbeJob, runProbeCp, runProbeImg, runProbeVid, run, run3, runImages, runFix, runProbe, runProbeIg, runProbeIg2, runProbeNaver, runProbeDisc, runProbeDisc2 };
+/** probecap — 예산 설정과 최근 상품별 한도·사용·남은 금액(영상 창·재생성 창 기준) 읽기만 */
+async function runProbeCap() {
+  const budget = require('./services/budget');
+  const b = settings.getSection('budget');
+  log(`probecap 설정 video_cap=${b.video_cap_krw} thread_cap(최저)=${b.thread_cap_krw} thread_base=${b.thread_base_krw ?? '-'} clip_cap=${b.clip_cap_krw} text_reserve=${b.text_reserve_krw ?? 35} 이미지1회=${budget.imageAttemptKrw ? budget.imageAttemptKrw(settings.getSection('models').default_image_model) : '-'}`);
+  for (const p of db.all('SELECT id, title, draft, options, updated_at FROM products ORDER BY updated_at DESC LIMIT 6')) {
+    const ps = budget.productSpent(p.id);
+    const hasDraft = !!db.J(p.draft, {}).post_text;
+    const room = Math.max(0, ps.cap - ps.committed - (hasDraft ? 0 : (b.text_reserve_krw ?? 35)));
+    const o = db.J(p.options, {});
+    log(`probecap #${p.id} ${short(p.title, 30)} 한도 ${ps.cap} 사용 ${ps.spent} 예약 ${ps.held} 남음 ${ps.remaining} 영상·재생성 여유 ${room} 초안=${hasDraft} 장수=${o.image_count ?? '-'} 모델=${o.image_model || '-'} 수정 ${p.updated_at}`);
+  }
+  log('probecap 끝');
+}
+
+module.exports = { runProbeCap, runProbeLink, runProbeDraw, runProbeSpend, runProbeSpendFix, runProbeSb, runProbeProjClean, runProbeProj2, runProbeProj, runProbeStats, runProbeOptics, runProbeWm, runProbePrompt, runProbeSet, runProbeClip, runProbeCost, runProbeJob, runProbeCp, runProbeImg, runProbeVid, run, run3, runImages, runFix, runProbe, runProbeIg, runProbeIg2, runProbeNaver, runProbeDisc, runProbeDisc2 };

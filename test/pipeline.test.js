@@ -2733,13 +2733,20 @@ test('빛·투사 방향(프로젝션 시계): 렌즈가 향하는 면에만 맺
   const jid = Number(db.run("INSERT INTO generation_jobs (owner_id, product_id, generation_options, idempotency_key, budget_cap_krw, job_status, plan) VALUES (?, ?, '{}', 'optics-1', 250, 'generating_ai_image', ?)",
     OWNER, pid, JSON.stringify({ options: { ai_image: true }, reference_asset_id: ref.id, finals: [], ai_images: [] })).lastInsertRowid);
   const sid = Number(db.run("INSERT INTO generation_scenes (job_id, scene_order, scene_type, duration, model_id, scene_status, extra) VALUES (?, 1, 'ai_image', 0, 'fal-ai/gpt-image-1.5/edit', 'pending', '{}')", jid).lastInsertRowid);
-  const prompts = []; let reviews = 0; let reviewText = '';
+  const prompts = []; let reviews = 0; let reviewText = ''; let physChecks = 0;
   mk = apiMock([
+    // 투사 물리 검사(따로 1회): 보이는 사실만 → 코드가 판정. 1번째 사진은 렌즈가 앞·위인데 뒤 벽에 맺힘
+    [(u, o2) => /generateContent/.test(u) && (JSON.parse(o2.body).contents[0].parts[0].text || '').includes('보이는 사실만 적으세요'), () => {
+      physChecks++;
+      return geminiReply(physChecks === 1 ? { output_visible: true, output_surface: 'wall_behind_product', emitter_visible: true, emitter_faces: 'up_toward_camera', note: '렌즈가 앞을 보는데 뒤 벽에 시간' }
+        : { output_visible: true, output_surface: 'ceiling', emitter_visible: true, emitter_faces: 'up_toward_camera', note: '천장에 시간' });
+    }],
     [(u, o2) => /queue\.fal\.run\/fal-ai\/.+\/edit$/.test(u) && o2.method === 'POST', (u, o2) => { prompts.push(JSON.parse(o2.body).prompt); return json(200, { request_id: `opt-${prompts.length}`, status_url: `https://queue.fal.run/x/requests/opt-${prompts.length}/status`, response_url: `https://queue.fal.run/x/requests/opt-${prompts.length}` }); }],
     [/requests\/opt-\d\/status/, () => json(200, { status: 'COMPLETED' })], [/requests\/opt-\d$/, () => json(200, { images: [{ url: 'https://fal.media/out/ai.jpg' }] })],
     [(u, o2) => /generateContent/.test(u) && (JSON.parse(o2.body).contents[0].parts[0].text || '').includes('실제 판매 상품의 기준 이미지'), (u, o2) => {
       reviews++; reviewText = JSON.parse(o2.body).contents[0].parts[0].text;
-      return geminiReply(reviews === 1 ? { ...PASS_REVIEW, physics_correct: false, physics_issue: '렌즈는 앞·위를 향하는데 시간이 시계 뒤 벽에 비침', fix_en: 'put the projected time on the ceiling above the clock where the lens points, not on the wall behind it' } : { ...PASS_REVIEW, physics_correct: true });
+      // 종합 검수는 (가벼운 모델처럼) 놓쳐서 통과시킴 → 따로 하는 물리 검사가 잡아야 함
+      return geminiReply({ ...PASS_REVIEW, physics_correct: true });
     }],
     [/generateContent/, (u, o2) => {
       const t = JSON.parse(o2.body).contents.flatMap((c) => c.parts).map((x) => x.text || '').join(' ');
@@ -2752,10 +2759,18 @@ test('빛·투사 방향(프로젝션 시계): 렌즈가 향하는 면에만 맺
   assert.ok(prompts.length >= 2, `탈락 후 다시 생성 (${prompts.length})`);
   assert.ok(prompts[0].includes('OUTPUT PHYSICS') && prompts[0].includes(OPT.emitter));
   assert.ok(reviewText.includes('물리 점검') && reviewText.includes(OPT.lands_on), '검수에 이 상품의 빛·투사 기준 전달');
-  assert.ok(prompts[1].includes('REJECTED FOR') && prompts[1].includes('on the ceiling above the clock where the lens points'));
+  assert.equal(physChecks, 2, '이미지마다 물리 검사 1회');
+  assert.ok(prompts[1].includes('REJECTED FOR') && prompts[1].includes(`must land where ${OPT.emitter} points`), prompts[1].slice(0, 900));
   assert.ok(prompts[1].includes('OUTPUT PHYSICS'), '다시 만들 때도 물리 고정');
   const first = db.one("SELECT * FROM quality_reviews WHERE asset_id = (SELECT MIN(id) FROM media_assets WHERE product_id = ? AND kind = 'ai_image')", pid);
   assert.equal(first.review_status, 'FAIL', '투사가 렌즈 방향과 다르면 점수와 관계없이 탈락');
   assert.match(first.failure_reasons, /빛·투사·분사 방향이 물리적으로 불가능/);
+  assert.match(first.failure_reasons, /나오는 부위는 위·앞쪽을 향하는데 투사된 화면이 상품 뒤 벽에 맺혀/);
   assert.equal(db.one('SELECT validation_status FROM generation_scenes WHERE id = ?', sid).validation_status, 'PASS');
+  assert.equal(JSON.parse(db.one('SELECT outcomes FROM generation_jobs WHERE id = ?', jid).outcomes || '{}').gemini_calls >= 4, true, '물리 검사 호출도 비용에 집계');
+  // 판정 규칙(순수 함수): 렌즈를 뒤로 돌린 게 보이면 뒤 벽도 가능, 투사가 안 보이면 해당 없음
+  assert.equal(review.judgePhysics({ output_visible: true, output_surface: 'wall_behind_product', emitter_faces: 'away_from_camera' }, o).ok, true);
+  assert.equal(review.judgePhysics({ output_visible: true, output_surface: 'wall_behind_product', emitter_faces: 'unclear' }, o).ok, false);
+  assert.equal(review.judgePhysics({ output_visible: true, output_surface: 'ceiling', emitter_faces: 'up' }, o).ok, true);
+  assert.equal(review.judgePhysics({ output_visible: false, output_surface: 'none', emitter_faces: 'unclear' }, o).ok, true);
 });

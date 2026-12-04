@@ -860,11 +860,13 @@ async function runProbeOptics(runId) {
     const sc = db.one('SELECT generation_prompt FROM generation_scenes WHERE generated_asset_id = ?', img.id);
     const prev = db.one('SELECT review_status, failure_reasons FROM quality_reviews WHERE asset_id = ? ORDER BY id DESC LIMIT 1', img.id);
     log(`probeoptics AI 이미지 #${img.id} ${img.created_at} 이전 검수=${prev?.review_status || '-'} 장면=${short(String(sc?.generation_prompt || '').split('SCENE CONCEPT (hook):')[1] || '', 300)}`);
+    let n = 1;
     try {
       const r = await require('./services/review').reviewImage(p.owner_id, img, refs, { physical: c.physical, operation: c.operation, optics: o, dry: true });
-      log(`probeoptics AI 이미지 #${img.id} 새 물리 검사(저장 안 함) ${short(JSON.stringify(r), 1200)}`);
+      if (r.physics_read) n += 1;
+      log(`probeoptics AI 이미지 #${img.id} 새 물리 검사(저장 안 함) ${short(JSON.stringify(r), 1400)}`);
     } catch (e) { log(`probeoptics 검수 실패 ${e.code || ''} ${short(e.message, 200)}`); }
-    if (cost) require('./services/budget').recordSpent({ ownerId: p.owner_id, productId: pid, provider: 'gemini', modelId: 'review', krw: cost, note: `운영 점검: 빛·투사 물리 다시 검수 · 상품 #${pid}` });
+    if (cost) require('./services/budget').recordSpent({ ownerId: p.owner_id, productId: pid, provider: 'gemini', modelId: 'review', krw: cost * n, note: `운영 점검: 빛·투사 물리 다시 검수 ${n}회 · 상품 #${pid}` });
   }
   log(`probeoptics ${runId} 끝`);
 }

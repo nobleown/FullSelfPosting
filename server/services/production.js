@@ -816,6 +816,7 @@ async function finishImage(job, s, buf, refs, ref, design = null) {
     const isHook = (s.extra.role || (s.scene_order === 1 ? 'hook' : '')) === 'hook';
     const mustShow = isHook && require('./sourcescene').usable(ssNow) ? (ssNow.must_show_ko || ssNow.key_moment_ko || '') : '';
     const r = await review.reviewImage(job.owner_id, asset, refs, { physical: design?.physical, operation: design?.operation, optics: design?.optics, usageRefs: design?.usage || [], sceneNote: require('./sourcescene').reviewNote(ssNow), mustShow });
+    for (let i = 0; i < (r.extra_calls || 0); i++) geminiCall(job); // 투사·빛 물리 검사 (따로 1회)
     sceneUpdate(s.id, { validation_status: r.status });
     if (r.status === 'FAIL') {
       // 상품 모양이 바뀐 이미지는 게시에서 빼고, AI 이미지가 하나도 남지 않으면 원문 이미지로 되돌림

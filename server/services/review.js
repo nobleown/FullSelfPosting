@@ -97,6 +97,49 @@ function physicsNote(optics) {
     '해당하는 것이 없으면 true.'].join('\n');
 }
 
+/**
+ * 투사·빛줄기·빛 무늬가 있는 상품의 물리 검사 (따로 1회).
+ * 긴 종합 검수 속 질문 하나로는 가벼운 검수 모델이 "렌즈는 앞을 보는데 시간이 뒤 벽에 맺힌" 사진을 통과시켰다.
+ * 그래서 모델에는 보이는 사실(맺힌 면, 렌즈가 향하는 쪽)만 묻고, 가능한지는 코드가 판정한다.
+ */
+const SURFACES = ['ceiling', 'wall_behind_product', 'side_wall', 'wall_toward_camera', 'floor', 'table', 'none'];
+const FACES = ['toward_camera', 'up_toward_camera', 'up', 'up_away_from_camera', 'away_from_camera', 'left', 'right', 'down', 'unclear'];
+const PHYSICS_SCHEMA = { type: 'OBJECT', required: ['output_visible', 'output_surface', 'emitter_visible', 'emitter_faces', 'note'], properties: {
+  output_visible: { type: 'BOOLEAN' }, output_surface: { type: 'STRING', enum: SURFACES }, emitter_visible: { type: 'BOOLEAN' },
+  emitter_faces: { type: 'STRING', enum: FACES }, note: { type: 'STRING' } } };
+const FACE_KO = { toward_camera: '카메라 쪽(앞)', up_toward_camera: '위·앞쪽', up: '위쪽', up_away_from_camera: '위·뒤쪽', away_from_camera: '뒤쪽', left: '왼쪽', right: '오른쪽', down: '아래쪽', unclear: '어느 쪽인지 알 수 없는 방향' };
+const SURFACE_KO = { ceiling: '천장', wall_behind_product: '상품 뒤 벽', side_wall: '옆 벽', wall_toward_camera: '카메라 쪽 벽', floor: '바닥', table: '탁자' };
+/** 보이는 사실 → 물리적으로 가능한지 (순수 함수) */
+function judgePhysics(read, optics) {
+  if (!read || !read.output_visible || !read.output_surface || read.output_surface === 'none') return { ok: true };
+  const f = read.emitter_faces || 'unclear';
+  const away = ['away_from_camera', 'up_away_from_camera'];
+  const bad = (read.output_surface === 'wall_behind_product' && !away.includes(f))
+    || (read.output_surface === 'wall_toward_camera' && away.includes(f))
+    || (read.output_surface === 'ceiling' && f === 'down')
+    || (read.output_surface === 'floor' && ['up', 'up_toward_camera', 'up_away_from_camera'].includes(f));
+  if (!bad) return { ok: true };
+  const what = optics?.kind === 'projection' ? '투사된 화면' : '빛';
+  return { ok: false, issue: `${what}이 나오는 부위는 ${FACE_KO[f]}을 향하는데 ${what}이 ${SURFACE_KO[read.output_surface] || read.output_surface}에 맺혀 있어요`,
+    fix_en: `the ${optics?.kind === 'projection' ? 'projected image' : 'light'} must land where ${optics?.emitter || 'the emitting part'} points (${optics?.aim || 'its real direction'}): ${optics?.lands_on || 'the surface it faces'}${optics?.adjustable ? '; to show it on the wall behind the product, that part must be visibly turned to face that wall' : '; not on the wall behind the product'}` };
+}
+async function physicsCheck(ownerId, asset, refs, optics) {
+  const parts = [{ text: [
+    `처음 사진은 판매 상품의 기준 사진이에요. 이 상품은 ${optics.emitter} 에서 ${optics.kind === 'projection' ? '시간·그림을 다른 면에 투사' : '빛을 내보냄'}해요.`,
+    '마지막 사진(검사 대상)을 보고 보이는 사실만 적으세요. 가능·불가능은 판단하지 마세요.',
+    `output_visible: 상품 밖의 면에 ${optics.kind === 'projection' ? '투사된 숫자·글자·그림' : '빛줄기·빛 무늬'}이 보이면 true (상품 자체 화면이 켜진 것은 제외).`,
+    'output_surface: 그것이 맺힌 면. ceiling(천장) / wall_behind_product(카메라에서 볼 때 상품 너머 뒤쪽 벽) / side_wall(옆 벽) / wall_toward_camera(카메라 쪽 벽) / floor / table / none.',
+    `emitter_visible: ${optics.emitter} 가 보이면 true.`,
+    'emitter_faces: 그 렌즈(나오는 면)가 향하는 방향, 카메라 기준. 렌즈의 동그란 유리면이 카메라에 보이면 toward_camera 또는 up_toward_camera, 렌즈면이 안 보이고 뒤를 향하면 away_from_camera, 똑바로 위면 up. 판단이 어려우면 unclear.',
+    'note: 본 것을 한국어 한 줄로.',
+  ].join('\n') }];
+  for (const r of refs.slice(0, 1)) parts.push(gemini.imagePart(assets.readFile(r), r.mime));
+  parts.push({ text: '--- 검사 대상 ---' });
+  parts.push(gemini.imagePart(assets.readFile(asset), asset.mime));
+  const r = await gemini.generateJSON({ ownerId, parts, schema: PHYSICS_SCHEMA, temperature: 0, system: '당신은 사진 속 빛과 투사의 방향을 정확히 관찰하는 검수자입니다.' });
+  return { read: r.json, ...judgePhysics(r.json, optics), model: r.model };
+}
+
 /** dry: 결과만 돌려주고 저장하지 않음 (운영 점검용 — 이미 만든 이미지의 상태를 바꾸지 않게) */
 async function reviewImage(ownerId, asset, refs, { physical, operation, optics = null, usageRefs = [], sceneNote = '', mustShow = '', dry = false } = {}) {
   const passScore = settings.getSection('production').qa_pass_score;
@@ -120,6 +163,12 @@ async function reviewImage(ownerId, asset, refs, { physical, operation, optics =
     s.critical_failures = [...new Set([...(s.critical_failures || []), '잘못된 사용 방법(잡는 위치·작동 부위·나오는 위치나 방향)'])];
     if (s.operation_issue) s.failure_reasons = [...(s.failure_reasons || []), `작동 방식 오류: ${s.operation_issue}`];
   }
+  // 투사·빛줄기·빛 무늬 상품은 따로 관찰 → 코드가 판정
+  let phys = null;
+  if (s && optics?.emits && ['projection', 'beam', 'light_pattern'].includes(optics.kind)) {
+    try { phys = await physicsCheck(ownerId, asset, refs, optics); } catch { phys = null; }
+    if (phys && !phys.ok) { s.physics_correct = false; s.physics_issue = phys.issue; if (!s.fix_en) s.fix_en = phys.fix_en; else s.fix_en = `${phys.fix_en}; ${s.fix_en}`; }
+  }
   // 투사·빛이 나오는 부위가 향하지 않는 곳에 맺히면 실제 사용 사진일 수 없음 → 점수와 관계없이 탈락
   if (s && s.physics_correct === false) {
     s.critical_failures = [...new Set([...(s.critical_failures || []), '빛·투사·분사 방향이 물리적으로 불가능'])];
@@ -127,9 +176,10 @@ async function reviewImage(ownerId, asset, refs, { physical, operation, optics =
   }
   const total = computeScore(s);
   const st = classify(total, (s.critical_failures || []).length > 0, passScore);
-  const fixEn = String(s.fix_en || '').replace(/\s+/g, ' ').trim().slice(0, 300);
-  if (dry) return { asset_id: asset.id, total, status: st, critical: s.critical_failures, failure_reasons: s.failure_reasons, physics_correct: s.physics_correct, physics_issue: s.physics_issue, fix_en: fixEn, model: r.model };
-  return store(asset.id, r.model, s, total, st, fixEn && !/[가-힣]/.test(fixEn) && st !== 'PASS' ? { fix_en: fixEn } : {});
+  const fixEn = String(s.fix_en || '').replace(/\s+/g, ' ').trim().slice(0, 500);
+  if (dry) return { asset_id: asset.id, total, status: st, critical: s.critical_failures, failure_reasons: s.failure_reasons, physics_correct: s.physics_correct, physics_issue: s.physics_issue, physics_read: phys?.read || null, fix_en: fixEn, model: r.model };
+  const out = store(asset.id, r.model, s, total, st, { ...(fixEn && !/[가-힣]/.test(fixEn) && st !== 'PASS' ? { fix_en: fixEn } : {}), ...(phys ? { physics: { read: phys.read, ok: phys.ok } } : {}) });
+  return { ...out, extra_calls: phys ? 1 : 0 };
 }
 
 async function reviewVideo(ownerId, asset, refs, { sceneNote = '', display = '', watermark = null } = {}) {
@@ -226,4 +276,4 @@ async function framingBox(ownerId, file, duration) {
   return b;
 }
 
-module.exports = { physicsNote, displayRule, overlayCheck, storeOverlayFail, computeScore, classify, reviewImage, reviewVideo, framingBox, WEIGHTS, CRITICAL, REVIEW_SCHEMA };
+module.exports = { physicsNote, judgePhysics, physicsCheck, displayRule, overlayCheck, storeOverlayFail, computeScore, classify, reviewImage, reviewVideo, framingBox, WEIGHTS, CRITICAL, REVIEW_SCHEMA };

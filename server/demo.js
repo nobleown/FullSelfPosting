@@ -654,8 +654,12 @@ async function runProbeJob(runId) {
   const kw = runId.split(':')[1] || '커튼';
   log(`probejob ${runId} 시작`);
   const chunks = (tag, text, n = 1500) => { const t = String(text || '').replace(/\n/g, '⏎'); for (let i = 0; i < t.length; i += n) log(`probejob ${tag}[${i / n}] ${t.slice(i, i + n)}`); };
-  const ps = db.all(`SELECT p.id, p.title, p.attributes FROM products p LEFT JOIN coupang_candidates c ON c.id = p.matched_candidate_id
+  // probejob:clip — 가장 최근 시연 영상 작업의 상품 / probejob:#<번호> — 상품 번호로
+  const clipPid = kw === 'clip' ? db.one(`SELECT product_id FROM generation_jobs WHERE (CASE WHEN json_valid(plan) THEN json_extract(plan, '$.clip_mode') END) IS NOT NULL ORDER BY id DESC LIMIT 1`)?.product_id : null;
+  const idKw = /^#\d+$/.test(kw) ? Number(kw.slice(1)) : clipPid;
+  const ps = idKw ? db.all('SELECT id, title, attributes FROM products WHERE id = ?', idKw) : db.all(`SELECT p.id, p.title, p.attributes FROM products p LEFT JOIN coupang_candidates c ON c.id = p.matched_candidate_id
     WHERE p.archived = 0 AND (p.title LIKE ? OR c.name LIKE ?) ORDER BY p.id DESC LIMIT 2`, `%${kw}%`, `%${kw}%`);
+  if (!ps.length) for (const r of db.all('SELECT id, title FROM products ORDER BY id DESC LIMIT 6')) log(`probejob recent #${r.id} ${short(r.title, 80)}`);
   for (const p of ps) {
     log(`probejob product #${p.id} ${short(p.title, 80)}`);
     const ss = db.J(p.attributes, {}).source_scene;
@@ -669,6 +673,10 @@ async function runProbeJob(runId) {
     for (const r of db.all("SELECT id, kind, source_type, rights_status, include_in_post, sort_order, validation_status, generation_model, is_cover, width, height FROM media_assets WHERE product_id = ? AND deleted_at IS NULL ORDER BY id", p.id)) log(`probejob  asset#${r.id} ${r.kind} ${r.source_type} ${r.rights_status} post=${r.include_in_post} sort=${r.sort_order} qa=${r.validation_status} cover=${r.is_cover} ${r.width}x${r.height} ${r.generation_model || ''}`);
     for (const j of db.all("SELECT id, job_status, plan, estimated_cost, actual_cost, error_code, error_message, created_at FROM generation_jobs WHERE product_id = ? ORDER BY id DESC LIMIT 4", p.id)) {
       const plan = db.J(j.plan, {});
+      if (plan.clip_mode) {
+        const oc = db.J(db.one('SELECT outcomes FROM generation_jobs WHERE id = ?', j.id)?.outcomes, {});
+        chunks(`  j#${j.id}.clip`, JSON.stringify({ ref: plan.reference_asset_id, overlay: oc.overlay, finals: oc.finals, plan: db.J(p.attributes, {}).clip_plans?.[String(plan.reference_asset_id)] }));
+      }
       log(`probejob job #${j.id} ${j.created_at} ${j.job_status} scope=${plan.budget_scope || ''} clip=${plan.clip_mode || ''} est=${j.estimated_cost} act=${j.actual_cost} err=${j.error_code || ''} ${short(j.error_message, 200)} opts=${short(JSON.stringify(plan.options || {}), 300)} imgs=${short(JSON.stringify((plan.ai_images || []).map((x) => [x.role, x.model_id, x.purpose])), 400)}`);
       for (const sc of db.all('SELECT id, scene_order, scene_type, model_id, generation_prompt, scene_status, generated_asset_id, actual_cost, error_code, error_message, extra, duration FROM generation_scenes WHERE job_id = ? ORDER BY scene_order', j.id)) {
         const ex = db.J(sc.extra, {});

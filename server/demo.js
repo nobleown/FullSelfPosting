@@ -1065,9 +1065,9 @@ async function runProbeProj(runId) {
     log(`probeproj 장면 ${sc.scene_status}/${sc.validation_status} 모델=${sc.model_id} 시도=${x.qa_tries || 0} 합성=${short(JSON.stringify(x.projection || null), 700)} 오류=${short(sc.error_message || '', 200)}`);
     log(`probeproj 지시문 ${short(String(sc.generation_prompt || '').slice(0, 2600), 2600)}`);
     for (const id of [...(x.failed_asset_ids || []), sc.generated_asset_id].filter(Boolean)) {
-      const rv = db.one('SELECT review_status, total_score, failure_reasons, critical_failures, technical FROM quality_reviews WHERE asset_id = ? ORDER BY id DESC LIMIT 1', id);
+      const rv = db.one('SELECT review_status, total_score, failure_reasons, critical_failure, realism_score, identity_score, technical FROM quality_reviews WHERE asset_id = ? ORDER BY id DESC LIMIT 1', id);
       const t = db.J(rv?.technical, {});
-      log(`probeproj 결과 #${id} ${rv?.review_status || '-'} ${rv?.total_score ?? '-'} 이유=${short(rv?.failure_reasons || '', 400)} 즉시탈락=${short(rv?.critical_failures || '', 200)} 투사=${short(JSON.stringify(t.projection || t.physics || null), 400)}`);
+      log(`probeproj 결과 #${id} ${rv?.review_status || '-'} ${rv?.total_score ?? '-'} 이유=${short(rv?.failure_reasons || '', 400)} 즉시탈락=${rv?.critical_failure} 실사=${rv?.realism_score} 동일=${rv?.identity_score} 투사=${short(JSON.stringify(t.projection || t.physics || null), 400)}`);
       log(`probeproj 주소 #${id} ${url(id)}`);
     }
   }
@@ -1086,6 +1086,15 @@ async function runProbeProj2(runId) {
   const p = pid && db.one('SELECT owner_id, title FROM products WHERE id = ?', pid);
   if (!p) { log('probeproj2 상품 없음'); return; }
   const owner = p.owner_id;
+  if (/^probeproj2r/.test(runId)) { // 결과만 다시 보기 (비용 0)
+    for (const a of db.all("SELECT id FROM media_assets WHERE product_id = ? AND kind = 'ai_image' AND job_id IS NULL AND deleted_at IS NULL AND generation_model != 'probe' ORDER BY id DESC LIMIT 2", pid)) {
+      const q = db.one('SELECT review_status, total_score, failure_reasons, critical_failure, realism_score, identity_score, uncertain_items, technical FROM quality_reviews WHERE asset_id = ? ORDER BY id DESC LIMIT 1', a.id);
+      log(`probeproj2 결과 #${a.id} ${q?.review_status || '-'} ${q?.total_score ?? '-'} 이유=${short(q?.failure_reasons || '', 500)} 즉시탈락=${q?.critical_failure} 실사=${q?.realism_score} 동일=${q?.identity_score} 불확실=${short(q?.uncertain_items || '', 300)} 기록=${short(q?.technical || '', 500)}`);
+      log(`probeproj2 주소 결과 #${a.id} ${mediaUrl(a.id)}`);
+    }
+    log(`probeproj2 ${runId} 끝`);
+    return;
+  }
   const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
   const fal = require('./providers/fal');
   const assets = require('./services/assets');
@@ -1125,8 +1134,8 @@ async function runProbeProj2(runId) {
   let rv = null;
   try { rv = await require('./services/review').reviewImage(owner, db.one('SELECT * FROM media_assets WHERE id = ?', asset.id), refs, { physical: creative.physical, operation: creative.operation, optics, projection: comp.info, usageRefs: [], sceneNote: ss.reviewNote(source), mustShow }); } catch (e) { log(`probeproj2 검수 실패 ${e.code || ''} ${short(e.message, 200)}`); }
   if (gk) budget.recordSpent({ ownerId: owner, provider: 'gemini', modelId: 'review', krw: gk * (2 + (rv?.extra_calls || 0)), note: `운영 점검: 투사 합성 시험 렌즈 찾기·검수 · 상품 #${pid}` });
-  const q = db.one('SELECT review_status, total_score, failure_reasons, critical_failures, uncertain_items FROM quality_reviews WHERE asset_id = ? ORDER BY id DESC LIMIT 1', asset.id);
-  log(`probeproj2 결과 #${asset.id} ${q?.review_status || '-'} ${q?.total_score ?? '-'} 이유=${short(q?.failure_reasons || '', 500)} 즉시탈락=${short(q?.critical_failures || '', 300)} 불확실=${short(q?.uncertain_items || '', 300)}`);
+  const q = db.one('SELECT review_status, total_score, failure_reasons, critical_failure, realism_score, identity_score, uncertain_items, technical FROM quality_reviews WHERE asset_id = ? ORDER BY id DESC LIMIT 1', asset.id);
+  log(`probeproj2 결과 #${asset.id} ${q?.review_status || '-'} ${q?.total_score ?? '-'} 이유=${short(q?.failure_reasons || '', 500)} 즉시탈락=${q?.critical_failure} 실사=${q?.realism_score} 동일=${q?.identity_score} 불확실=${short(q?.uncertain_items || '', 300)} 기록=${short(q?.technical || '', 500)}`);
   log(`probeproj2 주소 결과 #${asset.id} ${mediaUrl(asset.id)}`);
   // 합성 전·후 비교 (운영 점검용, 5분 뒤 삭제)
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pp2-'));

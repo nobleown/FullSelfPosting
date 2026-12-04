@@ -1532,7 +1532,7 @@ test('실제 사용 사진 근거: 업로드한 사용 사진으로 작동 방�
     // 장면 설명서: 사용 사진에서 시연·배경을 글로 (상품 생김새는 쓰지 않음)
     [(u, o) => /generateContent/.test(u) && (JSON.parse(o.body).contents[0].parts[0].text || '').includes('장면 설명서'), (u, o) => {
       sbImgs = JSON.parse(o.body).contents[0].parts.filter((x) => x.inlineData).length;
-      return geminiReply({ items: [{ index: 1, usable: true, same_product: true, ad_graphics: false, score: 88, demo_en: 'One hand squeezes the product above a salad bowl and a fine mist falls straight down.', demo_ko: '샐러드 위에서 눌러 분사',
+      return geminiReply({ items: [{ index: 1, scene_kind: 'in_use', usable: true, same_product: true, ad_graphics: false, score: 88, demo_en: 'One hand squeezes the product above a salad bowl and a fine mist falls straight down.', demo_ko: '샐러드 위에서 눌러 분사',
         background_en: 'A bright home kitchen counter with a wooden cutting board and a salad bowl, late morning.', background_ko: '밝은 주방 조리대', light_en: 'Soft window daylight from the left.', camera_en: 'Eye-level, close, the product in the right third of the frame.',
         effect_visible: true, effect_where_en: 'below the product', effect_size_ratio: 0, beam_visible: false }] });
     }],
@@ -2990,7 +2990,7 @@ test('장면 설명서(A는 사진으로, B·C는 설명서로): 같은 기능 �
   const { execFileSync } = require('node:child_process');
   const tex = (name, src) => { const f = require('node:path').join(dir, name); execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', `${src}=size=800x1000:rate=1`, '-frames:v', '1', '-q:v', '2', f]); return fs.readFileSync(f); };
   // 1) 조합·지시문·투사 규칙 (순수 함수)
-  const it = (id, o) => sb.itemOf({ usable: true, score: 70, ...o }, { id, src: 'web' });
+  const it = (id, o) => sb.itemOf({ usable: true, score: 70, scene_kind: o.demo_en ? 'in_use' : 'placed', ...o }, { id, src: 'web' });
   const book = { items: [
     it('w1', { score: 90, demo_en: 'Two hands hold the product and press the top button.', background_en: 'A bedside table in a dim bedroom.', light_en: 'Warm lamp light.', camera_en: 'Eye-level, medium distance.', effect_visible: true, effect_size_ratio: 1.4 }),
     it('w2', { score: 80, background_en: 'A white desk by a window with a laptop.', light_en: 'Daylight.', camera_en: 'Slightly high angle.', effect_visible: true, effect_size_ratio: 1.0 }),
@@ -3011,7 +3011,11 @@ test('장면 설명서(A는 사진으로, B·C는 설명서로): 같은 기능 �
   assert.ok(pr.includes('SCENE RECIPE') && !pr.includes('- Background style:') && !pr.includes('- Framing:'), '설명서가 있으면 무작위 배경·구도 대신');
   assert.deepEqual(sb.projectionStyle(book), { beam: false, size_ratio: 1.4, evidence: 2 }, '광고 그래픽 사진의 효과(빛줄기)는 믿지 않음');
   assert.equal(sb.projectionStyle({ items: [] }).beam, false, '근거 없으면 빛줄기 없음');
-  assert.equal(sb.itemOf({ usable: true, demo_en: '손으로 잡음' }, { id: 'k' }).demo_en, '', '영어 칸의 한국어는 버림');
+  assert.equal(sb.itemOf({ usable: true, scene_kind: 'in_use', demo_en: '손으로 잡음' }, { id: 'k' }).demo_en, '', '영어 칸의 한국어는 버림');
+  assert.equal(sb.itemOf({ usable: true, scene_kind: 'collage', background_en: 'x' }, { id: 'c' }).usable, false, '붙인 사진·상세 컷·배너는 안 씀');
+  assert.equal(sb.itemOf({ usable: true, scene_kind: 'product_shot', background_en: 'x' }, { id: 'p' }).usable, false);
+  assert.equal(sb.itemOf({ usable: true, scene_kind: 'placed', demo_en: 'The product sits on a desk.' }, { id: 'q' }).demo_en, '', '시연은 실제로 쓰는 장면에서만');
+  assert.ok(!sb.promptLines(rec, { role: 'usage', composite: true }).join(' ').includes('- Camera:'), '투사 합성 상품은 구도도 빼고 배경만 (렌즈 위 빈 벽이 보여야 함)');
 
   // 2) 자동 검색: 같은 기능 상품 → 사진은 저장하지 않고 글·출처·해시만, 쿠팡 페이지는 안 가져옴
   const pid = Number(db.run("INSERT INTO products (owner_id, title, stage, attributes) VALUES (?, '프로젝션 시계 X', 'produce', ?)", OWNER, JSON.stringify({ category: '탁상시계' })).lastInsertRowid);
@@ -3020,7 +3024,7 @@ test('장면 설명서(A는 사진으로, B·C는 설명서로): 같은 기능 �
   for (const b of [webA, upImg, useImg]) assert.ok(await sb.hashOf(b), '무늬 있는 사진은 해시가 나옴');
   assert.equal(await sb.hashOf(makeImage(dir, 'sb-flat.jpg', 'gray')), null, '민무늬 사진은 비교 안 함(오탐 방지)');
   let searchPrompt = ''; const EXTRACT = (u, o) => /generateContent/.test(u) && (JSON.parse(o.body).contents[0].parts[0].text || '').includes('장면 설명서');
-  const ITEM = (o) => ({ index: 1, usable: true, same_product: false, ad_graphics: false, score: 86, demo_en: '', demo_ko: '', background_en: '', background_ko: '', light_en: '', camera_en: '', effect_visible: false, effect_where_en: '', effect_size_ratio: 0, beam_visible: false, ...o });
+  const ITEM = (o) => ({ index: 1, scene_kind: 'in_use', usable: true, same_product: false, ad_graphics: false, score: 86, demo_en: '', demo_ko: '', background_en: '', background_ko: '', light_en: '', camera_en: '', effect_visible: false, effect_where_en: '', effect_size_ratio: 0, beam_visible: false, ...o });
   let mk = mockFetch([
     [(u, o) => /generateContent/.test(u) && JSON.parse(o.body).tools, (u, o) => { searchPrompt = JSON.parse(o.body).contents[0].parts[0].text; return json(200, { candidates: [{ content: { parts: [{ text: 'ok' }] }, groundingMetadata: { groundingChunks: [{ web: { uri: 'https://review.example/p1', title: 'r' } }, { web: { uri: 'https://www.coupang.com/vp/products/1', title: 'c' } }] } }] }); }],
     [/review\.example\/p1/, () => new Response('<html><img src="https://img.example/a.jpg"><img src="https://img.example/b.jpg"></html>', { status: 200 })],

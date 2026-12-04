@@ -658,10 +658,10 @@ async function stepMedia(env) {
       <div class="hint" style="margin-top:6px;line-height:1.6">같은 기능의 다른 상품 실제 사진에서 <b>시연 방법(B)</b>과 <b>배경·빛·구도(C)</b>만 글로 뽑아, 이미지마다 다르게 조합해요. AI에는 <b>이 상품 사진(A)만</b> 넣어요. 다른 상품 사진은 넣지 않아서 상품이 섞이거나 남의 사진을 베끼지 않아요.</div>
       ${sbBusy ? `<div class="hint" style="margin-top:6px">${esc(sbBusy)}</div>` : ''}
       ${ok.length ? `<div style="margin-top:8px;display:flex;flex-direction:column;gap:6px">${ok.map((i) => `<div class="row" style="gap:8px;align-items:flex-start">${thumb(i)}<div style="flex:1;min-width:0;line-height:1.5"><span class="badge">${SB_SRC[i.src] || i.src}</span>${i.same_product ? ' <span class="faint">같은 모델</span>' : ''}
-          ${i.demo_ko ? `<div class="hint">🎬 시연: ${esc(i.demo_ko)}</div>` : ''}${i.background_ko ? `<div class="hint">🏠 배경: ${esc(i.background_ko)}</div>` : ''}${i.page ? `<div class="hint" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><a href="${esc(i.page)}" target="_blank" rel="noopener noreferrer">출처 보기</a></div>` : ''}</div>
+          ${i.demo_ko ? `<div class="hint">🎬 시연: ${esc(i.demo_ko)}</div>` : ''}${i.background_ko ? `<div class="hint">🏠 배경: ${esc(i.background_ko)}</div>` : ''}${i.page ? `<div class="hint" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><a href="${esc(i.page)}" target="_blank" rel="noopener noreferrer">출처${i.title ? `: ${esc(i.title)}` : ' 보기'}</a></div>` : ''}</div>
           <button type="button" class="btn sm ghost" data-sbdel="${esc(i.id)}" title="이 참고 장면 빼기">✕</button></div>`).join('')}</div>`
         : `<div class="hint" style="margin-top:6px">${sbView?.web_checked_at ? '쓸 만한 실제 사용 사진을 아직 찾지 못했어요. 비슷한 상품의 상세페이지·후기 사진을 "참고 사진 올리기"로 올려 주시면 가장 정확해요. 없으면 예전처럼 정해진 배경·구도 목록에서 골라 만들어요.' : 'AI 이미지를 만들기 전에 같은 기능 상품의 실제 사용 사진을 자동으로 찾아요 (상품마다 한 번, 약 4~8원). 직접 고른 사진을 올리면 가장 정확해요.'}</div>`}
-      ${bad.length ? `<div class="hint faint" style="margin-top:6px">실제 사용 장면이 아니라서(흰 배경·배너·콜라주 등) 쓰지 않는 사진 ${bad.length}장 ${bad.map((i) => `<button type="button" class="btn sm ghost" data-sbdel="${esc(i.id)}" title="빼기">✕</button>`).join('')}</div>` : ''}
+      ${bad.length ? `<div class="hint faint" style="margin-top:6px">실제 사용·생활 장면이 아니라서(제품만 찍은 컷·붙인 사진·배너 등) 쓰지 않는 사진 ${bad.length}장 ${bad.map((i) => `<button type="button" class="btn sm ghost" data-sbdel="${esc(i.id)}" title="빼기">✕</button>`).join('')}</div>` : ''}
       ${optics?.composite && st?.evidence ? `<div class="hint" style="margin-top:6px">💡 투사 그리기: 참고 사진 ${st.evidence}장 기준 · 크기 상품 폭의 ${st.size_ratio ? `${Math.round(st.size_ratio * 10) / 10}배` : '기본'} · 빛줄기 ${st.beam ? '옅게 그림' : '안 그림(실제 사진처럼)'}</div>` : ''}
       ${err ? errorBox(err) : ''}</div>`;
     box.querySelectorAll('[data-view]').forEach((f) => { f.onclick = () => openMedia(f.dataset.view, 'image'); });
@@ -676,7 +676,7 @@ async function stepMedia(env) {
           if (r.item?.usable) used++;
         }
         sbView = r?.scene_book || sbView; sbBusy = ''; await refreshAssets(); drawSb();
-        toast(used ? `참고 사진 ${used}장에서 장면을 뽑았어요. 다음 이미지부터 써요.` : '올린 사진이 실제 사용 장면이 아니라서 쓰지 않아요 (흰 배경·배너·콜라주 등).');
+        toast(used ? `참고 사진 ${used}장에서 장면을 뽑았어요. 다음 이미지부터 써요.` : '올린 사진이 실제 사용·생활 장면이 아니라서 쓰지 않아요 (제품만 찍은 컷·붙인 사진·배너 등).');
       } catch (x) { sbBusy = ''; drawSb(x); }
     });
     box.querySelector('#sbFind')?.addEventListener('click', async () => {

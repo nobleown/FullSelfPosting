@@ -19,7 +19,7 @@ const { logError } = require('./logs');
  * - 직접 올린 참고 사진(kind scene_ref)은 판매자 확인용으로만 보관하고 게시·생성 입력에 쓰지 않는다.
  * 상품 속성 scene_book = { v, items: [...], web_checked_at, removed: [주소] }
  */
-const VERSION = 1;
+const VERSION = 2; // v2: 사진 종류(scene_kind) — 실제 사용·생활 장면만 쓰고, 시연은 실제로 쓰는 장면에서만
 const MAX_WEB = 5;       // 자동 검색으로 남길 장면 수
 const MAX_UPLOADS = 5;   // 직접 올린 참고 사진 (최근 것부터)
 const MIN_SCORE = 55;    // 자동 검색 사진을 남기는 최소 참고 가치
@@ -63,20 +63,21 @@ async function hashOf(buf) {
 
 const S = { type: 'STRING' };
 const EXTRACT_SCHEMA = { type: 'OBJECT', required: ['items'], properties: { items: { type: 'ARRAY', items: { type: 'OBJECT',
-  required: ['index', 'usable', 'same_product', 'ad_graphics', 'score', 'demo_en', 'demo_ko', 'background_en', 'background_ko', 'light_en', 'camera_en', 'effect_visible', 'effect_where_en', 'effect_size_ratio', 'beam_visible'],
-  properties: { index: { type: 'INTEGER' }, usable: { type: 'BOOLEAN' }, same_product: { type: 'BOOLEAN' }, ad_graphics: { type: 'BOOLEAN' }, score: { type: 'INTEGER' },
+  required: ['index', 'scene_kind', 'usable', 'same_product', 'ad_graphics', 'score', 'demo_en', 'demo_ko', 'background_en', 'background_ko', 'light_en', 'camera_en', 'effect_visible', 'effect_where_en', 'effect_size_ratio', 'beam_visible'],
+  properties: { index: { type: 'INTEGER' }, scene_kind: { type: 'STRING', enum: ['in_use', 'placed', 'product_shot', 'collage', 'banner', 'other'] }, usable: { type: 'BOOLEAN' }, same_product: { type: 'BOOLEAN' }, ad_graphics: { type: 'BOOLEAN' }, score: { type: 'INTEGER' },
     demo_en: S, demo_ko: S, background_en: S, background_ko: S, light_en: S, camera_en: S,
     effect_visible: { type: 'BOOLEAN' }, effect_where_en: S, effect_size_ratio: { type: 'NUMBER' }, beam_visible: { type: 'BOOLEAN' } } } } } };
 
 const EXTRACT_PROMPT = [
   '첫 이미지는 판매 상품의 사진이에요. 비교용으로만 보세요.',
   '그 뒤의 후보 사진마다 판정하고, 사진을 새로 찍을 때 쓸 "장면 설명서"를 글로 뽑아 주세요. 이 설명서는 판매 상품을 새로 찍을 때 시연 방법과 배경·빛·구도만 빌려 쓰는 데 써요.',
-  'usable: 실제로 찍은 사진(생활 공간에서 쓰거나 놓여 있는 장면)이고, 판매 상품과 같은 종류·같은 기능의 상품이 나오면 true. 흰 배경 상품 사진, 글자가 대부분인 배너, 여러 장을 붙인 콜라주, 3D 렌더, 포장 상자, 다른 종류의 상품이면 false.',
+  'scene_kind: in_use = 사람이 상품을 쓰는 중이거나, 상품의 기능(투사·빛·분사 등)이 실제로 작동하는 모습이 생활 공간에서 보이는 사진 / placed = 작동하지 않은 채 생활 공간(방·책상·주방 등 주변이 보이는 곳)에 놓인 사진 / product_shot = 상품만 가까이 찍어 주변이 거의 안 보이거나 단색·어두운 배경인 상세페이지 컷 / collage = 두 장 이상을 나란히 붙였거나 화면이 나뉜 사진 / banner = 글자·그래픽이 큰 광고 이미지 / other = 그 밖(포장 상자, 3D 렌더, 다른 종류 상품 등).',
+  'usable: scene_kind 가 in_use 또는 placed 이고, 판매 상품과 같은 종류·같은 기능의 상품이 나오면 true. 그 밖에는 false.',
   'same_product: 판매 상품과 같은 모델이면 true (비슷한 다른 제품이면 false).',
   'ad_graphics: 사진 위에 광고용 글자·숫자·화살표·말풍선·합성 효과가 얹혀 있으면 true.',
   'score: 실제 사용 사진으로서의 참고 가치 0~100 (자연스러운 실제 장면이고 기능이 분명히 보일수록 높게).',
   '모든 글에서 상품은 "the product"(한국어는 "상품")로만 부르세요. 상품의 색·모양·재질·브랜드·글자·화면 색·크기는 절대 쓰지 마세요. 상품 모습은 판매 사진에서만 가져와요.',
-  'demo_en: 상품을 어떻게 보여 주는지 영어 1~2문장(손이 있으면 몇 개이고 어디에 두고 무엇을 하는지, 기능의 결과가 상품 기준 어디에 어떻게 보이는지). 시연이 없으면 빈 문자열.',
+  'demo_en: scene_kind 가 in_use 일 때만, 상품을 어떻게 쓰거나 작동시키는지 영어 1~2문장(손이 있으면 몇 개이고 어디에 두고 무엇을 하는지, 기능의 결과가 상품 기준 어디에 어떻게 보이는지). 그 밖에는 빈 문자열.',
   'background_en: 장소, 상품이 놓인 면, 뒤쪽 벽, 주변의 흔한 생활 소품(최대 3개), 시간대를 영어 1~2문장으로. 다른 상품·브랜드·글자는 빼세요.',
   'light_en: 빛의 방향·밝기·색 느낌을 영어 한 문장으로.',
   'camera_en: 촬영 거리·높이·각도, 화면에서 상품의 위치와 차지하는 비율을 영어 한 문장으로.',
@@ -89,10 +90,13 @@ const EXTRACT_PROMPT = [
 
 const clip = (v, n) => String(v || '').replace(/\s+/g, ' ').trim().slice(0, n);
 const en = (v, n) => { const t = clip(v, n); return /[가-힣]/.test(t) ? '' : t; }; // 영어 칸에 한국어가 오면 버림 (이미지 모델이 글자로 그림)
+const SCENE_OK = ['in_use', 'placed'];
 function itemOf(v, base) {
   const ad = !!v.ad_graphics;
-  return { ...base, usable: !!v.usable, same_product: !!v.same_product, ad, score: Math.max(0, Math.min(100, Math.round(Number(v.score) || 0))),
-    demo_en: en(v.demo_en, 400), demo_ko: clip(v.demo_ko, 80), background_en: en(v.background_en, 400), background_ko: clip(v.background_ko, 80),
+  const kind = String(v.scene_kind || (v.usable ? 'placed' : 'other'));
+  // 실제 사용·생활 장면만 씀 (상세페이지 제품 컷·붙인 사진·배너는 구도를 베끼면 광고처럼 나옴)
+  return { ...base, kind, usable: !!v.usable && SCENE_OK.includes(kind), same_product: !!v.same_product, ad, score: Math.max(0, Math.min(100, Math.round(Number(v.score) || 0))),
+    demo_en: kind === 'in_use' ? en(v.demo_en, 400) : '', demo_ko: clip(v.demo_ko, 80), background_en: en(v.background_en, 400), background_ko: clip(v.background_ko, 80),
     light_en: en(v.light_en, 200), camera_en: en(v.camera_en, 240),
     // 광고 그래픽이 얹힌 사진의 "효과"는 합성일 수 있어 믿지 않음 (예: 쿠팡 사진에 떠 있는 PM 12:00)
     effect: { visible: !!v.effect_visible && !ad, where_en: ad ? '' : en(v.effect_where_en, 200), size_ratio: ad ? 0 : Math.max(0, Math.min(5, Number(v.effect_size_ratio) || 0)), beam: !!v.beam_visible && !ad } };
@@ -133,7 +137,9 @@ async function searchWeb(ownerId, productId, p, attrs, removed) {
   const k = require('../settings').getSection('budget').gemini_search_krw || 0;
   if (k) require('./budget').recordSpent({ ownerId, productId, provider: 'gemini', modelId: r.model, krw: k, note: `장면 참고 사진 검색(같은 기능 상품) · 상품 #${productId}` });
   // 쿠팡 페이지는 가져오지 않음
-  const pages = [...new Set((r.sources || []).map((s) => s.uri).filter((u) => typeof u === 'string' && /^https?:\/\//.test(u) && !/coupang\.com/i.test(u)))].slice(0, 8);
+  const srcs = (r.sources || []).filter((s) => typeof s.uri === 'string' && /^https?:\/\//.test(s.uri) && !/coupang\.com/i.test(`${s.uri} ${s.title || ''}`));
+  const titleOf = new Map(srcs.map((s) => [s.uri, String(s.title || '').slice(0, 80)]));
+  const pages = [...new Set(srcs.map((s) => s.uri))].slice(0, 8);
   const urls = [];
   for (const pg of pages) {
     if (urls.length >= 24) break;
@@ -152,7 +158,7 @@ async function searchWeb(ownerId, productId, p, attrs, removed) {
       if (!small) continue;
       const h = await hashOf(small.buf);
       if (h && imgs.some((x) => x.base.hash && require('./ffmpeg').hamming(x.base.hash, h) <= 20)) continue; // 같은 사진 중복
-      imgs.push({ small, base: { id: `w${crypto.createHash('sha1').update(c.url).digest('hex').slice(0, 10)}`, src: 'web', url: c.url, page: c.page, hash: h } });
+      imgs.push({ small, base: { id: `w${crypto.createHash('sha1').update(c.url).digest('hex').slice(0, 10)}`, src: 'web', url: c.url, page: c.page, title: titleOf.get(c.page) || '', hash: h } });
     } catch { /* 이미지 못 받음 */ }
   }
   return { pages: pages.length, imgs };
@@ -246,9 +252,11 @@ function promptLines(rec, { role = 'usage', composite = false } = {}) {
   if (!rec || role === 'plain' || role === 'before') return [];
   const { b, c } = rec;
   const lines = [];
-  if (c?.background_en) lines.push(`- Place and background: ${c.background_en}${role === 'hook' ? ' Adapt it to the hook concept above.' : ''}`);
+  const adapt = role === 'hook' ? ' Adapt it to the hook concept above.' : '';
+  // 투사를 코드로 그리는 상품: 배경만 (구도·빛은 "렌즈 위 빈 벽이 보이는 어두운 방" 규칙을 따름 — 가까운 구도면 그릴 벽이 없어짐)
+  if (c?.background_en) lines.push(`- Place and background: ${c.background_en}${adapt}`);
   if (c?.light_en && !composite) lines.push(`- Light: ${c.light_en}`);
-  if (c?.camera_en) lines.push(`- Camera: ${c.camera_en}`);
+  if (c?.camera_en && !composite) lines.push(`- Camera: ${c.camera_en}${adapt}`);
   if (b?.demo_en && !composite) lines.push(`- How it is shown: ${b.demo_en} Do it with this product exactly the way this product is actually used (see above).`);
   if (!lines.length) return [];
   return ['SCENE RECIPE (written in words from real photos of similar products; it sets the scene only and never the product, which looks only like reference image 1):', ...lines,
@@ -289,7 +297,7 @@ function summaryKo(rec) {
 function view(book) {
   if (!book) return { items: [], web_checked_at: null, style: projectionStyle(null) };
   return { web_checked_at: book.web_checked_at || null, web_pages: book.web_pages ?? null, web_checked: book.web_checked ?? null, updated_at: book.updated_at || null, style: projectionStyle(book),
-    items: book.items.map((i) => ({ id: i.id, src: i.src, page: i.page || null, asset_id: i.asset_id || null, usable: i.usable, same_product: i.same_product, ad: i.ad, score: i.score,
+    items: book.items.map((i) => ({ id: i.id, src: i.src, kind: i.kind || null, page: i.page || null, title: i.title || null, asset_id: i.asset_id || null, usable: i.usable, same_product: i.same_product, ad: i.ad, score: i.score,
       demo_ko: i.demo_ko, background_ko: i.background_ko, effect: i.effect?.visible ? { size_ratio: i.effect.size_ratio, beam: i.effect.beam } : null })) };
 }
 

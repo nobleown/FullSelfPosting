@@ -1174,12 +1174,31 @@ async function runProbeProj2(runId) {
  * 삭제: 보관 처리(deleted_at). 불합격: 검수가 놓친 문제를 기록하고 게시에서 뺌.
  */
 /** probesb:#pid — 장면 설명서만 만들어 보고(이미지 생성 없음, 검색 1회 + 글 뽑기 1~2회) 다음 이미지들의 조합·지시문 줄을 로그로 */
+/** 운영 점검으로 생긴 장면 설명서 비용을 상품(스레드) 한도에서 빼고 "운영 점검"으로 (from~to 사이, 작업 없는 기록만) */
+function moveSbSpendOut(pid, from, to) {
+  const rows = db.all("SELECT id, actual_krw, note, created_at FROM budget_ledger WHERE product_id = ? AND job_id IS NULL AND transaction_type = 'settle' AND created_at >= ? AND created_at <= ? AND (note LIKE '장면 설명서%' OR note LIKE '장면 참고 사진 검색%')", pid, from, to);
+  for (const r of rows) db.run("UPDATE budget_ledger SET product_id = NULL, note = ? WHERE id = ?", `운영 점검 · ${r.note} (스레드 한도와 별도)`, r.id);
+  return rows;
+}
+/** probesbfix:#pid:from:to — 지난 점검 비용 옮기기 */
+async function runProbeSbFix(runId) {
+  const [, pidS, from, to] = runId.split('|');
+  const pid = Number(String(pidS || '').replace('#', ''));
+  const before = require('./services/budget').productSpent(pid);
+  const rows = moveSbSpendOut(pid, from, to);
+  const after = require('./services/budget').productSpent(pid);
+  log(`probesbfix #${pid} 옮김 ${rows.length}건 ${rows.reduce((a, r) => a + r.actual_krw, 0)}원 ${JSON.stringify(rows.map((r) => [r.id, r.actual_krw, r.created_at.slice(11, 19), r.note]))} | 상품 사용 ${before.spent}→${after.spent}원 / 한도 ${after.cap}원 / 남음 ${after.remaining}원`);
+}
+
 async function runProbeSb(runId) {
   const pid = Number(String(runId.split(':')[1] || '').replace('#', ''));
   const p = db.one('SELECT id, owner_id, title, attributes FROM products WHERE id = ?', pid);
   if (!p) { log(`probesb 상품 없음 ${pid}`); return; }
   const sb = require('./services/scenebook');
+  const t0 = db.now();
   const out = await sb.collect(p.owner_id, pid, { web: true }).catch((e) => ({ error: e.message }));
+  const moved = moveSbSpendOut(pid, t0, db.now()); // 점검 비용은 상품 한도와 별도
+  log(`probesb 점검 비용 ${moved.reduce((a, r) => a + r.actual_krw, 0)}원 (스레드 한도와 별도로 기록)`);
   const book = sb.get(pid);
   log(`probesb #${pid} added=${out?.added ?? '-'} err=${out?.error || out?.skipped || ''} pages=${book?.web_pages ?? '-'} checked=${book?.web_checked ?? '-'}`);
   for (const i of book?.items || []) log(`probesb item ${i.id} ${i.src} usable=${i.usable} same=${i.same_product} ad=${i.ad} score=${i.score} hash=${i.hash ? 'y' : 'n'} page=${short(i.page || '', 120)} | demo=${short(i.demo_en, 300)} | bg=${short(i.background_en, 300)} | light=${short(i.light_en, 160)} | cam=${short(i.camera_en, 200)} | fx=${JSON.stringify(i.effect)} | ko=${i.demo_ko} / ${i.background_ko}`);
@@ -1213,4 +1232,4 @@ async function runProbeProjClean(runId) {
   log(`probeprojclean ${runId} 끝`);
 }
 
-module.exports = { runProbeSb, runProbeProjClean, runProbeProj2, runProbeProj, runProbeStats, runProbeOptics, runProbeWm, runProbePrompt, runProbeSet, runProbeClip, runProbeCost, runProbeJob, runProbeCp, runProbeImg, runProbeVid, run, run3, runImages, runFix, runProbe, runProbeIg, runProbeIg2, runProbeNaver, runProbeDisc, runProbeDisc2 };
+module.exports = { runProbeSbFix, runProbeSb, runProbeProjClean, runProbeProj2, runProbeProj, runProbeStats, runProbeOptics, runProbeWm, runProbePrompt, runProbeSet, runProbeClip, runProbeCost, runProbeJob, runProbeCp, runProbeImg, runProbeVid, run, run3, runImages, runFix, runProbe, runProbeIg, runProbeIg2, runProbeNaver, runProbeDisc, runProbeDisc2 };

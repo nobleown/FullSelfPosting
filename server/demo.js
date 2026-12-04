@@ -1216,6 +1216,44 @@ async function runProbeSpendFix(runId) {
   log(`probespendfix 끝 ${moved}건 ${krw}원`);
 }
 
+/**
+ * probedraw|<sha256> — 사용자가 보낸 영상(같은 파일)을 찾아 원래 지시문을 보고, 새 동작 계획(흔적 규칙)과 새 원인·결과 프레임 검사를 돌려 본다.
+ * 이미지·영상 생성 없음 (Gemini 2회 내외, 운영 점검 비용).
+ */
+async function runProbeDraw(runId) {
+  const hash = String(runId.split('|')[1] || '');
+  let a = hash ? db.one("SELECT * FROM media_assets WHERE file_hash = ? AND asset_type = 'video' ORDER BY id DESC LIMIT 1", hash) : null;
+  if (!a) {
+    log(`probedraw 같은 파일 없음 → 최근 AI 영상`);
+    for (const r of db.all("SELECT id, product_id, kind, job_id, created_at, size_bytes FROM media_assets WHERE asset_type = 'video' AND ai_generated = 1 AND deleted_at IS NULL ORDER BY id DESC LIMIT 6")) log(`probedraw 최근 #${r.id} 상품#${r.product_id} ${r.kind} job=${r.job_id} ${r.created_at} ${r.size_bytes}B`);
+    a = db.one("SELECT * FROM media_assets WHERE asset_type = 'video' AND kind = 'final_video' AND ai_generated = 1 AND deleted_at IS NULL ORDER BY id DESC LIMIT 1");
+  }
+  if (!a) { log('probedraw 영상 없음'); return; }
+  const p = db.one('SELECT id, owner_id, title FROM products WHERE id = ?', a.product_id);
+  const job = a.job_id ? db.one('SELECT id, plan, reference_asset_id, outcomes FROM generation_jobs WHERE id = ?', a.job_id) : null;
+  const sc = job ? db.one("SELECT model_id, generation_prompt, extra FROM generation_scenes WHERE job_id = ? AND scene_type = 'ai_video'", job.id) : null;
+  log(`probedraw 영상 #${a.id} ${a.kind} 상품#${p?.id} ${short(p?.title, 60)} job=${job?.id} 모드=${db.J(job?.plan, {}).clip_mode || '-'} 모델=${sc?.model_id || '-'} 길이=${a.duration}`);
+  log(`probedraw 원래 지시문 ${short(sc?.generation_prompt, 1600)}`);
+  log(`probedraw 원래 프레임 검사 ${short(JSON.stringify(db.J(job?.outcomes, {}).overlay || null), 400)}`);
+  const rv = db.one('SELECT review_status, total_score, failure_reasons FROM quality_reviews WHERE asset_id = ? ORDER BY id DESC LIMIT 1', a.id);
+  log(`probedraw 원래 검수 ${rv?.review_status || '-'} ${rv?.total_score ?? ''} ${short(rv?.failure_reasons, 300)}`);
+  const ref = job?.reference_asset_id ? db.one('SELECT * FROM media_assets WHERE id = ?', job.reference_asset_id) : null;
+  let plan = null;
+  if (ref) {
+    try { plan = await require('./services/clipplan').ensure(p.owner_id, ref); } catch (e) { log(`probedraw 계획 실패 ${e.message}`); }
+    log(`probedraw 새 계획 v${plan?.version} marks=${JSON.stringify(plan?.marks || null)} action=${short(plan?.action_en, 300)} | result=${short(plan?.result_en, 200)} | end=${short(plan?.end_en, 160)}`);
+    if (plan) {
+      const an = require('./services/analysis');
+      log(`probedraw 새 지시문 ${short(an.buildClipPrompt({ action: plan.action_en, result: plan.result_en, end: plan.end_en, look: plan.product_look_en, marks: plan.marks, display: plan.display_text_en, seconds: 5 }, false).prompt, 2000)}`);
+    }
+  }
+  try {
+    const ov = await require('./services/review').overlayCheck(p.owner_id, require('./services/assets').absPath(a.storage_key), a.duration || 5, { marks: plan?.marks || null });
+    log(`probedraw 새 프레임 검사 ${JSON.stringify(ov)}`);
+  } catch (e) { log(`probedraw 프레임 검사 실패 ${e.message}`); }
+  log('probedraw 끝');
+}
+
 /** probesb:#pid — 장면 설명서만 만들어 보고(이미지 생성 없음, 검색 1회 + 글 뽑기 1~2회) 다음 이미지들의 조합·지시문 줄을 로그로 */
 async function runProbeSb(runId) {
   const pid = Number(String(runId.split(':')[1] || '').replace('#', ''));
@@ -1256,4 +1294,4 @@ async function runProbeProjClean(runId) {
   log(`probeprojclean ${runId} 끝`);
 }
 
-module.exports = { runProbeSpend, runProbeSpendFix, runProbeSb, runProbeProjClean, runProbeProj2, runProbeProj, runProbeStats, runProbeOptics, runProbeWm, runProbePrompt, runProbeSet, runProbeClip, runProbeCost, runProbeJob, runProbeCp, runProbeImg, runProbeVid, run, run3, runImages, runFix, runProbe, runProbeIg, runProbeIg2, runProbeNaver, runProbeDisc, runProbeDisc2 };
+module.exports = { runProbeDraw, runProbeSpend, runProbeSpendFix, runProbeSb, runProbeProjClean, runProbeProj2, runProbeProj, runProbeStats, runProbeOptics, runProbeWm, runProbePrompt, runProbeSet, runProbeClip, runProbeCost, runProbeJob, runProbeCp, runProbeImg, runProbeVid, run, run3, runImages, runFix, runProbe, runProbeIg, runProbeIg2, runProbeNaver, runProbeDisc, runProbeDisc2 };

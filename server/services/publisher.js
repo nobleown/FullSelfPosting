@@ -42,13 +42,20 @@ function pickAccount(ownerId, accountId, fallbackId = null) {
   return accounts.resolve(ownerId, null, { required: false })?.id || null;
 }
 
+/** 영상과 이미지를 함께 올리면 영상이 캐러셀 맨 앞 (같은 종류끼리는 고른 순서 그대로) */
+function videoFirst(ownerId, ids) {
+  const isVideo = (id) => db.one('SELECT asset_type FROM media_assets WHERE id = ? AND owner_id = ?', id, ownerId)?.asset_type === 'video';
+  const v = ids.map((id) => [id, isVideo(id)]);
+  return [...v.filter((x) => x[1]), ...v.filter((x) => !x[1])].map((x) => x[0]);
+}
+
 function schedule(ownerId, productId, { scheduled_at, media_asset_ids, post_text, comment_text, actually_used = false, account_id = null }) {
   const p = products.getOwned(productId, ownerId);
   // 게시 계정: 직접 고른 계정 → 이 글을 쓸 때 고른 작성 계정 → 기본 계정
   const accountId = pickAccount(ownerId, account_id, db.J(p.options, {}).account_id || null);
   const when = scheduled_at ? new Date(scheduled_at) : new Date();
   if (Number.isNaN(when.getTime())) throw new AppError('VALIDATION', { message: '예약 시간이 올바르지 않습니다.' });
-  const ids = (media_asset_ids || []).map(Number);
+  const ids = videoFirst(ownerId, (media_asset_ids || []).map(Number));
   if (ids.length > 20) throw new AppError('CAROUSEL_LIMIT');
   if (new Set(ids).size !== ids.length) throw new AppError('VALIDATION', { message: '같은 소재가 중복 포함되었습니다.' });
   let hasAi = false;
@@ -243,4 +250,4 @@ async function tick() {
   }
 }
 
-module.exports = { schedule, process, retry, resolveVerify, cancel, reschedule, list, getOwned, tick, STATUS_LABEL, decorate };
+module.exports = { videoFirst, schedule, process, retry, resolveVerify, cancel, reschedule, list, getOwned, tick, STATUS_LABEL, decorate };

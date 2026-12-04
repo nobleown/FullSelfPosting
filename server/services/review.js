@@ -202,7 +202,7 @@ function storeDerived(assetId, technical = {}) {
   return store(assetId, 'photo-motion', s, 100, 'PASS', { ...technical, derived: 'photo_motion' });
 }
 
-async function reviewVideo(ownerId, asset, refs, { sceneNote = '', display = '', watermark = null } = {}) {
+async function reviewVideo(ownerId, asset, refs, { sceneNote = '', display = '', marks = null, watermark = null } = {}) {
   const passScore = settings.getSection('production').qa_pass_score;
   const file = assets.absPath(asset.storage_key);
   const info = await ffmpeg.probe(file);
@@ -218,7 +218,7 @@ async function reviewVideo(ownerId, asset, refs, { sceneNote = '', display = '',
     return store(asset.id, 'ffprobe', s, 100, 'PASS', { ...tech, info, note: '실제 영상 편집본: 규격 검증만 수행' });
   }
   const frames = await ffmpeg.extractFrames(file, info.duration);
-  const r = await gem(ownerId, `${INTRO('영상의 시작·25%·50%·75%·마지막 프레임')}\n시간에 따라 상품 형태가 변하면 consistency 를 낮게 주세요. 이미지 모션 구간은 실제 작동처럼 보이면 안 됩니다.${sceneNote || ''}${display ? `\n상품 자체 화면·투사된 숫자·글자(기준: ${display})는 모든 프레임에서 같아야 합니다. 숫자가 바뀌거나, 화면과 투사의 숫자가 다르거나, 획이 빠지거나 뭉개지면 consistency 를 낮게 주고 critical_failures 에 '화면 숫자·글자 변형'을 넣으세요.` : ''}${require('./watermark').reviewNote(watermark)}`, refs, frames);
+  const r = await gem(ownerId, `${INTRO('영상의 시작·25%·50%·75%·마지막 프레임')}\n시간에 따라 상품 형태가 변하면 consistency 를 낮게 주세요. 이미지 모션 구간은 실제 작동처럼 보이면 안 됩니다.${sceneNote || ''}${display ? `\n상품 자체 화면·투사된 숫자·글자(기준: ${display})는 모든 프레임에서 같아야 합니다. 숫자가 바뀌거나, 화면과 투사의 숫자가 다르거나, 획이 빠지거나 뭉개지면 consistency 를 낮게 주고 critical_failures 에 '화면 숫자·글자 변형'을 넣으세요.` : ''}${marks?.tool_en ? `\n흔적이 남는 동작(도구 끝: ${marks.tool_en})이에요. 도구 끝이 닿지 않은 곳에 선·점이 저절로 생기거나, 손 움직임보다 그림이 빨리 늘어나면 실제로 불가능한 장면이니 critical_failures 에 '허위 작동·시연'을 넣고 failure_reasons 에 "펜이 닿지 않은 곳에 그림이 저절로 생김"처럼 쓰세요.` : ''}${require('./watermark').reviewNote(watermark)}`, refs, frames);
   const s = r.json;
   const total = computeScore(s);
   const st = classify(total, (s.critical_failures || []).length > 0, passScore);
@@ -247,7 +247,24 @@ function displayRule(display) {
     '손이 화면을 잠깐 가린 것은 괜찮아요.',
   ].join('\n');
 }
-async function overlayCheck(ownerId, file, duration, { display = '' } = {}) {
+/**
+ * 원인과 결과 검사: 영상 모델은 결과(그림·흔적)를 손과 따로 그려서, 펜이 닿지 않은 곳에 점이 저절로 생기거나
+ * 손보다 빨리 그림이 그려진다(아이 이젤 영상). 연속 장면을 서로 비교해 원인 없는 변화를 찾는다.
+ */
+function causeRule(marks) {
+  const lines = [
+    '원인과 결과: 앞 장면과 비교해 새로 생기거나 바뀐 것은 그 순간 손·도구·상품이 닿거나 향하는 곳에서만 생겨야 합니다. 아무것도 닿지 않았는데 물건·자국이 저절로 생기거나, 움직이거나, 사라지면 clean=false 이고 issue 에 "닿지 않은 곳이 저절로 바뀜"처럼 쓰세요.',
+  ];
+  if (marks?.tool_en) {
+    lines.push(
+      `이 영상은 흔적이 남는 동작이에요(도구 끝: ${marks.tool_en}, 닿는 면: ${marks.surface_en || '면'}, 이번에 새로 생길 흔적: ${marks.marks_en || '짧은 선 하나'}).`,
+      '각 장면을 바로 앞 장면과 비교하세요. 새 선·점·얼룩은 도구 끝이 면에 닿아 있는 바로 그 자리에서, 도구 끝이 지나간 길만큼만 생겨야 합니다.',
+      '다음이면 clean=false: 도구 끝이 닿지 않은 곳에 새 점·선이 생김("펜이 닿지 않은 곳에 그림이 저절로 생김"), 0.5초 사이에 손이 그을 수 있는 것보다 그림이 훨씬 많이 생김("손보다 빠르게 그림이 그려짐"), 손이 면에서 떨어져 있는데 그림이 늘거나 바뀜, 이미 있던 그림이 움직이거나 모양이 바뀜.',
+    );
+  }
+  return lines.join('\n');
+}
+async function overlayCheck(ownerId, file, duration, { display = '', marks = null } = {}) {
   const times = [];
   for (let t = 0.25; t < duration - 0.05 && times.length < 12; t += 0.5) times.push(t);
   if (!times.length) times.push(Math.max(0, duration / 2));
@@ -259,6 +276,7 @@ async function overlayCheck(ownerId, file, duration, { display = '' } = {}) {
     'clean=true: 상품 자체에 원래 인쇄된 글자, 방에 원래 있는 물건(책 표지·콘센트 등)은 괜찮습니다.',
     'issue 는 clean=false 일 때 무엇이 보이는지 한국어 짧게(예: 화면 위에 앱 화면·글자가 겹침).',
     ...(display ? [displayRule(display)] : []),
+    causeRule(marks),
   ].join('\n') }];
   frames.forEach((f, i) => { parts.push({ text: `[장면 ${i + 1} · ${f.at}초]` }); parts.push(gemini.imagePart(f.buffer, f.mime)); });
   const r = await gemini.generateJSON({ ownerId, parts, schema: OVERLAY_SCHEMA, temperature: 0, system: '당신은 엄격한 영상 품질 검수자입니다.' });
@@ -296,4 +314,4 @@ async function framingBox(ownerId, file, duration) {
   return b;
 }
 
-module.exports = { storeDerived, physicsNote, compositeNote, judgePhysics, physicsCheck, displayRule, overlayCheck, storeOverlayFail, computeScore, classify, reviewImage, reviewVideo, framingBox, WEIGHTS, CRITICAL, REVIEW_SCHEMA };
+module.exports = { causeRule, storeDerived, physicsNote, compositeNote, judgePhysics, physicsCheck, displayRule, overlayCheck, storeOverlayFail, computeScore, classify, reviewImage, reviewVideo, framingBox, WEIGHTS, CRITICAL, REVIEW_SCHEMA };

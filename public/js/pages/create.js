@@ -199,7 +199,9 @@ function productHead(p, cost, { linkBusy = false } = {}) {
 async function loadPreviewMedia(env) {
   const { items } = await api.get(`/products/${env.id}/assets`);
   env.assets = items;
-  env.preview.media = items.filter((a) => a.include_in_post);
+  // 영상이 캐러셀 맨 앞 (게시할 때도 서버에서 같은 순서로 올림)
+  const inc = items.filter((a) => a.include_in_post);
+  env.preview.media = [...inc.filter((a) => a.asset_type === 'video'), ...inc.filter((a) => a.asset_type !== 'video')];
 }
 
 function drawPreview(box, countEl, pv) {
@@ -867,7 +869,7 @@ async function stepMedia(env) {
     const photoOk = list.some((a) => a.asset_type === 'image' && ((a.kind === 'ai_image' && ['pass', 'approved'].includes(a.validation_status)) || (a.kind === 'original_image' && a.usable && a.rights_status !== 'reference_only' && a.source_type !== 'usage_ref')));
     const photoBar = photoOk ? `<div class="row between" style="gap:8px;flex-wrap:wrap;margin-bottom:10px"><span class="hint" style="flex:1 1 220px;min-width:0;white-space:normal">🎞 <b>사진 움직임 영상</b>: 합격한 이미지만 이어 붙이고 확대·이동만 줘요. 새로 그리는 장면이 없어 숫자·모양·손이 틀어지지 않고, 무료로 몇 초면 만들어져요.</span><button class="btn sm" id="photoVid" data-busy="만드는 중…">🎞 사진으로 영상 만들기 (무료)</button></div><div id="photoOut"></div>` : '';
     box.innerHTML = list.length ? `${photoBar}<div class="media-grid">${list.map((a) => {
-      const order = included.indexOf(a) + 1;
+      const order = included.indexOf(a) + 1 + (included.includes(a) ? env.assets.filter((v) => v.include_in_post && v.asset_type === 'video').length : 0); // 영상이 맨 앞
       const needsApprove = a.ai_generated && !['pass', 'approved', 'fail'].includes(a.validation_status);
       return `<div class="media ${a.include_in_post ? 'picked' : 'excluded'}">
         <div class="frame" data-view="${a.id}" data-type="${a.asset_type}">${a.thumb_url ? `<img src="${a.thumb_url}" alt="" loading="lazy">` : ''}${a.asset_type === 'video' ? '<div class="play"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z" fill="currentColor"/></svg></div>' : ''}${order ? `<span class="order">${order}</span>` : ''}${a.ai_generated ? '<span class="tag badge brand">AI</span>' : ''}</div>

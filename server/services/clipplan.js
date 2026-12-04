@@ -11,7 +11,7 @@ const settings = require('../settings');
  * - 단열·방풍·보온·향·소음처럼 눈에 안 보이는 효과는 그래픽이 아니라 보이는 결과(빛이 막힘 등)로만 표현한다.
  * 이미지마다 한 번 만들어 상품 속성(clip_plans)에 저장하고 재사용한다 (Gemini 1회, 약 2원).
  */
-const PLAN_VERSION = 5; // 5: 숫자·글자 화면이 있는 상품은 화면 내용을 그대로 고정(시계 12:00 → 12:13 변형 방지) // 4: 이 장면 움직이기 5초 고정 / 2: 판매 옵션 사진으로 색 기준, 쇼츠 첫 장면에 상품 필수 / 3: 쇼츠 동작은 손 동작 하나, 가리는 상품은 빛이 비치지 않게
+const PLAN_VERSION = 6; // 6: 그리기·쓰기·닦기처럼 흔적이 남는 동작은 도구 끝이 닿는 곳에서만, 손 속도로, 3초에 그릴 만큼만 (그림이 저절로 생기는 오류 방지) // 5: 숫자·글자 화면이 있는 상품은 화면 내용을 그대로 고정(시계 12:00 → 12:13 변형 방지) // 4: 이 장면 움직이기 5초 고정 / 2: 판매 옵션 사진으로 색 기준, 쇼츠 첫 장면에 상품 필수 / 3: 쇼츠 동작은 손 동작 하나, 가리는 상품은 빛이 비치지 않게
 const KEEP = 6; // 상품마다 최근 이미지 몇 장의 계획만 보관
 
 const S = { type: 'STRING' };
@@ -23,6 +23,7 @@ const SCHEMA = {
     product_look_en: S, action_en: S, action_ko: S, result_en: S, result_ko: S, end_en: S, seconds: { type: 'INTEGER' },
     before_en: S, before_ko: S, shorts_start_en: S, shorts_start_ko: S, shorts_action_en: S, shorts_action_ko: S,
     invisible_benefit: { type: 'BOOLEAN' },
+    leaves_marks: { type: 'BOOLEAN' }, tool_en: S, surface_en: S, marks_en: S,
   },
 };
 
@@ -40,6 +41,8 @@ function clean(j) {
     before_en: en(j.before_en), before_ko: ko(j.before_ko), shorts_start_en: en(j.shorts_start_en), shorts_start_ko: ko(j.shorts_start_ko),
     shorts_action_en: en(j.shorts_action_en), shorts_action_ko: ko(j.shorts_action_ko), invisible_benefit: !!j.invisible_benefit,
     display_text_en: j.has_display ? en(j.display_text_en, 200) : '',
+    // 흔적이 남는 동작(그리기·쓰기·칠하기·닦기·자르기·바르기 등): 도구 끝·닿는 면·이 영상에서 새로 생기는 흔적의 양
+    marks: j.leaves_marks && en(j.tool_en, 80) ? { tool_en: en(j.tool_en, 80), surface_en: en(j.surface_en, 80) || 'the surface', marks_en: en(j.marks_en, 160) || 'one short simple line' } : null,
     created_at: db.now(),
   };
   out.has_display = !!out.display_text_en;
@@ -108,6 +111,11 @@ async function ensure(ownerId, asset) {
       '8) has_display / display_text_en: 상품 자체에 숫자·글자를 보여주는 화면·LED·투사(프로젝션)가 있으면(시계·온도계·체중계·타이머·프로젝터 등) has_display=true, display_text_en 에 [고른 이미지]에서 보이는 숫자·글자를 위치와 함께 보이는 그대로 영어로(예: front LED display: 12:00 with a small PM; projection on the wall: PM 12:00). 없으면 false 와 빈 문자열.',
       '   화면이 있는 상품: 영상 모델은 화면 숫자를 프레임마다 다시 그리다 틀리게 그려요(12:00 → 12:13, 획이 빠진 숫자, 투사만 다른 숫자). 그래서 action_en·result_en·end_en·before_en·shorts_start_en·shorts_action_en 모두에서 화면과 투사는 처음부터 끝까지 [고른 이미지]와 똑같이 켜진 채, 같은 숫자·같은 위치로 둡니다.',
       '   숫자가 바뀌거나, 화면·투사가 켜지거나 꺼지거나, 투사 위치·초점이 바뀌는 동작은 쓰지 마세요. 대신 숫자와 상관없는 변화로 장점을 보여주세요(예: the room light slowly dims and the projected time on the wall looks brighter and clearer / a hand reaches in, lightly rests next to the clock and moves away).',
+      '9) leaves_marks / tool_en / surface_en / marks_en: 동작이 면에 흔적을 남기거나 지우면(그리기·쓰기·색칠·도장·스티커 붙이기·닦기·지우기·자르기·바르기·뿌리기 등) leaves_marks=true. tool_en 은 흔적을 만드는 끝 부분(예: the tip of the marker), surface_en 은 닿는 면(예: the paper on the easel), marks_en 은 이 영상에서 새로 생기는(또는 지워지는) 흔적 전부(영어, 예: one small curved line about a palm wide next to the face). 아니면 false 와 빈 문자열.',
+      '   영상 모델은 손과 그림을 따로 그려서, 결과를 채우려고 그림이 손보다 빨리 그려지거나 펜이 닿지 않은 곳에 점·선이 저절로 생겨요. 그래서 흔적이 남는 동작은:',
+      '   - 새 흔적은 실제 손 속도로 3초 안에 그릴 수 있는 만큼만(선 하나·동그라미 하나·짧은 글자 획 몇 개). 큰 그림·얼굴 전체·문장을 완성하지 않습니다. 이미 사진에 있는 그림은 그대로 둡니다.',
+      '   - action_en 은 도구 끝을 면에 댄 채 그 흔적을 천천히 긋는 동작 하나. 중간에 도구를 내려놓거나, 다른 물건을 집거나, 몸을 숙이거나 자리를 뜨지 않습니다.',
+      '   - result_en 은 marks_en 만큼만(그 밖의 그림은 변하지 않음). end_en 은 도구를 면에서 떼고 멈춘 상태(새 흔적 없음). before_en 은 marks_en 이 아직 없는 같은 그림.',
       '모든 _en 문장(display_text_en 제외)에는 글자·자막·로고·앱·아이콘·그래픽에 관한 단어와 숫자를 쓰지 마세요. 상품 자체 화면은 the display, the projected time 처럼만 부르세요. 사진에 없는 효과·과장·비교 연출도 쓰지 마세요.',
     ].join('\n') },
   ];

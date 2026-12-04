@@ -349,7 +349,7 @@ test('T22~T24 게시글 생성 → 혼합 캐러셀 게시 → 자동 댓글 →
     }],
     [/graph\.threads\.net\/v1\.0\/c\d+\?fields=id%2Cstatus/, (u) => {
       const id = u.match(/\/(c\d+)\?/)[1];
-      if (id === 'c2' && videoPolls++ < 1) return json(200, { id, status: 'IN_PROGRESS' });
+      if (id === 'c1' && videoPolls++ < 1) return json(200, { id, status: 'IN_PROGRESS' }); // 영상이 맨 앞(c1)
       return json(200, { id, status: 'FINISHED' });
     }],
     [/threads_publish\?creation_id=c4/, () => json(200, { id: 'POST999' })],
@@ -367,10 +367,10 @@ test('T22~T24 게시글 생성 → 혼합 캐러셀 게시 → 자동 댓글 →
   assert.equal(p.comment_id, 'REPLY111');
   assert.equal(p.permalink, 'https://www.threads.com/@me/post/ABC');
   assert.equal(created.length, 5, '미디어 3 + 캐러셀 1 + 댓글 1 (재시도 시 재생성 없음)');
-  assert.equal(created[0].media_type, 'IMAGE');
-  assert.equal(created[1].media_type, 'VIDEO');
+  assert.equal(created[0].media_type, 'VIDEO', '영상이 캐러셀 맨 앞');
+  assert.equal(created[1].media_type, 'IMAGE');
   assert.equal(created[0].is_carousel_item, 'true');
-  assert.match(created[1].video_url, /^https:\/\/autopilot\.example\.com\/m\//);
+  assert.match(created[0].video_url, /^https:\/\/autopilot\.example\.com\/m\//);
   assert.equal(created[3].media_type, 'CAROUSEL');
   assert.equal(created[3].children, 'c1,c2,c3');
   assert.equal(created[4].reply_to_id, 'POST999');
@@ -3125,4 +3125,128 @@ test('운영 점검(asProbe) 안의 비용은 상품(스레드) 한도에 들어
   const r = db.one("SELECT product_id, note FROM budget_ledger WHERE actual_krw = 9 ORDER BY id DESC LIMIT 1");
   assert.equal(r.product_id, null);
   assert.match(r.note, /^운영 점검 · 장면 설명서.*스레드 한도와 별도/);
+});
+
+// 아이 이젤 영상 실제 사례: 손보다 빠르게 그림이 그려지고, 펜이 닿지 않은 곳(종이 왼쪽)에 점이 저절로 생김
+test('흔적이 남는 동작(그리기): 계획이 도구 끝·새 흔적 양을 정하고, 지시문에 원인·결과 고정, 0.5초 검사가 저절로 생긴 그림을 잡음', async () => {
+  settings.saveSection('production', { feature_ai_clip: true });
+  settings.saveSection('budget', { clip_cap_krw: 600 });
+  const pid = Number(db.run("INSERT INTO products (owner_id, title, stage) VALUES (?, '유아 원목 롤 이젤 그림판', 'produce')", OWNER).lastInsertRowid);
+  const img = await assets.saveBuffer({ ownerId: OWNER, productId: pid, buffer: makeImage(dir, 'easel-ai.jpg', 'beige', '768x1024'), kind: 'ai_image', sourceType: 'ai_generation', rights: 'ai_from_verified', aiGenerated: true, model: 'fal-ai/flux-2-pro/edit' });
+  db.run("UPDATE media_assets SET validation_status = 'pass' WHERE id = ?", img.id);
+  const PLAN = {
+    has_display: false, display_text_en: '',
+    product_look_en: 'light wooden floor easel with a white paper roll on top and a shelf below',
+    action_en: 'the girl keeps the marker tip on the paper and slowly draws one small curve next to the face',
+    action_ko: '아이가 얼굴 옆에 작은 곡선 하나를 천천히 그려요', result_en: 'one small curve appears next to the face', result_ko: '얼굴 옆에 곡선 하나',
+    end_en: 'the girl lifts the marker off the paper and holds still', seconds: 4,
+    before_en: 'the same drawing without the small curve', before_ko: '곡선이 없는 그림',
+    shorts_start_en: 'a girl seen from behind stands at the easel holding a marker to the paper', shorts_start_ko: '이젤 앞 뒷모습',
+    shorts_action_en: 'she draws one short line', shorts_action_ko: '짧은 선 하나', invisible_benefit: false,
+    leaves_marks: true, tool_en: 'the tip of the marker', surface_en: 'the paper on the easel', marks_en: 'one small curve about a palm wide next to the face',
+  };
+  let planAsk = '';
+  let overlayPrompt = '';
+  let finalReviewPrompt = '';
+  let badFrom = 9; // 9번째 장면(4.25초)부터 펜이 닿지 않은 곳에 점이 생김
+  const subs = [];
+  const gemText = (o) => JSON.parse(o.body).contents[0].parts[0].text || '';
+  const mk = apiMock([
+    [(u, o) => /generativelanguage/.test(u) && gemText(o).startsWith('[고른 이미지]'), (u, o) => { planAsk = JSON.parse(o.body).contents[0].parts.map((x) => x.text || '').join('\n'); return geminiReply(PLAN); }],
+    [(u, o) => /generativelanguage/.test(u) && gemText(o).includes('0.5초마다 뽑은 장면'), (u, o) => {
+      overlayPrompt = gemText(o);
+      const n = JSON.parse(o.body).contents[0].parts.filter((p) => p.inlineData).length;
+      return geminiReply({ frames: Array.from({ length: n }, (_, i) => (i + 1 < badFrom ? { index: i + 1, clean: true, issue: '' } : { index: i + 1, clean: false, issue: '펜이 닿지 않은 곳에 그림이 저절로 생김' })) });
+    }],
+    [(u, o) => /generativelanguage/.test(u) && gemText(o).includes('영상의 시작·25%'), (u, o) => { finalReviewPrompt = gemText(o); return geminiReply(PASS_REVIEW); }],
+    [(u, o) => /queue\.fal\.run\/fal-ai\/bytedance\/seedance\/v1\/lite\/image-to-video$/.test(u) && o.method === 'POST', (u, o) => { subs.push(JSON.parse(o.body)); const k = `dr-vid-${subs.length}`; return json(200, { request_id: k, status_url: `https://queue.fal.run/fal-ai/bytedance/requests/${k}/status`, response_url: `https://queue.fal.run/fal-ai/bytedance/requests/${k}` }); }],
+    [/requests\/dr-vid-\d+\/status/, () => json(200, { status: 'COMPLETED' })],
+    [/requests\/dr-vid-\d+$/, () => json(200, { video: { url: 'https://fal.media/out/ai.mp4' } })],
+  ]);
+  try {
+    const v = await production.videoFromImage(OWNER, img.id, { preview: true });
+    assert.equal(v.ok, true, JSON.stringify(v.blockers));
+    assert.match(planAsk, /leaves_marks/, '계획이 흔적 남는 동작인지 묻는다');
+    assert.match(planAsk, /3초 안에 그릴 수 있는 만큼만/);
+    assert.notEqual(v.suggested_mode, 'demo', '두 그림을 섞는 처음→끝 방식은 추천하지 않음');
+    const plan = require('../server/services/clipplan').get(pid, img.id);
+    assert.deepEqual(plan.marks, { tool_en: 'the tip of the marker', surface_en: 'the paper on the easel', marks_en: 'one small curve about a palm wide next to the face' });
+
+    const r = await production.videoFromImage(OWNER, img.id, { mode: 'motion' });
+    for (let i = 0; i < 25; i++) { await production.advance(r.job.id); if (production.getJob(r.job.id, OWNER).terminal) break; }
+    const j = production.getJob(r.job.id, OWNER);
+    const body = subs[0];
+    assert.ok(body.prompt.includes('MARKS: only the tip of the marker changes the paper on the easel.'), '도구 끝에서만 그림이 생김');
+    assert.ok(body.prompt.includes('AMOUNT: in the whole clip the only new marks are one small curve about a palm wide next to the face.'));
+    assert.ok(body.prompt.includes(analysis.CAUSE_LINE), '모든 영상에 원인·결과 규칙');
+    assert.doesNotMatch(body.prompt, /by itself.*dot|dots appearing/i, '본문에는 "저절로 생기는 점" 같은 말을 쓰지 않음(그 말이 그림을 부름)');
+    assert.ok(overlayPrompt.includes('the tip of the marker') && overlayPrompt.includes('펜이 닿지 않은 곳에 그림이 저절로 생김'), '프레임 검사가 앞뒤 장면을 비교해 저절로 생긴 그림을 찾음');
+    assert.equal(j.outcomes.overlay.bad_at, 4.25);
+    assert.equal(j.outcomes.finals.clip.trimmed.from, 4.25, '깨끗한 앞부분만 사용');
+    assert.match(finalReviewPrompt, /흔적이 남는 동작\(도구 끝: the tip of the marker\)/, '최종 검수도 같은 기준');
+
+    // 처음부터 저절로 생기면 불합격 → 다음 지시문에 고칠 점
+    badFrom = 3;
+    const r2 = await production.videoFromImage(OWNER, img.id, { mode: 'motion' });
+    for (let i = 0; i < 25; i++) { await production.advance(r2.job.id); if (production.getJob(r2.job.id, OWNER).terminal) break; }
+    const j2 = production.getJob(r2.job.id, OWNER);
+    assert.equal(j2.outcomes.finals.clip.overlay_fail.bad_at, 1.25);
+    const v3 = await production.videoFromImage(OWNER, img.id, { preview: true });
+    assert.match(v3.last_failure.reasons_ko[0], /펜이 닿지 않은 곳/);
+    const r3 = await production.videoFromImage(OWNER, img.id, { mode: 'motion' });
+    const sc3 = db.one("SELECT extra FROM generation_scenes WHERE job_id = ? AND scene_type = 'ai_video'", r3.job.id);
+    assert.match(db.J(sc3.extra).clip.fix, /only under the tool tip while it touches/);
+    db.run("UPDATE generation_jobs SET job_status = 'cancelled' WHERE id = ?", r3.job.id);
+  } finally { mk.restore(); }
+});
+
+test('게시: 영상과 이미지를 함께 올리면 영상이 캐러셀 맨 앞 (같은 종류끼리는 고른 순서)', () => {
+  const publisher = require('../server/services/publisher');
+  const imgs = db.all("SELECT id FROM media_assets WHERE owner_id = ? AND asset_type = 'image' ORDER BY id LIMIT 2", OWNER).map((r) => r.id);
+  const vids = db.all("SELECT id FROM media_assets WHERE owner_id = ? AND asset_type = 'video' ORDER BY id LIMIT 2", OWNER).map((r) => r.id);
+  assert.ok(imgs.length === 2 && vids.length === 2);
+  assert.deepEqual(publisher.videoFirst(OWNER, [imgs[0], vids[0], imgs[1], vids[1]]), [vids[0], vids[1], imgs[0], imgs[1]]);
+  assert.deepEqual(publisher.videoFirst(OWNER, [imgs[1], imgs[0]]), [imgs[1], imgs[0]], '이미지만이면 순서 그대로');
+});
+
+// 실제 사례: "다정한 존댓말"로 설정했는데 첫 줄은 반말("고민이잖아"), 나머지는 "요"만 붙인 문장("식으로요")
+test('말투: 설정한 말투로 통일(반말 섞임·명사+요·전언 반복 감지), 지시문·첫 댓글까지 같은 말투', async () => {
+  const humanize = require('../server/services/humanize');
+  const sample = '겨울방학 아이방에서 뭐 하고 놀지, 매일 고민이잖아\n\n양면 자석 보드라는 게 있더라고요\n한쪽엔 마커로 큰 원도 그리고\n다른 쪽엔 자석 교구를 붙이는 식으로요\n\n우드 프레임이라 방에 두어도 깔끔해 보여요\n미술, 가베, 유아 학습까지 쓸 수 있다고 해요\n\n보드가 넓으면 아이가 어떤 걸 제일 먼저 그릴까요?';
+  const msgs = humanize.detect(sample, { tone: '다정한 존댓말' }).issues.filter((i) => i.code === 'AI_TONE').map((i) => i.message).join(' | ');
+  assert.match(msgs, /반말 문장이 섞여 있어요: "[^"]*고민이잖아"/);
+  assert.match(msgs, /"요"만 붙인 어색한 존댓말[^|]*식으로요/);
+  assert.ok(humanize.detect('그거 진짜 편하대요\n쓸 수 있다고 해요\n좋더라고요', { tone: '다정한 존댓말' }).issues.some((i) => /전해 들은 말투/.test(i.message)));
+  assert.ok(humanize.detect('방학이면 뭐 하고 놀지 고민되시죠\n양면 보드라는 게 있더라고요\n아이가 뭘 먼저 그릴지 궁금하네요', { tone: '다정한 존댓말' }).ok, '자연스러운 해요체는 통과');
+  assert.ok(humanize.detect('이거 진짜 편하더라\n한번 보세요', { tone: '친근한 반말' }).issues.some((i) => /존댓말 문장이 섞여/.test(i.message)), '반말에 존댓말 섞임');
+  assert.ok(humanize.detect('원목 프레임이라 튀지 않아요\n양면 사용 가능', { tone: '담백한 정보체' }).issues.some((i) => /정보체인데/.test(i.message)));
+  assert.ok(humanize.detect('방학 3일 차, 벽지가 도화지가 되는 중\n그래서 찾아봤지 합법적인 낙서판\n이제 벽도 좀 쉬어도 될 듯', { tone: '유머러스' }).ok);
+  for (const k of Object.keys(humanize.TONES)) assert.ok(humanize.detect(humanize.TONES[k].example, { tone: k }).ok, `${k} 예시는 자기 기준을 통과`);
+  assert.equal(humanize.toneOf('정중한 존대').register, 'haeyo', '직접 입력한 말투도 가까운 기준으로');
+
+  // 지시문: 훅형도 반말 강제 없음, 말투 기준·마무리 예시가 그 말투로, 첫 댓글 문장도 같은 말투
+  assert.doesNotMatch(writer.STYLES.hook.prompt, /반말/);
+  db.run('UPDATE budget_ledger SET product_id = NULL WHERE product_id = ?', productId);
+  creds.save(OWNER, 'anthropic', { api_key: 'sk-ant-test-key-0123456789' });
+  const bodies = [];
+  const reply = (obj) => json(200, { id: 'm', type: 'message', role: 'assistant', model: 'claude-sonnet-5-5', stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify(obj) }], usage: { input_tokens: 2000, output_tokens: 500 } });
+  const bm = { hook: '공감 질문', structure: '4줄', tone: '해요체', ending: '질문' };
+  const mk = mockFetch([[/api\.anthropic\.com\/v1\/messages/, (u, o) => {
+    bodies.push(JSON.parse(o.body));
+    return bodies.length === 1
+      ? reply({ benchmark: bm, post_text: sample, topic: '이젤', comment_hook: '양면으로 쓰는 원목 보드야', comment_uses: ['방학에 집콕할 때', '그림 좋아하는 아이 있을 때'] })
+      : reply({ benchmark: bm, post_text: '방학이면 아이랑 뭐 하고 놀지 매일 고민되시죠\n양면 보드라는 게 있더라고요\n한쪽엔 마커로 그리고 다른 쪽엔 자석을 붙이는 거예요\n아이가 뭘 먼저 그릴지 궁금해지네요', topic: '이젤', comment_hook: '양면으로 쓰는 원목 보드예요', comment_uses: ['방학에 집콕할 때', '그림 좋아하는 아이 있을 때'] });
+  }]]);
+  const d = await writer.generate(OWNER, productId, { persona: { tone: '다정한 존댓말' }, comment_template: 1 });
+  mk.restore();
+  creds.remove(OWNER, 'anthropic');
+  const p1 = bodies[0].messages[0].content;
+  assert.ok(p1.includes('[말투 — 반드시 지키기: 다정한 존댓말]') && p1.includes('"요"만 붙이는 게 아니에요'), '말투 기준을 구체적으로');
+  assert.ok(p1.includes('물어보실까 봐 댓글에 남겨 둘게요') && !p1.includes('궁금한 사람은 댓글 봐'), '마무리 예시도 존댓말');
+  assert.ok(p1.includes('본문과 같은 말투(다정한 존댓말)') && p1.includes('솔이에요'), '첫 댓글 소개 문장도 존댓말');
+  const fixAsk = bodies[1].messages[0].content;
+  assert.ok(/반말 문장이 섞여/.test(fixAsk) && /comment_hook/.test(fixAsk), '고칠 점에 반말 섞임·댓글 문장 전달');
+  assert.ok(d.human_check.ok && d.human_check.revised);
+  assert.match(d.comment_text, /✅ 이럴 때 좋아요\n/, '첫 댓글 제목도 존댓말');
+  assert.match(d.comment_text, /원목 보드예요/);
 });

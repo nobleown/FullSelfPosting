@@ -361,7 +361,7 @@ function buildMotionPrompt(analysis, ss, motion, supportsNegative, extra = {}) {
   const pm = ss ? require('./sourcescene').permissions(ss) : {};
   return buildClipPrompt({
     action: motion || (pm.transform || pm.dark ? ss.video_motion : '') || '', change: pm.transform ? ss.transformation : '',
-    result: extra.result, end: extra.end, look: extra.look, fix: extra.fix, seconds: extra.seconds || 4, display: extra.display,
+    result: extra.result, end: extra.end, look: extra.look, fix: extra.fix, seconds: extra.seconds || 4, display: extra.display, marks: extra.marks,
     light: pm.dark ? `keep the dim room lit only by the product's own light (${ss.function_shown}); that light changes only the way the real product does` : '',
   }, supportsNegative);
 }
@@ -396,14 +396,35 @@ function buildBeforeFramePrompt(analysis, ss, startEn, display = '') {
  * 쇼츠형 영상의 금지 목록: 부정 지시를 따로 받는 모델에만 보낸다.
  * 부정 지시를 못 받는 모델(시드댄스 등)에 "글자·로고 금지"를 본문으로 쓰면 오히려 그 단어가 그림을 부른다.
  */
-const CLIP_NEGATIVE = 'text, letters, words, captions, subtitles, logo, watermark, user interface, app screen, phone screen overlay, icons, stickers, graphics, infographic, chart, gauge, thermometer, numbers, arrows, split screen, picture-in-picture, frame borders, new people appearing, extra hands, extra fingers, deformed hands, the product changing shape, color or pattern, morphing, flicker, cartoon, CGI look';
+/** 닿지 않았는데 생기는 변화 (그림이 저절로 그려짐 등) — 부정 지시를 받는 모델에만 */
+const CLIP_NEGATIVE_CAUSE = 'marks appearing by themselves, lines drawing themselves, dots appearing where nothing touches, drawing growing faster than the hand moves, the existing drawing changing on its own, objects changing without being touched';
+const CLIP_NEGATIVE = `text, letters, words, captions, subtitles, logo, watermark, user interface, app screen, phone screen overlay, icons, stickers, graphics, infographic, chart, gauge, thermometer, numbers, arrows, split screen, picture-in-picture, frame borders, new people appearing, extra hands, extra fingers, deformed hands, the product changing shape, color or pattern, morphing, flicker, cartoon, CGI look, ${CLIP_NEGATIVE_CAUSE}`;
 /** 화면이 있는 상품: "글자·숫자" 금지어는 상품 화면까지 지우므로 빼고, 화면 숫자 변형을 금지 */
-const CLIP_NEGATIVE_DISPLAY = 'captions, subtitles, added text overlays, logo, watermark, user interface, app screen, phone screen overlay, icons, stickers, graphics, infographic, chart, arrows, split screen, picture-in-picture, frame borders, changing digits, numbers changing over time, garbled or missing display segments, display turning on or off, flickering display, moving projection, new people appearing, extra hands, extra fingers, deformed hands, the product changing shape, color or pattern, morphing, flicker, cartoon, CGI look';
+const CLIP_NEGATIVE_DISPLAY = `captions, subtitles, added text overlays, logo, watermark, user interface, app screen, phone screen overlay, icons, stickers, graphics, infographic, chart, arrows, split screen, picture-in-picture, frame borders, changing digits, numbers changing over time, garbled or missing display segments, display turning on or off, flickering display, moving projection, new people appearing, extra hands, extra fingers, deformed hands, the product changing shape, color or pattern, morphing, flicker, cartoon, CGI look, ${CLIP_NEGATIVE_CAUSE}`;
+
+/**
+ * 원인과 결과: 영상 모델은 손·도구와 그 결과(그림·흔적·변화)를 따로 그려서, 결과를 채우려고
+ * 그림이 손보다 빨리 그려지거나 펜이 닿지 않은 곳에 점·선이 저절로 생긴다(아이 이젤 영상).
+ * 모든 영상: 변화는 닿거나 향하는 곳에서, 그 순간에만. 흔적이 남는 동작: 도구 끝 아래에서만, 손 속도로, 정해진 양만.
+ * 부정 지시를 못 받는 모델에도 들어가므로 "저절로 생기는 점" 같은 말 대신 지켜야 할 모습으로 쓴다.
+ */
+const CAUSE_LINE = 'CAUSE AND EFFECT: every visible change has its cause in the same moment: it starts exactly where a hand, a tool or the product touches or points, at the same speed as the movement, and nothing appears, moves or changes by itself.';
+function contactLock(marks) {
+  const ok = (v) => (v && !/[가-힣]/.test(v) ? String(v).trim() : '');
+  if (!marks || !ok(marks.tool_en)) return [];
+  const tool = ok(marks.tool_en);
+  const surface = ok(marks.surface_en) || 'the surface';
+  return [
+    `MARKS: only ${tool} changes ${surface}. A new line grows continuously out of ${tool} exactly where it touches ${surface}, following its path as slowly as a real hand moves; the line is never longer than the path the tip has travelled.`,
+    `AMOUNT: in the whole clip the only new marks are ${ok(marks.marks_en) || 'one short simple line'}. Every other part of ${surface} keeps exactly the marks of the first frame, unchanged, in the same place.`,
+    `While ${tool} is lifted or away, ${surface} stays exactly the same. The hand keeps holding the same tool on ${surface} and the person stays in place for the whole clip.`,
+  ];
+}
 
 /**
  * 쇼츠형 "동작 한 개" 영상 지시문: 짧고 구체적인 영어만 (기능 목록·한국어 없음).
  * 동작이 끝난 뒤 남는 시간은 정지 상태로 채우게 해서, 모델이 빈 시간을 그래픽으로 채우지 않게 한다.
- * c: { action, result, end, look, seconds, firstLast, people, fix, change, changeLook }
+ * c: { action, result, end, look, seconds, firstLast, people, fix, change, changeLook, marks }
  */
 function buildClipPrompt(c, supportsNegative) {
   const ok = (v) => (v && !/[가-힣]/.test(v) ? String(v).trim() : '');
@@ -415,6 +436,8 @@ function buildClipPrompt(c, supportsNegative) {
     ...(ok(c.change) && !displayLock(c.display) ? [`REAL CHANGE (the product's verified function, seen in a real video): it happens gradually and physically plausibly, spreading from exactly where the action is working: ${ok(c.change)}`] : []),
     ...(ok(c.changeLook) && !displayLock(c.display) ? [`THE CHANGED PARTS LOOK LIKE: ${ok(c.changeLook)}`] : []),
     ...(ok(c.result) ? [`VISIBLE RESULT: ${ok(c.result)}`] : []),
+    ...contactLock(c.marks),
+    CAUSE_LINE,
     `ENDING: ${ok(c.end) || 'after the action the hands rest and everything stays still until the clip ends'}. Nothing else happens until the end.`,
     `PRODUCT IDENTITY: Preserve the exact product${ok(c.look) ? ` (${ok(c.look)})` : ''}: same geometry, color, pattern, branding and parts in every frame.`,
     `PEOPLE: ${c.people || 'only the people and hands already in the photo'}; natural anatomy and natural speed; faces not shown.`,
@@ -438,7 +461,7 @@ function buildDemoMotionPrompt(analysis, ss, motionEn, seconds, supportsNegative
   const change = usable && ss.has_transformation ? ss.transformation : '';
   return buildClipPrompt({
     action: motionEn || (usable && ss.video_motion) || '', change, changeLook: change ? ss.result_look : '',
-    result: extra.result, end: extra.end || 'the clip ends exactly on the last frame and holds it still', look: extra.look, fix: extra.fix, display: extra.display,
+    result: extra.result, end: extra.end || 'the clip ends exactly on the last frame and holds it still', look: extra.look, fix: extra.fix, display: extra.display, marks: extra.marks,
     seconds: seconds || 4, firstLast: true, people: 'only the hands already in the frames',
   }, supportsNegative);
 }
@@ -466,4 +489,4 @@ function assertPreserved(prompt) {
   if (missing.length) throw new AppError('GEMINI_SCHEMA_INVALID', { message: '프롬프트에 상품 보존 조건이 누락되었습니다.', detail: missing.join(',') });
 }
 
-module.exports = { opticsLine, displayLock, CLIP_NEGATIVE_DISPLAY, FINAL_CHECK, isPlaced, fixNotesEn, usageRefs, ANALYSIS_SCHEMA, ANALYSIS_VERSION, PROMPT_VERSION, validate, analyze, latest, referenceImages, buildImagePrompt, buildVideoPrompt, buildMotionPrompt, buildBeforeFramePrompt, buildDemoMotionPrompt, buildClipPrompt, buildStartScenePrompt, CLIP_NEGATIVE, NEGATIVE, RISK };
+module.exports = { contactLock, CAUSE_LINE, CLIP_NEGATIVE_CAUSE, opticsLine, displayLock, CLIP_NEGATIVE_DISPLAY, FINAL_CHECK, isPlaced, fixNotesEn, usageRefs, ANALYSIS_SCHEMA, ANALYSIS_VERSION, PROMPT_VERSION, validate, analyze, latest, referenceImages, buildImagePrompt, buildVideoPrompt, buildMotionPrompt, buildBeforeFramePrompt, buildDemoMotionPrompt, buildClipPrompt, buildStartScenePrompt, CLIP_NEGATIVE, NEGATIVE, RISK };

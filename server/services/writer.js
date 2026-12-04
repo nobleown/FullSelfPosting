@@ -21,7 +21,7 @@ const MAX_POST = 500;
 
 /** 글 스타일 (AI 생성기) */
 const STYLES = {
-  hook: { label: '공감 훅형', desc: '첫 줄 강한 공감 → 짧은 해결 제시 (3~6줄)', prompt: '첫 줄은 독자가 "내 얘기다" 싶은 생활 속 불편을 반말 구어체로 짧게 던지고, 이어서 이 상품이 어떤 점에서 도움이 되는지 2~4줄로 보여주세요. 마지막 줄은 궁금증을 남기세요.' },
+  hook: { label: '공감 훅형', desc: '첫 줄 강한 공감 → 짧은 해결 제시 (3~6줄)', prompt: '첫 줄은 독자가 "내 얘기다" 싶은 생활 속 불편을 설정한 말투의 구어체로 짧게 던지고, 이어서 이 상품이 어떤 점에서 도움이 되는지 2~4줄로 보여주세요. 마지막 줄은 궁금증을 남기세요.' },
   info: { label: '정보 정리형', desc: '핵심 특징·장점을 깔끔하게 정리', prompt: '상품의 확인된 특징과 장점을 3~5개 짧은 줄로 정리하세요. 이모지는 줄 머리에 1개 이하. 과장 없이 담백하게.' },
   story: { label: '일상 스토리형', desc: '상황 → 고민 → 발견의 짧은 이야기', prompt: '누구나 겪을 법한 일상 상황 하나로 시작해 고민을 보여주고, 이런 상품이 있다는 걸 알게 된 흐름으로 4~7줄 이야기처럼 쓰세요. 직접 사용했다고 단정하지 마세요.' },
   list: { label: '꿀템 추천형', desc: '"이런 분께 추천" 리스트', prompt: '"이런 분께 추천" 형식으로 대상 3가지를 짧게 나열하고, 각 대상에게 도움이 되는 확인된 특징을 연결하세요.' },
@@ -116,7 +116,8 @@ function normalizeCommentParts(parts) {
   if (!parts) return null;
   const hook = cleanCommentLine(parts.hook, 40);
   const uses = (Array.isArray(parts.uses) ? parts.uses : []).map((u) => cleanCommentLine(u, 30)).filter(Boolean).slice(0, 2);
-  return hook || uses.length ? { hook, uses } : null;
+  const register = ['banmal', 'haeyo', 'plain'].includes(parts.register) ? parts.register : undefined;
+  return hook || uses.length ? { hook, uses, ...(register ? { register } : {}) } : null;
 }
 
 /** AI 문장이 없을 때(직접 양식 변경 등) 상품 정보로 채우는 기본 문장 */
@@ -152,7 +153,10 @@ function buildComment(p, templateId, parts) {
     media: hasVideo(p.id) ? '영상' : '사진',
   };
   let out = t.body.replace(/\{(\w+)\}/g, (m, k) => (k in vars ? vars[k] : m));
-  if (!cp.uses.length) out = out.replace(/\n*✅ 이럴 때 좋아\n?/, '');
+  // 상황 목록 제목도 본문 말투로 (존댓말 글에 "이럴 때 좋아"만 반말이면 어색함)
+  if (cp.register === 'haeyo') out = out.replace('✅ 이럴 때 좋아\n', '✅ 이럴 때 좋아요\n');
+  else if (cp.register === 'plain') out = out.replace('✅ 이럴 때 좋아\n', '✅ 이럴 때 유용\n');
+  if (!cp.uses.length) out = out.replace(/\n*✅ 이럴 때 (좋아요?|유용)\n?/, '');
   return out.replace(/\n{3,}/g, '\n\n').trim();
 }
 
@@ -215,7 +219,7 @@ async function callWriter(ownerId, provider, { system, prompt }) {
         properties: {
           benchmark: { type: 'object', additionalProperties: false, required: Object.keys(BENCHMARK_FIELDS), properties: Object.fromEntries(Object.entries(BENCHMARK_FIELDS).map(([k, d]) => [k, { type: 'string', description: d }])) },
           post_text: { type: 'string' }, topic: { type: 'string' },
-          comment_hook: { type: 'string', description: '이 상품이 뭘 하는 물건인지 한 줄 (25자 이내, 반말, 이모지 없이)' },
+          comment_hook: { type: 'string', description: '이 상품이 뭘 하는 물건인지 한 줄 (25자 이내, 본문과 같은 말투, 이모지 없이)' },
           comment_uses: { type: 'array', items: { type: 'string' }, description: '이 상품이 특히 좋은 구체적 상황 2개 (각 20자 이내, "~때"로 끝나게)' },
         },
       },
@@ -254,6 +258,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
     text: [
       'Threads 쇼핑 게시물 본문을 한국어로 작성하세요. Threads 특유의 짧은 줄바꿈, 구어체, 스크롤을 멈추게 하는 첫 줄이 중요합니다.',
       `작성자 페르소나: 연령 ${per.age}, 성별 ${per.gender}, 직업 ${per.job}, 말투 ${per.tone}. (무관이면 중립)`,
+      ...humanize.tonePrompt(per.tone),
       `글 스타일: ${st.label} — ${st.prompt}`,
       `쿠팡 상품명(원문): ${f.name}`,
       f.price ? `가격: ${f.price}` : '',
@@ -281,7 +286,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
       '[이번 글의 후킹 콘셉트 — 이미지와 같은 이야기]',
       `콘셉트: ${creative.label} — ${creative.text_guide}`,
       `이미지 장면: ${creative.scene_ko || creative.scene}`,
-      creative.hook_idea ? `첫 줄 아이디어(그대로 쓰지 말고 더 자연스럽게): ${creative.hook_idea}` : '',
+      creative.hook_idea ? `첫 줄 아이디어(그대로 쓰지 말고 더 자연스럽게, 말투는 위 설정으로 바꿔서): ${creative.hook_idea}` : '',
       creative.structure ? `전개: ${creative.structure}` : '',
       `시즌: ${creative.season}${creative.trend_words?.length ? ` · 요즘 키워드: ${creative.trend_words.join(', ')}` : ''} (자연스러울 때만 활용)`,
       `게시 이미지: ① 위 후킹 장면 ② 상품을 실제로 쓰는 느낌의 사진${creative?.effect_scenes?.length ? ` ③④ 상품이 가져오는 효과 장면(${creative.effect_scenes.map((x) => x.scene_ko).join(' / ')})` : ''}.`,
@@ -291,14 +296,14 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
     ...(recentFirst.length ? ['[이 계정 최근 글의 첫 줄 — 시작 방식·단어·리듬을 겹치지 않게 다르게 쓰세요]', ...recentFirst.map((x) => `- ${x}`), ''] : []),
     ...(recentLast.length ? ['[이 계정 최근 글의 마무리 — 같은 마무리를 반복하지 마세요]', ...recentLast.map((x) => `- ${x}`), ''] : []),
     '[필수 규칙 — AI가 쓴 티가 나지 않게]',
-    ...humanize.RULES.map((x) => `- ${x}`),
+    ...humanize.rulesFor(per.tone).map((x) => `- ${x}`),
     ...(refs.length ? [
       '',
       '[벤치마킹 — 아래는 Threads에서 실제로 반응이 좋았던 쇼핑 글입니다]',
       ...refs.map((r, i) => `[참고 글 ${i + 1}] (좋아요 ${r.like_count ?? '?'} · 댓글 ${r.reply_count ?? '?'})\n${r.text}`),
       '',
       '작성 순서:',
-      '1단계) 참고 글들이 왜 반응이 좋았는지 분석해 benchmark 에 적으세요: 첫 줄 훅 방식(hook), 줄 수·호흡·전개(structure), 말투·어휘(tone), 마무리 방식(ending).',
+      '1단계) 참고 글들이 왜 반응이 좋았는지 분석해 benchmark 에 적으세요: 첫 줄 훅 방식(hook), 줄 수·호흡·전개(structure), 말투·어휘(tone), 마무리 방식(ending). 참고 글의 말투가 설정과 달라도 이 글의 말투는 설정을 따릅니다.',
       '2단계) 그 패턴을 이 상품에 맞게 적용해 완전히 새로운 글을 쓰세요. 구조와 리듬은 따라 하되 문장·표현은 베끼지 말고(같은 문장 12자 이상 금지), 참고 글의 상품 내용은 절대 섞지 마세요.',
     ] : [
       '',
@@ -308,7 +313,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
     'post_text 에는 게시물 본문만, topic 에는 이 글의 주제를 10자 이내로 넣으세요.',
     '',
     '[첫 댓글용 문장 — 링크·광고 문구는 서버가 넣어요]',
-    '- comment_hook: 이 상품이 뭘 하는 물건인지 친구한테 말하듯 한 줄. 25자 이내, 반말, 이모지 없이. 예) "방충망 구석에 낀 묵은 때 밀어내는 솔이야"',
+    `- comment_hook: 이 상품이 뭘 하는 물건인지 한 줄. 25자 이내, 본문과 같은 말투(${per.tone}), 이모지 없이. 예) ${{ banmal: '"방충망 구석에 낀 묵은 때 밀어내는 솔이야"', haeyo: '"방충망 구석에 낀 묵은 때를 밀어내는 솔이에요"', plain: '"방충망 구석 묵은 때 제거용 솔"' }[humanize.toneOf(per.tone).register]}`,
     '- comment_uses: 이 상품이 특히 좋은 구체적인 상황 2개. 각 20자 이내, "~때"로 끝나게, 확인된 특징 범위 안에서. 예) "베란다 방충망에 먼지 쌓였을 때"',
     '- 본문과 같은 표현을 반복하지 말고, AI 느낌 방지 규칙을 똑같이 지키세요.',
   ].join('\n');
@@ -323,7 +328,11 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   if (!r.json?.post_text || typeof r.json.post_text !== 'string') throw new AppError('PROVIDER_BAD_RESPONSE', { provider: r.cost.provider, detail: '본문 없음' });
   // AI 느낌 검사 → 문제가 있으면 고칠 점을 알려 주고 1회 재작성
   const humanOpts = { tone: per.tone, refs: refTexts, recentFirst };
+  // 첫 댓글 소개 문장도 본문과 같은 말투인지 함께 확인
+  const hookTone = (j) => humanize.toneIssues(j?.comment_hook || '', per.tone).map((i) => ({ ...i, message: `첫 댓글 소개 문장(comment_hook): ${i.message}` }));
   let check = humanize.detect(r.json.post_text, humanOpts);
+  const hookIssues = hookTone(r.json);
+  if (hookIssues.length) check = { ok: false, issues: [...check.issues, ...hookIssues] };
   let revised = false;
   const leftAfter = budget.productSpent(productId).remaining - (costs[0].cost.krw || 0);
   if (!check.ok && leftAfter >= (costs[0].cost.krw || 30)) {
@@ -344,7 +353,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   });
   r.json.post_text = cleaned;
   const tpl = Number(comment_template) || per.comment_template || 1;
-  const commentParts = normalizeCommentParts({ hook: r.json.comment_hook, uses: r.json.comment_uses });
+  const commentParts = normalizeCommentParts({ hook: r.json.comment_hook, uses: r.json.comment_uses, register: humanize.toneOf(per.tone).register });
   const d = assemble({ post: r.json.post_text, comment: buildComment(p, tpl, commentParts), link: aff.shorten_url, hasAi, pub, commentHasLink: true });
   const v = validateDraft({ ...d, actually_used, link_url: aff.shorten_url, hasAiMedia: hasAi });
   const draft = { ...d, actually_used, style: style || per.style, comment_template: tpl, topic: r.json.topic, generated_by: r.model, generated_at: db.now(), cost_krw: totalKrw, benchmark: r.json.benchmark || null, creative: creative ? { angle_id: creative.angle_id, label: creative.label, reason: creative.reason } : null, comment_parts: commentParts,

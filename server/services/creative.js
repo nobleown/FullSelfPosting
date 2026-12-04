@@ -124,7 +124,7 @@ async function generate(ownerId, productId, { exclude } = {}) {
           '', 'scene: 이미지 생성 모델에 줄 영어 장면 설명(2~3문장). 장소·소품·빛·구도. 상품 자체는 바꾸지 말 것. 글자·로고·사람 얼굴 없이. 손은 꼭 필요할 때 한 손만.',
           ...(attrs.optics?.emits ? [attrs.optics.composite ? COMPOSITE_SCENE_KO : `   scene 에서 투사·빛·분사는 나오는 부위가 실제로 향하는 면에만 맺히게 쓰고(예: 렌즈가 앞·위를 보는 프로젝션 시계 → 천장이나 시계 앞쪽 벽, 시계 뒤 벽 아님), 상품과 그 면이 함께 보이는 구도로 쓰세요${attrs.optics.framing ? ` (예: ${attrs.optics.framing})` : ''}.`] : []),
           '   scene 에서 상품은 위 "실제 상품 모양·설치 상태" 그대로 묘사하세요(같은 종류의 흔한 다른 모양으로 바꾸지 말 것. 예: 창틀에 평평하게 붙이는 퀼팅 단열 패널을 "커튼봉에 걸린 커튼"으로 쓰지 않음). 빛은 상품 본래 색이 그대로 보이는 밝은 자연광으로(노을·전구색·어두운 조명으로 상품 색을 바꾸지 않음).',
-          'scene_ko: 그 장면을 한국어로 한 줄 요약. hook_idea: 본문 첫 줄 아이디어(25자 이내, 반말 구어체). structure: 본문 전개 방식 한 줄. reason: 이 콘셉트를 고른 이유 한 줄.',
+          'scene_ko: 그 장면을 한국어로 한 줄 요약. hook_idea: 본문 첫 줄 아이디어(25자 이내, 구어체. 말투는 글을 쓸 때 계정 설정에 맞춰 바꿔요). structure: 본문 전개 방식 한 줄. reason: 이 콘셉트를 고른 이유 한 줄.',
         ].join('\n') }],
         schema: { type: 'OBJECT', required: ['angle_id', 'reason', 'scene', 'scene_ko', 'hook_idea', 'structure'], properties: {
           angle_id: { type: 'STRING', enum: allowed.map((x) => x.id) }, reason: { type: 'STRING' }, scene: { type: 'STRING' },

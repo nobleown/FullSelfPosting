@@ -1173,6 +1173,25 @@ async function runProbeProj2(runId) {
  * probeprojclean:#pid:삭제ids:불합격ids — 운영 점검으로 만든 시험 이미지 정리 (비용 0).
  * 삭제: 보관 처리(deleted_at). 불합격: 검수가 놓친 문제를 기록하고 게시에서 뺌.
  */
+/** probesb:#pid — 장면 설명서만 만들어 보고(이미지 생성 없음, 검색 1회 + 글 뽑기 1~2회) 다음 이미지들의 조합·지시문 줄을 로그로 */
+async function runProbeSb(runId) {
+  const pid = Number(String(runId.split(':')[1] || '').replace('#', ''));
+  const p = db.one('SELECT id, owner_id, title, attributes FROM products WHERE id = ?', pid);
+  if (!p) { log(`probesb 상품 없음 ${pid}`); return; }
+  const sb = require('./services/scenebook');
+  const out = await sb.collect(p.owner_id, pid, { web: true }).catch((e) => ({ error: e.message }));
+  const book = sb.get(pid);
+  log(`probesb #${pid} added=${out?.added ?? '-'} err=${out?.error || out?.skipped || ''} pages=${book?.web_pages ?? '-'} checked=${book?.web_checked ?? '-'}`);
+  for (const i of book?.items || []) log(`probesb item ${i.id} ${i.src} usable=${i.usable} same=${i.same_product} ad=${i.ad} score=${i.score} hash=${i.hash ? 'y' : 'n'} page=${short(i.page || '', 120)} | demo=${short(i.demo_en, 300)} | bg=${short(i.background_en, 300)} | light=${short(i.light_en, 160)} | cam=${short(i.camera_en, 200)} | fx=${JSON.stringify(i.effect)} | ko=${i.demo_ko} / ${i.background_ko}`);
+  log(`probesb style ${JSON.stringify(sb.projectionStyle(book))}`);
+  const composite = !!db.J(p.attributes, {}).optics?.composite;
+  const base = sb.uses(pid);
+  for (let k = 0; k < 3; k++) {
+    const rc = sb.pick(book, { seq: base + k });
+    log(`probesb 조합 ${k + 1} ${JSON.stringify(rc)} → ${short(sb.promptLines(sb.resolve(book, rc), { role: k === 0 ? 'hook' : 'usage', composite }).join(' '), 1200)}`);
+  }
+}
+
 async function runProbeProjClean(runId) {
   const [, pidS, delS = '', failS = ''] = runId.split(':');
   const pid = Number(String(pidS).replace('#', ''));
@@ -1194,4 +1213,4 @@ async function runProbeProjClean(runId) {
   log(`probeprojclean ${runId} 끝`);
 }
 
-module.exports = { runProbeProjClean, runProbeProj2, runProbeProj, runProbeStats, runProbeOptics, runProbeWm, runProbePrompt, runProbeSet, runProbeClip, runProbeCost, runProbeJob, runProbeCp, runProbeImg, runProbeVid, run, run3, runImages, runFix, runProbe, runProbeIg, runProbeIg2, runProbeNaver, runProbeDisc, runProbeDisc2 };
+module.exports = { runProbeSb, runProbeProjClean, runProbeProj2, runProbeProj, runProbeStats, runProbeOptics, runProbeWm, runProbePrompt, runProbeSet, runProbeClip, runProbeCost, runProbeJob, runProbeCp, runProbeImg, runProbeVid, run, run3, runImages, runFix, runProbe, runProbeIg, runProbeIg2, runProbeNaver, runProbeDisc, runProbeDisc2 };

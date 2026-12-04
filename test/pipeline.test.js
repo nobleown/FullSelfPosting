@@ -2998,14 +2998,19 @@ test('장면 설명서(A는 사진으로, B·C는 설명서로): 같은 기능 �
     sb.itemOf({ usable: false, score: 95, background_en: 'A white studio.' }, { id: 'w4', src: 'web' }),
   ] };
   const r0 = sb.pick(book, { seq: 0 }); const r1 = sb.pick(book, { seq: 1 });
-  assert.equal(r0.b, 'w1'); assert.notEqual(r0.c, r0.b, 'B(시연)와 C(배경)는 가능하면 다른 사진에서');
-  assert.notDeepEqual(r0, r1, '다음 이미지는 다른 조합');
+  assert.ok(r0.b && r0.c); assert.notEqual(r0.c, r0.b, 'B(시연)와 C(배경)는 가능하면 다른 사진에서');
+  assert.notEqual(r0.c, r1.c, '다음 이미지는 다른 배경');
+  const r2 = sb.pick(book, { seq: 2 });
+  assert.equal(new Set([r0.c, r1.c, r2.c]).size, 3, '배경이 이미지마다 돌아감');
+  assert.ok([r0, r1, r2].every((r) => r.b === 'w1' || r.b === 'w3'), '시연은 시연이 있는 사진에서만');
+  const studio = { items: [...book.items, it('w5', { score: 99, background_en: 'A plain studio backdrop.', room_visible: false })] };
+  assert.ok(![0, 1, 2, 3].some((k) => sb.pick(studio, { seq: k }).c === 'w5'), '스튜디오·단색 배경은 배경 참고로 안 씀');
   assert.ok(![r0.b, r0.c, r1.b, r1.c].includes('w4'), '실제 사용 장면이 아닌 사진은 안 씀');
   const rec = sb.resolve(book, r0);
   const lines = sb.promptLines(rec, { role: 'usage' }).join('\n');
-  assert.ok(lines.includes('SCENE RECIPE') && lines.includes('press the top button') && lines.includes('never the product'), lines);
+  assert.ok(lines.includes('SCENE RECIPE') && lines.includes(`- How it is shown: ${rec.b.demo_en}`) && lines.includes(rec.c.background_en) && lines.includes('never the product'), lines);
   const comp = sb.promptLines(rec, { role: 'hook', composite: true }).join('\n');
-  assert.ok(!comp.includes('press the top button') && !comp.includes('- Light:') && comp.includes('Adapt it to the hook concept'), '투사 합성 상품: 시연·빛 줄은 빼고 배경·구도만');
+  assert.ok(!comp.includes('How it is shown') && !comp.includes('- Light:') && comp.includes('Adapt it to the hook concept'), '투사 합성 상품: 시연·빛 줄은 빼고 배경·구도만');
   assert.deepEqual(sb.promptLines(rec, { role: 'plain' }), []);
   const pr = analysis.buildImagePrompt({ product_name: 'x' }, null, null, 'usage', require('../server/services/variety').pick(OWNER, 'usage', []), 0, { recipe: rec });
   assert.ok(pr.includes('SCENE RECIPE') && !pr.includes('- Background style:') && !pr.includes('- Framing:'), '설명서가 있으면 무작위 배경·구도 대신');
@@ -3024,7 +3029,7 @@ test('장면 설명서(A는 사진으로, B·C는 설명서로): 같은 기능 �
   for (const b of [webA, upImg, useImg]) assert.ok(await sb.hashOf(b), '무늬 있는 사진은 해시가 나옴');
   assert.equal(await sb.hashOf(makeImage(dir, 'sb-flat.jpg', 'gray')), null, '민무늬 사진은 비교 안 함(오탐 방지)');
   let searchPrompt = ''; const EXTRACT = (u, o) => /generateContent/.test(u) && (JSON.parse(o.body).contents[0].parts[0].text || '').includes('장면 설명서');
-  const ITEM = (o) => ({ index: 1, scene_kind: 'in_use', usable: true, same_product: false, ad_graphics: false, score: 86, demo_en: '', demo_ko: '', background_en: '', background_ko: '', light_en: '', camera_en: '', effect_visible: false, effect_where_en: '', effect_size_ratio: 0, beam_visible: false, ...o });
+  const ITEM = (o) => ({ index: 1, scene_kind: 'in_use', room_visible: true, usable: true, same_product: false, ad_graphics: false, score: 86, demo_en: '', demo_ko: '', background_en: '', background_ko: '', light_en: '', camera_en: '', effect_visible: false, effect_where_en: '', effect_size_ratio: 0, beam_visible: false, ...o });
   let mk = mockFetch([
     [(u, o) => /generateContent/.test(u) && JSON.parse(o.body).tools, (u, o) => { searchPrompt = JSON.parse(o.body).contents[0].parts[0].text; return json(200, { candidates: [{ content: { parts: [{ text: 'ok' }] }, groundingMetadata: { groundingChunks: [{ web: { uri: 'https://review.example/p1', title: 'r' } }, { web: { uri: 'https://www.coupang.com/vp/products/1', title: 'c' } }] } }] }); }],
     [/review\.example\/p1/, () => new Response('<html><img src="https://img.example/a.jpg"><img src="https://img.example/b.jpg"></html>', { status: 200 })],

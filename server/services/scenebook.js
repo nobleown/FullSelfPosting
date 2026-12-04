@@ -19,7 +19,7 @@ const { logError } = require('./logs');
  * - 직접 올린 참고 사진(kind scene_ref)은 판매자 확인용으로만 보관하고 게시·생성 입력에 쓰지 않는다.
  * 상품 속성 scene_book = { v, items: [...], web_checked_at, removed: [주소] }
  */
-const VERSION = 2; // v2: 사진 종류(scene_kind) — 실제 사용·생활 장면만 쓰고, 시연은 실제로 쓰는 장면에서만
+const VERSION = 3; // v3: 배경(C)은 실제 생활 공간이 보이는 사진에서만(room_visible) // v2: 사진 종류(scene_kind) — 실제 사용·생활 장면만 쓰고, 시연은 실제로 쓰는 장면에서만
 const MAX_WEB = 5;       // 자동 검색으로 남길 장면 수
 const MAX_UPLOADS = 5;   // 직접 올린 참고 사진 (최근 것부터)
 const MIN_SCORE = 55;    // 자동 검색 사진을 남기는 최소 참고 가치
@@ -63,8 +63,8 @@ async function hashOf(buf) {
 
 const S = { type: 'STRING' };
 const EXTRACT_SCHEMA = { type: 'OBJECT', required: ['items'], properties: { items: { type: 'ARRAY', items: { type: 'OBJECT',
-  required: ['index', 'scene_kind', 'usable', 'same_product', 'ad_graphics', 'score', 'demo_en', 'demo_ko', 'background_en', 'background_ko', 'light_en', 'camera_en', 'effect_visible', 'effect_where_en', 'effect_size_ratio', 'beam_visible'],
-  properties: { index: { type: 'INTEGER' }, scene_kind: { type: 'STRING', enum: ['in_use', 'placed', 'product_shot', 'collage', 'banner', 'other'] }, usable: { type: 'BOOLEAN' }, same_product: { type: 'BOOLEAN' }, ad_graphics: { type: 'BOOLEAN' }, score: { type: 'INTEGER' },
+  required: ['index', 'scene_kind', 'room_visible', 'usable', 'same_product', 'ad_graphics', 'score', 'demo_en', 'demo_ko', 'background_en', 'background_ko', 'light_en', 'camera_en', 'effect_visible', 'effect_where_en', 'effect_size_ratio', 'beam_visible'],
+  properties: { index: { type: 'INTEGER' }, scene_kind: { type: 'STRING', enum: ['in_use', 'placed', 'product_shot', 'collage', 'banner', 'other'] }, room_visible: { type: 'BOOLEAN' }, usable: { type: 'BOOLEAN' }, same_product: { type: 'BOOLEAN' }, ad_graphics: { type: 'BOOLEAN' }, score: { type: 'INTEGER' },
     demo_en: S, demo_ko: S, background_en: S, background_ko: S, light_en: S, camera_en: S,
     effect_visible: { type: 'BOOLEAN' }, effect_where_en: S, effect_size_ratio: { type: 'NUMBER' }, beam_visible: { type: 'BOOLEAN' } } } } } };
 
@@ -72,6 +72,7 @@ const EXTRACT_PROMPT = [
   '첫 이미지는 판매 상품의 사진이에요. 비교용으로만 보세요.',
   '그 뒤의 후보 사진마다 판정하고, 사진을 새로 찍을 때 쓸 "장면 설명서"를 글로 뽑아 주세요. 이 설명서는 판매 상품을 새로 찍을 때 시연 방법과 배경·빛·구도만 빌려 쓰는 데 써요.',
   'scene_kind: in_use = 사람이 상품을 쓰는 중이거나, 상품의 기능(투사·빛·분사 등)이 실제로 작동하는 모습이 생활 공간에서 보이는 사진 / placed = 작동하지 않은 채 생활 공간(방·책상·주방 등 주변이 보이는 곳)에 놓인 사진 / product_shot = 상품만 가까이 찍어 주변이 거의 안 보이거나 단색·어두운 배경인 상세페이지 컷 / collage = 두 장 이상을 나란히 붙였거나 화면이 나뉜 사진 / banner = 글자·그래픽이 큰 광고 이미지 / other = 그 밖(포장 상자, 3D 렌더, 다른 종류 상품 등).',
+  'room_visible: 상품 주변에 실제 생활 공간(가구·벽·창·소품 등)이 알아볼 수 있게 보이면 true. 단색·스튜디오 배경이거나 주변이 거의 안 보이면 false.',
   'usable: scene_kind 가 in_use 또는 placed 이고, 판매 상품과 같은 종류·같은 기능의 상품이 나오면 true. 그 밖에는 false.',
   'same_product: 판매 상품과 같은 모델이면 true (비슷한 다른 제품이면 false).',
   'ad_graphics: 사진 위에 광고용 글자·숫자·화살표·말풍선·합성 효과가 얹혀 있으면 true.',
@@ -95,7 +96,7 @@ function itemOf(v, base) {
   const ad = !!v.ad_graphics;
   const kind = String(v.scene_kind || (v.usable ? 'placed' : 'other'));
   // 실제 사용·생활 장면만 씀 (상세페이지 제품 컷·붙인 사진·배너는 구도를 베끼면 광고처럼 나옴)
-  return { ...base, kind, usable: !!v.usable && SCENE_OK.includes(kind), same_product: !!v.same_product, ad, score: Math.max(0, Math.min(100, Math.round(Number(v.score) || 0))),
+  return { ...base, kind, room: v.room_visible === undefined ? true : !!v.room_visible, usable: !!v.usable && SCENE_OK.includes(kind), same_product: !!v.same_product, ad, score: Math.max(0, Math.min(100, Math.round(Number(v.score) || 0))),
     demo_en: kind === 'in_use' ? en(v.demo_en, 400) : '', demo_ko: clip(v.demo_ko, 80), background_en: en(v.background_en, 400), background_ko: clip(v.background_ko, 80),
     light_en: en(v.light_en, 200), camera_en: en(v.camera_en, 240),
     // 광고 그래픽이 얹힌 사진의 "효과"는 합성일 수 있어 믿지 않음 (예: 쿠팡 사진에 떠 있는 PM 12:00)
@@ -225,11 +226,13 @@ function pick(book, { seq = 0 } = {}) {
   const ok = usable(book);
   if (!ok.length) return null;
   const demos = ok.filter((i) => i.demo_en).sort((x, y) => demoRank(y) - demoRank(x));
-  const bgs = ok.filter((i) => i.background_en || i.camera_en).sort((x, y) => bgRank(y) - bgRank(x));
+  // 배경(C)은 실제 생활 공간이 보이는 사진에서만 (스튜디오·단색 배경은 광고처럼 나옴)
+  const bgs = ok.filter((i) => (i.background_en || i.camera_en) && i.room !== false).sort((x, y) => bgRank(y) - bgRank(x));
   const n = Math.max(0, Math.floor(seq));
-  const b = demos.length ? demos[n % demos.length] : null;
-  let c = bgs.length ? bgs[n % bgs.length] : null;
-  if (c && b && c.id === b.id && bgs.length > 1) c = bgs[(n + 1) % bgs.length];
+  // 배경이 이미지마다 돌아가게 먼저 정하고, 시연은 다른 사진에서
+  const c = bgs.length ? bgs[n % bgs.length] : null;
+  let b = demos.length ? demos[n % demos.length] : null;
+  if (c && b && c.id === b.id && demos.length > 1) b = demos[(n + 1) % demos.length];
   return b || c ? { b: b?.id || null, c: c?.id || null } : null;
 }
 function resolve(book, rec) {

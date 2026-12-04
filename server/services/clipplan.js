@@ -49,6 +49,12 @@ function clean(j) {
   return out.action_en ? out : null;
 }
 
+/** 계획이 없거나 예전 계획이어도 그리기·쓰기처럼 흔적이 남는 동작이면 기본 흔적 규칙을 쓴다 */
+const MARK_WORDS = /\b(draw|draws|drawing|write|writes|writing|paint|paints|painting|colou?ring|sketch\w*|scribbl\w*|doodl\w*|stamp\w*|eras(e|es|ing|er)|crayons?|markers?|chalk)\b|그리|그림|낙서|필기|색칠|칠하|지우|드로잉|스케치|크레파스|크레용|마커|분필|화이트보드|칠판|이젤/i;
+function guessMarks(texts = []) {
+  return texts.some((t) => MARK_WORDS.test(String(t || ''))) ? { tool_en: 'the tip of the tool in the hand', surface_en: 'the surface it touches', marks_en: 'only the small stroke the tip actually travels during the clip', guessed: true } : null;
+}
+
 function get(productId, assetId) {
   const p = db.one('SELECT attributes FROM products WHERE id = ?', productId);
   const plan = db.J(p?.attributes, {}).clip_plans?.[String(assetId)];
@@ -133,4 +139,4 @@ async function ensure(ownerId, asset) {
   }
 }
 
-module.exports = { PLAN_VERSION, SCHEMA, ensure, get, clean, en };
+module.exports = { PLAN_VERSION, SCHEMA, ensure, get, clean, en, guessMarks, MARK_WORDS };

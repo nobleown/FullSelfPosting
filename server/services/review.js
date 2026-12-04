@@ -232,7 +232,11 @@ async function reviewVideo(ownerId, asset, refs, { sceneNote = '', display = '',
  */
 const OVERLAY_SCHEMA = {
   type: 'OBJECT', required: ['frames'],
-  properties: { frames: { type: 'ARRAY', items: { type: 'OBJECT', required: ['index', 'clean'], properties: { index: { type: 'INTEGER' }, clean: { type: 'BOOLEAN' }, issue: { type: 'STRING' }, display_read: { type: 'STRING' } } } } },
+  properties: {
+    frames: { type: 'ARRAY', items: { type: 'OBJECT', required: ['index', 'clean'], properties: { index: { type: 'INTEGER' }, clean: { type: 'BOOLEAN' }, issue: { type: 'STRING' }, display_read: { type: 'STRING' }, marks_seen: { type: 'STRING' }, tool_at: { type: 'STRING' } } } },
+    // 흔적이 남는 동작: 첫 장면에 없던 흔적 장부 (도구 끝이 닿는 모습이 한 번도 없었던 흔적 = 저절로 생긴 그림)
+    new_marks: { type: 'ARRAY', items: { type: 'OBJECT', required: ['where', 'first_seen', 'touched'], properties: { where: { type: 'STRING' }, first_seen: { type: 'INTEGER' }, touched: { type: 'BOOLEAN' } } } },
+  },
 };
 /**
  * 숫자·글자 화면이 있는 상품(시계·온도계·체중계·프로젝터 등)의 검사 기준.
@@ -260,15 +264,19 @@ function causeRule(marks) {
       `이 영상은 흔적이 남는 동작이에요(도구 끝: ${marks.tool_en}, 닿는 면: ${marks.surface_en || '면'}, 이번에 새로 생길 흔적: ${marks.marks_en || '짧은 선 하나'}).`,
       '각 장면을 바로 앞 장면과 비교하세요. 새 선·점·얼룩은 도구 끝이 면에 닿아 있는 바로 그 자리에서, 도구 끝이 지나간 길만큼만 생겨야 합니다.',
       '다음이면 clean=false: 도구 끝이 닿지 않은 곳에 새 점·선이 생김("펜이 닿지 않은 곳에 그림이 저절로 생김"), 0.5초 사이에 손이 그을 수 있는 것보다 그림이 훨씬 많이 생김("손보다 빠르게 그림이 그려짐"), 손이 면에서 떨어져 있는데 그림이 늘거나 바뀜, 이미 있던 그림이 움직이거나 모양이 바뀜.',
+      '각 장면에서 marks_seen 에 면에 보이는 흔적을 위치와 함께 짧게(예: 가운데 타원, 그 안 점 2개, 왼쪽 위 점 1개), tool_at 에 도구 끝이 면에 닿아 있으면 그 위치, 아니면 "떨어짐"을 적으세요.',
+      'new_marks: 첫 장면에는 없고 뒤 장면에 보이는 흔적을 하나씩 모두 적으세요. where=위치, first_seen=처음 보인 장면 번호, touched=그 장면이나 그 전 장면에서 도구 끝이 바로 그 자리에 닿는 모습이 보였는지. 사람·손에 가려져 있다가 드러난 흔적도 그 자리에 도구가 닿는 모습이 없었으면 touched=false.',
     );
   }
   return lines.join('\n');
 }
 async function overlayCheck(ownerId, file, duration, { display = '', marks = null } = {}) {
   const times = [];
-  for (let t = 0.25; t < duration - 0.05 && times.length < 12; t += 0.5) times.push(t);
+  // 흔적이 남는 동작은 첫 장면(0초)부터 비교해야 새 흔적을 셀 수 있음
+  for (let t = marks?.tool_en ? 0 : 0.25; t < duration - 0.05 && times.length < 12; t += 0.5) times.push(t);
   if (!times.length) times.push(Math.max(0, duration / 2));
-  const frames = await ffmpeg.extractFrames(file, duration, times.map((t) => t / duration));
+  // 작은 점도 보이게 흔적 영상은 크게
+  const frames = await ffmpeg.extractFrames(file, duration, times.map((t) => t / duration), { width: marks?.tool_en ? 720 : 480 });
   const parts = [{ text: [
     '아래는 AI로 만든 짧은 상품 영상에서 0.5초마다 뽑은 장면들입니다(순서대로).',
     '각 장면이 "실제 휴대폰으로 찍은 원본 영상의 한 장면"으로 보이는지 판정하세요.',
@@ -280,7 +288,10 @@ async function overlayCheck(ownerId, file, duration, { display = '', marks = nul
   ].join('\n') }];
   frames.forEach((f, i) => { parts.push({ text: `[장면 ${i + 1} · ${f.at}초]` }); parts.push(gemini.imagePart(f.buffer, f.mime)); });
   const r = await gemini.generateJSON({ ownerId, parts, schema: OVERLAY_SCHEMA, temperature: 0, system: '당신은 엄격한 영상 품질 검수자입니다.' });
-  const bad = (r.json?.frames || []).filter((x) => x && x.clean === false && frames[x.index - 1]).sort((a, b) => a.index - b.index)[0];
+  let bad = (r.json?.frames || []).filter((x) => x && x.clean === false && frames[x.index - 1]).sort((a, b) => a.index - b.index)[0];
+  // 도구 끝이 닿는 모습 없이 생긴 흔적: 처음 보인 장면부터 불량
+  const ghost = marks?.tool_en ? (r.json?.new_marks || []).filter((m) => m && m.touched === false && frames[Number(m.first_seen) - 1]).sort((a, b) => a.first_seen - b.first_seen)[0] : null;
+  if (ghost && (!bad || ghost.first_seen < bad.index)) bad = { index: Number(ghost.first_seen), issue: `펜이 닿지 않은 곳에 그림이 저절로 생김(${String(ghost.where || '').slice(0, 30)})` };
   if (!bad) return { checked: frames.length, bad_at: null, model: r.model };
   const i = bad.index - 1;
   const prevAt = i > 0 ? frames[i - 1].at : 0;

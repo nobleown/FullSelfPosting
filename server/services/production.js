@@ -287,7 +287,9 @@ async function videoFromImage(ownerId, assetId, opts = {}) {
   // 숫자·글자 화면이 있는 상품(시계 등): 화면 내용은 영상 내내 고정. "화면이 켜지는 변화"는 영상 모델이 숫자를 틀리게 그려서 변화 과정 방식을 추천하지 않음
   const display = cp?.has_display ? cp.display_text_en || '' : '';
   // 흔적이 남는 동작(그리기 등)도 처음→끝 장면 방식은 피함: 두 그림 사이를 섞으면서 펜이 닿지 않은 곳에 그림이 저절로 나타남
-  const marks = cp?.marks || null;
+  const an0 = analysisSvc.latest(asset.product_id)?.analysis || {};
+  // 계획이 없을 때만 추정: 이 영상에서 실제로 찍을 동작 문장 + 상품명만 본다 (과정 설명·특징까지 보면 발포펜의 "드라이기" 영상도 그리기로 오인)
+  const marks = cp?.marks || (cp ? null : require('./clipplan').guessMarks([srcOk && ss.video_motion, an0.product_name]));
   const suggested = changeProduct && modes.demo && !display && !marks ? 'demo' : modes.motion ? 'motion' : 'demo';
   const mode = CLIP_MODES.includes(opts.mode) && modes[opts.mode] ? opts.mode : suggested;
   const needsStart = mode !== 'motion';
@@ -326,7 +328,8 @@ async function videoFromImage(ownerId, assetId, opts = {}) {
     motion: { start_ko: '', start_en: null, motion_ko: cp?.action_ko || (srcOk && ss.video_motion_ko) || '', motion_en: cp?.action_en || (srcOk && ss.video_motion) || null },
     shorts: { start_ko: cp?.shorts_start_ko || '', start_en: cp?.shorts_start_en || null, motion_ko: cp?.shorts_action_ko || '', motion_en: cp?.shorts_action_en || null },
     // 화면이 있는 상품은 원문 영상의 "화면이 켜지는" 문구 대신 화면을 그대로 두는 동작 계획을 먼저
-    demo: display && cp?.before_en ? { start_ko: cp.before_ko || '', start_en: cp.before_en, motion_ko: cp.action_ko || '', motion_en: cp.action_en || null }
+    // 흔적이 남는 동작도: 원문 영상의 "빈 보드 → 완성된 그림" 대신 계획의 작은 차이(선 하나)와 동작 하나 (두 그림을 섞으면 그림이 저절로 떠오름)
+    demo: (display || marks) && cp?.before_en ? { start_ko: cp.before_ko || '', start_en: cp.before_en, motion_ko: cp.action_ko || '', motion_en: cp.action_en || null }
       : { start_ko: (srcOk && ss.before_state_ko) || cp?.before_ko || '', start_en: (srcOk && ss.before_state) || cp?.before_en || null,
         motion_ko: (srcOk && (ss.video_motion_ko || ss.process_ko)) || cp?.action_ko || '', motion_en: (srcOk && ss.video_motion) || cp?.action_en || null },
   }[mode];

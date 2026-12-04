@@ -1241,6 +1241,7 @@ async function runProbeDraw(runId) {
   let plan = null;
   if (ref) {
     try { plan = await require('./services/clipplan').ensure(p.owner_id, ref); } catch (e) { log(`probedraw 계획 실패 ${e.message}`); }
+    for (const e of db.all("SELECT created_at, area, code, substr(message,1,200) AS m, substr(detail,1,300) AS d FROM error_logs WHERE area IN ('clip_plan','scenebook') ORDER BY id DESC LIMIT 3")) log(`probedraw 오류기록 ${e.created_at} ${e.area} ${e.code} ${e.m} ${e.d || ''}`);
     log(`probedraw 새 계획 v${plan?.version} marks=${JSON.stringify(plan?.marks || null)} action=${short(plan?.action_en, 300)} | result=${short(plan?.result_en, 200)} | end=${short(plan?.end_en, 160)}`);
     if (plan) {
       const an = require('./services/analysis');
@@ -1248,7 +1249,10 @@ async function runProbeDraw(runId) {
     }
   }
   try {
-    const ov = await require('./services/review').overlayCheck(p.owner_id, require('./services/assets').absPath(a.storage_key), a.duration || 5, { marks: plan?.marks || null });
+    const an0 = require('./services/analysis').latest(a.product_id)?.analysis || {};
+    const marks = plan?.marks || require('./services/clipplan').guessMarks([plan?.action_en, sc?.generation_prompt, an0.product_name, ...(an0.verified_features || [])]);
+    log(`probedraw 검사 흔적 기준 ${JSON.stringify(marks)}`);
+    const ov = await require('./services/review').overlayCheck(p.owner_id, require('./services/assets').absPath(a.storage_key), a.duration || 5, { marks });
     log(`probedraw 새 프레임 검사 ${JSON.stringify(ov)}`);
   } catch (e) { log(`probedraw 프레임 검사 실패 ${e.message}`); }
   log('probedraw 끝');

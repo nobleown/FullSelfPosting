@@ -170,11 +170,11 @@ async function concat(clips, out, { maxDuration } = {}) {
 }
 
 /** 검수용 프레임 추출: 시작·25·50·75%·마지막 */
-async function extractFrames(video, duration, points = [0, 0.25, 0.5, 0.75, 1]) {
+async function extractFrames(video, duration, points = [0, 0.25, 0.5, 0.75, 1], { width = 480 } = {}) {
   const frames = [];
   for (const p of points) {
     const t = Math.max(0, Math.min(duration - 0.1, duration * p));
-    const buf = await ff(['-ss', t.toFixed(2), '-i', video, '-frames:v', '1', '-vf', 'scale=480:-2', '-f', 'image2pipe', '-vcodec', 'mjpeg', 'pipe:1'], { binary: true, timeoutMs: 30000 });
+    const buf = await ff(['-ss', t.toFixed(2), '-i', video, '-frames:v', '1', '-vf', `scale=${Math.round(width / 2) * 2}:-2`, '-f', 'image2pipe', '-vcodec', 'mjpeg', 'pipe:1'], { binary: true, timeoutMs: 30000 });
     frames.push({ at: Number(t.toFixed(2)), buffer: buf, mime: 'image/jpeg' });
   }
   return frames;

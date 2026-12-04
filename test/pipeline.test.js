@@ -3148,7 +3148,8 @@ test('흔적이 남는 동작(그리기): 계획이 도구 끝·새 흔적 양�
   let planAsk = '';
   let overlayPrompt = '';
   let finalReviewPrompt = '';
-  let badFrom = 9; // 9번째 장면(4.25초)부터 펜이 닿지 않은 곳에 점이 생김
+  let badFrom = 9; // 9번째 장면(4초)부터 펜이 닿지 않은 곳에 점이 생김 (흔적 영상은 0초부터 0.5초마다)
+  let ghosts = [];
   const subs = [];
   const gemText = (o) => JSON.parse(o.body).contents[0].parts[0].text || '';
   const mk = apiMock([
@@ -3156,7 +3157,7 @@ test('흔적이 남는 동작(그리기): 계획이 도구 끝·새 흔적 양�
     [(u, o) => /generativelanguage/.test(u) && gemText(o).includes('0.5초마다 뽑은 장면'), (u, o) => {
       overlayPrompt = gemText(o);
       const n = JSON.parse(o.body).contents[0].parts.filter((p) => p.inlineData).length;
-      return geminiReply({ frames: Array.from({ length: n }, (_, i) => (i + 1 < badFrom ? { index: i + 1, clean: true, issue: '' } : { index: i + 1, clean: false, issue: '펜이 닿지 않은 곳에 그림이 저절로 생김' })) });
+      return geminiReply({ frames: Array.from({ length: n }, (_, i) => (i + 1 < badFrom ? { index: i + 1, clean: true, issue: '', marks_seen: '가운데 타원', tool_at: '타원 오른쪽' } : { index: i + 1, clean: false, issue: '펜이 닿지 않은 곳에 그림이 저절로 생김' })), new_marks: ghosts });
     }],
     [(u, o) => /generativelanguage/.test(u) && gemText(o).includes('영상의 시작·25%'), (u, o) => { finalReviewPrompt = gemText(o); return geminiReply(PASS_REVIEW); }],
     [(u, o) => /queue\.fal\.run\/fal-ai\/bytedance\/seedance\/v1\/lite\/image-to-video$/.test(u) && o.method === 'POST', (u, o) => { subs.push(JSON.parse(o.body)); const k = `dr-vid-${subs.length}`; return json(200, { request_id: k, status_url: `https://queue.fal.run/fal-ai/bytedance/requests/${k}/status`, response_url: `https://queue.fal.run/fal-ai/bytedance/requests/${k}` }); }],
@@ -3181,16 +3182,20 @@ test('흔적이 남는 동작(그리기): 계획이 도구 끝·새 흔적 양�
     assert.ok(body.prompt.includes(analysis.CAUSE_LINE), '모든 영상에 원인·결과 규칙');
     assert.doesNotMatch(body.prompt, /by itself.*dot|dots appearing/i, '본문에는 "저절로 생기는 점" 같은 말을 쓰지 않음(그 말이 그림을 부름)');
     assert.ok(overlayPrompt.includes('the tip of the marker') && overlayPrompt.includes('펜이 닿지 않은 곳에 그림이 저절로 생김'), '프레임 검사가 앞뒤 장면을 비교해 저절로 생긴 그림을 찾음');
-    assert.equal(j.outcomes.overlay.bad_at, 4.25);
-    assert.equal(j.outcomes.finals.clip.trimmed.from, 4.25, '깨끗한 앞부분만 사용');
+    assert.match(overlayPrompt, /new_marks/, '첫 장면에 없던 흔적 장부');
+    assert.equal(j.outcomes.overlay.checked, 11, '0초부터 0.5초마다 (5.4초 영상 → 11장)');
+    assert.equal(j.outcomes.overlay.bad_at, 4);
+    assert.equal(j.outcomes.finals.clip.trimmed.from, 4, '깨끗한 앞부분만 사용');
     assert.match(finalReviewPrompt, /흔적이 남는 동작\(도구 끝: the tip of the marker\)/, '최종 검수도 같은 기준');
 
-    // 처음부터 저절로 생기면 불합격 → 다음 지시문에 고칠 점
-    badFrom = 3;
+    // 장면마다는 깨끗해 보여도, 가려져 있다 드러난 점처럼 펜이 닿은 적 없는 흔적(7번째 장면=3초) → 불합격 → 다음 지시문에 고칠 점
+    badFrom = 99;
+    ghosts = [{ where: '종이 왼쪽 위 점', first_seen: 7, touched: false }, { where: '타원 안 점', first_seen: 3, touched: true }];
     const r2 = await production.videoFromImage(OWNER, img.id, { mode: 'motion' });
     for (let i = 0; i < 25; i++) { await production.advance(r2.job.id); if (production.getJob(r2.job.id, OWNER).terminal) break; }
     const j2 = production.getJob(r2.job.id, OWNER);
-    assert.equal(j2.outcomes.finals.clip.overlay_fail.bad_at, 1.25);
+    assert.equal(j2.outcomes.finals.clip.overlay_fail.bad_at, 3);
+    assert.match(j2.outcomes.overlay.issue, /펜이 닿지 않은 곳에 그림이 저절로 생김\(종이 왼쪽 위 점\)/);
     const v3 = await production.videoFromImage(OWNER, img.id, { preview: true });
     assert.match(v3.last_failure.reasons_ko[0], /펜이 닿지 않은 곳/);
     const r3 = await production.videoFromImage(OWNER, img.id, { mode: 'motion' });

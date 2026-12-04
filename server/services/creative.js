@@ -120,7 +120,7 @@ async function generate(ownerId, productId, { exclude } = {}) {
           '', '아래 콘셉트 중 이 상품의 특성·장점·시즌·트렌드에 가장 잘 맞고 클릭을 부를 하나를 고르세요:',
           ...allowed.map((x) => `- ${x.id}: ${x.label} — ${x.text}`),
           '', 'scene: 이미지 생성 모델에 줄 영어 장면 설명(2~3문장). 장소·소품·빛·구도. 상품 자체는 바꾸지 말 것. 글자·로고·사람 얼굴 없이. 손은 꼭 필요할 때 한 손만.',
-          ...(attrs.optics?.emits ? [`   scene 에서 투사·빛·분사는 나오는 부위가 실제로 향하는 면에만 맺히게 쓰고(예: 렌즈가 앞·위를 보는 프로젝션 시계 → 천장이나 시계 앞쪽 벽, 시계 뒤 벽 아님), 상품과 그 면이 함께 보이는 구도로 쓰세요${attrs.optics.framing ? ` (예: ${attrs.optics.framing})` : ''}.`] : []),
+          ...(attrs.optics?.emits ? [attrs.optics.composite ? COMPOSITE_SCENE_KO : `   scene 에서 투사·빛·분사는 나오는 부위가 실제로 향하는 면에만 맺히게 쓰고(예: 렌즈가 앞·위를 보는 프로젝션 시계 → 천장이나 시계 앞쪽 벽, 시계 뒤 벽 아님), 상품과 그 면이 함께 보이는 구도로 쓰세요${attrs.optics.framing ? ` (예: ${attrs.optics.framing})` : ''}.`] : []),
           '   scene 에서 상품은 위 "실제 상품 모양·설치 상태" 그대로 묘사하세요(같은 종류의 흔한 다른 모양으로 바꾸지 말 것. 예: 창틀에 평평하게 붙이는 퀼팅 단열 패널을 "커튼봉에 걸린 커튼"으로 쓰지 않음). 빛은 상품 본래 색이 그대로 보이는 밝은 자연광으로(노을·전구색·어두운 조명으로 상품 색을 바꾸지 않음).',
           'scene_ko: 그 장면을 한국어로 한 줄 요약. hook_idea: 본문 첫 줄 아이디어(25자 이내, 반말 구어체). structure: 본문 전개 방식 한 줄. reason: 이 콘셉트를 고른 이유 한 줄.',
         ].join('\n') }],
@@ -323,7 +323,7 @@ async function improveScene(ownerId, productId, { role, prevPrompt, issues = [],
         `이미지 역할: ${({ hook: '첫 장 후킹 이미지', usage: '실사용 느낌 사진', effect: '상품 효과 장면(사람 가능, 얼굴 비노출)' })[role] || role}`,
         physical ? `상품 실제 크기·사용법: ${[physical.size, physical.scale, physical.handling].filter(Boolean).join(' / ')}` : '',
         operation ? `실제 작동 방식(반드시 이대로): 잡는 곳 ${operation.grip} / 작동 ${operation.actuation} / 나오는 곳 ${operation.output} / 방향 ${operation.direction} / 금지: ${operation.wrong}` : '',
-        optics?.emits ? `빛·투사·분사 물리(반드시 지킬 것): ${optics.summary_ko || ''} / 나오는 부위 ${optics.emitter} / 향하는 방향 ${optics.aim} / 실제로 맺히는 곳 ${optics.lands_on}${optics.adjustable ? ` / 조절: ${optics.adjustable}` : ''}. scene 에서 투사·빛·분사는 그 부위가 실제로 향하는 면에만 맺히게 쓰고, 그 면과 상품이 함께 보이는 구도를 고르세요${optics.framing ? `(예: ${optics.framing})` : ''}.` : '',
+        optics?.emits ? (optics.composite ? COMPOSITE_SCENE_KO.trim() : `빛·투사·분사 물리(반드시 지킬 것): ${optics.summary_ko || ''} / 나오는 부위 ${optics.emitter} / 향하는 방향 ${optics.aim} / 실제로 맺히는 곳 ${optics.lands_on}${optics.adjustable ? ` / 조절: ${optics.adjustable}` : ''}. scene 에서 투사·빛·분사는 그 부위가 실제로 향하는 면에만 맺히게 쓰고, 그 면과 상품이 함께 보이는 구도를 고르세요${optics.framing ? `(예: ${optics.framing})` : ''}.`) : '',
         ...(() => { const ss = require('./sourcescene').get(productId); return require('./sourcescene').usable(ss) ? [`원문 영상의 실제 상황(이 상황과 분위기를 유지하되 새 장소·인물·구도로): ${ss.summary_ko} / 핵심 순간: ${ss.key_moment_ko}`] : []; })(),
         `이전 이미지 지시문(일부): ${String(prevPrompt || '').slice(0, 1500)}`,
         issues.length ? `이전 이미지의 문제(검수): ${issues.slice(0, 6).join(' / ')}` : '',
@@ -349,18 +349,25 @@ function get(ownerId, productId) {
  * 아무 벽(대개 상품 뒤 벽)에 투사를 그린다 → 렌즈는 앞·위를 보는데 시간은 뒤 벽에 맺힌, 실제로는 불가능한 사진.
  * 나오는 부위·향하는 방향·실제로 맺히는 면·그걸 함께 담는 구도를 사진 근거로 정해 생성·검수에 같이 쓴다.
  */
-const OPTICS_VERSION = 1;
+/** 시간 투사 상품(합성 대상)의 장면 쓰기 규칙: 투사된 시간은 나중에 렌즈 바로 위 빈 벽에 그려 넣으므로, 그 자리를 비운 구도로 */
+const COMPOSITE_SCENE_KO = '   투사된 시간은 나중에 렌즈 위치에 맞춰 그려 넣어요. scene 은 밤의 어두운 방, 벽 가까이 놓인 상품과 그 바로 위의 아무것도 없는 빈 벽이 함께 보이는 구도로 쓰고(투사부는 벽 쪽으로 돌린 모습), 투사된 숫자·빛줄기는 scene 에 쓰지 마세요.';
+const OPTICS_VERSION = 2; // 2: 투사 내용(시간)·색 → 시간 투사는 코드로 합성
 const OPTICS_HINT_RE = /프로젝션|프로젝터|투사|투영|빔|레이저|무드등|조명|램프|라이트|전등|랜턴|별빛|오로라|선셋|노을등|LED|led|미스트|분사|분무|스프레이|가습|디퓨저|선풍기|서큘레이터|드라이기|노즐|\b(?:projection|projector|beam|laser|lamp|light|lantern|glow|mist|spray|humidifier|diffuser|fan|nozzle)s?\b/i;
 const OPTICS_SCHEMA = { type: 'OBJECT', required: ['emits', 'kind', 'emitter', 'aim', 'adjustable', 'lands_on', 'framing', 'wrong', 'summary_ko', 'evidence'], properties: {
   emits: { type: 'BOOLEAN' }, kind: { type: 'STRING', enum: ['projection', 'beam', 'light_pattern', 'spray_mist', 'airflow', 'none'] },
   emitter: { type: 'STRING' }, aim: { type: 'STRING' }, adjustable: { type: 'STRING' }, lands_on: { type: 'STRING' }, framing: { type: 'STRING' }, wrong: { type: 'STRING' },
-  summary_ko: { type: 'STRING' }, evidence: { type: 'STRING', enum: ['usage_photo', 'post_photo', 'product_photo_only'] } } };
+  summary_ko: { type: 'STRING' }, evidence: { type: 'STRING', enum: ['usage_photo', 'post_photo', 'product_photo_only'] },
+  output_text: { type: 'STRING' }, output_color: { type: 'STRING' } } };
 
 function opticsOf(j) {
   const en = (v, n) => { const t = String(v || '').replace(/\s+/g, ' ').trim().slice(0, n); return t && !/[가-힣]/.test(t) ? t : ''; };
   if (!j || !j.emits || j.kind === 'none') return { emits: false };
   const o = { emits: true, kind: j.kind || 'projection', emitter: en(j.emitter, 200), aim: en(j.aim, 240), adjustable: en(j.adjustable, 200), lands_on: en(j.lands_on, 260),
     framing: en(j.framing, 260), wrong: en(j.wrong, 240), summary_ko: String(j.summary_ko || '').slice(0, 160), evidence: j.evidence || 'product_photo_only' };
+  // 시간을 투사하는 상품: 이미지 모델은 투사를 끈 방만 그리고, 투사는 코드가 렌즈 위치에 맞춰 그림 (projection.js)
+  const proj = require('./projection');
+  const t = o.kind === 'projection' ? proj.timeOf(j.output_text) : null;
+  if (t) Object.assign(o, { output_text: `${t.ampm ? `${t.ampm} ` : ''}${t.time}`, output_color: en(j.output_color, 20).toLowerCase() || 'red', composite: true });
   return o.emitter && o.aim && o.lands_on ? o : { emits: false };
 }
 
@@ -402,6 +409,8 @@ async function ensureOptics(ownerId, productId) {
             'wrong: 이미지 모델이 흔히 잘못 그리는 모습(예: the projected time on the wall behind the clock while the lens faces forward; a light beam coming from the display face).',
             'summary_ko: 판매자가 확인할 수 있게 한 문장(예: 렌즈가 위·앞쪽을 향해 시간은 천장이나 시계 앞쪽 벽에 맺혀요. 뒤 벽에 비추려면 투사부를 뒤로 돌려야 해요).',
             'evidence: usage_photo / post_photo(원본 영상 장면 포함) / product_photo_only.',
+            'output_text: 시간을 투사하는 상품이면 사진에 투사된 시간 그대로(예: PM 12:00). 시간이 아닌 그림·별빛·무늬를 투사하거나 투사가 아니면 빈 문자열.',
+            'output_color: 투사된 빛의 색 한 단어 영어(red / orange / blue / green / white / cyan / purple / pink / yellow). 모르면 빈 문자열.',
           ].join('\n') }],
         schema: OPTICS_SCHEMA });
       out = opticsOf(r.json);

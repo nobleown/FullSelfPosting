@@ -2783,6 +2783,116 @@ test('빛·투사 방향(프로젝션 시계): 렌즈가 향하는 면에만 맺
   assert.equal(review.judgePhysics({ output_visible: false, output_surface: 'none', emitter_faces: 'unclear' }, o).ok, true);
 });
 
+test('시간 투사(프로젝션 시계): AI는 투사를 끈 방만 그리고, 투사된 시간·빛줄기는 렌즈 바로 위 빈 벽에 코드로 그림 → 방향이 항상 맞음', async () => {
+  const projection = require('../server/services/projection');
+  const creativeSvc = require('../server/services/creative');
+  const review = require('../server/services/review');
+  // 시간 읽기: 시간 형식만 합성 (별빛·그림 투사는 제외)
+  assert.deepEqual(projection.timeOf('PM 12:00'), { time: '12:00', ampm: 'PM' });
+  assert.deepEqual(projection.timeOf('07:30'), { time: '7:30', ampm: '' });
+  assert.equal(projection.timeOf('starry sky'), null);
+  assert.equal(projection.timeOf('12:80'), null, '잘못 그린 화면 숫자는 쓰지 않음');
+  // 분석 결과 → 합성 대상 표시 (시간을 투사하는 상품만)
+  const base = { emits: true, kind: 'projection', emitter: 'the lens on top of the projector arm at the right end', aim: 'up', adjustable: '', lands_on: 'the wall behind or the ceiling', framing: '', wrong: '', summary_ko: '시간을 벽·천장에 투사해요', evidence: 'product_photo_only' };
+  const o = creativeSvc.opticsOf({ ...base, output_text: 'PM 12:00', output_color: 'Red' });
+  assert.equal(o.composite, true); assert.equal(o.output_text, 'PM 12:00'); assert.equal(o.output_color, 'red');
+  assert.equal(projection.active(o), true);
+  assert.equal(creativeSvc.opticsOf({ ...base, kind: 'light_pattern', output_text: '' }).composite, undefined, '별빛 무늬는 기존 방식(물리 검사)');
+  assert.equal(projection.active(creativeSvc.opticsOf({ ...base, output_text: '' })), false);
+  // 지시문: 투사를 끈 방 + 렌즈 위 빈 벽 (기존 "OUTPUT PHYSICS" 대신)
+  const pr = analysis.buildImagePrompt({ product_name: 'clock' }, null, { scene: 'red digits projected on the ceiling' }, 'hook', null, 0, { optics: o });
+  assert.ok(pr.includes('PROJECTION SWITCHED OFF') && pr.includes('no light beam') && pr.includes('plain, flat and completely empty') && !pr.includes('OUTPUT PHYSICS'));
+  assert.ok(pr.indexOf('PROJECTION SWITCHED OFF') < pr.indexOf('SCENE CONCEPT'), '장면 콘셉트보다 앞(우선)');
+  assert.match(pr, /Also rejected: any projected digits/);
+  assert.ok(analysis.buildImagePrompt({ product_name: 'clock' }, null, null, 'plain', null, 0, { optics: o }).includes('PROJECTION SWITCHED OFF'), '탈락 뒤 안전한 지시문에도');
+  // 지난 검수의 "투사 방향" 고칠 점은 빼고(투사를 그리지 않으므로), 다른 고칠 점은 그대로
+  const fxLine = analysis.buildImagePrompt({ product_name: 'clock' }, null, null, 'plain', null, 0, { optics: o, fixNotes: analysis.fixNotesEn(['[즉시 탈락] 빛·투사·분사 방향이 물리적으로 불가능'], 'keep the silver stand under the clock') }).split('\n').find((l) => l.startsWith('THE PREVIOUS'));
+  assert.ok(fxLine.includes('keep the silver stand') && !/projection|emitting part/.test(fxLine), fxLine);
+  // 자리 정하기(순수 함수): 렌즈 바로 위, 상품 위로 띄움 / 빈 벽이 없거나 렌즈가 상품 밖이면 그리지 않음
+  const lay = projection.layout('12:00', 'PM');
+  const px = projection.toPx({ lens: [600, 700], product_box: [590, 200, 780, 740], wall_box: [20, 30, 560, 1000] }, 768, 1024);
+  const pl = projection.place(px, 768, 1024, lay);
+  assert.ok(!pl.skip && Math.abs(pl.cx - px.lens.x) <= 768 * 0.1 + 1 && pl.y1 < px.product.y0, JSON.stringify(pl));
+  assert.equal(projection.place(projection.toPx({ lens: [600, 700], product_box: [590, 200, 780, 740], wall_box: [0, 0, 0, 0] }, 768, 1024), 768, 1024, lay).skip, 'no_wall_space');
+  assert.equal(projection.place(projection.toPx({ lens: [100, 100], product_box: [590, 200, 780, 740], wall_box: [20, 30, 560, 1000] }, 768, 1024), 768, 1024, lay).skip, 'lens_off_product');
+  assert.equal(projection.place(projection.toPx({ lens: [600, 980], product_box: [590, 700, 780, 990], wall_box: [20, 0, 560, 400] }, 768, 1024), 768, 1024, lay).skip, 'no_wall_above_lens', '렌즈에서 옆으로 멀리 떨어진 벽에는 그리지 않음');
+  // 그리기: 투사 자리와 렌즈는 붉게 밝아지고, 멀리 떨어진 곳은 그대로
+  const rgb = new Uint8ClampedArray(768 * 1024 * 3).fill(40);
+  projection.render(rgb, 768, 1024, pl, { time: '12:00', ampm: 'PM', color: 'red' });
+  const at = (x, y) => Array.from(rgb.slice((y * 768 + x) * 3, (y * 768 + x) * 3 + 3));
+  let lit = 0;
+  for (let y = pl.y0; y < pl.y1; y++) for (let x = pl.cx - (pl.pw >> 1); x < pl.cx + (pl.pw >> 1); x++) { const [r, g] = at(x, y); if (r > 120 && r > g + 60) lit++; }
+  assert.ok(lit > 500, `투사된 숫자 (${lit}px)`);
+  assert.ok(at(px.lens.x, px.lens.y)[0] > 200, '렌즈 불빛');
+  assert.deepEqual(at(20, 1000), [40, 40, 40], '먼 곳은 그대로');
+  assert.ok(at(px.lens.x, px.lens.y - 40)[0] > 45, '렌즈에서 투사 쪽으로 옅은 빛줄기');
+  // 합성해도 원본의 메타데이터(AI 출처 정보 등)는 그대로
+  const app1 = Buffer.concat([Buffer.from([0xff, 0xe1, 0x00, 0x0c]), Buffer.from('Exif\0\0AIGN')]);
+  const src = Buffer.concat([Buffer.from([0xff, 0xd8]), app1, Buffer.from([0xff, 0xda, 0x00, 0x02, 0xff, 0xd9])]);
+  const dst = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0x00, 0x00, 0xff, 0xda, 0x00, 0x02, 0xff, 0xd9]);
+  assert.ok(projection.copyJpegMeta(src, dst).includes(Buffer.from('Exif\0\0AIGN')));
+
+  // 제작: 투사를 끈 방 → 렌즈 찾기 → 합성 → 검수(투사 방향 대신 합성 티만, 따로 하는 물리 검사 없음)
+  const OPT = { ...o, key: '2||', at: db.now() };
+  const pid = Number(db.run("INSERT INTO products (owner_id, title, stage, attributes) VALUES (?, '프로젝션 탁상 시계 LED', 'produce', ?)", OWNER,
+    JSON.stringify({ optics: OPT, creative: { angle_id: 'daily_scene', scene: 'A bedside table at night.', physical: { size: '19 cm wide' } } })).lastInsertRowid);
+  const ref = await assets.saveBuffer({ ownerId: OWNER, productId: pid, buffer: makeImage(dir, 'proj-ref.jpg', 'black'), kind: 'original_image', sourceType: 'coupang', rights: 'supplier' });
+  const mkJob = (key) => {
+    const jid = Number(db.run("INSERT INTO generation_jobs (owner_id, product_id, generation_options, idempotency_key, budget_cap_krw, job_status, plan) VALUES (?, ?, '{}', ?, 250, 'generating_ai_image', ?)",
+      OWNER, pid, key, JSON.stringify({ options: { ai_image: true }, reference_asset_id: ref.id, finals: [], ai_images: [] })).lastInsertRowid);
+    const sid = Number(db.run("INSERT INTO generation_scenes (job_id, scene_order, scene_type, duration, model_id, scene_status, extra) VALUES (?, 1, 'ai_image', 0, 'fal-ai/gpt-image-1.5/edit', 'pending', '{}')", jid).lastInsertRowid);
+    return { jid, sid };
+  };
+  const run = async (jid, locateReply) => {
+    const seen = { prompts: [], locates: 0, phys: 0, reviewText: '' };
+    const mk = apiMock([
+      [(u, o2) => /generateContent/.test(u) && (JSON.parse(o2.body).contents[0].parts[0].text || '').includes('시간을 다른 면에 투사하는 상품'), () => { seen.locates++; return geminiReply(locateReply); }],
+      [(u, o2) => /generateContent/.test(u) && (JSON.parse(o2.body).contents[0].parts[0].text || '').includes('보이는 사실만 적으세요'), () => { seen.phys++; return geminiReply({ output_visible: true, output_surface: 'ceiling', emitter_visible: true, emitter_faces: 'up', note: '천장' }); }],
+      [(u, o2) => /queue\.fal\.run\/fal-ai\/.+\/edit$/.test(u) && o2.method === 'POST', (u, o2) => { seen.prompts.push(JSON.parse(o2.body).prompt); return json(200, { request_id: `pj-${jid}`, status_url: `https://queue.fal.run/x/requests/pj-${jid}/status`, response_url: `https://queue.fal.run/x/requests/pj-${jid}` }); }],
+      [/requests\/pj-\d+\/status/, () => json(200, { status: 'COMPLETED' })], [/requests\/pj-\d+$/, () => json(200, { images: [{ url: 'https://fal.media/out/ai.jpg' }] })],
+      [(u, o2) => /generateContent/.test(u) && (JSON.parse(o2.body).contents[0].parts[0].text || '').includes('실제 판매 상품의 기준 이미지'), (u, o2) => { seen.reviewText = JSON.parse(o2.body).contents[0].parts[0].text; return geminiReply({ ...PASS_REVIEW, physics_correct: true }); }],
+      [/generateContent/, (u, o2) => {
+        const t = JSON.parse(o2.body).contents.flatMap((c) => c.parts).map((x) => x.text || '').join(' ');
+        if (t.includes('사진 디렉터')) return geminiReply({ physical: { size: '19 cm wide', scale: 'fits on a nightstand', handling: 'stands on a nightstand', avoid: 'a wall clock' }, operation: { orientation: 'standing upright', grip: '', hand_pose: '', actuation: 'a button on top', output: 'the projector lens', output_point: 'the lens on the arm', direction: 'up', wrong: '', summary_ko: '', evidence: 'product_photo_only', confidence: 0.5, process_steps: [], tools: [] }, look: { name: 'projection alarm clock', form: 'a long black box', colors: 'black', material: 'plastic', parts: 'projector arm at the right end', setting: 'a nightstand', not: 'not a wall clock', forbidden: [] }, scenes: [], shared: '' });
+        return json(400, { error: { message: 'unexpected' } });
+      }],
+    ]);
+    for (let i = 0; i < 6; i++) await production.advance(jid);
+    mk.restore();
+    return seen;
+  };
+  const LOC = { lens: [600, 700], product_box: [590, 200, 780, 740], wall_box: [20, 30, 560, 1000], already_projected: false, display_text: '12:00', note: '빈 벽 위 시계' };
+  const j1 = mkJob('proj-1');
+  const s1 = await run(j1.jid, LOC);
+  assert.equal(s1.prompts.length, 1);
+  assert.ok(s1.prompts[0].includes('PROJECTION SWITCHED OFF') && !s1.prompts[0].includes('OUTPUT PHYSICS'), '이미지 모델에는 투사를 끈 방');
+  assert.equal(s1.locates, 1, '렌즈·빈 벽 찾기 1회');
+  assert.equal(s1.phys, 0, '합성한 투사는 방향을 따로 검사하지 않음 (렌즈에 맞춰 그림)');
+  assert.ok(s1.reviewText.includes('나중에 그려 넣은') && s1.reviewText.includes('12:00') && !s1.reviewText.includes('렌즈가 앞이나 위를 보는데'), '검수는 합성 티·화면 숫자 일치를 봄');
+  const sc1 = db.one('SELECT * FROM generation_scenes WHERE id = ?', j1.sid);
+  assert.equal(sc1.validation_status, 'PASS');
+  const a1 = db.one('SELECT * FROM media_assets WHERE id = ?', sc1.generated_asset_id);
+  assert.notDeepEqual(assets.readFile(a1), aiImageFile, '합성된 이미지로 저장');
+  assert.equal(a1.ai_generated, 1, 'AI 생성 표시 유지');
+  const { rgb: out1 } = await projection.decode(assets.absPath(a1.storage_key));
+  const pl1 = projection.place(projection.toPx(LOC, 768, 1024), 768, 1024, projection.layout('12:00', 'PM'));
+  let red = 0;
+  for (let y = pl1.y0; y < pl1.y1; y += 2) for (let x = pl1.cx - (pl1.pw >> 1); x < pl1.cx + (pl1.pw >> 1); x += 2) { const i = (y * 768 + x) * 3; if (out1[i] > 90) red++; } // 파란 바탕(빨강 0)에 붉은 빛이 더해짐
+  assert.ok(red > 100, `렌즈 위 벽에 붉은 시간 (${red})`);
+  const tech = JSON.parse(db.one('SELECT technical FROM quality_reviews WHERE asset_id = ?', a1.id).technical || '{}');
+  assert.equal(tech.projection?.applied, true); assert.equal(tech.projection.time, '12:00');
+  assert.equal(db.J(sc1.extra, {}).projection.applied, true, '장면 기록에 합성 정보');
+  assert.ok(JSON.parse(db.one('SELECT outcomes FROM generation_jobs WHERE id = ?', j1.jid).outcomes || '{}').gemini_calls >= 2, '렌즈 찾기도 비용에 집계');
+  // 이미지 모델이 지시를 어기고 투사를 그렸으면: 합성하지 않고 평소처럼 물리 검사
+  const j2 = mkJob('proj-2');
+  const s2 = await run(j2.jid, { ...LOC, already_projected: true });
+  assert.equal(s2.phys, 1, '이미 그려진 투사는 물리 검사');
+  const sc2 = db.one('SELECT * FROM generation_scenes WHERE id = ?', j2.sid);
+  assert.deepEqual(assets.readFile(db.one('SELECT * FROM media_assets WHERE id = ?', sc2.generated_asset_id)), aiImageFile, '원본 그대로');
+  assert.equal(db.J(sc2.extra, {}).projection.reason, 'already_projected');
+  assert.ok(s2.reviewText.includes('물리 점검') && !s2.reviewText.includes('나중에 그려 넣은'));
+});
+
 test('사진 움직임 영상: 합격·승인 이미지로만(고른 이미지부터), 새로 그린 장면 없이 합격 처리, 게시 가능 / 불합격 이미지는 거부', async () => {
   const pv = require('../server/services/photovideo');
   const pid = Number(db.run("INSERT INTO products (owner_id, title, stage) VALUES (?, '사진 영상 테스트 상품', 'edit')", OWNER).lastInsertRowid);

@@ -141,7 +141,14 @@ async function physicsCheck(ownerId, asset, refs, optics) {
 }
 
 /** dry: 결과만 돌려주고 저장하지 않음 (운영 점검용 — 이미 만든 이미지의 상태를 바꾸지 않게) */
-async function reviewImage(ownerId, asset, refs, { physical, operation, optics = null, usageRefs = [], sceneNote = '', mustShow = '', dry = false } = {}) {
+/** 투사를 코드로 그려 넣은 이미지: 방향·위치는 렌즈에 맞춰 그렸으니, 합성 티와 화면 숫자 일치만 본다 */
+function compositeNote(info) {
+  return ['\n물리 점검(physics_correct): 이 사진의 투사된 시간과 렌즈 불빛·옅은 빛줄기는 렌즈 위치에서 곧게 이어지도록 나중에 그려 넣은 것이에요. 투사 방향·위치는 맞는 것으로 보고 physics_correct=true 로 두세요(그 밖의 그림자·반사는 평소처럼).',
+    `대신 투사가 벽에 비친 빛처럼 자연스러운지 보세요. 오려 붙인 글자처럼 떠 보이거나, 벽보다 앞에 있는 것처럼 보이거나, 상품 화면 숫자(${info.time})와 다른 시간이면 realism 을 낮게 주고 failure_reasons 에 쓰세요.`].join('\n');
+}
+
+async function reviewImage(ownerId, asset, refs, { physical, operation, optics = null, projection = null, usageRefs = [], sceneNote = '', mustShow = '', dry = false } = {}) {
+  const composited = !!projection?.applied;
   const passScore = settings.getSection('production').qa_pass_score;
   const sizeNote = physical && (physical.size || physical.handling) ? `\n상품의 실제 크기·사용 방법: ${[physical.size, physical.scale, physical.handling].filter(Boolean).join(' / ')}` : '';
   const opNote = operation && (operation.grip || operation.output) ? [
@@ -155,7 +162,7 @@ async function reviewImage(ownerId, asset, refs, { physical, operation, optics =
   const useNote = usageRefs.length ? `\n기준 이미지 중 마지막 ${usageRefs.length}장은 이 상품을 실제로 사용하는 사진입니다. 검수 대상의 잡는 법·누르는 부위·나오는 지점과 방향이 이 사진과 같은지 비교하세요(동일성 점수는 상품 사진 기준).` : '';
   const momentNote = mustShow ? `\n이 이미지는 글의 첫 장입니다. 이 상품의 핵심 순간이 한눈에 분명히 보여야 합니다: ${mustShow}\n분명히 보이면 key_moment_visible=true, 빠졌거나(예: 결과물만 있고 그 변화를 일으키는 도구·동작이 없음) 알아보기 어려우면 false 로 하고 failure_reasons 에 무엇이 빠졌는지 쓰세요.` : '';
   const fixNote = '\n문제가 있으면 fix_en 에 다음에 다시 만들 때 고칠 점을 영어 한 문장으로 쓰세요(기준 이미지의 실제 모양·색·크기·설치·사용 방법 기준으로 무엇을 어떻게 바꿀지. 예: show the silver quilted panel flat over the whole window in neutral daylight, not hanging from a rod). 글자·로고·자막이라는 단어는 쓰지 마세요. 문제가 없으면 빈 문자열.';
-  const r = await gem(ownerId, INTRO('AI 생성 이미지') + sizeNote + opNote + physicsNote(optics) + useNote + (sceneNote || '') + momentNote + fixNote, [...refs, ...usageRefs], [{ buffer: assets.readFile(asset), mime: asset.mime }]);
+  const r = await gem(ownerId, INTRO('AI 생성 이미지') + sizeNote + opNote + (composited ? compositeNote(projection) : physicsNote(optics)) + useNote + (sceneNote || '') + momentNote + fixNote, [...refs, ...usageRefs], [{ buffer: assets.readFile(asset), mime: asset.mime }]);
   const s = r.json;
   if (s && mustShow && s.key_moment_visible === false) s.critical_failures = [...new Set([...(s.critical_failures || []), '첫 장 핵심 장면 누락'])];
   // 작동 방식이 틀리면 점수와 관계없이 탈락 (예: 하향 분사 제품이 위로 분사, 레버가 아닌 용기를 잡음)
@@ -165,7 +172,7 @@ async function reviewImage(ownerId, asset, refs, { physical, operation, optics =
   }
   // 투사·빛줄기·빛 무늬 상품은 따로 관찰 → 코드가 판정
   let phys = null;
-  if (s && optics?.emits && ['projection', 'beam', 'light_pattern'].includes(optics.kind)) {
+  if (s && !composited && optics?.emits && ['projection', 'beam', 'light_pattern'].includes(optics.kind)) {
     try { phys = await physicsCheck(ownerId, asset, refs, optics); } catch { phys = null; }
     if (phys && !phys.ok) { s.physics_correct = false; s.physics_issue = phys.issue; if (!s.fix_en) s.fix_en = phys.fix_en; else s.fix_en = `${phys.fix_en}; ${s.fix_en}`; }
   }
@@ -178,7 +185,8 @@ async function reviewImage(ownerId, asset, refs, { physical, operation, optics =
   const st = classify(total, (s.critical_failures || []).length > 0, passScore);
   const fixEn = String(s.fix_en || '').replace(/\s+/g, ' ').trim().slice(0, 500);
   if (dry) return { asset_id: asset.id, total, status: st, critical: s.critical_failures, failure_reasons: s.failure_reasons, physics_correct: s.physics_correct, physics_issue: s.physics_issue, physics_read: phys?.read || null, fix_en: fixEn, model: r.model };
-  const out = store(asset.id, r.model, s, total, st, { ...(fixEn && !/[가-힣]/.test(fixEn) && st !== 'PASS' ? { fix_en: fixEn } : {}), ...(phys ? { physics: { read: phys.read, ok: phys.ok } } : {}) });
+  const brief = composited ? (({ read, ...rest }) => ({ ...rest, note: read?.note || '' }))(projection) : null;
+  const out = store(asset.id, r.model, s, total, st, { ...(fixEn && !/[가-힣]/.test(fixEn) && st !== 'PASS' ? { fix_en: fixEn } : {}), ...(phys ? { physics: { read: phys.read, ok: phys.ok } } : {}), ...(brief ? { projection: brief } : {}) });
   return { ...out, extra_calls: phys ? 1 : 0 };
 }
 
@@ -282,4 +290,4 @@ async function framingBox(ownerId, file, duration) {
   return b;
 }
 
-module.exports = { storeDerived, physicsNote, judgePhysics, physicsCheck, displayRule, overlayCheck, storeOverlayFail, computeScore, classify, reviewImage, reviewVideo, framingBox, WEIGHTS, CRITICAL, REVIEW_SCHEMA };
+module.exports = { storeDerived, physicsNote, compositeNote, judgePhysics, physicsCheck, displayRule, overlayCheck, storeOverlayFail, computeScore, classify, reviewImage, reviewVideo, framingBox, WEIGHTS, CRITICAL, REVIEW_SCHEMA };

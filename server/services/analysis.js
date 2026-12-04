@@ -247,6 +247,14 @@ function identityLines(a, look) {
 const OUTPUT_WORD = { projection: 'projected image', beam: 'light beam', light_pattern: 'light pattern', spray_mist: 'spray or mist', airflow: 'airflow' };
 function opticsLine(o) {
   if (!o || !o.emits || !o.emitter || !o.aim || !o.lands_on) return '';
+  // 시간 투사(프로젝션 시계): 이미지 모델이 그리면 렌즈 방향과 다른 벽에 그려짐 → 투사는 끈 채로 그리고 나중에 렌즈 위치에 맞춰 합성
+  if (o.composite) {
+    return [`PROJECTION SWITCHED OFF (overrides the scene concept, key moment and variation lines): in this photo the projection is turned off.`,
+      `Draw no projected digits, text, numbers or image on any wall, ceiling or object, no light beam or ray in the air, and no glow at ${o.emitter}; only the product's own display is lit.`,
+      `${o.emitter} is turned up and back toward the wall behind the product.`,
+      'The product stands on its usual surface close to a wall; the wall directly above and behind the product, including the area right above the projector part, is plain, flat and completely empty (no headboard, picture, shelf, lamp, window or curtain there) and fills the upper part of the frame.',
+      'The room is dim, at night, lit softly by the product\'s own display and a little ambient light.'].join(' ');
+  }
   const w = OUTPUT_WORD[o.kind] || 'output';
   return [`OUTPUT PHYSICS (must be physically correct; overrides the scene concept and variation lines): the ${w} comes only from ${o.emitter}, which points ${o.aim}.`,
     `It appears only on the surface that this part actually faces: ${o.lands_on}.`,
@@ -264,6 +272,12 @@ const FINAL_CHECK = 'FINAL CHECK (the image is rejected if any of these is true)
 /** 불합격 뒤 다시 만들 때(연출 없이): 상품이 잘 보이는 정직한 사진 */
 const PLAIN_SHOT = 'IMAGE ROLE: an honest real-use photo of this exact product in its real place of use: the whole product clearly visible and large in the frame, sharp, evenly lit by neutral daylight, an ordinary real home around it. No people unless the product is worn or must be held; no added props on or in front of the product.';
 
+/** 투사를 코드로 그리는 상품이면 지난 검수의 투사·빛 방향 지적은 빼고 전달 (이미지 모델은 투사를 그리지 않으므로 충돌) */
+function fixNotesFor(ex) {
+  if (!ex.fixNotes || !ex.optics?.composite) return ex.fixNotes || '';
+  return String(ex.fixNotes).split(/;\s*|(?<=\.)\s+/).map((t) => t.trim().replace(/\.$/, '')).filter((t) => t && !/project|beam|\bray|glow|light (?:lands|must|comes)|emitting part/i.test(t)).join('; ');
+}
+
 function buildImagePrompt(analysis, template, creative, role = 'hook', variety = null, effectIndex = 0, extras = {}) {
   const ex = extras || {};
   let eff = role === 'effect' ? (creative?.effect_scenes?.[effectIndex] || require('./creative').EFFECT_FALLBACK[effectIndex % 2]) : null;
@@ -280,7 +294,7 @@ function buildImagePrompt(analysis, template, creative, role = 'hook', variety =
   // 순서 = 중요도: ① 무엇을 만들지 ② 상품 신분증 ③ 지난 불합격 고칠 점 ④ 크기·배치·색 ⑤ 장면·사용법 ⑥ 촬영 느낌 ⑦ 장소·금지 ⑧ 최종 점검
   const lines = [IMAGE_HEAD, '', ...identityLines(a, look),
     // 불합격 뒤 다시 만들 때: 고칠 점을 상품 신분증 바로 뒤에 (지시문이 길면 뒤쪽은 덜 반영됨)
-    ...(ex.fixNotes ? [`THE PREVIOUS ATTEMPT WAS REJECTED FOR: ${ex.fixNotes}. Fix exactly these problems in this image${ex.attempt ? ` (attempt ${ex.attempt} of 3)` : ''}.`] : []),
+    ...(fixNotesFor(ex) ? [`THE PREVIOUS ATTEMPT WAS REJECTED FOR: ${fixNotesFor(ex)}. Fix exactly these problems in this image${ex.attempt ? ` (attempt ${ex.attempt} of 3)` : ''}.`] : []),
     ...placeLine, ...sizeLine,
     ...(opticsLine(ex.optics) ? [opticsLine(ex.optics)] : []),
     // 웹에서 모은 참고 이미지에는 다른 색상 옵션이 섞일 수 있음 → 판매 옵션(기준 이미지 1)의 색을 따름
@@ -316,7 +330,7 @@ function buildImagePrompt(analysis, template, creative, role = 'hook', variety =
     // 템플릿 연출(예: "손에 든 상품")은 설치·대형 상품과 충돌 → 넣지 않음
     `SETTING: ${look?.setting || a.usage_environment || ''}. ${template && role === 'hook' && !placed ? template.prompt : ''}`.trim(),
     `FORBIDDEN: ${(look?.forbidden?.length ? look.forbidden : a.prohibited_ai_actions || []).join('; ')}`,
-    FINAL_CHECK];
+    ex.optics?.composite ? `${FINAL_CHECK} Also rejected: any projected digits, text or image on a wall or ceiling, or any visible light beam.` : FINAL_CHECK];
   const prompt = lines.join('\n');
   assertPreserved(prompt);
   return prompt;

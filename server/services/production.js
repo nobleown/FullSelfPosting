@@ -697,7 +697,8 @@ async function stepAiImages(job) {
           out = await gemini.editImage({ ownerId: job.owner_id, model: s.model_id, prompt, images: sceneRefs.map((r) => ({ buffer: assets.readFile(r), mime: r.mime })) });
         } catch (e) { return submitError(job, s, e); }
         sceneUpdate(s.id, { submit_state: 'sync', scene_status: 'running', extra: { ...s.extra, resolved_model: out.model } });
-        await finishImage(job, s, out.buffer, refs, ref, { ...creative, usage });
+        const comp = await composeProjection(job, s, out.buffer, 'image/png', creative?.optics);
+        await finishImage(job, s, comp.buffer, refs, ref, { ...creative, usage, projection: comp.info });
         continue;
       }
       let sub;
@@ -780,12 +781,34 @@ async function stepAiImages(job) {
       imageModel.recordSuccess(s.model_id);
       let buf;
       try { buf = await fal.download(job.owner_id, url); } catch (e) { return downloadFailed(job, s, e, url); }
-      await finishImage(job, s, buf, refs, ref, { ...creative, usage });
+      const comp = await composeProjection(job, s, buf, 'image/jpeg', creative?.optics);
+      await finishImage(job, s, comp.buffer, refs, ref, { ...creative, usage, projection: comp.info });
     }
   }
   if (scenesOf(job.id, 'ai_image').every((s) => ['done', 'failed', 'skipped'].includes(s.scene_status))) setStatus(job.id, nextAfter(job, 'ai_image'));
   return undefined;
 }
+
+/**
+ * 시간 투사 상품: 이미지 모델이 그린 "투사 꺼진 방"에 투사된 시간·렌즈 불빛·빛줄기를 렌즈 위치에 맞춰 그려 넣는다 (projection.js).
+ * 위치 찾기에 Gemini 1회. 못 그리면(모델이 이미 투사를 그렸거나 빈 벽이 없음) 원본 그대로 → 평소처럼 물리 검사.
+ */
+async function composeProjection(job, s, buffer, mime, optics) {
+  const projection = require('./projection');
+  if (s.extra.role === 'before' || !projection.active(optics)) return { buffer, info: null };
+  try {
+    geminiCall(job);
+    const r = await projection.apply(job.owner_id, buffer, sniffMime(buffer, mime), optics, { seed: s.id });
+    const { read, ...brief } = r.info;
+    sceneUpdate(s.id, { extra: { ...s.extra, projection: { ...brief, note: read?.note || '' } } });
+    s.extra = { ...s.extra, projection: { ...brief, note: read?.note || '' } };
+    return { buffer: r.buffer, info: r.info };
+  } catch (e) {
+    logError(job.owner_id, 'projection', e, { job_id: job.id, scene_id: s.id });
+    return { buffer, info: { applied: false, reason: 'error', error: e.message } };
+  }
+}
+const sniffMime = (b, fallback) => (b?.[0] === 0xff && b[1] === 0xd8 ? 'image/jpeg' : b?.[0] === 0x89 && b[1] === 0x50 ? 'image/png' : b?.slice(8, 12).toString() === 'WEBP' ? 'image/webp' : fallback);
 
 async function finishImage(job, s, buf, refs, ref, design = null) {
   const reserveId = s.extra.reserve_id;
@@ -815,7 +838,7 @@ async function finishImage(job, s, buf, refs, ref, design = null) {
     const ssNow = require('./sourcescene').get(job.product_id);
     const isHook = (s.extra.role || (s.scene_order === 1 ? 'hook' : '')) === 'hook';
     const mustShow = isHook && require('./sourcescene').usable(ssNow) ? (ssNow.must_show_ko || ssNow.key_moment_ko || '') : '';
-    const r = await review.reviewImage(job.owner_id, asset, refs, { physical: design?.physical, operation: design?.operation, optics: design?.optics, usageRefs: design?.usage || [], sceneNote: require('./sourcescene').reviewNote(ssNow), mustShow });
+    const r = await review.reviewImage(job.owner_id, asset, refs, { physical: design?.physical, operation: design?.operation, optics: design?.optics, projection: design?.projection, usageRefs: design?.usage || [], sceneNote: require('./sourcescene').reviewNote(ssNow), mustShow });
     for (let i = 0; i < (r.extra_calls || 0); i++) geminiCall(job); // 투사·빛 물리 검사 (따로 1회)
     sceneUpdate(s.id, { validation_status: r.status });
     if (r.status === 'FAIL') {

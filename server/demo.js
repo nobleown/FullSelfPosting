@@ -1029,4 +1029,50 @@ async function runProbeCp(runId) {
   log(`probecp ${runId} 끝`);
 }
 
-module.exports = { runProbeStats, runProbeOptics, runProbeWm, runProbePrompt, runProbeSet, runProbeClip, runProbeCost, runProbeJob, runProbeCp, runProbeImg, runProbeVid, run, run3, runImages, runFix, runProbe, runProbeIg, runProbeIg2, runProbeNaver, runProbeDisc, runProbeDisc2 };
+/**
+ * probeproj[:#pid]: 시간 투사 합성 실제 확인 — 상품의 첫 AI 이미지를 "다시 만들기"(사용자 버튼과 같은 경로) 1번.
+ * 비용: 이미지 1장(검수 불합격이면 자동 재시도 최대 2장 더) + Gemini 몇 회. 결과 이미지 주소(3시간)를 로그에 남김.
+ */
+async function runProbeProj(runId) {
+  let pid = Number((/#(\d+)/.exec(runId) || [])[1]);
+  if (!db.one('SELECT id FROM products WHERE id = ? AND archived = 0', pid)) pid = db.one("SELECT id FROM products WHERE archived = 0 AND (title LIKE '%시계%' OR title LIKE '%프로젝션%') ORDER BY id DESC LIMIT 1")?.id;
+  const p = pid && db.one('SELECT owner_id, title FROM products WHERE id = ?', pid);
+  if (!p) { log('probeproj 상품 없음'); return; }
+  const config = require('./config');
+  const sec = require('./security');
+  const url = (id) => `${config.publicBaseUrl}/m/${sec.signMediaToken(id, 3 * 3600)}`;
+  const cr = require('./services/creative');
+  log(`probeproj ${runId} 시작 #${pid} ${short(p.title, 60)} 예산=${JSON.stringify(require('./services/budget').productSpent(pid))}`);
+  const o = await cr.ensureOptics(p.owner_id, pid).catch((e) => { log(`probeproj 분석 실패 ${e.code || ''} ${short(e.message, 200)}`); return null; });
+  log(`probeproj 분석 ${short(JSON.stringify(o), 900)} 합성=${require('./services/projection').active(o)}`);
+  const imgs = db.all("SELECT id, sort_order, validation_status FROM media_assets WHERE product_id = ? AND kind = 'ai_image' AND deleted_at IS NULL ORDER BY id DESC LIMIT 6", pid);
+  log(`probeproj AI 이미지 ${JSON.stringify(imgs)}`);
+  const target = [...imgs].sort((a, b) => (a.sort_order || 99) - (b.sort_order || 99) || a.id - b.id)[0];
+  if (!target) { log('probeproj 다시 만들 AI 이미지 없음'); return; }
+  let job;
+  try { job = await require('./services/production').createRegenJob(p.owner_id, target.id, {}); } catch (e) { log(`probeproj 다시 만들기 불가 ${e.code || ''} ${short(e.message, 300)} ${short(e.hint || '', 200)}`); return; }
+  log(`probeproj 작업 #${job.job.id} 대상 #${target.id} 모델=${job.model} 예상=${job.estimated_krw}원 장면=${short(job.summary, 200)}`);
+  const start = Date.now();
+  let st = null;
+  while (Date.now() - start < 15 * 60 * 1000) {
+    await new Promise((r) => setTimeout(r, 10000));
+    const j = db.one('SELECT job_status FROM generation_jobs WHERE id = ?', job.job.id);
+    if (j.job_status !== st) { st = j.job_status; log(`probeproj 작업 #${job.job.id} ${st} ${Math.round((Date.now() - start) / 1000)}초`); }
+    if (['completed', 'partial_failed', 'failed', 'budget_blocked', 'needs_review', 'settlement_pending', 'cancelled'].includes(st)) break;
+  }
+  for (const sc of db.all("SELECT * FROM generation_scenes WHERE job_id = ? AND scene_type = 'ai_image'", job.job.id)) {
+    const x = db.J(sc.extra, {});
+    log(`probeproj 장면 ${sc.scene_status}/${sc.validation_status} 모델=${sc.model_id} 시도=${x.qa_tries || 0} 합성=${short(JSON.stringify(x.projection || null), 700)} 오류=${short(sc.error_message || '', 200)}`);
+    log(`probeproj 지시문 ${short(String(sc.generation_prompt || '').slice(0, 2600), 2600)}`);
+    for (const id of [...(x.failed_asset_ids || []), sc.generated_asset_id].filter(Boolean)) {
+      const rv = db.one('SELECT review_status, total_score, failure_reasons, critical_failures, technical FROM quality_reviews WHERE asset_id = ? ORDER BY id DESC LIMIT 1', id);
+      const t = db.J(rv?.technical, {});
+      log(`probeproj 결과 #${id} ${rv?.review_status || '-'} ${rv?.total_score ?? '-'} 이유=${short(rv?.failure_reasons || '', 400)} 즉시탈락=${short(rv?.critical_failures || '', 200)} 투사=${short(JSON.stringify(t.projection || t.physics || null), 400)}`);
+      log(`probeproj 주소 #${id} ${url(id)}`);
+    }
+  }
+  const spent = db.one("SELECT COALESCE(SUM(actual_cost), 0) AS c FROM generation_scenes WHERE job_id = ?", job.job.id).c;
+  log(`probeproj ${runId} 끝 이미지 비용 ${spent}원 · 작업 결과 ${short(JSON.stringify(db.J(db.one('SELECT outcomes FROM generation_jobs WHERE id = ?', job.job.id).outcomes, {}).result || null), 300)}`);
+}
+
+module.exports = { runProbeProj, runProbeStats, runProbeOptics, runProbeWm, runProbePrompt, runProbeSet, runProbeClip, runProbeCost, runProbeJob, runProbeCp, runProbeImg, runProbeVid, run, run3, runImages, runFix, runProbe, runProbeIg, runProbeIg2, runProbeNaver, runProbeDisc, runProbeDisc2 };

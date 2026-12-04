@@ -605,7 +605,7 @@ async function stepMedia(env) {
       ${op && (op.evidence === 'product_photo_only' || (op.confidence != null && op.confidence < 0.6)) && !op.user_note_ko ? '<div class="alert warn" style="margin-top:8px">구글 검색에서 이 상품을 실제로 쓰는 장면 사진을 찾지 못해 상품 사진과 설명으로 추정했어요. 내용이 틀렸다면 "바로잡기"로 고치거나, 사용 장면 사진이 있으면 "직접 올리기"를 이용하세요.</div>' : ''}
       <div class="hint" style="margin-top:6px;line-height:1.6">${op ? `${esc(op.summary_ko || [op.grip, op.actuation, op.output, op.direction].filter(Boolean).join(' · '))}${op.user_note_ko ? `<br>✏️ 내가 바로잡은 내용(최우선): ${esc(op.user_note_ko)}` : ''}<br><span class="faint">이와 다르게 잡거나·누르거나·분사되는 이미지는 검수에서 탈락시키고 다시 만들어요. 틀렸다면 "바로잡기"로 고쳐 주세요.</span>`
         : (opBusy ? '같은 모델명으로 구글에서 실제 사용 사진을 찾고, 어디를 잡고 무엇을 눌러 어디서 어느 방향으로 나오는지 분석하는 중이에요… (30초~1분)' : '같은 모델명으로 구글에서 실제 사용 사진을 자동으로 찾아, 어디를 잡고 무엇을 눌러 어디서 어느 방향으로 나오는지 분석해요. AI 이미지를 만들기 전에 자동으로 진행돼요.')}</div>
-      ${optics?.emits && optics.summary_ko ? `<div class="hint" style="margin-top:6px;line-height:1.6">💡 빛·투사 방향: ${esc(optics.summary_ko)}<br><span class="faint">투사·빛이 나오는 부위가 향하지 않는 곳(예: 렌즈는 앞을 보는데 뒤 벽)에 맺힌 이미지는 검수에서 탈락시키고 다시 만들어요. 틀렸다면 "바로잡기"에 함께 적어 주세요.</span></div>` : ''}
+      ${optics?.emits && optics.summary_ko ? `<div class="hint" style="margin-top:6px;line-height:1.6">💡 빛·투사 방향: ${esc(optics.summary_ko)}<br><span class="faint">${optics.composite ? `AI는 투사를 끈 방만 그리고, 투사된 시간(${esc(optics.output_text || '')})·렌즈 불빛·빛줄기는 렌즈 바로 위 빈 벽에 맞춰 자동으로 그려 넣어요. 빛 방향과 시간 위치가 항상 일치해요.` : '투사·빛이 나오는 부위가 향하지 않는 곳(예: 렌즈는 앞을 보는데 뒤 벽)에 맺힌 이미지는 검수에서 탈락시키고 다시 만들어요. 틀렸다면 "바로잡기"에 함께 적어 주세요.'}</span></div>` : ''}
       ${err ? errorBox(err) : ''}</div>`;
     box.querySelector('#opPhoto')?.addEventListener('change', async (ev) => {
       const files = [...ev.target.files].slice(0, 3);

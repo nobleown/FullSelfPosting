@@ -1092,6 +1092,13 @@ async function runProbeProj2(runId) {
       log(`probeproj2 결과 #${a.id} ${q?.review_status || '-'} ${q?.total_score ?? '-'} 이유=${short(q?.failure_reasons || '', 500)} 즉시탈락=${q?.critical_failure} 실사=${q?.realism_score} 동일=${q?.identity_score} 불확실=${short(q?.uncertain_items || '', 300)} 기록=${short(q?.technical || '', 500)}`);
       log(`probeproj2 주소 결과 #${a.id} ${mediaUrl(a.id)}`);
     }
+    const an2 = require('./services/analysis');
+    const attrs = db.J(db.one('SELECT attributes FROM products WHERE id = ?', pid).attributes, {});
+    log(`probeproj2 기준 refs=${an2.referenceImages(pid, owner).map((r) => r.id).join(',')} usage=${an2.usageRefs(pid, owner).map((r) => r.id).join(',')} look=${short(JSON.stringify(attrs.design?.look || attrs.look || attrs.creative?.look || null), 900)} 설계키=${short(JSON.stringify(Object.keys(attrs)), 300)}`);
+    for (const a of db.all("SELECT id, kind, source_type, rights_status, include_in_post, sort_order, validation_status, created_at FROM media_assets WHERE product_id = ? AND asset_type = 'image' AND kind != 'ai_image' AND deleted_at IS NULL ORDER BY id", pid)) {
+      log(`probeproj2 원본 #${a.id} ${JSON.stringify(a)}`);
+      log(`probeproj2 주소 원본 #${a.id} ${mediaUrl(a.id)}`);
+    }
     log(`probeproj2 ${runId} 끝`);
     return;
   }

@@ -61,7 +61,7 @@ export async function watermarkPanel(el, { thumb } = {}) {
           <div class="field" style="margin:0"><label>크기</label><div class="row" style="gap:4px">${Object.entries(SIZE).map(([k, v]) => `<button type="button" class="btn sm ${draft.size === k ? 'primary' : ''}" data-wmsize="${k}" ${draft.enabled ? '' : 'disabled'}>${v}</button>`).join('')}</div></div>
         </div>
       </div>
-      <div class="hint" style="margin-top:6px">반투명 글자로 가장자리에 작게 넣고, 그 자리가 밝으면 어두운 글자로 바꿔 영상을 가리지 않게 해요. 자동은 영상마다 가장 덜 복잡한 모서리를 고르고, 스레드 음소거 버튼이 있는 오른쪽 아래는 되도록 피해요. 설정은 이 계정의 앞으로 만드는 영상 전체에 적용돼요(이미 만든 영상은 '다시 편집'하면 반영돼요).</div>
+      <div class="hint" style="margin-top:6px">반투명 글자로 가장자리에 작게 넣고, 그 자리가 밝으면 어두운 글자로 바꿔 영상을 가리지 않게 해요. 자동은 영상마다 가장 덜 복잡한 모서리를 고르고, 스레드 음소거 버튼이 있는 오른쪽 아래는 되도록 피해요. 설정은 이 계정에서 앞으로 만드는 영상 전체에 적용되고, 이미 만든 영상은 바뀌지 않아요.</div>
       <div id="wmStatus" style="margin-top:4px">${status}</div>`;
     el.querySelector('#wmOn').onchange = (e) => { draft.enabled = e.target.checked; paint(); if (!draft.enabled || draft.text) save(); else { status = '<span class="hint" style="color:var(--warn)">문구를 입력하면 저장돼요.</span>'; paintStatus(); el.querySelector('#wmText')?.focus(); } };
     const t = el.querySelector('#wmText');

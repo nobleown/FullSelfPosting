@@ -376,7 +376,7 @@ r.get('/media/jobs/:id', (req, res) => res.json({ job: production.getJob(int(req
 // 고른 AI 이미지로 3~6초 시연 영상: 미리 예상 비용·남은 금액·추천 방식·기본 문구 확인 → 만들기
 const clipOpts = (q) => ({ mode: ['demo', 'motion', 'shorts'].includes(q?.mode) ? q.mode : undefined, seconds: Number(q?.seconds) || undefined, model_id: typeof q?.model_id === 'string' ? q.model_id.slice(0, 120) : undefined,
   start_ko: typeof q?.start_ko === 'string' ? q.start_ko : undefined, motion_ko: typeof q?.motion_ko === 'string' ? q.motion_ko : undefined });
-// 영상 워터마크 (계정별): 켜면 앞으로 편집되는 최종 영상에 문구가 들어감. 이미 만든 영상은 '다시 편집'으로 반영
+// 영상 워터마크 (계정별): 켜면 앞으로 편집되는 최종 영상에 문구가 들어감 (이미 만든 영상은 그대로)
 r.get('/watermark', (req, res) => res.json({ watermark: watermark.get(uid(req)), max_len: watermark.MAX_LEN, positions: watermark.POSITION_LABEL, sizes: watermark.SIZE_LABEL }));
 r.put('/watermark', (req, res) => {
   const b = req.body || {};

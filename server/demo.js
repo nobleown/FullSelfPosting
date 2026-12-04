@@ -880,6 +880,22 @@ async function runProbeStats(runId) {
   }
   const spend = db.all("SELECT provider, COALESCE(SUM(actual_krw), 0) AS k, COUNT(*) AS n FROM budget_ledger WHERE created_at >= ? AND transaction_type IN ('settle','fixed') GROUP BY provider", since);
   log(`probestats spend ${JSON.stringify(spend)}`);
+  const dm = /#(\d+)/.exec(runId);
+  if (dm) {
+    const pid = Number(dm[1]);
+    const pa = J(db.one('SELECT attributes FROM products WHERE id = ?', pid)?.attributes, {});
+    log(`probestats #${pid} 콘셉트 by=${pa.creative?.by || '-'} from_source=${!!pa.creative?.from_source} scene=${short(pa.creative?.scene, 500)}`);
+    log(`probestats #${pid} 원문장면 hook=${short(pa.source_scene?.hook_scene, 400)} key=${short(pa.source_scene?.key_moment_ko, 200)}`);
+    log(`probestats #${pid} optics=${short(JSON.stringify(pa.optics), 600)}`);
+    for (const m of db.all("SELECT id, generation_model, validation_status, job_id FROM media_assets WHERE product_id = ? AND kind IN ('ai_image','ai_video','final_video') ORDER BY id", pid)) {
+      const q = db.one('SELECT review_status, total_score, failure_reasons, technical FROM quality_reviews WHERE asset_id = ? ORDER BY id DESC LIMIT 1', m.id);
+      const sc = db.one('SELECT scene_order, generation_prompt, extra FROM generation_scenes WHERE generated_asset_id = ?', m.id);
+      const ex = J(sc?.extra, {});
+      const pr = String(sc?.generation_prompt || '');
+      log(`probestats #${pid} 자산 #${m.id} ${m.generation_model} ${q?.review_status || m.validation_status} ${q?.total_score ?? ''} role=${ex.role || ''} tries=${ex.qa_tries || 0} physics=${short(JSON.stringify(J(q?.technical, {}).physics || null), 300)} 이유=${short(q?.failure_reasons, 500)}`);
+      if (pr) log(`probestats #${pid} 자산 #${m.id} 지시문 OUTPUT=${pr.includes('OUTPUT PHYSICS')} scene=${short((pr.match(/SCENE[^\n]*/g) || []).join(' | '), 600)}`);
+    }
+  }
   log(`probestats ${runId} 끝`);
 }
 

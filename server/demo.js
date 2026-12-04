@@ -1050,7 +1050,12 @@ async function runProbeProj(runId) {
   const target = [...imgs].sort((a, b) => (a.sort_order || 99) - (b.sort_order || 99) || a.id - b.id)[0];
   if (!target) { log('probeproj 다시 만들 AI 이미지 없음'); return; }
   let job;
-  try { job = await require('./services/production').createRegenJob(p.owner_id, target.id, {}); } catch (e) { log(`probeproj 다시 만들기 불가 ${e.code || ''} ${short(e.message, 300)} ${short(e.hint || '', 200)}`); return; }
+  try { job = await require('./services/production').createRegenJob(p.owner_id, target.id, {}); } catch (e) {
+    log(`probeproj 다시 만들기 불가 ${e.code || ''} ${short(e.message, 300)} ${short(e.hint || '', 200)}`);
+    if (e.code === 'BUDGET_EXCEEDED') { log('probeproj 스레드 한도 → 한도와 별도인 단독 시험 1장으로'); await runProbeProj2(`probeproj2-${runId}`); }
+    return;
+  }
+  log(`probeproj 상품 신분증 ${short(JSON.stringify(db.J(db.one('SELECT attributes FROM products WHERE id = ?', pid).attributes, {}).creative?.look || null), 900)}`);
   log(`probeproj 작업 #${job.job.id} 대상 #${target.id} 모델=${job.model} 예상=${job.estimated_krw}원 장면=${short(job.summary, 200)}`);
   const start = Date.now();
   let st = null;
@@ -1114,6 +1119,7 @@ async function runProbeProj2(runId) {
   if (!projection.active(optics)) { log(`probeproj2 합성 대상 아님 ${short(JSON.stringify(optics), 300)}`); return; }
   let creative = await cr.ensure(owner, pid).catch(() => null);
   const d = await cr.ensureDesign(owner, pid, { effects: false }).catch(() => ({}));
+  log(`probeproj2 상품 신분증 ${short(JSON.stringify(d.look || null), 900)}`);
   creative = { ...(creative || {}), physical: d.physical, operation: d.operation, look: d.look || null, optics };
   const source = ss.get(pid);
   const refs = an.referenceImages(pid, owner).slice(0, 3);

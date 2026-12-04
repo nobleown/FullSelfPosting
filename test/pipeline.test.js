@@ -1512,6 +1512,7 @@ test('실제 사용 사진 근거: 업로드한 사용 사진으로 작동 방�
   // 사용 사진이 생기면 다시 분석 (라벨을 붙여 함께 전달)
   let labels = [];
   let mk = mockFetch([[/generateContent/, (u, o) => {
+    if (JSON.parse(o.body).systemInstruction?.parts?.[0]?.text?.includes('상품 감수자')) return json(500, {}); // 판매 사진 기준 신분증(따로) — 이 테스트와 무관
     labels = JSON.parse(o.body).contents[0].parts.map((x) => x.text).filter((t) => t && t.startsWith('['));
     return geminiReply({ physical: { size: '100 ml', scale: 'hand-sized', handling: 'held in the air', avoid: '-' },
       operation: { orientation: 'held upright in the air', grip: 'hand wraps the white lower body', hand_pose: 'fingers squeeze the front lever', actuation: 'squeeze the lever', output: 'bottom nozzle', output_point: 'the flat bottom face below the logo', direction: 'cone straight down', wrong: 'spray from the lever side or top', summary_ko: '본체를 감싸 쥐고 레버를 누르면 바닥면에서 아래로 원뿔 분사', evidence: 'usage_photo', confidence: 0.95 },
@@ -2896,6 +2897,41 @@ test('시간 투사(프로젝션 시계): AI는 투사를 끈 방만 그리고, 
   assert.deepEqual(assets.readFile(db.one('SELECT * FROM media_assets WHERE id = ?', sc2.generated_asset_id)), aiImageFile, '원본 그대로');
   assert.equal(db.J(sc2.extra, {}).projection.reason, 'already_projected');
   assert.ok(s2.reviewText.includes('물리 점검') && !s2.reviewText.includes('나중에 그려 넣은'));
+});
+
+test('상품 신분증: 원문 영상·사용 사진이 섞여 있으면 판매 사진만 보고 따로 만듦 (비슷한 다른 모델의 색·모양이 섞이지 않게)', async () => {
+  const creativeSvc = require('../server/services/creative');
+  const pid = Number(db.run("INSERT INTO products (owner_id, title, stage, attributes) VALUES (?, '무지개 프로젝션 시계', 'produce', '{}')", OWNER).lastInsertRowid);
+  await assets.saveBuffer({ ownerId: OWNER, productId: pid, buffer: makeImage(dir, 'lk-ref.jpg', 'black'), kind: 'original_image', sourceType: 'coupang', rights: 'supplier' });
+  await assets.saveBuffer({ ownerId: OWNER, productId: pid, buffer: makeImage(dir, 'lk-use.jpg', 'white'), kind: 'original_image', sourceType: 'usage_ref', rights: 'reference_only' });
+  const MIXED = { name: 'projection alarm clock', form: 'a clock with a tall cylindrical projection head', colors: 'black body, bright white LED digits', material: 'plastic', parts: 'cylinder head', setting: 'nightstand', not: 'not a wall clock', forbidden: [] };
+  const PHOTO = { name: 'projection alarm clock', form: 'a long mirror box with a small rectangular box-shaped projector block at the right end', colors: 'black mirror front, rainbow gradient LED digits, silver stand', material: 'glossy acrylic', parts: 'projector block with a round lens on top', setting: 'nightstand', not: 'not a cylinder projector', forbidden: ['white digits'] };
+  let lookCalls = 0; let lookImgs = 0;
+  const mk = mockFetch([[/generateContent/, (u, o) => {
+    const body = JSON.parse(o.body);
+    const t = body.contents.flatMap((c) => c.parts).map((x) => x.text || '').join(' ');
+    if (t.includes('상품 신분증"을 만드세요')) { lookCalls++; lookImgs = body.contents[0].parts.filter((x) => x.inlineData).length; return geminiReply(PHOTO); }
+    if (t.includes('사진 디렉터') || (body.systemInstruction?.parts?.[0]?.text || '').includes('사진 디렉터')) return geminiReply({ physical: { size: '15 cm', scale: 'nightstand', handling: 'stands', avoid: '' }, operation: { orientation: 'upright', grip: '', hand_pose: '', actuation: 'button', output: 'lens', output_point: 'lens', direction: 'up', wrong: '', summary_ko: '', evidence: 'usage_photo', confidence: 0.5, process_steps: [], tools: [] }, look: MIXED, scenes: [], shared: '' });
+    return json(400, { error: { message: 'unexpected' } });
+  }]]);
+  const d = await creativeSvc.ensureDesign(OWNER, pid, { effects: false });
+  mk.restore();
+  assert.equal(lookCalls, 1);
+  assert.equal(lookImgs, 1, '판매 사진만 (사용 사진·원문 영상 장면 제외)');
+  assert.match(d.look.colors, /rainbow/); assert.match(d.look.form, /box-shaped/);
+  assert.match(db.J(db.one('SELECT attributes FROM products WHERE id = ?', pid).attributes, {}).creative.look.colors, /rainbow/, '저장도 판매 사진 기준');
+  // 신분증 호출이 실패하면 설계 결과 그대로 (제작은 계속)
+  const pid2 = Number(db.run("INSERT INTO products (owner_id, title, stage, attributes) VALUES (?, '시계2', 'produce', '{}')", OWNER).lastInsertRowid);
+  await assets.saveBuffer({ ownerId: OWNER, productId: pid2, buffer: makeImage(dir, 'lk-ref2.jpg', 'gray'), kind: 'original_image', sourceType: 'coupang', rights: 'supplier' });
+  await assets.saveBuffer({ ownerId: OWNER, productId: pid2, buffer: makeImage(dir, 'lk-use2.jpg', 'olive'), kind: 'original_image', sourceType: 'usage_ref', rights: 'reference_only' });
+  const mk2 = mockFetch([[/generateContent/, (u, o) => {
+    const body = JSON.parse(o.body);
+    if ((body.systemInstruction?.parts?.[0]?.text || '').includes('사진 디렉터')) return geminiReply({ physical: { size: '15 cm', scale: '', handling: '', avoid: '' }, operation: { orientation: '', grip: '', hand_pose: '', actuation: '', output: 'lens', output_point: '', direction: '', wrong: '', summary_ko: '', evidence: 'usage_photo', confidence: 0.5, process_steps: [], tools: [] }, look: MIXED, scenes: [], shared: '' });
+    return json(500, {});
+  }]]);
+  const d2 = await creativeSvc.ensureDesign(OWNER, pid2, { effects: false });
+  mk2.restore();
+  assert.match(d2.look.colors, /white/);
 });
 
 test('사진 움직임 영상: 합격·승인 이미지로만(고른 이미지부터), 새로 그린 장면 없이 합격 처리, 게시 가능 / 불합격 이미지는 거부', async () => {

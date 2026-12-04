@@ -176,8 +176,34 @@ function lookOf(l) {
   return out.form || out.colors ? out : null;
 }
 
+const LOOK_SCHEMA = { type: 'OBJECT', required: ['name', 'form', 'colors', 'material', 'parts', 'setting', 'not', 'forbidden'], properties: {
+  name: { type: 'STRING' }, form: { type: 'STRING' }, colors: { type: 'STRING' }, material: { type: 'STRING' }, parts: { type: 'STRING' }, setting: { type: 'STRING' }, not: { type: 'STRING' },
+  forbidden: { type: 'ARRAY', items: { type: 'STRING' } } } };
+/**
+ * 상품 신분증(look)을 판매 상품 사진만 보고 따로 만든다.
+ * 왜: 설계 호출에는 원문 영상 장면·사용 사진도 함께 들어가는데, 원문 영상 속 상품이 비슷한 다른 모델이면 그 모습이 섞인다.
+ *   (#33 프로젝션 시계: 판매 사진은 무지개색 숫자·네모난 투사부인데 신분증에 "흰색 숫자·원통형 투사부" → 흰 숫자·원통으로 그려져 탈락)
+ */
+async function lookFromPhotos(ownerId, productId, refImgs, name) {
+  const gemini = require('../providers/gemini');
+  const r = await gemini.generateJSON({ ownerId, temperature: 0, schema: LOOK_SCHEMA,
+    system: '당신은 판매 상품 사진에서 보이는 모습만 정확히 적는 상품 감수자입니다.',
+    parts: [...refImgs.flatMap((im, i) => [{ text: `[상품 사진 ${i + 1}]${i === 0 ? ' · 판매하는 옵션' : ' · 같은 상품의 다른 각도·옵션일 수 있음'}` }, gemini.imagePart(assets.readFile(im), im.mime)]),
+      { text: [
+        `상품: ${name || ''}`,
+        '이미지 생성 모델에 그대로 넣는 영어 "상품 신분증"을 만드세요. [상품 사진 1]에서 직접 보이는 것만, 짧고 구체적인 영어로(각 1~2문장). 브랜드명·광고 문구·효능은 쓰지 마세요.',
+        '사진 위에 떠 있는 광고 그래픽·로고·글자·설명 그림(예: 공중에 떠 있는 투사된 시간 그림, 화살표, 확대 원)은 상품이 아니에요. 상품 본체만 적으세요.',
+        '상품 자체 화면이나 불빛의 색(예: 무지개색 숫자)도 사진 1 그대로 적으세요. 비슷한 다른 제품의 흔한 모습으로 바꾸지 마세요.',
+        'name: 일반 명사로 무엇인지. form: 전체 모양·윤곽·비율과 각 부위의 모양(예: a small rectangular box-shaped projector block at the right end). colors: 면·부위별 색과 광택을 위치와 함께.',
+        'material: 재질·질감. parts: 눈에 보이는 부품과 위치·개수, 없는 부품도. setting: 실제로 쓰는 장소와 위치. not: 이미지 모델이 흔히 바꿔 그리는 잘못된 모습. forbidden: 절대 나오면 안 되는 것 3~5개(짧은 영어 구).',
+      ].join('\n') }] });
+  const cost = require('../settings').getSection('budget').gemini_call_krw || 0;
+  if (cost) require('./budget').recordSpent({ ownerId, productId, provider: 'gemini', modelId: r.model, krw: cost, note: `상품 신분증(판매 사진 기준) · 상품 #${productId}` });
+  return lookOf(r.json);
+}
+
 /** 상품 실제 크기·비율·사용 방법 + 효과 장면 2개를 한 번에 설계 (Gemini 1회). 이미 있으면 그대로 */
-const DESIGN_VERSION = 6; // v6: 이미지 모델용 영어 상품 신분증(look: 형태·부위별 색·재질·부품·실제 사용 장소·흔한 오해·금지) // +1: 여러 단계 사용 과정·상품에 없는 도구(드라이기 등) // v4: ③④ = 같은 사용 영상의 연속 두 장면(공통 장면 + 시작/작동·결과) // v3: 사용 사진 근거(판매자 업로드·원본 게시물) + 손 모양·나오는 지점(눈에 보이는 기준점)
+const DESIGN_VERSION = 7; // v7: 원문 영상·사용 사진이 함께 들어가면 상품 신분증은 판매 사진만 보고 따로 (다른 모델 모습이 섞이지 않게) // v6: 이미지 모델용 영어 상품 신분증(look: 형태·부위별 색·재질·부품·실제 사용 장소·흔한 오해·금지) // +1: 여러 단계 사용 과정·상품에 없는 도구(드라이기 등) // v4: ③④ = 같은 사용 영상의 연속 두 장면(공통 장면 + 시작/작동·결과) // v3: 사용 사진 근거(판매자 업로드·원본 게시물) + 손 모양·나오는 지점(눈에 보이는 기준점)
 async function ensureDesign(ownerId, productId, { effects = true } = {}) {
   const p = products.getOwned(productId, ownerId);
   const attrs = db.J(p.attributes, {});
@@ -267,6 +293,10 @@ async function ensureDesign(ownerId, productId, { effects = true } = {}) {
       const cost = require('../settings').getSection('budget').gemini_call_krw || 0;
       if (cost) require('./budget').recordSpent({ ownerId, productId, provider: 'gemini', modelId: r.model, krw: cost, note: `실제 크기·효과 장면 설계 · 상품 #${productId}` });
     } catch (e) { logError(ownerId, 'creative', e, { product_id: productId, step: 'design' }); }
+    // 다른 사진·영상 장면이 함께 들어갔으면 상품 신분증은 판매 사진만 보고 다시
+    if (out && refImgs.length && (postImgs.length || usage.length)) {
+      try { out.look = (await lookFromPhotos(ownerId, productId, refImgs, a?.product_name || p.title)) || out.look; } catch (e) { logError(ownerId, 'creative', e, { product_id: productId, step: 'look' }); }
+    }
   }
   const physical = out?.physical || c.physical || (specs ? { size: specs.slice(0, 200), scale: '', handling: '', avoid: '' } : null);
   const operation = out?.operation ? { ...out.operation, ...(c.operation?.user_note ? { user_note: c.operation.user_note, user_note_ko: c.operation.user_note_ko } : {}) } : (c.operation || null);

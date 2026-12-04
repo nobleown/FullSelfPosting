@@ -834,6 +834,55 @@ async function runProbeSet(runId) {
 }
 
 /** probeprompt:<상품 번호> — 새 코드로 이미지 지시문만 만들어 보기 (생성·비용 없음): 첫 장 + 불합격 재생성(안전) 지시문 */
+/** probestats — 최근 14일 AI 이미지·영상 합격률, 실패 이유, 발행까지 간 비율 (조회만, 비용 없음) */
+async function runProbeStats(runId) {
+  const since = new Date(Date.now() - 14 * 86400000).toISOString();
+  const J = (v, d) => { try { return JSON.parse(v); } catch { return d; } };
+  log(`probestats ${runId} 시작 since=${since}`);
+  for (const kind of ['ai_image', 'ai_video', 'final_video']) {
+    const rows = db.all(`SELECT m.id, m.product_id, m.generation_model, m.validation_status, m.job_id, m.created_at, q.review_status, q.failure_reasons, q.technical, q.total_score
+      FROM media_assets m LEFT JOIN quality_reviews q ON q.id = (SELECT MAX(id) FROM quality_reviews WHERE asset_id = m.id)
+      WHERE m.kind = ? AND m.created_at >= ?`, kind, since);
+    const byStatus = {}; const byModel = {}; const reasons = {};
+    for (const r of rows) {
+      const st = r.review_status || r.validation_status; byStatus[st] = (byStatus[st] || 0) + 1;
+      const m = String(r.generation_model || '-').replace(/^fal-ai\//, '').slice(0, 40); byModel[m] = byModel[m] || { n: 0, pass: 0 }; byModel[m].n++; if (st === 'PASS') byModel[m].pass++;
+      if (st !== 'PASS') for (const x of J(r.failure_reasons, [])) { const k = String(x).replace(/\s+/g, ' ').slice(0, 70); reasons[k] = (reasons[k] || 0) + 1; }
+      const ov = J(r.technical, {}).overlay; if (ov?.issue) { const k = `[프레임검사] ${String(ov.issue).slice(0, 60)}`; reasons[k] = (reasons[k] || 0) + 1; }
+    }
+    log(`probestats ${kind} n=${rows.length} status=${JSON.stringify(byStatus)} models=${JSON.stringify(byModel)}`);
+    const top = Object.entries(reasons).sort((a, b) => b[1] - a[1]).slice(0, 25);
+    for (let i = 0; i < top.length; i += 5) log(`probestats ${kind} 이유 ${JSON.stringify(top.slice(i, i + 5))}`);
+  }
+  const jobs = db.all('SELECT id, product_id, job_status, error_code, error_message, plan, outcomes, created_at, actual_cost FROM generation_jobs WHERE created_at >= ? ORDER BY id', since);
+  const js = {}; const clip = {}; const errs = {};
+  for (const j of jobs) {
+    const pl = J(j.plan, {}); const t = pl.clip_mode ? 'clip' : pl.regen ? 'regen' : (pl.ai_images || []).some((x) => x.role === 'before') ? 'demo' : 'images';
+    js[`${t}:${j.job_status}`] = (js[`${t}:${j.job_status}`] || 0) + 1;
+    if (j.error_code) { const k = `${t}:${j.error_code}:${String(j.error_message || '').slice(0, 60)}`; errs[k] = (errs[k] || 0) + 1; }
+    if (pl.clip_mode) clip[j.id] = { p: j.product_id, st: j.job_status, cost: j.actual_cost, o: Object.keys(J(j.outcomes, {})).slice(0, 8) };
+  }
+  log(`probestats jobs ${JSON.stringify(js)}`);
+  log(`probestats job errors ${short(JSON.stringify(Object.entries(errs).sort((a, b) => b[1] - a[1]).slice(0, 12)), 1400)}`);
+  log(`probestats clip jobs ${short(JSON.stringify(clip), 1400)}`);
+  const sc = db.all(`SELECT s.scene_type, s.scene_status, s.validation_status, s.error_code, s.model_id, s.extra FROM generation_scenes s JOIN generation_jobs j ON j.id = s.job_id WHERE j.created_at >= ?`, since);
+  const scs = {}; const tries = {};
+  for (const x of sc) { const k = `${x.scene_type}:${x.scene_status}:${x.validation_status}${x.error_code ? `:${x.error_code}` : ''}`; scs[k] = (scs[k] || 0) + 1; const e = J(x.extra, {}); if (x.scene_type === 'ai_image') { const t = `qa_tries=${e.qa_tries || 0}`; tries[t] = (tries[t] || 0) + 1; } }
+  log(`probestats scenes ${short(JSON.stringify(scs), 1400)} ${JSON.stringify(tries)}`);
+  const prods = db.all('SELECT id, title, stage, archived, created_at FROM products WHERE created_at >= ? ORDER BY id', since);
+  const pubs = db.all('SELECT product_id, publication_status, media_asset_ids, created_at FROM publication_jobs WHERE created_at >= ?', since);
+  log(`probestats products n=${prods.length} stages=${JSON.stringify(prods.reduce((a, p) => { const k = `${p.stage}${p.archived ? '(보관)' : ''}`; a[k] = (a[k] || 0) + 1; return a; }, {}))} pubs=${JSON.stringify(pubs.reduce((a, p) => { a[p.publication_status] = (a[p.publication_status] || 0) + 1; return a; }, {}))}`);
+  for (const p of prods.slice(-15)) {
+    const st = (k) => db.all(`SELECT m.validation_status AS v FROM media_assets m WHERE m.product_id = ? AND m.kind = ? AND m.deleted_at IS NULL`, p.id, k).map((x) => x.v[0]).join('');
+    const pub = pubs.filter((x) => x.product_id === p.id).map((x) => x.publication_status).join(',');
+    const spent = db.one("SELECT COALESCE(SUM(actual_krw), 0) AS k FROM budget_ledger WHERE job_id IN (SELECT id FROM generation_jobs WHERE product_id = ?) AND transaction_type IN ('settle','fixed')", p.id).k;
+    log(`probestats 상품 #${p.id} ${short(p.title, 24)} stage=${p.stage}${p.archived ? '(보관)' : ''} 이미지=${st('ai_image')} 영상=${st('ai_video')} 최종=${st('final_video')} 발행=${pub || '-'} 비용=${spent}원`);
+  }
+  const spend = db.all("SELECT provider, COALESCE(SUM(actual_krw), 0) AS k, COUNT(*) AS n FROM budget_ledger WHERE created_at >= ? AND transaction_type IN ('settle','fixed') GROUP BY provider", since);
+  log(`probestats spend ${JSON.stringify(spend)}`);
+  log(`probestats ${runId} 끝`);
+}
+
 /**
  * probeoptics:#<pid> — 빛·투사 방향 분석(상품마다 한 번, 이후 제작에서 그대로 씀) + 지시문 확인
  * + 가장 최근 AI 이미지를 새 물리 검사로 다시 보기(저장 안 함, 이미지 상태 그대로). Gemini 2회.
@@ -964,4 +1013,4 @@ async function runProbeCp(runId) {
   log(`probecp ${runId} 끝`);
 }
 
-module.exports = { runProbeOptics, runProbeWm, runProbePrompt, runProbeSet, runProbeClip, runProbeCost, runProbeJob, runProbeCp, runProbeImg, runProbeVid, run, run3, runImages, runFix, runProbe, runProbeIg, runProbeIg2, runProbeNaver, runProbeDisc, runProbeDisc2 };
+module.exports = { runProbeStats, runProbeOptics, runProbeWm, runProbePrompt, runProbeSet, runProbeClip, runProbeCost, runProbeJob, runProbeCp, runProbeImg, runProbeVid, run, run3, runImages, runFix, runProbe, runProbeIg, runProbeIg2, runProbeNaver, runProbeDisc, runProbeDisc2 };

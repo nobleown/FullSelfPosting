@@ -456,16 +456,22 @@ function scoreAll(ownerId, cfg) {
     FROM threads_posts WHERE owner_id = ? AND discovery_id IN (${ids.map(() => '?').join(',')})`, ownerId, ...ids);
   const byProduct = new Map();
   for (const p of posts) { if (!byProduct.has(p.discovery_id)) byProduct.set(p.discovery_id, []); byProduct.get(p.discovery_id).push(p); }
-  for (const d of list) {
+  const rows = list.map((d) => {
     const cp = db.J(d.coupang, null);
     const rank = cp?.coupang_product_id ? best[cp.coupang_product_id]?.rank || null : null;
-    const r = computeScores({
+    return [d.id, computeScores({
       posts: byProduct.get(d.id) || [], baseOf: (p) => bases.get(`${p.platform}:${String(p.username || '').toLowerCase()}`) || null, globalBase,
       novelty: d.novelty, commodity: !!d.commodity, best: rank, thresholds: cfg.thresholds,
-    });
-    db.run('UPDATE discovery_products SET scores = ?, total_score = ?, qualified = ?, stage = ?, reasons = ?, metrics = ?, scored_at = ? WHERE id = ?',
-      db.S(r.scores), r.total, r.qualified ? 1 : 0, r.stage, db.S(r.reasons), db.S(r.metrics), db.now(), d.id);
-  }
+    })];
+  });
+  // 한 번에 저장: 상품마다 따로 저장하면 500건 × 디스크 기록으로 서버가 20초쯤 멈춰 사이트가 응답하지 않았음
+  const at = db.now();
+  db.tx(() => {
+    for (const [id, r] of rows) {
+      db.run('UPDATE discovery_products SET scores = ?, total_score = ?, qualified = ?, stage = ?, reasons = ?, metrics = ?, scored_at = ? WHERE id = ?',
+        db.S(r.scores), r.total, r.qualified ? 1 : 0, r.stage, db.S(r.reasons), db.S(r.metrics), at, id);
+    }
+  });
   return list.length;
 }
 

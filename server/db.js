@@ -10,7 +10,8 @@ function open(file = config.dbFile) {
   if (db) return db;
   if (file !== ':memory:') fs.mkdirSync(path.dirname(file), { recursive: true });
   db = new DatabaseSync(file);
-  db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+  // WAL + synchronous=NORMAL: 기록마다 디스크 동기화(fsync)를 하지 않아 짧은 저장이 많을 때 서버가 멈추지 않음 (WAL 에서는 데이터가 깨지지 않음)
+  db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
   migrate();
   return db;
 }

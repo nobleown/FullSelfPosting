@@ -3108,3 +3108,21 @@ test('장면 설명서(A는 사진으로, B·C는 설명서로): 같은 기능 �
   sb.remove(OWNER, pid, `a${up.asset.id}`);
   assert.ok(db.one('SELECT deleted_at FROM media_assets WHERE id = ?', up.asset.id).deleted_at);
 });
+
+test('운영 점검(asProbe) 안의 비용은 상품(스레드) 한도에 들어가지 않음', async () => {
+  const budget = require('../server/services/budget');
+  const pid = db.one('SELECT id FROM products ORDER BY id LIMIT 1').id;
+  const before = budget.productSpent(pid).spent;
+  budget.recordSpent({ ownerId: OWNER, productId: pid, provider: 'gemini', modelId: 'x', krw: 7, note: `장면 설명서 · 상품 #${pid}` });
+  assert.equal(budget.productSpent(pid).spent, before + 7, '평소에는 상품 한도에 들어감');
+  await budget.asProbe(async () => {
+    await new Promise((r) => setTimeout(r, 5));
+    assert.equal(budget.inProbe(), true);
+    budget.recordSpent({ ownerId: OWNER, productId: pid, provider: 'gemini', modelId: 'x', krw: 9, note: `장면 설명서 · 상품 #${pid}` });
+  });
+  assert.equal(budget.inProbe(), false);
+  assert.equal(budget.productSpent(pid).spent, before + 7, '점검 비용은 상품 한도와 별도');
+  const r = db.one("SELECT product_id, note FROM budget_ledger WHERE actual_krw = 9 ORDER BY id DESC LIMIT 1");
+  assert.equal(r.product_id, null);
+  assert.match(r.note, /^운영 점검 · 장면 설명서.*스레드 한도와 별도/);
+});

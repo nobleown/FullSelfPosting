@@ -127,6 +127,19 @@ function imageAttemptKrw(modelId) {
 const MAX_THREAD_CAP_KRW = 1500;
 
 /**
+ * 운영 점검(DEMO_RUN probe*) 안에서 생긴 비용은 어떤 상품(스레드) 한도에도 넣지 않는다.
+ * 점검 함수가 상품 기능(분석·장면 설명서 등)을 그대로 불러도 기록은 "운영 점검"으로 남는다.
+ */
+const { AsyncLocalStorage } = require('node:async_hooks');
+const probeCtx = new AsyncLocalStorage();
+function asProbe(fn) { return probeCtx.run({ probe: true }, fn); }
+function inProbe() { return !!probeCtx.getStore()?.probe; }
+function probeNote(note) {
+  const n = String(note || '');
+  return `${n.startsWith('운영 점검') ? n : `운영 점검 · ${n}`}${n.includes('스레드 한도와 별도') ? '' : ' (스레드 한도와 별도)'}`;
+}
+
+/**
  * 스레드 1개(상품 1개) 총비용 상한.
  * = 이미지 외 비용(분석·정보·콘셉트·글 몫) + 이미지 장수 × 최대 시도 횟수(3) × 1회 비용
  *   → 이미지마다 같은 품질 모델로 3번까지 시도할 수 있는 금액 (운영자 요청 2026-12).
@@ -178,14 +191,15 @@ function reserve({ ownerId, jobId, sceneId = null, item, capKrw }) {
       throw new AppError('BUDGET_EXCEEDED', { detail: `사용 ${t.spent}원 + 예약 ${t.reserved + t.pending}원 + 신규 ${amount}원 > 상한 ${capKrw}원` });
     }
     const b = settings.getSection('budget');
-    const productId = jobId ? db.one('SELECT product_id FROM generation_jobs WHERE id = ?', jobId)?.product_id ?? null : null;
+    const probe = inProbe();
+    const productId = !probe && jobId ? db.one('SELECT product_id FROM generation_jobs WHERE id = ?', jobId)?.product_id ?? null : null;
     if (productId && !isClipJob(jobId)) {
       const ps = productSpent(productId);
       if (ps.committed + amount > ps.cap) throw new AppError('BUDGET_EXCEEDED', { message: `스레드 1개 비용 상한(${ps.cap}원)을 넘어요.`, detail: `이미 ${ps.committed}원 + 신규 ${amount}원 > ${ps.cap}원` });
     }
     const r = db.run(`INSERT INTO budget_ledger (owner_id, job_id, scene_id, transaction_type, provider, model_id, pricing_version, billing_unit, quantity, usd_micros, exchange_rate, reserved_krw, reconciliation_status, note, product_id)
                       VALUES (?,?,?,'reserve',?,?,?,?,?,?,?,?,'open',?,?)`,
-    ownerId, jobId, sceneId, item.provider, item.model_id, item.pricing_version || null, item.billing_unit, item.quantity, item.usd_micros, effectiveRate(b), amount, item.label, productId);
+    ownerId, jobId, sceneId, item.provider, item.model_id, item.pricing_version || null, item.billing_unit, item.quantity, item.usd_micros, effectiveRate(b), amount, probe ? probeNote(item.label) : item.label, productId);
     return Number(r.lastInsertRowid);
   });
 }
@@ -222,9 +236,10 @@ function markPending(reserveId, note) {
 
 /** 이미 발생한 비용(예: 사전 분석) 직접 기록 */
 function recordSpent({ ownerId, jobId = null, productId = null, provider, modelId, krw, note, status = 'estimated' }) {
-  const pid = productId ?? (jobId ? db.one('SELECT product_id FROM generation_jobs WHERE id = ?', jobId)?.product_id ?? null : null);
+  const probe = inProbe();
+  const pid = probe ? null : productId ?? (jobId ? db.one('SELECT product_id FROM generation_jobs WHERE id = ?', jobId)?.product_id ?? null : null);
   db.run(`INSERT INTO budget_ledger (owner_id, job_id, transaction_type, provider, model_id, billing_unit, quantity, actual_krw, reconciliation_status, note, product_id)
-          VALUES (?,?,'settle',?,?,'call',1,?, ?, ?, ?)`, ownerId, jobId, provider, modelId, krw, status, note, pid);
+          VALUES (?,?,'settle',?,?,'call',1,?, ?, ?, ?)`, ownerId, jobId, provider, modelId, krw, status, probe ? probeNote(note) : note, pid);
 }
 
-module.exports = { threadCap, imageAttempts, imageAttemptKrw, MAX_THREAD_CAP_KRW, clipCap, isClipJob, productSpent, estimate, videoOptions, pickVideoOption, reserve, settle, release, markPending, recordSpent, jobTotals, itemMaxKrw, effectiveRate };
+module.exports = { asProbe, inProbe, threadCap, imageAttempts, imageAttemptKrw, MAX_THREAD_CAP_KRW, clipCap, isClipJob, productSpent, estimate, videoOptions, pickVideoOption, reserve, settle, release, markPending, recordSpent, jobTotals, itemMaxKrw, effectiveRate };

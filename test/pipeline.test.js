@@ -2804,7 +2804,7 @@ test('시간 투사(프로젝션 시계): AI는 투사를 끈 방만 그리고, 
   const pr = analysis.buildImagePrompt({ product_name: 'clock' }, null, { scene: 'red digits projected on the ceiling' }, 'hook', null, 0, { optics: o });
   assert.ok(pr.includes('PROJECTION SWITCHED OFF') && pr.includes('no light beam') && pr.includes('plain, flat and completely empty') && !pr.includes('OUTPUT PHYSICS'));
   // 투사부 자세를 바꾸라고 하면 모델이 모양까지 바꿈(원통형으로 길어짐) → 기준 사진 그대로 유지
-  assert.ok(pr.includes(`Keep ${o.emitter} exactly as in reference image 1`) && !/turned up and back/.test(pr));
+  assert.ok(pr.includes('including its projector part, looks exactly as in reference image 1') && pr.includes('never drawn as a cylinder') && !/turned up and back/.test(pr));
   assert.ok(pr.indexOf('PROJECTION SWITCHED OFF') < pr.indexOf('SCENE CONCEPT'), '장면 콘셉트보다 앞(우선)');
   assert.match(pr, /Also rejected: any projected digits/);
   assert.ok(analysis.buildImagePrompt({ product_name: 'clock' }, null, null, 'plain', null, 0, { optics: o }).includes('PROJECTION SWITCHED OFF'), '탈락 뒤 안전한 지시문에도');

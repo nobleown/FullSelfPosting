@@ -1163,4 +1163,29 @@ async function runProbeProj2(runId) {
   log(`probeproj2 ${runId} 끝`);
 }
 
-module.exports = { runProbeProj2, runProbeProj, runProbeStats, runProbeOptics, runProbeWm, runProbePrompt, runProbeSet, runProbeClip, runProbeCost, runProbeJob, runProbeCp, runProbeImg, runProbeVid, run, run3, runImages, runFix, runProbe, runProbeIg, runProbeIg2, runProbeNaver, runProbeDisc, runProbeDisc2 };
+/**
+ * probeprojclean:#pid:삭제ids:불합격ids — 운영 점검으로 만든 시험 이미지 정리 (비용 0).
+ * 삭제: 보관 처리(deleted_at). 불합격: 검수가 놓친 문제를 기록하고 게시에서 뺌.
+ */
+async function runProbeProjClean(runId) {
+  const [, pidS, delS = '', failS = ''] = runId.split(':');
+  const pid = Number(String(pidS).replace('#', ''));
+  const ids = (x) => x.split(',').map(Number).filter(Boolean);
+  for (const id of ids(delS)) {
+    const a = db.one("SELECT id, rights_note, generation_model, job_id FROM media_assets WHERE id = ? AND product_id = ? AND job_id IS NULL AND deleted_at IS NULL", id, pid);
+    if (!a || !/운영 점검/.test(a.rights_note || '')) { log(`probeprojclean #${id} 건너뜀(운영 점검 이미지 아님)`); continue; }
+    db.run('UPDATE media_assets SET deleted_at = ?, include_in_post = 0 WHERE id = ?', db.now(), id);
+    log(`probeprojclean #${id} 삭제(보관)`);
+  }
+  for (const id of ids(failS)) {
+    const a = db.one("SELECT id, rights_note FROM media_assets WHERE id = ? AND product_id = ? AND job_id IS NULL AND deleted_at IS NULL", id, pid);
+    if (!a || !/운영 점검/.test(a.rights_note || '')) { log(`probeprojclean #${id} 건너뜀`); continue; }
+    db.run("UPDATE media_assets SET validation_status = 'fail', include_in_post = 0 WHERE id = ?", id);
+    const q = db.one('SELECT id, failure_reasons FROM quality_reviews WHERE asset_id = ? ORDER BY id DESC LIMIT 1', id);
+    if (q) db.run("UPDATE quality_reviews SET review_status = 'FAIL', critical_failure = 1, failure_reasons = ? WHERE id = ?", JSON.stringify([...db.J(q.failure_reasons, []), '[운영 확인] 판매 옵션과 다른 색상: 화면 숫자가 무지개색이 아닌 흰색 (자동 검수가 놓침)']), q.id);
+    log(`probeprojclean #${id} 불합격 처리`);
+  }
+  log(`probeprojclean ${runId} 끝`);
+}
+
+module.exports = { runProbeProjClean, runProbeProj2, runProbeProj, runProbeStats, runProbeOptics, runProbeWm, runProbePrompt, runProbeSet, runProbeClip, runProbeCost, runProbeJob, runProbeCp, runProbeImg, runProbeVid, run, run3, runImages, runFix, runProbe, runProbeIg, runProbeIg2, runProbeNaver, runProbeDisc, runProbeDisc2 };

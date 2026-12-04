@@ -132,7 +132,7 @@ function toPx(read, W, H) {
  * 어디에 그릴지 (순수 함수): 렌즈 바로 위쪽 빈 벽, 상품 위로 조금 띄워서. 그릴 수 없으면 { skip: 이유 }.
  * 투사부를 벽 쪽으로 기울인 실제 모습: 렌즈에서 위·뒤로 나간 빛이 렌즈 위쪽 벽에 맺힘 (사진에서는 렌즈 바로 위).
  */
-function place(px, W, H, lay) {
+function place(px, W, H, lay, { sizeRatio = null } = {}) {
   const { lens, product } = px;
   // 화면 가장자리에 붙지 않게 좌우 3% 여백
   const wall = px.wall && { ...px.wall, x0: Math.max(px.wall.x0, Math.round(W * 0.03)), x1: Math.min(px.wall.x1, Math.round(W * 0.97)) };
@@ -148,9 +148,12 @@ function place(px, W, H, lay) {
   const ratio = lay.width / lay.height;
   // 렌즈에서 옆으로 크게 벗어나면 투사부가 옆으로 꺾여야 해서 부자연스러움 → 렌즈 바로 위 근처(가로 10% 안)에만, 자리가 좁으면 작게
   const MAX_SHIFT = W * 0.1;
-  let pw = Math.min(W * 0.42, availW * 0.9 / KEY, availH * 0.78 * ratio);
+  const maxPw = Math.min(W * 0.42, availW * 0.9 / KEY, availH * 0.78 * ratio);
+  // 참고 사진에서 본 투사 크기(상품 폭 대비)가 있으면 그 크기로 (자리가 좁으면 줄임)
+  let pw = sizeRatio > 0 ? Math.min(maxPw, Math.max(W * 0.12, sizeRatio * (product.x1 - product.x0))) : maxPw;
+  const minPw = Math.min(W * 0.18, pw);
   let cx = null;
-  for (; pw >= W * 0.18; pw -= W * 0.02) {
+  for (; pw >= minPw; pw -= W * 0.02) {
     const half = (pw * KEY) / 2;
     const lo = Math.max(wall.x0 + half, lens.x - MAX_SHIFT); const hi = Math.min(wall.x1 - half, lens.x + MAX_SHIFT);
     if (lo <= hi) { cx = Math.round(Math.max(lo, Math.min(hi, lens.x))); break; }
@@ -167,7 +170,7 @@ function place(px, W, H, lay) {
  * RGB 버퍼(w×h×3)에 투사를 그림 (순수 함수, 원본 버퍼를 바꿈).
  * 빛을 더하는 방식(가산 합성): 벽 질감이 비치고, 밝은 방에서는 흐리게, 어두운 방에서는 또렷하게.
  */
-function render(rgb, W, H, pl, { time, ampm, color, seed = 1 }) {
+function render(rgb, W, H, pl, { time, ampm, color, seed = 1, beam = false }) {
   const lay = layout(time, ampm);
   const col = colorOf(color);
   const k = (pl.pw * pl.key) / lay.width; // 윗변 기준 해상도로 그린 뒤 사다리꼴로 줄임
@@ -193,14 +196,15 @@ function render(rgb, W, H, pl, { time, ampm, color, seed = 1 }) {
     const i = (y * W + x) * 3;
     rgb[i] = Math.min(255, rgb[i] + c[0] * a); rgb[i + 1] = Math.min(255, rgb[i + 1] + c[1] * a); rgb[i + 2] = Math.min(255, rgb[i + 2] + c[2] * a);
   };
-  // ① 옅은 빛줄기: 렌즈에서 투사 자리 쪽으로 퍼지며 금방 사라짐 (공기 중 먼지에 살짝 보이는 정도)
+  // ① 옅은 빛줄기(beam=true 일 때만): 렌즈에서 투사 자리 쪽으로 퍼지며 금방 사라짐 (공기 중 먼지에 살짝 보이는 정도)
   const L = pl.lens; const C = { x: pl.cx, y: (pl.y0 + pl.y1) / 2 };
   const ax = C.x - L.x; const ay = C.y - L.y; const alen = Math.hypot(ax, ay) || 1;
   const ux = ax / alen; const uy = ay / alen;
   const bx0 = Math.max(0, Math.min(L.x, pl.cx - pl.pw) - 4); const bx1 = Math.min(W - 1, Math.max(L.x, pl.cx + pl.pw) + 4);
   const by0 = Math.max(0, pl.y0); const by1 = Math.min(H - 1, L.y);
   const lensR = Math.max(3, W * 0.008);
-  for (let y = by0; y <= by1; y++) for (let x = bx0; x <= bx1; x++) {
+  // 실제 사용 사진에는 먼지·연기가 없으면 빛줄기가 거의 안 보임 → 참고 사진에서 빛줄기가 보일 때만
+  if (beam) for (let y = by0; y <= by1; y++) for (let x = bx0; x <= bx1; x++) {
     const px = x - L.x; const py = y - L.y;
     const t = (px * ux + py * uy) / alen; if (t <= 0 || t >= 1) continue;
     const lat = Math.abs(px * uy - py * ux);
@@ -309,7 +313,7 @@ async function locate(ownerId, buffer, mime, optics) {
  * 생성된 이미지(투사 꺼진 방)에 투사를 그려 넣는다.
  * @returns {{ buffer, mime, info }} — 못 그리면 buffer 는 원본, info.applied=false 와 이유
  */
-async function apply(ownerId, buffer, mime, optics, { seed = 1 } = {}) {
+async function apply(ownerId, buffer, mime, optics, { seed = 1, style = null } = {}) {
   const want = timeOf(optics?.output_text);
   if (!want) return { buffer, mime, info: { applied: false, reason: 'not_time' } };
   const { read, model } = await locate(ownerId, buffer, mime, optics);
@@ -322,11 +326,11 @@ async function apply(ownerId, buffer, mime, optics, { seed = 1 } = {}) {
     const shown = timeOf(read?.display_text);
     const time = shown?.time || want.time; // 상품 화면과 같은 시간
     const lay = layout(time, want.ampm);
-    const pl = place(toPx(read, W, H), W, H, lay);
+    const pl = place(toPx(read, W, H), W, H, lay, { sizeRatio: style?.size_ratio || null });
     if (pl.skip) return { buffer, mime, info: { applied: false, reason: pl.skip, read, model } };
-    const light = render(rgb, W, H, pl, { time, ampm: want.ampm, color: optics.output_color, seed });
+    const light = render(rgb, W, H, pl, { time, ampm: want.ampm, color: optics.output_color, seed, beam: !!style?.beam });
     const out = copyJpegMeta(buffer, await encodeJpeg(rgb, W, H, tmp));
-    return { buffer: out, mime: 'image/jpeg', info: { applied: true, time, ampm: want.ampm, color: optics.output_color || 'red', lens: pl.lens, box: { x0: Math.round(pl.cx - pl.pw * pl.key / 2), y0: pl.y0, x1: Math.round(pl.cx + pl.pw * pl.key / 2), y1: pl.y1 }, shift: Math.round(pl.shift * 100) / 100, ...light, read, model } };
+    return { buffer: out, mime: 'image/jpeg', info: { applied: true, time, ampm: want.ampm, color: optics.output_color || 'red', lens: pl.lens, box: { x0: Math.round(pl.cx - pl.pw * pl.key / 2), y0: pl.y0, x1: Math.round(pl.cx + pl.pw * pl.key / 2), y1: pl.y1 }, shift: Math.round(pl.shift * 100) / 100, beam: !!style?.beam, size_ratio: style?.size_ratio || null, ...light, read, model } };
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

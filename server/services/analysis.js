@@ -184,7 +184,7 @@ const EFFECT_SHOT = 'IMAGE ROLE: real-life benefit photo (shows what the product
 /** role: 'hook' = 첫 장(후킹 콘셉트 장면) / 'usage' = 둘째 장(상품 실사용 느낌 사진) / 'effect' = 3·4장(효과 컨셉, effectIndex 0·1) */
 const PERSON_EN = { gender: { female: 'woman', male: 'man' }, age: { '20s': 'in their 20s', '30s': 'in their 30s', '40s': 'in their 40s', '50s': 'in their 50s or older' } };
 /**
- * extras: { optics(투사·빛·분사 물리: creative.ensureOptics), source(원문 장면 분석), prevFrameIndex(③→④ 연속 장면 기준 이미지 번호), physical, operation: {orientation, grip, hand_pose, actuation, output, output_point, direction, wrong, user_note}, usageRefIndex, sceneOverride, instruction, person: {gender, age}, request, fixNotes, attempt(몇 번째 시도), look(영어 상품 신분증: name·form·colors·material·parts·setting·not·forbidden) }
+ * extras: { recipe(장면 설명서 조합 { b: 시연, c: 배경 } — scenebook.resolve), optics(투사·빛·분사 물리: creative.ensureOptics), source(원문 장면 분석), prevFrameIndex(③→④ 연속 장면 기준 이미지 번호), physical, operation: {orientation, grip, hand_pose, actuation, output, output_point, direction, wrong, user_note}, sceneOverride, instruction, person: {gender, age}, request, fixNotes, attempt(몇 번째 시도), look(영어 상품 신분증: name·form·colors·material·parts·setting·not·forbidden) }
  *  physical  = 실제 크기·비율·사용 방법 (원근·크기 왜곡 방지)
  *  sceneOverride = 다시 만들기에서 개선한 장면, instruction = 다시 만들 때 사용자가 쓴 의도(영문), request = 제작 옵션의 이미지 요청사항(영문)
  */
@@ -316,7 +316,6 @@ function buildImagePrompt(analysis, template, creative, role = 'hook', variety =
       ex.operation.direction && `output direction: ${ex.operation.direction}`].filter(Boolean).join('; ')}.`,
       ...(ex.operation.process_steps?.length > 1 && !(ex.source?.process_steps?.length && require('./sourcescene').usable(ex.source)) ? [`FULL PROCESS (in order): ${ex.operation.process_steps.join(' -> ')}${ex.operation.tools?.length ? `; everyday tools that are not part of the product: ${ex.operation.tools.join(', ')}` : ''}`] : []),
       ...(ex.operation.user_note ? [`SELLER'S CORRECTION OF HOW IT WORKS (overrides anything above): ${ex.operation.user_note}`] : []),
-      ...(ex.usageRefIndex ? [`REFERENCE IMAGE ${ex.usageRefIndex} is a real photo of this product being used: copy exactly how the hand holds it, which part is pressed, and where and in which direction the output comes out. Create a new scene with a different background, person and framing; do not copy that photo.`] : []),
       ...(ex.operation.wrong ? [`DO NOT depict the common wrong version: ${ex.operation.wrong}. If you cannot show the operation exactly right, show the product resting in place or the result instead of a wrong operation.`] : [])] : []),
     ...(role !== 'plain' && (g || ag) ? [`PERSON (if a person appears): a Korean ${g || 'adult'}${ag ? ` ${ag}` : ''}, face not shown as described above.`] : []),
     ...(role !== 'plain' && ex.request ? [`ADDITIONAL REQUEST (follow it as long as the product stays exactly the same): ${ex.request}`] : []),
@@ -324,7 +323,9 @@ function buildImagePrompt(analysis, template, creative, role = 'hook', variety =
     IMAGE_STYLE,
     ...(['usage', 'effect'].includes(role) ? [VIDEO_STILL] : []),
     ...(role !== 'plain' ? [ANTI_AI, NO_TEXT] : []),
-    ...(role === 'plain' ? [] : require('./variety').promptLines(variety, { placed })),
+    // 장면 설명서(B 시연·C 배경, 실제 사진에서 글로 뽑은 것): 있으면 무작위 연출(배경·빛·구도) 대신 이것을 따름
+    ...(role === 'plain' ? [] : require('./scenebook').promptLines(ex.recipe, { role, composite: !!ex.optics?.composite })),
+    ...(role === 'plain' ? [] : require('./variety').promptLines(variety, { placed, recipe: !!ex.recipe })),
     // 상품 신분증(영어)이 있으면 한국어 특징·색 목록은 넣지 않음 (이미지 모델이 읽지 못하고 글자로 그리기도 함)
     ...(look ? [] : [`VERIFIED FEATURES: ${(a.verified_features || []).join('; ')}`, `COLOR/MATERIAL: ${a.product_color || ''} / ${a.product_material || ''}`]),
     // 템플릿 연출(예: "손에 든 상품")은 설치·대형 상품과 충돌 → 넣지 않음

@@ -213,4 +213,4 @@ async function collectUsageRefs(ownerId, productId, { force = false } = {}) {
   return { added: saved.length, checked: imgs.length, pages: pages.length };
 }
 
-module.exports = { collectWebRefs, collectUsageRefs, imageUrlsFromHtml, allImageUrls, fetchableUrl };
+module.exports = { collectWebRefs, collectUsageRefs, imageUrlsFromHtml, allImageUrls, fetchableUrl, download };

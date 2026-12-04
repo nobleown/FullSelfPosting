@@ -468,6 +468,7 @@ async function stepMedia(env) {
         <div id="srcBox" style="margin-bottom:12px"></div>
         <div id="conceptBox" style="margin-bottom:12px"></div>
         <div id="opBox" style="margin-bottom:12px"></div>
+        <div id="sbBox" style="margin-bottom:12px"></div>
         ${checkCard('ai_image', 'AI 실사 이미지 만들기', '생활 공간에서 찍은 듯한 상품 사진', o.ai_image, !prod.feature_ai_image)}
         <div class="grid grid-2" style="margin-top:12px">
           <div class="field" ${o.ai_image ? '' : 'hidden'}><label>AI 이미지 수량</label><div class="seg" id="cnt">${[1, 2, 3, 4].slice(0, prod.max_image_count).map((c) => `<button type="button" data-v="${c}" class="${Number(o.image_count) === c ? 'active' : ''}">${c}장</button>`).join('')}</div></div>
@@ -514,8 +515,8 @@ async function stepMedia(env) {
     const pa = body.querySelector('#pAge'); if (pa) pa.onchange = (ev) => { o.person_age = ev.target.value; refreshPlan(); };
     const ir = body.querySelector('#imgReq'); if (ir) ir.oninput = (ev) => { o.image_request = ev.target.value; refreshPlan(); };
     const opt = body.querySelector('#opt'); if (opt) opt.onchange = () => { o.auto_optimize = opt.checked; refreshPlan(); };
-    drawPlan(); drawJob(); drawPick(); drawInfo(); drawPrep(); drawTasks(); drawSrc(); drawConcept(); drawOp();
-    autoOp();
+    drawPlan(); drawJob(); drawPick(); drawInfo(); drawPrep(); drawTasks(); drawSrc(); drawConcept(); drawOp(); drawSb();
+    autoOp(); loadSb();
   };
 
   // 원문 장면: 원문 SNS 영상에서 장면을 뽑아 "사람들이 '와' 한 핵심 순간"을 찾고, 첫 이미지를 그 순간으로 새로 연출 (원문은 참고만)
@@ -605,7 +606,7 @@ async function stepMedia(env) {
       ${op && (op.evidence === 'product_photo_only' || (op.confidence != null && op.confidence < 0.6)) && !op.user_note_ko ? '<div class="alert warn" style="margin-top:8px">구글 검색에서 이 상품을 실제로 쓰는 장면 사진을 찾지 못해 상품 사진과 설명으로 추정했어요. 내용이 틀렸다면 "바로잡기"로 고치거나, 사용 장면 사진이 있으면 "직접 올리기"를 이용하세요.</div>' : ''}
       <div class="hint" style="margin-top:6px;line-height:1.6">${op ? `${esc(op.summary_ko || [op.grip, op.actuation, op.output, op.direction].filter(Boolean).join(' · '))}${op.user_note_ko ? `<br>✏️ 내가 바로잡은 내용(최우선): ${esc(op.user_note_ko)}` : ''}<br><span class="faint">이와 다르게 잡거나·누르거나·분사되는 이미지는 검수에서 탈락시키고 다시 만들어요. 틀렸다면 "바로잡기"로 고쳐 주세요.</span>`
         : (opBusy ? '같은 모델명으로 구글에서 실제 사용 사진을 찾고, 어디를 잡고 무엇을 눌러 어디서 어느 방향으로 나오는지 분석하는 중이에요… (30초~1분)' : '같은 모델명으로 구글에서 실제 사용 사진을 자동으로 찾아, 어디를 잡고 무엇을 눌러 어디서 어느 방향으로 나오는지 분석해요. AI 이미지를 만들기 전에 자동으로 진행돼요.')}</div>
-      ${optics?.emits && optics.summary_ko ? `<div class="hint" style="margin-top:6px;line-height:1.6">💡 빛·투사 방향: ${esc(optics.summary_ko)}<br><span class="faint">${optics.composite ? `AI는 투사를 끈 방만 그리고, 투사된 시간(${esc(optics.output_text || '')})·렌즈 불빛·빛줄기는 렌즈 바로 위 빈 벽에 맞춰 자동으로 그려 넣어요. 빛 방향과 시간 위치가 항상 일치해요.` : '투사·빛이 나오는 부위가 향하지 않는 곳(예: 렌즈는 앞을 보는데 뒤 벽)에 맺힌 이미지는 검수에서 탈락시키고 다시 만들어요. 틀렸다면 "바로잡기"에 함께 적어 주세요.'}</span></div>` : ''}
+      ${optics?.emits && optics.summary_ko ? `<div class="hint" style="margin-top:6px;line-height:1.6">💡 빛·투사 방향: ${esc(optics.summary_ko)}<br><span class="faint">${optics.composite ? `AI는 투사를 끈 방만 그리고, 투사된 시간(${esc(optics.output_text || '')})과 렌즈 불빛은 렌즈 바로 위 빈 벽에 맞춰 자동으로 그려 넣어요(빛줄기는 참고 사진에 보일 때만). 빛 방향과 시간 위치가 항상 일치해요.` : '투사·빛이 나오는 부위가 향하지 않는 곳(예: 렌즈는 앞을 보는데 뒤 벽)에 맺힌 이미지는 검수에서 탈락시키고 다시 만들어요. 틀렸다면 "바로잡기"에 함께 적어 주세요.'}</span></div>` : ''}
       ${err ? errorBox(err) : ''}</div>`;
     box.querySelector('#opPhoto')?.addEventListener('change', async (ev) => {
       const files = [...ev.target.files].slice(0, 3);
@@ -622,7 +623,7 @@ async function stepMedia(env) {
     box.querySelectorAll('[data-view]').forEach((f) => { f.onclick = () => openMedia(f.dataset.view, 'image'); });
     box.querySelector('#opMake')?.addEventListener('click', async () => {
       opBusy = true; drawOp();
-      try { const r = await api.run(`/products/${id}/design`); op = r.operation; optics = r.optics || optics; opBusy = false; drawOp(); } catch (x) { opBusy = false; drawOp(x); }
+      try { const r = await api.run(`/products/${id}/design`); op = r.operation; optics = r.optics || optics; if (r.scene_book) { sbView = r.scene_book; drawSb(); } opBusy = false; drawOp(); } catch (x) { opBusy = false; drawOp(x); }
     });
     box.querySelector('#opEdit')?.addEventListener('click', () => {
       const m = modal(`<h2 style="margin:0 0 4px">작동 방식 바로잡기</h2><p class="hint" style="margin:0 0 10px">AI가 파악한 내용: ${esc(op.summary_ko || '')}</p>
@@ -638,7 +639,53 @@ async function stepMedia(env) {
   function autoOp() {
     if (opAutoStarted || op || opBusy || !analysis) return;
     opAutoStarted = true; opBusy = true; drawOp();
-    api.run(`/products/${id}/design`).then(async (r) => { op = r.operation; optics = r.optics || optics; await refreshAssets(); }).catch(() => {}).finally(() => { opBusy = false; drawOp(); drawPick(); });
+    api.run(`/products/${id}/design`).then(async (r) => { op = r.operation; optics = r.optics || optics; if (r.scene_book) { sbView = r.scene_book; drawSb(); } await refreshAssets(); }).catch(() => {}).finally(() => { opBusy = false; drawOp(); drawPick(); });
+  }
+  // 장면 참고(벤치마킹): A는 사진으로, B(시연)·C(배경)는 같은 기능 상품의 실제 사진에서 글로만
+  let sbView = null; let sbBusy = '';
+  const SB_SRC = { web: '🔎 검색', upload: '📎 직접 올림', usage: '✅ 이 상품 사용 사진' };
+  async function loadSb() { try { sbView = (await api.get(`/products/${id}/scene-book`)).scene_book; drawSb(); } catch { /* 표시만 생략 */ } }
+  function drawSb(err) {
+    const box = body.querySelector('#sbBox');
+    if (!box) return;
+    const items = sbView?.items || [];
+    const ok = items.filter((i) => i.usable); const bad = items.filter((i) => !i.usable);
+    const thumb = (i) => { const a = i.asset_id && env.assets.find((x) => x.id === i.asset_id); return a?.thumb_url ? `<img src="${a.thumb_url}" alt="" data-view="${a.id}" data-type="image" style="width:48px;height:48px;object-fit:cover;border-radius:8px;cursor:zoom-in;flex:none">` : ''; };
+    const st = sbView?.style;
+    box.innerHTML = `<div class="concept-card">
+      <div class="row between" style="gap:8px;flex-wrap:wrap"><b>📚 장면 참고 <span class="faint" style="font-weight:400">(A는 사진으로, B·C는 설명서로)</span></b>
+        <div class="row" style="gap:6px"><label class="btn sm ghost ${sbBusy ? 'disabled' : ''}" style="cursor:pointer" title="같은 기능의 다른 상품 상세페이지·후기 사진">참고 사진 올리기<input type="file" id="sbPhoto" accept="image/*" multiple hidden ${sbBusy ? 'disabled' : ''}></label><button type="button" class="btn sm" id="sbFind" ${sbBusy ? 'disabled' : ''}>${sbView?.web_checked_at ? '다시 찾기' : '자동으로 찾기'}</button></div></div>
+      <div class="hint" style="margin-top:6px;line-height:1.6">같은 기능의 다른 상품 실제 사진에서 <b>시연 방법(B)</b>과 <b>배경·빛·구도(C)</b>만 글로 뽑아, 이미지마다 다르게 조합해요. AI에는 <b>이 상품 사진(A)만</b> 넣어요. 다른 상품 사진은 넣지 않아서 상품이 섞이거나 남의 사진을 베끼지 않아요.</div>
+      ${sbBusy ? `<div class="hint" style="margin-top:6px">${esc(sbBusy)}</div>` : ''}
+      ${ok.length ? `<div style="margin-top:8px;display:flex;flex-direction:column;gap:6px">${ok.map((i) => `<div class="row" style="gap:8px;align-items:flex-start">${thumb(i)}<div style="flex:1;min-width:0;line-height:1.5"><span class="badge">${SB_SRC[i.src] || i.src}</span>${i.same_product ? ' <span class="faint">같은 모델</span>' : ''}
+          ${i.demo_ko ? `<div class="hint">🎬 시연: ${esc(i.demo_ko)}</div>` : ''}${i.background_ko ? `<div class="hint">🏠 배경: ${esc(i.background_ko)}</div>` : ''}${i.page ? `<div class="hint" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><a href="${esc(i.page)}" target="_blank" rel="noopener noreferrer">출처 보기</a></div>` : ''}</div>
+          <button type="button" class="btn sm ghost" data-sbdel="${esc(i.id)}" title="이 참고 장면 빼기">✕</button></div>`).join('')}</div>`
+        : `<div class="hint" style="margin-top:6px">${sbView?.web_checked_at ? '쓸 만한 실제 사용 사진을 아직 찾지 못했어요. 비슷한 상품의 상세페이지·후기 사진을 "참고 사진 올리기"로 올려 주시면 가장 정확해요. 없으면 예전처럼 정해진 배경·구도 목록에서 골라 만들어요.' : 'AI 이미지를 만들기 전에 같은 기능 상품의 실제 사용 사진을 자동으로 찾아요 (상품마다 한 번, 약 4~8원). 직접 고른 사진을 올리면 가장 정확해요.'}</div>`}
+      ${bad.length ? `<div class="hint faint" style="margin-top:6px">실제 사용 장면이 아니라서(흰 배경·배너·콜라주 등) 쓰지 않는 사진 ${bad.length}장 ${bad.map((i) => `<button type="button" class="btn sm ghost" data-sbdel="${esc(i.id)}" title="빼기">✕</button>`).join('')}</div>` : ''}
+      ${optics?.composite && st?.evidence ? `<div class="hint" style="margin-top:6px">💡 투사 그리기: 참고 사진 ${st.evidence}장 기준 · 크기 상품 폭의 ${st.size_ratio ? `${Math.round(st.size_ratio * 10) / 10}배` : '기본'} · 빛줄기 ${st.beam ? '옅게 그림' : '안 그림(실제 사진처럼)'}</div>` : ''}
+      ${err ? errorBox(err) : ''}</div>`;
+    box.querySelectorAll('[data-view]').forEach((f) => { f.onclick = () => openMedia(f.dataset.view, 'image'); });
+    box.querySelector('#sbPhoto')?.addEventListener('change', async (ev) => {
+      const files = [...ev.target.files].slice(0, 5);
+      if (!files.length) return;
+      let used = 0; let r = null;
+      try {
+        for (const [n, f] of files.entries()) {
+          sbBusy = `${files.length > 1 ? `${n + 1}/${files.length} ` : ''}사진에서 시연·배경을 글로 뽑는 중이에요… (10~20초)`; drawSb();
+          r = await api(`/products/${id}/scene-refs`, { method: 'POST', raw: f, headers: { 'content-type': 'application/octet-stream' } });
+          if (r.item?.usable) used++;
+        }
+        sbView = r?.scene_book || sbView; sbBusy = ''; await refreshAssets(); drawSb();
+        toast(used ? `참고 사진 ${used}장에서 장면을 뽑았어요. 다음 이미지부터 써요.` : '올린 사진이 실제 사용 장면이 아니라서 쓰지 않아요 (흰 배경·배너·콜라주 등).');
+      } catch (x) { sbBusy = ''; drawSb(x); }
+    });
+    box.querySelector('#sbFind')?.addEventListener('click', async () => {
+      sbBusy = '같은 기능 상품의 실제 사용 사진을 찾아 시연·배경을 글로 뽑는 중이에요… (30초~1분, 약 4~8원)'; drawSb();
+      try { const r = await api.run(`/products/${id}/scene-book`, { force: !!sbView?.web_checked_at }); sbView = r.scene_book; sbBusy = ''; drawSb(); toast(r.added ? `참고 장면 ${r.added}개를 찾았어요.` : '새로 쓸 만한 사진을 찾지 못했어요. 직접 올려 주시면 가장 정확해요.'); } catch (x) { sbBusy = ''; drawSb(x); }
+    });
+    box.querySelectorAll('[data-sbdel]').forEach((b) => { b.onclick = async () => {
+      try { sbView = (await api.del(`/products/${id}/scene-book/${encodeURIComponent(b.dataset.sbdel)}`)).scene_book; await refreshAssets(); drawSb(); } catch (x) { drawSb(x); }
+    }; });
   }
   let conceptBusy = false;
   function drawConcept(err) {
@@ -814,7 +861,7 @@ async function stepMedia(env) {
   function drawPick() {
     const box = body.querySelector('#pick');
     if (!box) return;
-    const list = env.assets.filter((a) => a.kind !== 'ai_video' && a.kind !== 'original_video' && !a.clip_start);
+    const list = env.assets.filter((a) => a.kind !== 'ai_video' && a.kind !== 'original_video' && a.kind !== 'scene_ref' && !a.clip_start);
     const included = list.filter((a) => a.include_in_post);
     drawTasks();
     const photoOk = list.some((a) => a.asset_type === 'image' && ((a.kind === 'ai_image' && ['pass', 'approved'].includes(a.validation_status)) || (a.kind === 'original_image' && a.usable && a.rights_status !== 'reference_only' && a.source_type !== 'usage_ref')));

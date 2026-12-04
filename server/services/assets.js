@@ -18,7 +18,7 @@ const RIGHTS = {
   reference_only: 'AI 생성 참고용 (게시 안 함)',
 };
 const USABLE_RIGHTS = ['owned', 'licensed', 'supplier', 'ai_from_verified'];
-const KINDS = ['original_image', 'original_video', 'ai_image', 'ai_video', 'final_video', 'motion_clip'];
+const KINDS = ['original_image', 'original_video', 'ai_image', 'ai_video', 'final_video', 'motion_clip', 'scene_ref']; // scene_ref = 비슷한 상품 장면 참고 사진(글로만 씀, 생성·게시 안 함)
 
 function sniff(buf) {
   const h = buf.subarray(0, 16);
@@ -52,7 +52,7 @@ async function saveBuffer({ ownerId, productId, buffer, kind, sourceType, source
     if (allowDuplicate) return dup;
     throw new AppError('ASSET_DUPLICATE', { detail: `소재 #${dup.id}` });
   }
-  const folder = { original_image: 'original-images', original_video: 'original-videos', ai_image: 'ai-images', ai_video: 'ai-videos', final_video: 'final-videos', motion_clip: 'motion-clips' }[kind];
+  const folder = { original_image: 'original-images', original_video: 'original-videos', ai_image: 'ai-images', ai_video: 'ai-videos', final_video: 'final-videos', motion_clip: 'motion-clips', scene_ref: 'scene-refs' }[kind];
   const key = `products/${productId || 'none'}/${folder}/${hash.slice(0, 32)}.${t.ext}`;
   const file = absPath(key);
   fs.mkdirSync(path.dirname(file), { recursive: true });

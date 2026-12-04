@@ -116,6 +116,8 @@ async function generate(ownerId, productId, { exclude } = {}) {
           ...(attrs.optics?.emits ? [`빛·투사·분사 물리(사진 분석, 반드시 지킬 것): ${attrs.optics.summary_ko || ''} / 나오는 부위: ${attrs.optics.emitter} / 향하는 방향: ${attrs.optics.aim} / 실제로 맺히는 곳: ${attrs.optics.lands_on}${attrs.optics.adjustable ? ` / 조절: ${attrs.optics.adjustable}` : ''}`] : []),
           `이 계정이 최근에 쓴 콘셉트(가능하면 피하기): ${avoid.map((id) => BY_ID[id]?.label || id).join(', ') || '없음'}`,
           ...(hints ? [`내 글 실제 성과(최근 60일): 반응이 좋았던 콘셉트 ${hints.best.map((x) => `${x.label}(평균 조회 ${x.avg_views}${x.ctr != null ? `, 클릭률 ${x.ctr}%` : ''})`).join(', ')} / 약했던 콘셉트 ${hints.worst.map((x) => x.label).join(', ')}. 상품에 맞으면 잘 된 콘셉트를 우선 고려하세요.`] : []),
+          // 장면 설명서: 같은 기능 상품의 실제 사용 사진에서 본 장소·빛 (글로만, 실제 사진처럼 보이게)
+          ...((() => { const bg = require('./scenebook').get(productId)?.items?.filter((i) => i.usable && i.background_ko).slice(0, 3).map((i) => i.background_ko) || []; return bg.length ? [`같은 기능 상품의 실제 사용 사진에서 본 장소·빛(참고만, 그대로 베끼지 말 것): ${bg.join(' / ')}`] : []; })()),
           ...(src ? ['', `원문 영상 장면(가장 중요한 근거): ${src.summary_ko} / 사람들이 반응한 이유: ${src.selling_point_ko || src.key_moment_ko} / 핵심 순간: ${src.key_moment_ko}. 이 순간이 이 상품의 매력이에요. 콘셉트와 첫 줄은 이 순간과 한 이야기가 되게 고르세요.`] : []),
           '', '아래 콘셉트 중 이 상품의 특성·장점·시즌·트렌드에 가장 잘 맞고 클릭을 부를 하나를 고르세요:',
           ...allowed.map((x) => `- ${x.id}: ${x.label} — ${x.text}`),
@@ -212,7 +214,9 @@ async function ensureDesign(ownerId, productId, { effects = true } = {}) {
   // 사용 방법 사진이 새로 올라오면(또는 예전 설계면) 다시 분석한다
   const usage = analysisSvc.usageRefs(productId, ownerId).slice(0, 2);
   const ss = attrs.source_scene?.status === 'ok' ? attrs.source_scene : null;
-  const usageKey = usage.map((u) => u.id).join(',') + (ss?.key ? `|${ss.key}` : '');
+  // 장면 설명서의 시연(B): 같은 기능 상품의 실제 시연을 효과 장면 설계에 글로 참고 (바뀌면 다시 설계)
+  const sbNote = require('./scenebook').designNote(require('./scenebook').get(productId));
+  const usageKey = usage.map((u) => u.id).join(',') + (ss?.key ? `|${ss.key}` : '') + (sbNote.key ? `|sb:${sbNote.key}` : '');
   if (c.physical && c.operation && c.design_version >= DESIGN_VERSION && (c.usage_key || '') === usageKey && (!effects || haveFx)) return { physical: c.physical, operation: c.operation, look: c.look || null, effect_scenes: c.effect_scenes || null, effect_shared: c.effect_shared || null };
   const a = analysisSvc.latest(productId)?.analysis || null;
   const info = attrs.product_info || null;
@@ -242,6 +246,7 @@ async function ensureDesign(ownerId, productId, { effects = true } = {}) {
           '사용 장면 근거가 없으면 상품 설명 문구(예: 하향 분사)와 상품 사진의 구조로 추론하고 confidence 를 낮게 주세요. 흔한 비슷한 제품의 방식으로 추측하지 마세요.',
           '사용이 여러 단계이거나 상품에 들어 있지 않은 도구가 필요하면(예: 워터브러시로 칠한 뒤 드라이기로 말리면 부풀어 오름 / 전자레인지에 돌림 / 물을 부음) 근거들을 합쳐 전체 과정을 순서대로 operation.process_steps 에, 필요한 도구를 operation.tools 에 적으세요. 근거마다 다른 단계가 보이면 한쪽을 버리지 말고 합치세요.',
           ...(ss?.process_ko ? [`원문 영상에서 확인한 사용 과정: ${ss.process_ko}${ss.required_props?.length ? ` / 필요한 도구: ${ss.required_props.join(', ')}` : ''}`] : []),
+          ...(sbNote.lines.length ? ['실제 사진에서 글로 뽑은 시연 장면(효과 장면 구성에 참고. 상품의 생김새는 위 상품 사진, 작동 방식은 이 상품의 근거가 우선):', ...sbNote.lines] : []),
           `상품: ${f.name}`, `사양: ${specs || '정보 없음'}`, `상품 설명: ${info?.summary || ''} ${(info?.features || []).join(' / ')}`, `확인된 특징: ${f.features.join(' / ') || '없음'}`, `장점: ${f.benefits.join(' / ') || '없음'}`,
           `추천 대상: ${f.targets.join(' / ') || '없음'}`, `사용 환경: ${f.environment || '일반 가정'}`, `생김새: ${a?.product_identity || ''}`,
           '', '1) physical (영어): 사진에서 크기·비율·원근이 현실과 똑같도록 이 상품의 실제 크기와 쓰는 방법을 적으세요.',

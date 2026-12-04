@@ -114,13 +114,15 @@ const PLACED_COMPOSITION = 'Eye-level shot that shows the whole product at full 
 function promptLines(v, opts = {}) {
   if (!v) return [];
   const g = (dim) => POOLS[dim].find((x) => x.id === v[dim]); // 예전에 저장된 값이 목록에 없으면 그 줄은 생략
+  // opts.recipe = 실제 사진에서 뽑은 장면 설명서(배경·빛·구도)가 있음 → 무작위 구도·배경·빛은 넣지 않고 사진 느낌·순간만
+  const free = !opts.recipe;
   const lines = ['VARIATION (make this photo look different from other photos; product itself unchanged):'];
-  if (v.angle && g('angle')) lines.push(`- Composition: ${opts.placed && !PLACED_ANGLES.has(v.angle) ? PLACED_COMPOSITION : g('angle').en}`);
-  if (v.framing && g('framing')) lines.push(`- Framing: ${g('framing').en} Keep the product seen from a viewpoint similar to the reference.`);
+  if (free && v.angle && g('angle')) lines.push(`- Composition: ${opts.placed && !PLACED_ANGLES.has(v.angle) ? PLACED_COMPOSITION : g('angle').en}`);
+  if (free && v.framing && g('framing')) lines.push(`- Framing: ${g('framing').en} Keep the product seen from a viewpoint similar to the reference.`);
   if (v.moment && g('moment')) lines.push(`- Moment: ${g('moment').en}`);
-  if (v.surface && g('surface') && !opts.placed) lines.push(`- Surface: the product rests on a ${g('surface').en} (only if it suits where this product is normally used; otherwise pick a believable surface of a similar tone).`);
-  if (v.interior && g('interior')) lines.push(`- Background style: a ${g('interior').en}, in the kind of room where this product is normally used.`);
-  if (v.light && g('light')) lines.push(`- Light: ${g('light').en}`);
+  if (free && v.surface && g('surface') && !opts.placed) lines.push(`- Surface: the product rests on a ${g('surface').en} (only if it suits where this product is normally used; otherwise pick a believable surface of a similar tone).`);
+  if (free && v.interior && g('interior')) lines.push(`- Background style: a ${g('interior').en}, in the kind of room where this product is normally used.`);
+  if (free && v.light && g('light')) lines.push(`- Light: ${g('light').en}`);
   if (v.look && g('look')) lines.push(`- Photo look: ${g('look').en}`);
   lines.push('- These variations change only the room, light and camera; they never change the product, its size or where and how it is placed.');
   return lines;

@@ -143,11 +143,11 @@ async function physicsCheck(ownerId, asset, refs, optics) {
 /** dry: 결과만 돌려주고 저장하지 않음 (운영 점검용 — 이미 만든 이미지의 상태를 바꾸지 않게) */
 /** 투사를 코드로 그려 넣은 이미지: 방향·위치는 렌즈에 맞춰 그렸으니, 합성 티와 화면 숫자 일치만 본다 */
 function compositeNote(info) {
-  return ['\n물리 점검(physics_correct): 이 사진의 투사된 시간과 렌즈 불빛·옅은 빛줄기는 렌즈 위치에서 곧게 이어지도록 나중에 그려 넣은 것이에요. 투사 방향·위치는 맞는 것으로 보고 physics_correct=true 로 두세요(그 밖의 그림자·반사는 평소처럼).',
+  return [`\n물리 점검(physics_correct): 이 사진의 투사된 시간과 렌즈 불빛${info.beam ? '·옅은 빛줄기' : ''}는 렌즈 위치에서 곧게 이어지도록 나중에 그려 넣은 것이에요. 투사 방향·위치는 맞는 것으로 보고 physics_correct=true 로 두세요(그 밖의 그림자·반사는 평소처럼).`,
     `대신 투사가 벽에 비친 빛처럼 자연스러운지 보세요. 오려 붙인 글자처럼 떠 보이거나, 벽보다 앞에 있는 것처럼 보이거나, 상품 화면 숫자(${info.time})와 다른 시간이면 realism 을 낮게 주고 failure_reasons 에 쓰세요.`].join('\n');
 }
 
-async function reviewImage(ownerId, asset, refs, { physical, operation, optics = null, projection = null, usageRefs = [], sceneNote = '', mustShow = '', dry = false } = {}) {
+async function reviewImage(ownerId, asset, refs, { physical, operation, optics = null, projection = null, usageRefs = [], sceneNote = '', mustShow = '', copyOf = null, dry = false } = {}) {
   const composited = !!projection?.applied;
   const passScore = settings.getSection('production').qa_pass_score;
   const sizeNote = physical && (physical.size || physical.handling) ? `\n상품의 실제 크기·사용 방법: ${[physical.size, physical.scale, physical.handling].filter(Boolean).join(' / ')}` : '';
@@ -165,6 +165,12 @@ async function reviewImage(ownerId, asset, refs, { physical, operation, optics =
   const r = await gem(ownerId, INTRO('AI 생성 이미지') + sizeNote + opNote + (composited ? compositeNote(projection) : physicsNote(optics)) + useNote + (sceneNote || '') + momentNote + fixNote, [...refs, ...usageRefs], [{ buffer: assets.readFile(asset), mime: asset.mime }]);
   const s = r.json;
   if (s && mustShow && s.key_moment_visible === false) s.critical_failures = [...new Set([...(s.critical_failures || []), '첫 장 핵심 장면 누락'])];
+  // 장면 참고 사진(다른 상품 사진 포함)과 거의 같은 이미지: 남의 사진을 베낀 것으로 보고 탈락 (참고 사진은 글로만 쓰므로 정상이라면 생기지 않음)
+  if (s && copyOf) {
+    s.critical_failures = [...new Set([...(s.critical_failures || []), '참고 사진과 거의 같은 이미지(복제 의심)'])];
+    s.failure_reasons = [...(s.failure_reasons || []), `장면 참고 사진(${copyOf.src === 'web' ? '검색' : copyOf.src === 'upload' ? '직접 올린 사진' : '사용 사진'})과 거의 같아요 (차이 ${copyOf.distance}/256)`];
+    if (!s.fix_en) s.fix_en = 'make a new original photo with a different room, camera position and arrangement; do not copy any existing photo';
+  }
   // 작동 방식이 틀리면 점수와 관계없이 탈락 (예: 하향 분사 제품이 위로 분사, 레버가 아닌 용기를 잡음)
   if (s && s.operation_correct === false) {
     s.critical_failures = [...new Set([...(s.critical_failures || []), '잘못된 사용 방법(잡는 위치·작동 부위·나오는 위치나 방향)'])];
@@ -186,7 +192,7 @@ async function reviewImage(ownerId, asset, refs, { physical, operation, optics =
   const fixEn = String(s.fix_en || '').replace(/\s+/g, ' ').trim().slice(0, 500);
   if (dry) return { asset_id: asset.id, total, status: st, critical: s.critical_failures, failure_reasons: s.failure_reasons, physics_correct: s.physics_correct, physics_issue: s.physics_issue, physics_read: phys?.read || null, fix_en: fixEn, model: r.model };
   const brief = composited ? (({ read, ...rest }) => ({ ...rest, note: read?.note || '' }))(projection) : null;
-  const out = store(asset.id, r.model, s, total, st, { ...(fixEn && !/[가-힣]/.test(fixEn) && st !== 'PASS' ? { fix_en: fixEn } : {}), ...(phys ? { physics: { read: phys.read, ok: phys.ok } } : {}), ...(brief ? { projection: brief } : {}) });
+  const out = store(asset.id, r.model, s, total, st, { ...(fixEn && !/[가-힣]/.test(fixEn) && st !== 'PASS' ? { fix_en: fixEn } : {}), ...(phys ? { physics: { read: phys.read, ok: phys.ok } } : {}), ...(brief ? { projection: brief } : {}), ...(copyOf ? { copy_of: copyOf } : {}) });
   return { ...out, extra_calls: phys ? 1 : 0 };
 }
 

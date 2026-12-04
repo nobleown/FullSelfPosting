@@ -621,8 +621,13 @@ async function stepAiImages(job) {
   if (process.env.NODE_ENV !== 'test') { try { await slow('webrefs', job.id, () => require('./refimages').collectWebRefs(job.owner_id, job.product_id)); } catch (e) { logError(job.owner_id, 'refimages', e, { job_id: job.id }); } }
   // 같은 모델명으로 구글 검색 → 실제 사용 사진 자동 확보 (작동 방식 분석·생성·검수 근거) — 상품마다 처음 한 번
   if (process.env.NODE_ENV !== 'test') { try { await slow('usagerefs', job.id, () => require('./refimages').collectUsageRefs(job.owner_id, job.product_id)); } catch (e) { logError(job.owner_id, 'refimages', e, { job_id: job.id, step: 'usage' }); } }
+  // 장면 설명서(벤치마킹): 같은 기능 상품·이 상품의 실제 사진에서 시연(B)·배경(C)만 글로 — 자동 검색은 상품마다 처음 한 번
+  // "A는 사진으로, B·C는 설명서로": 이미지 모델에는 판매 상품 사진만 넣고, 다른 사진은 글로만 전달
+  const scenebook = require('./scenebook');
+  try { await slow('scenebook', job.id, () => scenebook.collect(job.owner_id, job.product_id, { web: process.env.NODE_ENV !== 'test' })); } catch (e) { logError(job.owner_id, 'scenebook', e, { job_id: job.id }); }
+  const book = scenebook.get(job.product_id);
   const refs = analysisSvc.referenceImages(job.product_id, job.owner_id).slice(0, 3);
-  const usage = analysisSvc.usageRefs(job.product_id, job.owner_id).slice(0, 1); // 실제 사용 방법 사진 (사용 장면 이미지에만 추가 기준)
+  const usage = analysisSvc.usageRefs(job.product_id, job.owner_id).slice(0, 1); // 실제 사용 사진: 검수 비교 기준으로만 (생성 입력에는 넣지 않음)
   const mcfg = settings.getSection('models');
   // 원문 영상 장면 분석 (상품마다 처음 한 번): 원문의 실제 상황·분위기를 후킹·사용 장면에 반영
   if (process.env.NODE_ENV !== 'test') { try { await slow('source', job.id, () => require('./sourcescene').analyze(job.owner_id, job.product_id)); } catch (e) { logError(job.owner_id, 'sourcescene', e, { job_id: job.id }); } }
@@ -670,6 +675,8 @@ async function stepAiImages(job) {
         const pid = sibNow?.generated_asset_id || s.extra.prev_asset_id;
         prevFrame = pid ? db.one("SELECT * FROM media_assets WHERE id = ? AND deleted_at IS NULL", pid) : null;
         if (!s.extra.variety && sibNow) { const v = db.J(sibNow.extra, {}).variety; if (v) s.extra = { ...s.extra, variety: { ...v, role: 'effect' } }; } // 같은 빛·인테리어·느낌
+        if (!s.extra.recipe && sibNow) { const rc = db.J(sibNow.extra, {}).recipe; if (rc) s.extra = { ...s.extra, recipe: rc }; } // 같은 시연·배경 (같은 영상의 다음 장면)
+        if (!s.extra.recipe && prevFrame) { const ps = db.one('SELECT extra FROM generation_scenes WHERE generated_asset_id = ? ORDER BY id DESC LIMIT 1', prevFrame.id); const rc = ps && db.J(ps.extra, {}).recipe; if (rc) s.extra = { ...s.extra, recipe: rc }; } // 다시 만들기: 이전 장면과 같은 조합
       }
       // 시연 영상 시작 장면: 고른 이미지(끝 장면)를 첫 기준으로, 같은 사진의 몇 초 전 모습으로 고친다
       const isBefore = role === 'before';
@@ -681,12 +688,12 @@ async function stepAiImages(job) {
       }
       // 이미지마다 다른 구도·배경·빛·느낌 (같은 글 안에서 겹치지 않고, 최근 이미지와도 다르게). 재시도 때는 같은 연출 유지
       if (!s.extra.variety && !isBefore) s.extra = { ...s.extra, variety: variety.pick(job.owner_id, role, all.filter((x) => x.id !== s.id).map((x) => x.extra.variety)) };
-      // 사용 장면(②·③④)에는 실제 사용 사진을 마지막 기준 이미지로 함께 준다 → 잡는 법·나오는 곳을 그대로 따르게
-      const sceneRefs = isBefore ? [endFrame, ...refs.slice(0, 2)]
-        : usage.length && ['usage', 'effect'].includes(role) && !s.extra.safe_retry ? [...refs, usage[0]] : [...refs];
-      const usageIdx = sceneRefs.length > refs.length ? sceneRefs.length : 0;
+      // 이 이미지의 조합: A(판매 상품 사진) + B(시연 설명) + C(배경 설명). 재시도 때는 같은 조합 유지, 다시 만들기마다 다른 조합
+      if (!s.extra.recipe && !isBefore && book) { const rc = scenebook.pick(book, { seq: scenebook.uses(job.product_id) }); if (rc) s.extra = { ...s.extra, recipe: rc }; }
+      // 기준 이미지는 판매 상품 사진만 (사용 사진·참고 사진은 글로만 전달: 상품이 섞이거나 그 사진을 베끼지 않게)
+      const sceneRefs = isBefore ? [endFrame, ...refs.slice(0, 2)] : [...refs];
       if (prevFrame && !s.extra.safe_retry) sceneRefs.push(prevFrame);
-      const extras = { source: sourceScene, single, prevFrameIndex: prevFrame && !s.extra.safe_retry ? sceneRefs.length : 0, physical: creative?.physical, operation: creative?.operation, look: creative?.look, optics: creative?.optics, usageRefIndex: usageIdx, sceneOverride: s.extra.scene_override, instruction: s.extra.instruction_en, person, request: oc.image_request_en, fixNotes: s.extra.fix_notes };
+      const extras = { source: sourceScene, single, prevFrameIndex: prevFrame && !s.extra.safe_retry ? sceneRefs.length : 0, physical: creative?.physical, operation: creative?.operation, look: creative?.look, optics: creative?.optics, recipe: isBefore ? null : scenebook.resolve(book, s.extra.recipe), sceneOverride: s.extra.scene_override, instruction: s.extra.instruction_en, person, request: oc.image_request_en, fixNotes: s.extra.fix_notes };
       const prompt = isBefore ? (s.extra.start_kind === 'shorts' ? analysisSvc.buildStartScenePrompt(analysis, s.extra.start_en, s.extra.look, s.extra.display) : analysisSvc.buildBeforeFramePrompt(analysis, sourceScene, s.extra.start_en, s.extra.display))
         : s.extra.safe_retry || s.extra.qa_retry ? analysisSvc.buildImagePrompt(analysis, null, null, 'plain', null, 0, { physical: creative?.physical, operation: creative?.operation, look: creative?.look, optics: creative?.optics, fixNotes: s.extra.fix_notes, attempt: (Number(s.extra.qa_tries) || 1) + 1, person })
         : analysisSvc.buildImagePrompt(analysis, tpl, creative, role, s.extra.variety, effIdx, extras);
@@ -798,7 +805,8 @@ async function composeProjection(job, s, buffer, mime, optics) {
   if (s.extra.role === 'before' || !projection.active(optics)) return { buffer, info: null };
   try {
     geminiCall(job);
-    const r = await projection.apply(job.owner_id, buffer, sniffMime(buffer, mime), optics, { seed: s.id });
+    // 투사 크기·빛줄기는 참고 사진에서 본 대로 (근거가 없으면 빛줄기 없음)
+    const r = await projection.apply(job.owner_id, buffer, sniffMime(buffer, mime), optics, { seed: s.id, style: require('./scenebook').projectionStyle(require('./scenebook').get(job.product_id)) });
     const { read, ...brief } = r.info;
     sceneUpdate(s.id, { extra: { ...s.extra, projection: { ...brief, note: read?.note || '' } } });
     s.extra = { ...s.extra, projection: { ...brief, note: read?.note || '' } };
@@ -838,7 +846,9 @@ async function finishImage(job, s, buf, refs, ref, design = null) {
     const ssNow = require('./sourcescene').get(job.product_id);
     const isHook = (s.extra.role || (s.scene_order === 1 ? 'hook' : '')) === 'hook';
     const mustShow = isHook && require('./sourcescene').usable(ssNow) ? (ssNow.must_show_ko || ssNow.key_moment_ko || '') : '';
-    const r = await review.reviewImage(job.owner_id, asset, refs, { physical: design?.physical, operation: design?.operation, optics: design?.optics, projection: design?.projection, usageRefs: design?.usage || [], sceneNote: require('./sourcescene').reviewNote(ssNow), mustShow });
+    // 참고 사진(다른 상품 사진 포함)과 거의 같은 이미지면 복제로 보고 탈락
+    const copyOf = await require('./scenebook').copyCheck(require('./scenebook').get(job.product_id), buf).catch(() => null);
+    const r = await review.reviewImage(job.owner_id, asset, refs, { physical: design?.physical, operation: design?.operation, optics: design?.optics, projection: design?.projection, usageRefs: design?.usage || [], sceneNote: require('./sourcescene').reviewNote(ssNow), mustShow, copyOf });
     for (let i = 0; i < (r.extra_calls || 0); i++) geminiCall(job); // 투사·빛 물리 검사 (따로 1회)
     sceneUpdate(s.id, { validation_status: r.status });
     if (r.status === 'FAIL') {

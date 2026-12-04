@@ -107,7 +107,7 @@ async function extractAttributes(ownerId, productId) {
   const visual = require('./visual');
   const urls = post ? db.J(post.media, []).map((m) => (m?.type === 'video' ? m.thumb : m?.url)).filter(Boolean).slice(0, 3) : [];
   for (const im of (await Promise.all(urls.map((u) => visual.fetchSmall(ownerId, u).catch(() => null)))).filter(Boolean)) parts.push(gemini.imagePart(im.buf, im.mime));
-  const imgs = db.all("SELECT * FROM media_assets WHERE product_id = ? AND asset_type='image' AND deleted_at IS NULL ORDER BY sort_order LIMIT 2", productId);
+  const imgs = db.all("SELECT * FROM media_assets WHERE product_id = ? AND asset_type='image' AND kind != 'scene_ref' AND deleted_at IS NULL ORDER BY sort_order LIMIT 2", productId);
   for (const a of imgs) parts.push(gemini.imagePart(assets.readFile(a), a.mime));
   const schema = {
     type: 'OBJECT',

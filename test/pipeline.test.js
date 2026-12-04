@@ -1500,7 +1500,7 @@ test('작동 방식 바로잡기: 판매자 메모(한국어→영문)가 지시
   assert.equal((await creativeSvc.setOperationNote(OWNER, pid, '')).user_note, null, '비우면 삭제');
 });
 
-test('실제 사용 사진 근거: 업로드한 사용 사진으로 작동 방식 재분석, 사용 장면 이미지에만 기준 이미지로 추가, 검수도 비교', async () => {
+test('실제 사용 사진 근거: 업로드한 사용 사진으로 작동 방식 재분석, 생성에는 글(장면 설명서)로만 전달, 검수는 사진으로 비교', async () => {
   const creativeSvc = require('../server/services/creative');
   const pid = Number(db.run("INSERT INTO products (owner_id, title, stage, attributes) VALUES (?, '사용사진 상품', 'produce', ?)", OWNER,
     JSON.stringify({ creative: { angle_id: 'daily_scene', scene: 's', physical: { size: '100ml' }, operation: { grip: 'old guess' }, design_version: 3, usage_key: '', effect_scenes: [{ scene: 'a', scene_ko: 'a' }, { scene: 'b', scene_ko: 'b' }] } })).lastInsertRowid);
@@ -1527,8 +1527,15 @@ test('실제 사용 사진 근거: 업로드한 사용 사진으로 작동 방�
   const jid = Number(db.run("INSERT INTO generation_jobs (owner_id, product_id, generation_options, idempotency_key, budget_cap_krw, job_status, plan) VALUES (?, ?, '{}', 'us-1', 250, 'generating_ai_image', ?)",
     OWNER, pid, JSON.stringify({ options: { ai_image: true }, reference_asset_id: prodRef.id, finals: [], ai_images: [] })).lastInsertRowid);
   db.run("INSERT INTO generation_scenes (job_id, scene_order, scene_type, duration, model_id, scene_status, extra) VALUES (?, 1, 'ai_image', 0, 'fal-ai/gpt-image-1.5/edit', 'pending', ?)", jid, JSON.stringify({ role: 'effect', effect_index: 0 }));
-  const bodies = []; let reviewImgs = 0;
+  const bodies = []; let reviewImgs = 0; let sbImgs = 0;
   mk = apiMock([
+    // 장면 설명서: 사용 사진에서 시연·배경을 글로 (상품 생김새는 쓰지 않음)
+    [(u, o) => /generateContent/.test(u) && (JSON.parse(o.body).contents[0].parts[0].text || '').includes('장면 설명서'), (u, o) => {
+      sbImgs = JSON.parse(o.body).contents[0].parts.filter((x) => x.inlineData).length;
+      return geminiReply({ items: [{ index: 1, usable: true, same_product: true, ad_graphics: false, score: 88, demo_en: 'One hand squeezes the product above a salad bowl and a fine mist falls straight down.', demo_ko: '샐러드 위에서 눌러 분사',
+        background_en: 'A bright home kitchen counter with a wooden cutting board and a salad bowl, late morning.', background_ko: '밝은 주방 조리대', light_en: 'Soft window daylight from the left.', camera_en: 'Eye-level, close, the product in the right third of the frame.',
+        effect_visible: true, effect_where_en: 'below the product', effect_size_ratio: 0, beam_visible: false }] });
+    }],
     [(u, o) => /queue\.fal\.run\/fal-ai\/.+\/edit$/.test(u) && o.method === 'POST', (u, o) => { bodies.push(JSON.parse(o.body)); return json(200, { request_id: 'us-1', status_url: 'https://queue.fal.run/x/requests/us-1/status', response_url: 'https://queue.fal.run/x/requests/us-1' }); }],
     [/requests\/us-1\/status/, () => json(200, { status: 'COMPLETED' })], [/requests\/us-1$/, () => json(200, { images: [{ url: 'https://fal.media/out/ai.jpg' }] })],
     [(u, o) => /generateContent/.test(u) && (JSON.parse(o.body).contents[0].parts[0].text || '').includes('실제 판매 상품의 기준 이미지'), (u, o) => {
@@ -1539,8 +1546,11 @@ test('실제 사용 사진 근거: 업로드한 사용 사진으로 작동 방�
   ]);
   for (let i = 0; i < 4; i++) await production.advance(jid);
   mk.restore();
-  assert.equal(bodies[0].image_urls.length, 2, '상품 사진 + 사용 사진');
-  assert.ok(bodies[0].prompt.includes('REFERENCE IMAGE 2 is a real photo of this product being used') && bodies[0].prompt.includes('exact output point'));
+  // A는 사진으로, B·C는 설명서로: 이미지 모델에는 판매 상품 사진만, 사용 사진은 글로
+  assert.equal(sbImgs, 2, '설명서 뽑기: 판매 사진(비교) + 사용 사진');
+  assert.equal(bodies[0].image_urls.length, 1, '이미지 모델 입력은 판매 상품 사진만');
+  assert.ok(!bodies[0].prompt.includes('REFERENCE IMAGE 2') && bodies[0].prompt.includes('exact output point'));
+  assert.ok(bodies[0].prompt.includes('SCENE RECIPE') && bodies[0].prompt.includes('bright home kitchen counter') && bodies[0].prompt.includes('fine mist falls straight down'), bodies[0].prompt);
   assert.equal(reviewImgs, 3, '검수: 상품 사진 + 사용 사진 + 대상');
 });
 
@@ -2831,7 +2841,15 @@ test('시간 투사(프로젝션 시계): AI는 투사를 끈 방만 그리고, 
   assert.ok(lit > 500, `투사된 숫자 (${lit}px)`);
   assert.ok(at(px.lens.x, px.lens.y)[0] > 200, '렌즈 불빛');
   assert.deepEqual(at(20, 1000), [40, 40, 40], '먼 곳은 그대로');
-  assert.ok(at(px.lens.x, px.lens.y - 40)[0] > 45, '렌즈에서 투사 쪽으로 옅은 빛줄기');
+  assert.ok(at(px.lens.x, px.lens.y - 40)[0] <= 42, '기본: 공중 빛줄기 없음 (실제 사용 사진에는 거의 안 보임)');
+  const rgbB = new Uint8ClampedArray(768 * 1024 * 3).fill(40);
+  projection.render(rgbB, 768, 1024, pl, { time: '12:00', ampm: 'PM', color: 'red', beam: true });
+  assert.ok(rgbB[((px.lens.y - 40) * 768 + px.lens.x) * 3] > 45, '참고 사진에 빛줄기가 보이면 옅게 그림');
+  // 참고 사진에서 본 투사 크기(상품 폭 대비)로, 자리보다 크게는 안 그림
+  const prodW = px.product.x1 - px.product.x0;
+  const smallPl = projection.place(px, 768, 1024, lay, { sizeRatio: 0.6 });
+  assert.ok(!smallPl.skip && Math.abs(smallPl.pw - Math.round(0.6 * prodW)) <= 2 && smallPl.pw < pl.pw, JSON.stringify({ smallPl, prodW, pw: pl.pw }));
+  assert.ok(projection.place(px, 768, 1024, lay, { sizeRatio: 2.2 }).pw <= pl.pw);
   // 합성해도 원본의 메타데이터(AI 출처 정보 등)는 그대로
   const app1 = Buffer.concat([Buffer.from([0xff, 0xe1, 0x00, 0x0c]), Buffer.from('Exif\0\0AIGN')]);
   const src = Buffer.concat([Buffer.from([0xff, 0xd8]), app1, Buffer.from([0xff, 0xda, 0x00, 0x02, 0xff, 0xd9])]);
@@ -2965,4 +2983,119 @@ test('사진 움직임 영상: 합격·승인 이미지로만(고른 이미지�
   } catch (e) {
     assert.ok(!['QA_FAILED', 'RIGHTS_UNVERIFIED'].includes(e.code), `게시 소재 검증에서 막히면 안 됨: ${e.code} ${e.message}`);
   }
+});
+
+test('장면 설명서(A는 사진으로, B·C는 설명서로): 같은 기능 상품 실제 사진 → 시연·배경 글만, 이미지 모델에는 판매 사진만, 이미지마다 다른 조합, 복제 검사', async () => {
+  const sb = require('../server/services/scenebook');
+  const { execFileSync } = require('node:child_process');
+  const tex = (name, src) => { const f = require('node:path').join(dir, name); execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', `${src}=size=800x1000:rate=1`, '-frames:v', '1', '-q:v', '2', f]); return fs.readFileSync(f); };
+  // 1) 조합·지시문·투사 규칙 (순수 함수)
+  const it = (id, o) => sb.itemOf({ usable: true, score: 70, ...o }, { id, src: 'web' });
+  const book = { items: [
+    it('w1', { score: 90, demo_en: 'Two hands hold the product and press the top button.', background_en: 'A bedside table in a dim bedroom.', light_en: 'Warm lamp light.', camera_en: 'Eye-level, medium distance.', effect_visible: true, effect_size_ratio: 1.4 }),
+    it('w2', { score: 80, background_en: 'A white desk by a window with a laptop.', light_en: 'Daylight.', camera_en: 'Slightly high angle.', effect_visible: true, effect_size_ratio: 1.0 }),
+    it('w3', { score: 75, ad_graphics: true, demo_en: 'A hand turns the projector head.', background_en: 'A wooden table against a white wall.', camera_en: 'Close.', effect_visible: true, effect_size_ratio: 3, beam_visible: true }),
+    sb.itemOf({ usable: false, score: 95, background_en: 'A white studio.' }, { id: 'w4', src: 'web' }),
+  ] };
+  const r0 = sb.pick(book, { seq: 0 }); const r1 = sb.pick(book, { seq: 1 });
+  assert.equal(r0.b, 'w1'); assert.notEqual(r0.c, r0.b, 'B(시연)와 C(배경)는 가능하면 다른 사진에서');
+  assert.notDeepEqual(r0, r1, '다음 이미지는 다른 조합');
+  assert.ok(![r0.b, r0.c, r1.b, r1.c].includes('w4'), '실제 사용 장면이 아닌 사진은 안 씀');
+  const rec = sb.resolve(book, r0);
+  const lines = sb.promptLines(rec, { role: 'usage' }).join('\n');
+  assert.ok(lines.includes('SCENE RECIPE') && lines.includes('press the top button') && lines.includes('never the product'), lines);
+  const comp = sb.promptLines(rec, { role: 'hook', composite: true }).join('\n');
+  assert.ok(!comp.includes('press the top button') && !comp.includes('- Light:') && comp.includes('Adapt it to the hook concept'), '투사 합성 상품: 시연·빛 줄은 빼고 배경·구도만');
+  assert.deepEqual(sb.promptLines(rec, { role: 'plain' }), []);
+  const pr = analysis.buildImagePrompt({ product_name: 'x' }, null, null, 'usage', require('../server/services/variety').pick(OWNER, 'usage', []), 0, { recipe: rec });
+  assert.ok(pr.includes('SCENE RECIPE') && !pr.includes('- Background style:') && !pr.includes('- Framing:'), '설명서가 있으면 무작위 배경·구도 대신');
+  assert.deepEqual(sb.projectionStyle(book), { beam: false, size_ratio: 1.4, evidence: 2 }, '광고 그래픽 사진의 효과(빛줄기)는 믿지 않음');
+  assert.equal(sb.projectionStyle({ items: [] }).beam, false, '근거 없으면 빛줄기 없음');
+  assert.equal(sb.itemOf({ usable: true, demo_en: '손으로 잡음' }, { id: 'k' }).demo_en, '', '영어 칸의 한국어는 버림');
+
+  // 2) 자동 검색: 같은 기능 상품 → 사진은 저장하지 않고 글·출처·해시만, 쿠팡 페이지는 안 가져옴
+  const pid = Number(db.run("INSERT INTO products (owner_id, title, stage, attributes) VALUES (?, '프로젝션 시계 X', 'produce', ?)", OWNER, JSON.stringify({ category: '탁상시계' })).lastInsertRowid);
+  const prodRef = await assets.saveBuffer({ ownerId: OWNER, productId: pid, buffer: makeImage(dir, 'sb-prod.jpg', 'black'), kind: 'original_image', sourceType: 'coupang', rights: 'supplier' });
+  const webA = tex('sb-a.jpg', 'testsrc'); const webB = tex('sb-b.jpg', 'cellauto'); const upImg = tex('sb-up.jpg', 'testsrc2'); const useImg = tex('sb-use.jpg', 'mandelbrot');
+  for (const b of [webA, upImg, useImg]) assert.ok(await sb.hashOf(b), '무늬 있는 사진은 해시가 나옴');
+  assert.equal(await sb.hashOf(makeImage(dir, 'sb-flat.jpg', 'gray')), null, '민무늬 사진은 비교 안 함(오탐 방지)');
+  let searchPrompt = ''; const EXTRACT = (u, o) => /generateContent/.test(u) && (JSON.parse(o.body).contents[0].parts[0].text || '').includes('장면 설명서');
+  const ITEM = (o) => ({ index: 1, usable: true, same_product: false, ad_graphics: false, score: 86, demo_en: '', demo_ko: '', background_en: '', background_ko: '', light_en: '', camera_en: '', effect_visible: false, effect_where_en: '', effect_size_ratio: 0, beam_visible: false, ...o });
+  let mk = mockFetch([
+    [(u, o) => /generateContent/.test(u) && JSON.parse(o.body).tools, (u, o) => { searchPrompt = JSON.parse(o.body).contents[0].parts[0].text; return json(200, { candidates: [{ content: { parts: [{ text: 'ok' }] }, groundingMetadata: { groundingChunks: [{ web: { uri: 'https://review.example/p1', title: 'r' } }, { web: { uri: 'https://www.coupang.com/vp/products/1', title: 'c' } }] } }] }); }],
+    [/review\.example\/p1/, () => new Response('<html><img src="https://img.example/a.jpg"><img src="https://img.example/b.jpg"></html>', { status: 200 })],
+    [/img\.example\/a\.jpg/, () => bin(webA, 'image/jpeg')], [/img\.example\/b\.jpg/, () => bin(webB, 'image/jpeg')],
+    [EXTRACT, () => geminiReply({ items: [ITEM({ demo_en: 'A hand rests on the product top while the time shows on the wall above.', demo_ko: '손을 얹고 벽에 시간', background_en: 'A nightstand beside a bed, at night.', background_ko: '침대 옆 협탁', light_en: 'Dim room lit by the display.', camera_en: 'Eye-level, medium distance.', effect_visible: true, effect_size_ratio: 1.2 }),
+      ITEM({ index: 2, usable: false, ad_graphics: true, score: 20 })] })],
+  ]);
+  const out = await sb.collect(OWNER, pid);
+  mk.restore();
+  assert.ok(searchPrompt.includes('같은 종류·같은 기능') && searchPrompt.includes('프로젝션 시계 X'), searchPrompt);
+  assert.ok(!mk.calls.some((c) => /coupang\.com/.test(c.url)), '쿠팡 페이지는 가져오지 않음');
+  assert.equal(out.added, 1);
+  const web = sb.get(pid).items;
+  assert.equal(web.length, 1); assert.equal(web[0].src, 'web'); assert.ok(web[0].hash && web[0].page === 'https://review.example/p1');
+  assert.equal(db.one('SELECT COUNT(*) AS c FROM media_assets WHERE product_id = ?', pid).c, 1, '검색한 남의 사진은 저장하지 않음');
+  mk = mockFetch([]);
+  await sb.collect(OWNER, pid);
+  mk.restore();
+  assert.equal(mk.calls.length, 0, '자동 검색은 상품마다 한 번');
+
+  // 3) 직접 올린 참고 사진: 게시·생성 기준에서 빠지고 글로만
+  mk = mockFetch([[EXTRACT, () => geminiReply({ items: [ITEM({ score: 80, demo_en: 'Two hands set the product down on a desk.', demo_ko: '책상에 올려 둠', background_en: 'A tidy home office desk with a plant.', background_ko: '홈오피스 책상', light_en: 'Daylight from a window.', camera_en: 'Slightly high angle, close.' })] })]]);
+  const up = await sb.addUpload(OWNER, pid, upImg);
+  mk.restore();
+  assert.equal(up.asset.kind, 'scene_ref');
+  assert.equal(db.one('SELECT include_in_post FROM media_assets WHERE id = ?', up.asset.id).include_in_post, 0);
+  assert.ok(!analysis.referenceImages(pid, OWNER).some((x) => x.id === up.asset.id) && !analysis.usageRefs(pid, OWNER).some((x) => x.id === up.asset.id), '상품 기준 사진·사용 사진과 분리');
+  assert.ok(sb.get(pid).items.some((i) => i.asset_id === up.asset.id && i.src === 'upload' && i.usable));
+
+  // 4) 제작: 이미지 모델에는 판매 사진만 (사용 사진·참고 사진은 글로), 이미지마다 다른 조합
+  const use = await assets.saveBuffer({ ownerId: OWNER, productId: pid, buffer: useImg, kind: 'original_image', sourceType: 'usage_ref', rights: 'reference_only' });
+  db.run('UPDATE media_assets SET include_in_post = 0 WHERE id = ?', use.id);
+  const mkJob = (key, roles) => {
+    const jid = Number(db.run("INSERT INTO generation_jobs (owner_id, product_id, generation_options, idempotency_key, budget_cap_krw, job_status, plan) VALUES (?, ?, '{}', ?, 400, 'generating_ai_image', ?)",
+      OWNER, pid, key, JSON.stringify({ options: { ai_image: true }, reference_asset_id: prodRef.id, finals: [], ai_images: [] })).lastInsertRowid);
+    roles.forEach((role, i) => db.run("INSERT INTO generation_scenes (job_id, scene_order, scene_type, duration, model_id, scene_status, extra) VALUES (?, ?, 'ai_image', 0, 'fal-ai/gpt-image-1.5/edit', 'pending', ?)", jid, i + 1, JSON.stringify({ role })));
+    return jid;
+  };
+  const run = async (jid, result) => {
+    const bodies = []; let extractImgs = 0; let rev = 0;
+    const m2 = apiMock([
+      [EXTRACT, (u, o) => { extractImgs = JSON.parse(o.body).contents[0].parts.filter((x) => x.inlineData).length; return geminiReply({ items: [ITEM({ same_product: true, score: 90, demo_en: 'One hand presses the top snooze bar while the product stands on a nightstand.', demo_ko: '윗면 버튼 누름', background_en: 'A bedroom nightstand with a book.', background_ko: '침실 협탁', camera_en: 'Eye-level, close.' })] }); }],
+      [(u, o) => /queue\.fal\.run\/fal-ai\/.+\/edit$/.test(u) && o.method === 'POST', (u, o) => { bodies.push(JSON.parse(o.body)); const n = bodies.length; return json(200, { request_id: `sb-${jid}-${n}`, status_url: `https://queue.fal.run/x/requests/sb-${jid}-${n}/status`, response_url: `https://queue.fal.run/x/requests/sb-${jid}-${n}` }); }],
+      [/requests\/sb-\d+-\d+\/status/, () => json(200, { status: 'COMPLETED' })], [/requests\/sb-\d+-\d+$/, () => json(200, { images: [{ url: `https://fal.media/out/${result}` }] })],
+      [/fal\.media\/out\/copy\.jpg/, () => bin(webA, 'image/jpeg')],
+      [(u, o) => /generateContent/.test(u) && (JSON.parse(o.body).contents[0].parts[0].text || '').includes('실제 판매 상품의 기준 이미지'), () => { rev++; return geminiReply(PASS_REVIEW); }],
+    ]);
+    for (let i = 0; i < 6; i++) await production.advance(jid);
+    m2.restore();
+    return { bodies, extractImgs, rev };
+  };
+  const j1 = mkJob('sb-1', ['hook', 'usage']);
+  const s1 = await run(j1, 'ai.jpg');
+  assert.equal(s1.extractImgs, 2, '새로 생긴 사용 사진만 설명서로 (판매 사진 + 사용 사진)');
+  assert.equal(s1.bodies.length, 2);
+  for (const b of s1.bodies) {
+    assert.equal(b.image_urls.length, 1, '이미지 모델 입력은 판매 상품 사진만');
+    assert.ok(b.prompt.includes('SCENE RECIPE') && !b.prompt.includes('REFERENCE IMAGE 2'), b.prompt);
+  }
+  const recs = db.all("SELECT extra FROM generation_scenes WHERE job_id = ? ORDER BY scene_order", j1).map((r) => db.J(r.extra, {}).recipe);
+  assert.ok(recs[0] && recs[1] && JSON.stringify(recs[0]) !== JSON.stringify(recs[1]), `이미지마다 다른 조합 ${JSON.stringify(recs)}`);
+  assert.equal(db.all("SELECT validation_status FROM generation_scenes WHERE job_id = ?", j1).filter((r) => r.validation_status === 'PASS').length, 2);
+
+  // 5) 복제 검사: 참고 사진과 거의 같은 이미지는 탈락
+  const j2 = mkJob('sb-2', ['usage']);
+  await run(j2, 'copy.jpg');
+  const qr = db.one('SELECT q.* FROM quality_reviews q JOIN media_assets a ON a.id = q.asset_id WHERE a.job_id = ? ORDER BY q.id LIMIT 1', j2);
+  assert.equal(qr.review_status, 'FAIL');
+  assert.ok(qr.critical_failure && qr.failure_reasons.includes('장면 참고 사진(검색)과 거의 같아요'), qr.failure_reasons);
+  assert.equal(JSON.parse(qr.technical).copy_of.src, 'web');
+
+  // 6) 빼기: 검색 사진은 다시 찾아도 넣지 않고, 올린 사진은 보관 처리
+  const wid = sb.get(pid).items.find((i) => i.src === 'web').id;
+  const after = sb.remove(OWNER, pid, wid);
+  assert.ok(!after.items.some((i) => i.id === wid) && after.removed.includes('https://img.example/a.jpg'));
+  sb.remove(OWNER, pid, `a${up.asset.id}`);
+  assert.ok(db.one('SELECT deleted_at FROM media_assets WHERE id = ?', up.asset.id).deleted_at);
 });

@@ -464,11 +464,37 @@ r.post('/products/:id/design', heavy('design', (req) => req.params.id, async (re
   products.getOwned(pid, uid(req));
   // 구글 검색으로 실제 사용 사진을 먼저 자동 확보 → 그 사진을 근거로 작동 방식 분석
   const usage = await require('../services/refimages').collectUsageRefs(uid(req), pid).catch(() => null);
+  // 장면 설명서: 같은 기능 상품의 실제 사진에서 시연·배경만 글로 (상품마다 처음 한 번 자동 검색)
+  const sb = require('../services/scenebook');
+  await sb.collect(uid(req), pid).catch(() => null);
   const cr = require('../services/creative');
   const design = await cr.ensureDesign(uid(req), pid, { effects: true });
   const optics = await cr.ensureOptics(uid(req), pid).catch(() => null);
-  return { ...design, optics, usage, usage_count: analysisSvc.usageRefs(pid, uid(req)).length };
+  return { ...design, optics, usage, usage_count: analysisSvc.usageRefs(pid, uid(req)).length, scene_book: sb.view(sb.get(pid)) };
 }));
+// 장면 설명서 (A는 사진으로, B·C는 설명서로): 같은 기능 상품의 실제 사진에서 뽑은 시연·배경 글
+r.get('/products/:id/scene-book', (req, res) => { const pid = int(req.params.id); products.getOwned(pid, uid(req)); const sb = require('../services/scenebook'); res.json({ scene_book: sb.view(sb.get(pid)) }); });
+// 다시 찾기 (자동 검색을 새로): 약 4~8원
+r.post('/products/:id/scene-book', heavy('scene_book', (req) => req.params.id, async (req) => {
+  const pid = int(req.params.id);
+  products.getOwned(pid, uid(req));
+  const sb = require('../services/scenebook');
+  const out = await sb.collect(uid(req), pid, { web: true, force: !!req.body?.force });
+  return { scene_book: sb.view(sb.get(pid)), added: out.added || 0, error: out.error || out.skipped || null };
+}));
+// 참고 사진 직접 올리기 (비슷한 상품의 상세페이지·후기 사진 등): 글로만 뽑아 쓰고 이미지 생성·게시에는 넣지 않음
+r.post('/products/:id/scene-refs', express.raw({ type: () => true, limit: 15 * 1024 * 1024 }), a(async (req, res) => {
+  const pid = int(req.params.id);
+  const sb = require('../services/scenebook');
+  const out = await sb.addUpload(uid(req), pid, req.body);
+  const it = sb.get(pid)?.items.find((i) => i.asset_id === out.asset.id) || null;
+  res.json({ scene_book: sb.view(sb.get(pid)), item: it ? { id: it.id, usable: it.usable } : null, error: out.error || out.skipped || null });
+}));
+r.delete('/products/:id/scene-book/:item', (req, res) => {
+  const pid = int(req.params.id);
+  const sb = require('../services/scenebook');
+  res.json({ scene_book: sb.view(sb.remove(uid(req), pid, String(req.params.item))) });
+});
 // 실제 사용 방법 사진 올리기 (상세페이지 사용 장면 캡처 등) → 작동 방식 다시 분석. 생성·검수 참고 전용, 게시 안 함
 r.post('/products/:id/usage-refs', express.raw({ type: () => true, limit: 15 * 1024 * 1024 }), a(async (req, res) => {
   const pid = int(req.params.id);

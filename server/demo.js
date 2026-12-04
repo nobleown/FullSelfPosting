@@ -1124,7 +1124,13 @@ async function runProbeProj2(runId) {
   const source = ss.get(pid);
   const refs = an.referenceImages(pid, owner).slice(0, 3);
   const variety = require('./services/variety').pick(owner, 'hook', []);
-  const prompt = an.buildImagePrompt(an.latest(pid)?.analysis, null, creative, 'hook', variety, 0, { source, single: false, prevFrameIndex: 0, physical: creative.physical, operation: creative.operation, look: creative.look, optics, usageRefIndex: 0, person: {} });
+  // 장면 설명서(같은 기능 상품 실제 사진 → 시연·배경 글): 운영과 같은 방식으로
+  const sb = require('./services/scenebook');
+  const sbr = await sb.collect(owner, pid, { web: true }).catch((e) => ({ error: e.message }));
+  const book = sb.get(pid);
+  log(`probeproj2 장면 설명서 added=${sbr?.added ?? '-'} err=${sbr?.error || ''} ${short(JSON.stringify(sb.view(book)), 3000)}`);
+  const recipe = sb.resolve(book, sb.pick(book, { seq: sb.uses(pid) }));
+  const prompt = an.buildImagePrompt(an.latest(pid)?.analysis, null, creative, 'hook', variety, 0, { source, single: false, prevFrameIndex: 0, physical: creative.physical, operation: creative.operation, look: creative.look, optics, recipe, person: {} });
   log(`probeproj2 ${runId} 시작 #${pid} refs=${refs.map((r) => r.id).join(',')} 지시문 ${short(prompt, 3000)}`);
   const model = 'fal-ai/flux-2-pro/edit';
   const cfg = settings.getSection('models').image[model] || {};
@@ -1139,7 +1145,7 @@ async function runProbeProj2(runId) {
   } catch (e) { log(`probeproj2 생성 실패 ${e.code || ''} ${short(e.detail || e.message, 300)}`); return; }
   budget.recordSpent({ ownerId: owner, provider: 'fal', modelId: model, krw: budget.imageAttemptKrw(model) - gk, note: `운영 점검: 투사 합성 시험 이미지 1장 · 상품 #${pid} (스레드 한도와 별도)` });
   let comp;
-  try { comp = await projection.apply(owner, buf, 'image/jpeg', optics, { seed: 7 }); } catch (e) { log(`probeproj2 합성 실패 ${short(e.message, 300)}`); comp = { buffer: buf, info: { applied: false, reason: 'error' } }; }
+  try { comp = await projection.apply(owner, buf, 'image/jpeg', optics, { seed: 7, style: sb.projectionStyle(book) }); } catch (e) { log(`probeproj2 합성 실패 ${short(e.message, 300)}`); comp = { buffer: buf, info: { applied: false, reason: 'error' } }; }
   log(`probeproj2 합성 ${short(JSON.stringify(comp.info), 1200)}`);
   const asset = await assets.saveBuffer({ ownerId: owner, productId: pid, buffer: comp.buffer, kind: 'ai_image', sourceType: 'ai_generation', rights: 'ai_from_verified', rightsNote: '운영 점검 · 투사 합성 시험', aiGenerated: true, model, allowDuplicate: true });
   db.run('UPDATE media_assets SET include_in_post = 0 WHERE id = ?', asset.id);

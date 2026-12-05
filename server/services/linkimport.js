@@ -39,12 +39,12 @@ function parseLink(input) {
   try { u = new URL(raw); } catch { return null; }
   const host = u.hostname.toLowerCase();
   if (/(^|\.)(douyin|iesdouyin)\.com$/.test(host)) {
-    const id = (u.pathname.match(/\/(?:video|note|slides|share\/video|share\/note)\/(\d{8,})/) || [])[1] || u.searchParams.get('modal_id') || u.searchParams.get('vid') || null;
+    const id = (u.pathname.match(/\/(?:video|note|slides|share\/video|share\/note|share\/slides)\/(\d{8,})/) || [])[1] || u.searchParams.get('modal_id') || u.searchParams.get('vid') || null;
     return { platform: 'douyin', url: u.toString(), id: id && /^\d{8,}$/.test(id) ? id : null };
   }
   if (/(^|\.)xiaohongshu\.com$/.test(host) || /(^|\.)xhslink\.(com|cn)$/.test(host)) {
     const id = (u.pathname.match(/\/(?:explore|discovery\/item|item)\/([0-9a-f]{24})/i) || [])[1] || null;
-    return { platform: 'xiaohongshu', url: u.toString(), id };
+    return { platform: 'xiaohongshu', url: u.toString(), id, xsec_token: u.searchParams.get('xsec_token') || null };
   }
   return null;
 }
@@ -55,8 +55,54 @@ async function tget(ownerId, p, params) {
   const c = creds.resolve(ownerId, 'tikhub');
   const ep = settings.getSection('endpoints');
   const url = `${ep.tikhub_base}${p}?${new URLSearchParams(Object.entries(params).filter(([, v]) => v != null && v !== '')).toString()}`;
-  const r = await request('tikhub', url, { headers: { Authorization: `Bearer ${c.api_key}` }, ownerId, timeoutMs: 60000 });
+  const r = await request('tikhub', url, { headers: { Authorization: `Bearer ${c.api_key}` }, ownerId, timeoutMs: 45000 });
   return r.body;
+}
+// TikHub 일시 장애(400 "Please retry" 등, 과금 없음)는 한 번 더 시도
+const RETRY = ['PROVIDER_UNAVAILABLE', 'PROVIDER_RATE_LIMITED', 'PROVIDER_NETWORK'];
+// 다음 조회 경로로 넘어가도 되는 실패 (인증·잔액 문제는 바로 멈춤)
+const NEXT_ROUTE = [...RETRY, 'PROVIDER_TIMEOUT', 'PROVIDER_BAD_REQUEST', 'PROVIDER_BAD_RESPONSE', 'PROVIDER_ENDPOINT_NOT_FOUND', 'PROVIDER_NOT_FOUND'];
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function tgetRetry(ownerId, p, params) {
+  try { return await tget(ownerId, p, params); } catch (e) {
+    if (!RETRY.includes(e.code)) throw e;
+    await sleep(Number(process.env.LINK_RETRY_MS) || 2500);
+    return tget(ownerId, p, params);
+  }
+}
+
+/**
+ * 단축 주소(xhslink.com·xhslink.cn·v.douyin.com)를 직접 풀어 글 ID를 얻는다.
+ * TikHub 의 단축 주소 해석이 실패해도 글 ID로 조회할 수 있게. 풀지 못하면 원래 주소 그대로.
+ */
+const SHORT_HOST = /^(?:xhslink\.(?:com|cn)|v\.douyin\.com)$/i;
+const IN_PAGE = /https?:\/\/(?:www\.)?(?:xiaohongshu\.com\/(?:discovery\/item|explore)\/[0-9a-f]{24}|(?:iesdouyin|douyin)\.com\/(?:share\/)?(?:video|note|slides)\/\d{8,})[^"'\s<>\\]*/i;
+async function resolveShort(link) {
+  let url = link.url;
+  try { if (!SHORT_HOST.test(new URL(url).hostname)) return link; } catch { return link; }
+  const found = (u) => {
+    const p = parseLink(u);
+    return p && p.platform === link.platform && p.id ? { ...link, id: p.id, xsec_token: p.xsec_token || link.xsec_token || null, resolved: u } : null;
+  };
+  try {
+    for (let hop = 0; hop < 5; hop++) {
+      const res = await fetch(url, { redirect: 'manual', headers: { 'User-Agent': UA, Accept: 'text/html,*/*' }, signal: AbortSignal.timeout(8000) });
+      const loc = res.headers?.get?.('location');
+      if (res.status >= 300 && res.status < 400 && loc) {
+        url = new URL(loc, url).toString();
+        const f = found(url);
+        if (f) return f;
+        continue;
+      }
+      if (res.ok) {
+        const html = String(await res.text()).slice(0, 300000).replace(/\\u002F/gi, '/').replace(/&amp;/g, '&');
+        const m = html.match(IN_PAGE);
+        if (m) return found(m[0]) || link;
+      }
+      break;
+    }
+  } catch { /* 풀지 못하면 TikHub 공유 주소 조회로 */ }
+  return link;
 }
 function walk(node, fn, depth = 0, seen = new Set()) {
   if (!node || typeof node !== 'object' || depth > 16 || seen.has(node)) return;
@@ -103,16 +149,18 @@ function normalizeAweme(a) {
     allow_download: allowDownload === false ? false : true,
   };
 }
-async function fetchDouyin(ownerId, link) {
+async function fetchDouyin(ownerId, input) {
+  const link = await resolveShort(input);
+  const byShare = [['/api/v1/douyin/app/v3/fetch_one_video_by_share_url', { share_url: link.url }], ['/api/v1/douyin/web/fetch_one_video_by_share_url', { share_url: link.url }]];
   const tries = link.id
-    ? [['/api/v1/douyin/app/v3/fetch_one_video', { aweme_id: link.id }], ['/api/v1/douyin/web/fetch_one_video', { aweme_id: link.id }]]
-    : [['/api/v1/douyin/app/v3/fetch_one_video_by_share_url', { share_url: link.url }], ['/api/v1/douyin/web/fetch_one_video_by_share_url', { share_url: link.url }]];
+    ? [['/api/v1/douyin/app/v3/fetch_one_video', { aweme_id: link.id }], ['/api/v1/douyin/web/fetch_one_video', { aweme_id: link.id }], ...(link.resolved ? byShare.slice(0, 1) : [])]
+    : byShare;
   const ep = settings.getSection('endpoints');
   if (ep.tikhub_douyin_hybrid) tries.push([ep.tikhub_douyin_hybrid, { url: link.url }]);
   let last = null;
   for (const [p, params] of tries) {
     let body;
-    try { body = await tget(ownerId, p, params); } catch (e) { last = e; continue; }
+    try { body = await tgetRetry(ownerId, p, params); } catch (e) { if (!NEXT_ROUTE.includes(e.code)) throw e; last = e; continue; }
     let found = null;
     walk(body, (o) => {
       if (found || !o.aweme_id || !(o.video || o.images)) return;
@@ -132,10 +180,14 @@ function findXhsNote(body, wantId) {
   let note = null;
   walk(body, (o) => {
     if (note) return;
-    const id = String(o.note_id || o.id || '');
-    if (!/^[0-9a-f]{24}$/i.test(id)) return;
-    if (wantId && id !== wantId) return;
+    const raw = String(o.note_id || o.id || '');
     const hasMedia = Array.isArray(o.images_list) || Array.isArray(o.image_list) || o.video || o.video_info_v2 || o.video_info;
+    if (!/^[0-9a-f]{24}$/i.test(raw)) {
+      // 웹 응답은 글 ID가 바깥(items[].id)에 있고 note_card 에는 없을 수 있음 → 찾는 ID로
+      if (wantId && hasMedia && (o.title !== undefined || o.desc !== undefined)) note = { ...o, note_id: wantId };
+      return;
+    }
+    if (wantId && raw !== wantId) return;
     if (!hasMedia && !['video', 'normal'].includes(o.type)) return;
     if (o.title === undefined && o.desc === undefined && o.display_title === undefined && !hasMedia) return;
     note = o;
@@ -188,20 +240,35 @@ function normalizeXhs(n, videoBody) {
     allow_download: true,
   };
 }
-async function fetchXhs(ownerId, link) {
-  const q = link.id ? { note_id: link.id } : { share_text: link.url };
-  const body = await tget(ownerId, '/api/v1/xiaohongshu/app_v2/get_image_note_detail', q);
-  const n = findXhsNote(body, link.id);
-  if (!n) throw new AppError('PROVIDER_BAD_RESPONSE', { provider: 'tikhub', message: '샤오홍슈 글을 읽지 못했어요. 삭제·비공개 글이거나 주소가 잘못됐을 수 있어요.', detail: `응답 구조: ${shapeOf(body)}` });
-  const id = String(n.note_id || n.id);
-  let videoBody = null;
-  if (n.type === 'video' || n.video || n.video_info_v2) {
-    // 이미지 노트 조회로는 영상 주소가 오지 않음 → 같은 노트 ID로 영상 노트 조회
-    try { videoBody = await tget(ownerId, '/api/v1/xiaohongshu/app_v2/get_video_note_detail', { note_id: id }); } catch (e) { logError(ownerId, 'linkimport', e, { step: 'xhs_video', note_id: id }); }
+async function fetchXhs(ownerId, input) {
+  const link = await resolveShort(input);
+  const byId = link.id ? { note_id: link.id } : { share_text: link.url };
+  // 1) 앱 이미지 노트 조회(영상 노트도 글·표지는 옴) → 2) 웹 조회(xsec_token 있을 때, 영상 주소까지) → 3) 앱 영상 노트 조회
+  const tries = [
+    { p: '/api/v1/xiaohongshu/app_v2/get_image_note_detail', q: byId, kind: 'app' },
+    ...(link.id && link.xsec_token ? [{ p: '/api/v1/xiaohongshu/web_v3/fetch_note_detail', q: { note_id: link.id, xsec_token: link.xsec_token }, kind: 'web' }] : []),
+    { p: '/api/v1/xiaohongshu/app_v2/get_video_note_detail', q: byId, kind: 'video' },
+  ];
+  let last = null;
+  for (const t of tries) {
+    let body;
+    try { body = await tgetRetry(ownerId, t.p, t.q); } catch (e) { if (!NEXT_ROUTE.includes(e.code)) throw e; last = e; continue; }
+    const n = findXhsNote(body, link.id);
+    if (!n) {
+      last = new AppError('PROVIDER_BAD_RESPONSE', { provider: 'tikhub', message: '샤오홍슈 글을 읽지 못했어요. 삭제·비공개 글이거나 주소가 잘못됐을 수 있어요.', detail: `응답 구조: ${shapeOf(body)}` });
+      continue;
+    }
+    const id = String(n.note_id || n.id);
+    let videoBody = t.kind === 'app' ? null : body;
+    if (t.kind === 'app' && (n.type === 'video' || n.video || n.video_info_v2)) {
+      // 이미지 노트 조회로는 영상 주소가 오지 않음 → 같은 노트 ID로 영상 노트 조회
+      try { videoBody = await tgetRetry(ownerId, '/api/v1/xiaohongshu/app_v2/get_video_note_detail', { note_id: id }); } catch (e) { logError(ownerId, 'linkimport', e, { step: 'xhs_video', note_id: id }); }
+    }
+    const out = normalizeXhs(n, videoBody);
+    if (out.kind === 'video' && !out.video) out.video_error = '영상 주소를 받지 못했어요';
+    return out;
   }
-  const out = normalizeXhs(n, videoBody);
-  if (out.kind === 'video' && !out.video) out.video_error = '영상 주소를 받지 못했어요';
-  return out;
+  throw last || new AppError('PROVIDER_BAD_RESPONSE', { provider: 'tikhub', message: '샤오홍슈 글을 읽지 못했어요.' });
 }
 
 async function fetchPost(ownerId, link) {
@@ -219,7 +286,16 @@ async function start(ownerId, input) {
   if (!creds.resolve(ownerId, 'tikhub', { required: false })) {
     throw new AppError('COLLECT_NO_PROVIDER', { message: '샤오홍슈·도우인 링크를 읽으려면 TikHub 연결이 필요해요.', hint: 'API 연결에서 TikHub를 등록하세요.' });
   }
-  const post = await fetchPost(ownerId, link);
+  let post;
+  try { post = await fetchPost(ownerId, link); } catch (e) {
+    console.warn(`[link] ${link.platform} 읽기 실패 ${e.code || ''} ${String(e.detail || e.message || '').slice(0, 300)}`);
+    logError(ownerId, 'linkimport', e, { step: 'fetch', platform: link.platform });
+    const label = PLATFORM_LABEL[link.platform];
+    if ([...RETRY, 'PROVIDER_TIMEOUT'].includes(e.code)) {
+      throw new AppError(e.code, { provider: 'tikhub', message: `TikHub가 지금 이 ${label} 글을 읽지 못했어요(일시 오류 · 과금 없음).`, hint: '1~2분 뒤 "상품 찾기"를 다시 눌러 주세요. 계속되면 앱의 공유 문구 대신 브라우저 주소창의 긴 주소로 넣어 보세요.', detail: e.detail });
+    }
+    throw e;
+  }
   const collector = require('./collector');
   const media = [
     ...(post.video ? [{ type: 'video', url: post.video.urls[0], thumb: post.cover }] : []),

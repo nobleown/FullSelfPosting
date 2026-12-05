@@ -3461,11 +3461,82 @@ test('샤오홍슈·도우인 링크 주소 인식: 공유 문구째 붙여 넣�
   assert.equal(li.parseLink('https://www.douyin.com/video/7592116912205630761?previous_page=app').id, '7592116912205630761');
   assert.equal(li.parseLink('https://www.douyin.com/jingxuan?modal_id=7592116912205630761').id, '7592116912205630761');
   assert.equal(li.parseLink('v.douyin.com/AbC123/ 复制此链接').platform, 'douyin', 'http 없이 붙여 넣어도');
-  assert.deepEqual(li.parseLink('http://xhslink.com/o/8GqargIxrko'), { platform: 'xiaohongshu', url: 'http://xhslink.com/o/8GqargIxrko', id: null });
+  assert.deepEqual(li.parseLink('http://xhslink.com/o/8GqargIxrko'), { platform: 'xiaohongshu', url: 'http://xhslink.com/o/8GqargIxrko', id: null, xsec_token: null });
+  assert.equal(li.parseLink('https://www.xiaohongshu.com/discovery/item/697c0eee000000000a03c308?type=video&xsec_token=CBx%3D').xsec_token, 'CBx=');
+  assert.equal(li.parseLink('https://www.iesdouyin.com/share/video/7592116912205630761/?region=CN').id, '7592116912205630761');
   assert.equal(li.parseLink('https://www.xiaohongshu.com/explore/697c0eee000000000a03c308?xsec_token=AB1').id, '697c0eee000000000a03c308');
   assert.equal(li.parseLink('【收纳神器】 http://xhslink.cn/a/Zz9 复制后打开【小红书】').platform, 'xiaohongshu');
   assert.equal(li.parseLink('https://www.threads.com/@a/post/xyz'), null);
   assert.equal(li.parseLink('이동식 행거'), null);
+});
+
+test('링크 읽기: 단축 주소는 직접 풀어 글 ID로 조회, TikHub 일시 오류는 한 번 더 → 다른 경로, 인증 오류는 바로 멈춤', async () => {
+  const li = require('../server/services/linkimport');
+  const U = 816;
+  db.run("INSERT OR IGNORE INTO users (id, email, name, password_hash, role) VALUES (?, 'link2@x.co', 'l', 'x', 'member')", U);
+  creds.save(U, 'tikhub', { api_key: 'tk-link2-0123456789' });
+  process.env.LINK_RETRY_MS = '1';
+  const NID = '6a2f423d000000001003cb36';
+  const retry = () => json(400, { code: 400, message: 'Request failed. Please retry.' });
+  const seen = [];
+  // 1) 샤오홍슈: 단축 주소 302 → 글 ID·xsec_token, 앱 조회는 계속 일시 오류 → 웹 조회로 글·영상 주소
+  let mk = mockFetch([
+    [/^http:\/\/xhslink\.com\/o\/AdQ/, (u, o) => { seen.push(['short', o.redirect]); return new Response(null, { status: 302, headers: { location: `https://www.xiaohongshu.com/discovery/item/${NID}?app_platform=ios&xsec_token=CBtok%3D&type=video` } }); }],
+    [/app_v2\/get_image_note_detail/, (u) => { seen.push(['app', u]); return retry(); }],
+    [/web_v3\/fetch_note_detail/, (u) => { seen.push(['web', u]); return json(200, { code: 200, data: { data: { items: [{ id: NID, model_type: 'note', note_card: { type: 'video', title: '折叠风扇', desc: '超好用',
+      user: { nickname: '小红', user_id: 'u1' }, interact_info: { liked_count: '1.1万', comment_count: '20' }, time: 1764800000000,
+      image_list: [{ url_default: 'https://xhs.cdn/cover.jpg' }], video: { media: { stream: { h264: [{ master_url: 'https://sns-video.cdn/a.mp4', backup_urls: ['https://sns-video.cdn/b.mp4'] }] } }, capa: { duration: 12 } } } }] } } }); }],
+  ]);
+  try {
+    const post = await li.fetchPost(U, li.parseLink('http://xhslink.com/o/AdQloGPJoT0'));
+    assert.deepEqual(seen[0], ['short', 'manual']);
+    const apps = seen.filter((x) => x[0] === 'app');
+    assert.equal(apps.length, 2, '일시 오류는 한 번 더 시도');
+    assert.ok(apps[0][1].includes(`note_id=${NID}`) && !apps[0][1].includes('share_text'), '풀린 글 ID로 조회');
+    const web = seen.find((x) => x[0] === 'web');
+    assert.ok(web && web[1].includes(`note_id=${NID}`) && web[1].includes('xsec_token=CBtok%3D'));
+    assert.equal(seen.filter((x) => x[0] === 'video').length, 0, '웹에서 찾으면 영상 노트 조회 안 함');
+    assert.deepEqual([post.id, post.kind, post.username, post.like_count], [NID, 'video', '小红', 11000]);
+    assert.deepEqual(post.video.urls, ['https://sns-video.cdn/a.mp4', 'https://sns-video.cdn/b.mp4']);
+    assert.deepEqual(post.images, [], '영상 노트 표지는 이미지로 쓰지 않음');
+  } finally { mk.restore(); }
+
+  // 2) 단축 주소를 못 풀고 모든 경로가 일시 오류 → 링크용 안내 (지금 수집 안내 아님), 과금 없음 표시
+  seen.length = 0;
+  mk = mockFetch([
+    [/^http:\/\/xhslink\.com\//, () => { throw new TypeError('fetch failed'); }],
+    [/api\.tikhub\.io/, (u) => { seen.push(u); return retry(); }],
+  ]);
+  try {
+    await assert.rejects(() => li.start(U, 'http://xhslink.com/o/AdQloGPJoT0'), (e) => e.code === 'PROVIDER_UNAVAILABLE' && /샤오홍슈 글을 읽지 못했어요/.test(e.message) && /다시 눌러/.test(e.hint) && !/지금 수집/.test(e.hint));
+    assert.ok(seen[0].includes('share_text=http%3A%2F%2Fxhslink.com%2Fo%2FAdQloGPJoT0'), '못 풀면 공유 주소로');
+    assert.deepEqual(seen.map((u) => u.match(/app_v2\/(\w+)/)[1]), ['get_image_note_detail', 'get_image_note_detail', 'get_video_note_detail', 'get_video_note_detail']);
+  } finally { mk.restore(); }
+
+  // 3) 인증 오류는 다른 경로로 넘어가지 않고 바로 멈춤
+  seen.length = 0;
+  mk = mockFetch([
+    [/^http:\/\/xhslink\.com\//, () => { throw new TypeError('fetch failed'); }],
+    [/api\.tikhub\.io/, (u) => { seen.push(u); return json(401, { detail: 'Invalid token' }); }],
+  ]);
+  try {
+    await assert.rejects(() => li.fetchPost(U, li.parseLink('http://xhslink.com/o/AdQloGPJoT0')), (e) => e.code !== 'PROVIDER_UNAVAILABLE');
+    assert.equal(seen.length, 1);
+  } finally { mk.restore(); }
+
+  // 4) 도우인 단축 주소 → 글 ID로 앱 조회 (공유 주소 조회는 하지 않음)
+  seen.length = 0;
+  mk = mockFetch([
+    [/^https:\/\/v\.douyin\.com\//, () => new Response(null, { status: 302, headers: { location: 'https://www.iesdouyin.com/share/video/7592116912205630761/?region=CN&mid=1' } })],
+    [/douyin\/app\/v3\/fetch_one_video\?/, (u) => { seen.push(u); return json(200, { code: 200, data: { aweme_detail: { aweme_id: '7592116912205630761', desc: '风扇', create_time: NOW, author: { nickname: '小美' }, statistics: {},
+      video: { duration: 5000, play_addr: { url_list: ['https://dy.cdn/p.mp4'] } } } } }); }],
+  ]);
+  try {
+    const post = await li.fetchPost(U, li.parseLink('https://v.douyin.com/iAbCdEf/'));
+    assert.equal(seen.length, 1);
+    assert.ok(seen[0].includes('aweme_id=7592116912205630761'));
+    assert.deepEqual([post.id, post.kind, post.video.duration], ['7592116912205630761', 'video', 5]);
+  } finally { mk.restore(); delete process.env.LINK_RETRY_MS; creds.remove(U, 'tikhub'); }
 });
 
 test('샤오홍슈 응답 해석: 영상 노트는 h264 주소 우선·표지를 이미지로 쓰지 않음, 이미지 노트는 사진 목록', () => {

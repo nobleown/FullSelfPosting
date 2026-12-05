@@ -3510,7 +3510,7 @@ test('링크 읽기: 단축 주소는 직접 풀어 글 ID로 조회, TikHub 일
   try {
     await assert.rejects(() => li.start(U, 'http://xhslink.com/o/AdQloGPJoT0'), (e) => e.code === 'PROVIDER_UNAVAILABLE' && /샤오홍슈 글을 읽지 못했어요/.test(e.message) && /다시 눌러/.test(e.hint) && !/지금 수집/.test(e.hint));
     assert.ok(seen[0].includes('share_text=http%3A%2F%2Fxhslink.com%2Fo%2FAdQloGPJoT0'), '못 풀면 공유 주소로');
-    assert.deepEqual(seen.map((u) => u.match(/app_v2\/(\w+)/)[1]), ['get_image_note_detail', 'get_image_note_detail', 'get_video_note_detail', 'get_video_note_detail']);
+    assert.deepEqual(seen.map((u) => u.match(/app_v2\/(\w+)/)[1]), ['get_image_note_detail', 'get_image_note_detail', 'get_image_note_detail', 'get_image_note_detail', 'get_video_note_detail', 'get_video_note_detail'], '앱 조회 → 잠시 뒤 공유 주소로 다시 → 영상 조회 (각각 일시 오류면 한 번 더)');
   } finally { mk.restore(); }
 
   // 3) 인증 오류는 다른 경로로 넘어가지 않고 바로 멈춤
@@ -3537,6 +3537,92 @@ test('링크 읽기: 단축 주소는 직접 풀어 글 ID로 조회, TikHub 일
     assert.ok(seen[0].includes('aweme_id=7592116912205630761'));
     assert.deepEqual([post.id, post.kind, post.video.duration], ['7592116912205630761', 'video', 5]);
   } finally { mk.restore(); delete process.env.LINK_RETRY_MS; creds.remove(U, 'tikhub'); }
+});
+
+test('링크 읽기 실패 기록: 경로마다 상위 응답(success·msg)을 남기고, 안내는 다시 시도·긴 주소', async () => {
+  const li = require('../server/services/linkimport');
+  const U = 817;
+  db.run("INSERT OR IGNORE INTO users (id, email, name, password_hash, role) VALUES (?, 'link3@x.co', 'l', 'x', 'member')", U);
+  creds.save(U, 'tikhub', { api_key: 'tk-link3-0123456789' });
+  process.env.LINK_RETRY_MS = '1';
+  const mk = mockFetch([
+    // 보안 확인 페이지로 돌려보내도 redirectPath 속 글 주소를 찾음 (토큰 없음 → 웹 조회는 건너뜀)
+    [/^http:\/\/xhslink\.com\//, () => new Response(null, { status: 302, headers: { location: 'https://www.xiaohongshu.com/website-login/captcha?redirectPath=https%3A%2F%2Fwww.xiaohongshu.com%2Fdiscovery%2Fitem%2F6a2f423d000000001003cb99%3Fsource%3Dapp' } })],
+    [/api\.tikhub\.io/, () => json(200, { code: 200, data: { code: -1, success: false, msg: '服务异常', data: {}, version: '1' } })],
+  ]);
+  const logs = [];
+  const orig = console.warn;
+  console.warn = (m) => logs.push(String(m));
+  try {
+    await assert.rejects(() => li.start(U, 'http://xhslink.com/o/A8t2sxt49Kl'), (e) => e.code === 'PROVIDER_BAD_RESPONSE' && /다시 눌러/.test(e.hint) && /긴 주소/.test(e.hint));
+    const calls = mk.calls.filter((c) => c.url.includes('tikhub')).map((c) => c.url);
+    assert.ok(calls[0].includes('note_id=6a2f423d000000001003cb99'), '보안 확인 주소 속 글 ID');
+    assert.equal(calls.filter((u) => u.includes('web_v3')).length, 0);
+    assert.ok(calls.some((u) => u.includes('share_text=https%3A%2F%2Fwww.xiaohongshu.com')), '풀린 긴 주소로 한 번 더');
+    const line = logs.find((l) => l.includes('[link] xiaohongshu 읽기 실패'));
+    assert.ok(line && line.includes('앱·ID: 글 없음') && line.includes('success=false') && line.includes('msg=服务异常'), line);
+  } finally { console.warn = orig; mk.restore(); delete process.env.LINK_RETRY_MS; creds.remove(U, 'tikhub'); }
+});
+
+test('링크 쿠팡 고르기: 같은 종류가 없으면 브랜드·캐릭터 뺀 넓은 검색어로 더 찾아 가장 비슷한 상품 자동 선택, 그래도 없을 때만 직접 찾기', async () => {
+  const li = require('../server/services/linkimport');
+  const U = 818;
+  db.run("INSERT OR IGNORE INTO users (id, email, name, password_hash, role) VALUES (?, 'link4@x.co', 'l', 'x', 'member')", U);
+  creds.save(U, 'gemini', { api_key: 'g-link4-key-0123456789' });
+  creds.save(U, 'coupang', { access_key: 'ak-l4', secret_key: 'sk-l4' });
+  const mkProduct = () => {
+    const p = products.createManual(U, '리락쿠마 CCD 토이 카메라');
+    products.patch(U, p.id, { options: { source_mode: 'link', ai_image: false, ai_video: false },
+      attributes: { extracted_at: db.now(), product_name: '리락쿠마 CCD 토이 카메라', category: '토이 카메라', shape: '미니 디지털 카메라', search_queries: ['리락쿠마 토이 카메라', '토이 카메라'] } });
+    for (const [cid, name] of [[701, '리락쿠마 인형 20cm'], [702, '리락쿠마 쿠션']]) {
+      db.run("INSERT INTO coupang_candidates (product_id, coupang_product_id, name, price, image, url, is_rocket, score, verdict, evidence, image_view) VALUES (?,?,?,?,?,?,0,40,'review','[]','visible')",
+        p.id, cid, name, 15000, `https://img/c${cid}.jpg`, 'x');
+    }
+    return p.id;
+  };
+  const searched = [];
+  let round2 = 'related';
+  const mk = mockFetch([
+    [/generateContent/, (u, o) => {
+      const t = JSON.parse(o.body).contents[0].parts.map((x) => x.text || '').join(' ');
+      if (t.includes('가장 비슷한 쿠팡 후보')) {
+        if (t.includes('리락쿠마 인형')) return geminiReply({ match: 0, kind: 'none', confidence: 0.1, view: 'unclear', reason: '후보가 모두 인형·쿠션이에요', queries: ['어린이 디지털 카메라', '미니 토이 카메라', '토이 카메라'] });
+        return round2 === 'none'
+          ? geminiReply({ match: 0, kind: 'none', confidence: 0, view: 'unclear', reason: '카메라가 없어요', queries: [] })
+          : geminiReply({ match: Number(t.match(/후보 (\d+): 키즈 디지털 카메라/)[1]), kind: 'related', confidence: 0.45, view: 'visible', reason: '캐릭터는 없지만 같은 어린이용 디지털 카메라예요', queries: [] });
+      }
+      const ids = JSON.parse(o.body).contents[0].parts.map((x) => x.text?.match(/\[상품 (\d+)\]/)?.[1]).filter(Boolean).map(Number);
+      return geminiReply({ items: ids.map((id) => ({ id, view: 'visible' })) });
+    }],
+    [/products\/search/, (u) => {
+      const kw = new URL(u).searchParams.get('keyword');
+      searched.push(kw);
+      return json(200, { rCode: '0', data: { productData: round2 === 'none'
+        ? [{ productId: 801, productName: '스마트폰 케이스', productPrice: 9000, productImage: 'https://img/p801.jpg', productUrl: 'y' }]
+        : [{ productId: 800 + searched.length, productName: searched.length === 1 ? '키즈 디지털 카메라 미니' : '토이 필름 카메라 장난감', productPrice: 29000, productImage: `https://img/p${800 + searched.length}.jpg`, productUrl: 'y' }] } });
+    }],
+    [/^https:\/\/img\//, () => bin(makeImage(dir, 'l4.jpg', 'yellow'), 'image/jpeg')],
+  ]);
+  try {
+    const pid = mkProduct();
+    const r = await li.matchSimilar(U, pid);
+    assert.deepEqual(r, { ok: true, kind: 'similar' });
+    assert.deepEqual(searched, ['어린이 디지털 카메라', '미니 토이 카메라'], '처음 쓴 검색어(토이 카메라)는 빼고 최대 2번');
+    const p = products.decorate(products.getOwned(pid, U));
+    assert.equal(p.matched.name, '키즈 디지털 카메라 미니');
+    assert.deepEqual([p.attributes.link_match.kind, p.attributes.link_match.level], ['similar', 'related']);
+    assert.ok(p.matched.evidence.some((e) => e.field === 'AI 이미지 비교' && /같은 종류의 비슷한 상품/.test(e.found)));
+    assert.equal(db.one('SELECT COUNT(*) AS c FROM coupang_candidates WHERE product_id = ?', pid).c, 4, '처음 후보는 지우지 않고 보탬');
+
+    // 넓게 찾아도 같은 종류가 없으면 직접 찾기
+    round2 = 'none'; searched.length = 0;
+    const pid2 = mkProduct();
+    const r2 = await li.matchSimilar(U, pid2);
+    assert.equal(r2.ok, false);
+    assert.match(r2.message, /같은 종류의 상품을 찾지 못했어요/);
+    assert.match(r2.message, /직접 찾아/);
+    assert.equal(products.getOwned(pid2, U).matched_candidate_id, null);
+  } finally { mk.restore(); creds.remove(U, 'gemini'); creds.remove(U, 'coupang'); }
 });
 
 test('샤오홍슈 응답 해석: 영상 노트는 h264 주소 우선·표지를 이미지로 쓰지 않음, 이미지 노트는 사진 목록', () => {
@@ -3589,7 +3675,7 @@ test('도우인 링크로 만들기: 글 읽기 → 원본 영상·첫 장면 �
       const imgs = body.contents[0].parts.filter((x) => x.inlineData || x.inline_data).length;
       seen.gem.push({ t, imgs });
       if (t.includes('실제 상품을 식별')) return geminiReply({ product_name: '접이식 무선 미니 선풍기', brand: '', model: '', spec: '', color: '화이트', shape: '접이식 선풍기', category: '미니 선풍기', search_queries: ['접이식 무선 미니 선풍기', '미니 선풍기'] });
-      if (t.includes('가장 가까운 쿠팡 후보')) return geminiReply({ match: Number(t.match(/후보 (\d+): 접이식/)[1]), kind: 'similar', confidence: 0.82, view: 'visible', reason: '같은 접이식 탁상 선풍기지만 버튼 위치가 달라요' });
+      if (t.includes('가장 비슷한 쿠팡 후보')) return geminiReply({ match: Number(t.match(/후보 (\d+): 접이식/)[1]), kind: 'similar', confidence: 0.82, view: 'visible', reason: '같은 접이식 탁상 선풍기지만 버튼 위치가 달라요' });
       const ids = body.contents[0].parts.map((x) => x.text?.match(/\[상품 (\d+)\]/)?.[1]).filter(Boolean).map(Number);
       if (ids.length) return geminiReply({ items: ids.map((id) => ({ id, view: 'visible' })) });
       return json(500, { error: { message: 'boom' } }); // 상품 정보 수집 실패해도 진행
@@ -3647,7 +3733,7 @@ test('도우인 링크로 만들기: 글 읽기 → 원본 영상·첫 장면 �
     assert.equal(p3.matched.coupang_product_id, '902');
     assert.equal(p3.attributes.link_match.kind, 'similar');
     assert.ok(p3.affiliate.shorten_url.includes('LNK1'));
-    const pick = seen.gem.find((g) => g.t.includes('가장 가까운 쿠팡 후보'));
+    const pick = seen.gem.find((g) => g.t.includes('가장 비슷한 쿠팡 후보'));
     assert.ok(pick.imgs >= 3, '원본 장면 + 후보 사진');
     assert.ok(p3.matched.evidence.some((e) => e.field === 'AI 이미지 비교' && /비슷한 상품/.test(e.found)));
     const cp = db.all("SELECT include_in_post, rights_status FROM media_assets WHERE product_id = ? AND source_type = 'coupang'", pid);

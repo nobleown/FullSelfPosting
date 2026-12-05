@@ -243,22 +243,23 @@ r.post('/products/:id/coupang/:cid/confirm', a(async (req, res) => {
 r.post('/products/:id/coupang/:cid/link', a(async (req, res) => res.json({ url: await matching.candidatePartnerLink(uid(req), int(req.params.id), int(req.params.cid)) })));
 r.post('/products/:id/coupang/images', a(async (req, res) => res.json(await matching.importCoupangImages(uid(req), int(req.params.id)))));
 /** 상품 발견: Threads 게시물 주소 또는 상품명 */
-r.post('/products/discover', auth.requireFeature('collect'), a(async (req, res) => {
+// 백그라운드 작업으로도 실행 (x-async): 휴대폰에서 다른 앱으로 전환해도 서버에서 계속 진행, 같은 입력은 한 작업으로 합침
+r.post('/products/discover', auth.requireFeature('collect'), heavy('discover', (req) => String(req.body.query || '').trim(), async (req) => {
   const q = String(req.body.query || '').trim();
   if (!q) throw new AppError('VALIDATION', { message: 'Threads 게시물 주소 또는 상품명을 입력하세요.' });
   // 샤오홍슈·도우인 링크(공유 문구째 붙여 넣어도 됨): 원본 영상·사진으로 바로 자동 만들기
   if (linkimport.isLinkUrl(q)) {
     if (req.user?.role !== 'admin' && req.user?.features?.match === false) throw new AppError('FEATURE_DISABLED');
     const out = await linkimport.start(uid(req), q);
-    return res.json({ product: out.product, autopilot: out.autopilot, link: out.post });
+    return { product: out.product, autopilot: out.autopilot, link: out.post };
   }
   if (/^https?:\/\//.test(q)) {
     if (!collector.parseThreadsUrl(q)) throw new AppError('POST_URL_INVALID');
     const r2 = await collector.inspectUrl(uid(req), q);
     const product = products.createFromPost(uid(req), r2.post.id);
-    return res.json({ product, post: r2.post, evaluation: r2.evaluation });
+    return { product, post: r2.post, evaluation: r2.evaluation };
   }
-  return res.json({ product: products.createManual(uid(req), q) });
+  return { product: products.createManual(uid(req), q) };
 }));
 // 링크로 만든 상품: 쿠팡 이미지로 바꾸기 · 원본 다시 가져오기
 r.post('/products/:id/link/use-coupang', (req, res) => res.json(linkimport.useCoupangImages(uid(req), int(req.params.id))));

@@ -260,7 +260,7 @@ async function stepDiscover(env) {
     e.preventDefault();
     busy(e.submitter, async () => {
       try {
-        const r = await api.post('/products/discover', { query: body.querySelector('#q').value });
+        const r = await api.run('/products/discover', { query: body.querySelector('#q').value });
         if (r.link) {
           toast(`${r.link.platform === 'douyin' ? '도우인' : '샤오홍슈'} 글을 읽었어요. 원본 ${r.link.kind === 'video' ? '영상' : '사진'}을 가져오고 쿠팡 유사 상품을 찾는 중이에요.`);
           location.hash = `#/create/${r.product.id}/media`;

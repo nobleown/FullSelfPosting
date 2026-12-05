@@ -84,24 +84,37 @@ async function resolveShort(link) {
     const p = parseLink(u);
     return p && p.platform === link.platform && p.id ? { ...link, id: p.id, xsec_token: p.xsec_token || link.xsec_token || null, resolved: u } : null;
   };
+  // 로그인·보안 확인 페이지로 돌려보낼 때도 원래 글 주소가 인코딩돼 들어 있음 (redirectPath=...)
+  const inText = (t) => {
+    let x = String(t || '');
+    for (let i = 0; i < 3; i++) {
+      const m = x.replace(/\\u002F/gi, '/').replace(/&amp;/g, '&').match(IN_PAGE);
+      if (m) return found(m[0]);
+      try { const d = decodeURIComponent(x); if (d === x) break; x = d; } catch { break; }
+    }
+    return null;
+  };
+  const host = (() => { try { return new URL(link.url).hostname; } catch { return ''; } })();
+  let why = '';
   try {
     for (let hop = 0; hop < 5; hop++) {
       const res = await fetch(url, { redirect: 'manual', headers: { 'User-Agent': UA, Accept: 'text/html,*/*' }, signal: AbortSignal.timeout(8000) });
       const loc = res.headers?.get?.('location');
       if (res.status >= 300 && res.status < 400 && loc) {
         url = new URL(loc, url).toString();
-        const f = found(url);
-        if (f) return f;
+        const f = found(url) || inText(url);
+        if (f) { console.log(`[link] 단축 주소 풀기 ${host} → 글 ID${f.xsec_token ? '+토큰' : ''}`); return f; }
         continue;
       }
       if (res.ok) {
-        const html = String(await res.text()).slice(0, 300000).replace(/\\u002F/gi, '/').replace(/&amp;/g, '&');
-        const m = html.match(IN_PAGE);
-        if (m) return found(m[0]) || link;
+        const f = inText(String(await res.text()).slice(0, 300000));
+        if (f) { console.log(`[link] 단축 주소 풀기 ${host} → 페이지 속 글 ID${f.xsec_token ? '+토큰' : ''}`); return f; }
       }
+      why = `HTTP ${res.status} ${(() => { try { return new URL(url).hostname + new URL(url).pathname.slice(0, 40); } catch { return ''; } })()}`;
       break;
     }
-  } catch { /* 풀지 못하면 TikHub 공유 주소 조회로 */ }
+  } catch (e) { why = e.name === 'TimeoutError' ? '시간 초과' : String(e.cause?.code || e.message).slice(0, 60); }
+  console.log(`[link] 단축 주소 풀기 실패 ${host} (${why || '글 주소 없음'}) → 공유 주소로 조회`);
   return link;
 }
 function walk(node, fn, depth = 0, seen = new Set()) {
@@ -117,7 +130,12 @@ const iso = (t) => require('../providers/tikhub').toIso(t);
 function shapeOf(body) {
   const d = body?.data ?? body;
   if (!d || typeof d !== 'object') return String(d).slice(0, 120);
-  return Object.keys(d).slice(0, 12).join(',');
+  const keys = Object.keys(d).slice(0, 12).join(',');
+  // 상위(샤오홍슈·도우인) 응답의 결과 코드·메시지 (예: success=false msg=服务异常)
+  const up = ['code', 'success', 'status_code', 'msg', 'message', 'status_msg'].filter((k) => d[k] != null && typeof d[k] !== 'object').map((k) => `${k}=${String(d[k]).slice(0, 60)}`).join(' ');
+  const inner = d.data;
+  const innerShape = Array.isArray(inner) ? `data[${inner.length}]` : inner && typeof inner === 'object' ? `data{${Object.keys(inner).slice(0, 8).join(',')}}` : '';
+  return [keys, up, innerShape].filter(Boolean).join(' · ');
 }
 
 /** 도우인 작품(aweme) → 공통 형식 */
@@ -243,21 +261,32 @@ function normalizeXhs(n, videoBody) {
 async function fetchXhs(ownerId, input) {
   const link = await resolveShort(input);
   const byId = link.id ? { note_id: link.id } : { share_text: link.url };
-  // 1) 앱 이미지 노트 조회(영상 노트도 글·표지는 옴) → 2) 웹 조회(xsec_token 있을 때, 영상 주소까지) → 3) 앱 영상 노트 조회
+  // 1) 앱 이미지 노트 조회(영상 노트도 글·표지는 옴) → 2) 웹 조회(xsec_token 있을 때, 영상 주소까지)
+  // → 3) 앱 조회를 공유 주소로 한 번 더(풀린 긴 주소 또는 단축 주소) → 4) 앱 영상 노트 조회
+  const share = link.resolved || link.url;
   const tries = [
-    { p: '/api/v1/xiaohongshu/app_v2/get_image_note_detail', q: byId, kind: 'app' },
-    ...(link.id && link.xsec_token ? [{ p: '/api/v1/xiaohongshu/web_v3/fetch_note_detail', q: { note_id: link.id, xsec_token: link.xsec_token }, kind: 'web' }] : []),
-    { p: '/api/v1/xiaohongshu/app_v2/get_video_note_detail', q: byId, kind: 'video' },
+    { p: '/api/v1/xiaohongshu/app_v2/get_image_note_detail', q: byId, kind: 'app', name: link.id ? '앱·ID' : '앱·공유주소' },
+    ...(link.id && link.xsec_token ? [{ p: '/api/v1/xiaohongshu/web_v3/fetch_note_detail', q: { note_id: link.id, xsec_token: link.xsec_token }, kind: 'web', name: '웹·ID+토큰' }] : []),
+    { p: '/api/v1/xiaohongshu/app_v2/get_image_note_detail', q: { share_text: share }, kind: 'app', name: '앱·공유주소 다시', wait: 1500 },
+    { p: '/api/v1/xiaohongshu/app_v2/get_video_note_detail', q: byId, kind: 'video', name: '앱 영상' },
   ];
   let last = null;
+  const log = [];
   for (const t of tries) {
+    if (t.wait) await sleep(Number(process.env.LINK_RETRY_MS) || t.wait);
     let body;
-    try { body = await tgetRetry(ownerId, t.p, t.q); } catch (e) { if (!NEXT_ROUTE.includes(e.code)) throw e; last = e; continue; }
+    try { body = await tgetRetry(ownerId, t.p, t.q); } catch (e) {
+      log.push(`${t.name}: ${e.code}${e.detail ? ` ${String(e.detail).slice(0, 80)}` : ''}`);
+      if (!NEXT_ROUTE.includes(e.code)) { e.tried = log; throw e; }
+      last = e; continue;
+    }
     const n = findXhsNote(body, link.id);
     if (!n) {
-      last = new AppError('PROVIDER_BAD_RESPONSE', { provider: 'tikhub', message: '샤오홍슈 글을 읽지 못했어요. 삭제·비공개 글이거나 주소가 잘못됐을 수 있어요.', detail: `응답 구조: ${shapeOf(body)}` });
+      log.push(`${t.name}: 글 없음 (${shapeOf(body)})`);
+      last = new AppError('PROVIDER_BAD_RESPONSE', { provider: 'tikhub', message: '샤오홍슈 글을 읽지 못했어요. 삭제·비공개 글이거나, TikHub가 지금 이 글을 못 가져오고 있어요.', hint: '1~2분 뒤 다시 눌러 보세요. 계속되면 브라우저에서 글을 열어 주소창의 긴 주소(xiaohongshu.com/...)로 넣어 보세요.' });
       continue;
     }
+    if (log.length) console.log(`[link] 샤오홍슈 ${t.name}로 읽음 (앞선 실패: ${log.join(' | ')})`);
     const id = String(n.note_id || n.id);
     let videoBody = t.kind === 'app' ? null : body;
     if (t.kind === 'app' && (n.type === 'video' || n.video || n.video_info_v2)) {
@@ -268,7 +297,10 @@ async function fetchXhs(ownerId, input) {
     if (out.kind === 'video' && !out.video) out.video_error = '영상 주소를 받지 못했어요';
     return out;
   }
-  throw last || new AppError('PROVIDER_BAD_RESPONSE', { provider: 'tikhub', message: '샤오홍슈 글을 읽지 못했어요.' });
+  const err = last || new AppError('PROVIDER_BAD_RESPONSE', { provider: 'tikhub', message: '샤오홍슈 글을 읽지 못했어요.' });
+  err.tried = log;
+  if (!err.detail || err.code === 'PROVIDER_BAD_RESPONSE') err.detail = log.join(' | ').slice(0, 900);
+  throw err;
 }
 
 async function fetchPost(ownerId, link) {
@@ -288,7 +320,7 @@ async function start(ownerId, input) {
   }
   let post;
   try { post = await fetchPost(ownerId, link); } catch (e) {
-    console.warn(`[link] ${link.platform} 읽기 실패 ${e.code || ''} ${String(e.detail || e.message || '').slice(0, 300)}`);
+    console.warn(`[link] ${link.platform} 읽기 실패 ${e.code || ''} ${String((e.tried || []).join(' | ') || e.detail || e.message || '').slice(0, 900)}`);
     logError(ownerId, 'linkimport', e, { step: 'fetch', platform: link.platform });
     const label = PLATFORM_LABEL[link.platform];
     if ([...RETRY, 'PROVIDER_TIMEOUT'].includes(e.code)) {
@@ -488,22 +520,47 @@ function useCoupangImages(ownerId, productId) {
 const MATCH_SCHEMA = {
   type: 'OBJECT',
   properties: {
-    match: { type: 'INTEGER' }, kind: { type: 'STRING', enum: ['same', 'similar', 'none'] }, confidence: { type: 'NUMBER' },
+    match: { type: 'INTEGER' }, kind: { type: 'STRING', enum: ['same', 'similar', 'related', 'none'] }, confidence: { type: 'NUMBER' },
     view: { type: 'STRING', enum: ['visible', 'packaging', 'unclear'] }, reason: { type: 'STRING' },
+    queries: { type: 'ARRAY', items: { type: 'STRING' } },
   },
-  required: ['match', 'kind', 'confidence', 'view', 'reason'],
+  required: ['match', 'kind', 'confidence', 'view', 'reason', 'queries'],
 };
+const KIND_RANK = { same: 3, similar: 2, related: 1, none: 0 };
+const MATCH_PROMPT = [
+  '첫 사진(들)은 SNS(도우인·샤오홍슈) 글 속 상품 장면, 이어지는 사진은 쿠팡 검색 결과 후보 1~N번의 대표 사진이에요.',
+  'SNS 속 상품과 가장 비슷한 쿠팡 후보를 하나 고르세요. 똑같은 상품이 없어도 가장 비슷한 후보를 고르는 게 목적이에요.',
+  'kind:',
+  '- same: 형태·구조·기능·디자인이 같은 상품(브랜드 표기만 달라도 같은 공장·같은 디자인이면 same).',
+  '- similar: 같은 품목이고 핵심 기능·쓰는 방법이 같지만 디자인·세부가 조금 다른 상품.',
+  '- related: 같은 품목·용도지만 디자인·캐릭터·크기·세부 기능이 꽤 다른 상품 (예: 캐릭터 토이 카메라 ↔ 캐릭터 없는 어린이 디지털 카메라).',
+  '- none: 품목·용도가 같은 후보가 하나도 없을 때만 (예: 카메라 ↔ 인형·폰 케이스).',
+  'match: kind 가 same·similar·related 이면 그중 가장 비슷한 후보 번호(반드시 하나), none 이면 0.',
+  '상자·포장만 보이는 후보는 되도록 고르지 마세요.',
+  'confidence: 0~1, 고른 후보가 SNS 속 상품과 얼마나 비슷한지.',
+  'view: 고른 후보의 쿠팡 사진에 상품 실물이 보이면 visible, 상자·포장만 보이면 packaging, 알 수 없으면 unclear.',
+  'reason: 판단 근거를 한국어 한 문장으로.',
+  'queries: 쿠팡에서 SNS 속 상품과 더 비슷한 상품을 찾을 한국어 검색어 2~3개. 브랜드·캐릭터·모델 이름은 빼고 품목+핵심 특징으로, 각 2~5단어 (예: "어린이 디지털 카메라", "미니 토이 카메라").',
+].join('\n');
+
 /**
- * 쿠팡 후보에서 영상·사진 속 상품과 같은(없으면 비슷한) 상품을 고른다.
- * 1) 상품명으로 동일 판정 + 실물 사진 → 바로 선택  2) 아니면 원본 장면과 쿠팡 사진을 함께 보고 한 번에 고름 (Gemini 1회)
- * @returns {{ ok: boolean, kind?: 'same'|'similar', message?: string }}
+ * 링크로 만들기의 쿠팡 상품 고르기: 같은 상품이 없어도 가장 비슷한 상품을 자동으로 고른다.
+ *   1) 상품명으로 같은 상품이 확인되면 그것
+ *   2) 지금 후보 중 사진으로 가장 비슷한 상품 (같음·비슷함·같은 종류)
+ *   3) 같은 상품·비슷한 상품이 없으면 브랜드·캐릭터 이름을 뺀 넓은 검색어로 쿠팡을 더 찾아 다시 고름
+ *   4) 그래도 같은 종류의 상품이 하나도 없을 때만 사용자에게 넘김
  */
 async function matchSimilar(ownerId, productId) {
   const matching = require('./matching');
   const gemini = require('../providers/gemini');
   const visual = require('./visual');
   let cands = matching.listCandidates(productId);
-  if (!cands.length) cands = (await matching.searchCandidates(ownerId, productId)).candidates;
+  if (!cands.length) {
+    try { cands = (await matching.searchCandidates(ownerId, productId)).candidates; } catch (e) {
+      if (e.code !== 'COUPANG_NO_RESULT') throw e;
+      cands = [];
+    }
+  }
   const save = (lm) => products.patch(ownerId, productId, { attributes: { link_match: { ...lm, at: db.now() } } });
   const textSame = cands.filter((c) => c.verdict === 'same' && c.image_view === 'visible').sort((a, b) => b.score - a.score)[0];
   if (textSame) {
@@ -511,48 +568,76 @@ async function matchSimilar(ownerId, productId) {
     save({ kind: 'same', confidence: Math.round(textSame.score) / 100, reason: '상품명으로 같은 상품 확인', candidate_id: textSame.id, name: textSame.name });
     return { ok: true, kind: 'same' };
   }
-  const pool = cands.filter((c) => c.verdict !== 'different' && c.image && !['packaging', 'no_image'].includes(c.image_view)).slice(0, 6);
-  if (!pool.length) return { ok: false, message: '쿠팡에서 비슷한 상품을 찾지 못했어요. 쿠팡 매칭에서 검색어를 바꿔 찾아 주세요.' };
-  const src = linkAssets(productId).filter((a) => a.asset_type === 'image').slice(0, 2);
-  const parts = [{ text: [
-    '첫 사진(들)은 SNS(도우인·샤오홍슈) 글 속 상품 장면, 이어지는 사진은 쿠팡 검색 결과 후보 1~N번의 대표 사진이에요.',
-    'SNS 속 상품과 가장 가까운 쿠팡 후보를 하나 고르세요.',
-    'same: 형태·구조·기능·디자인이 같은 상품(브랜드 표기만 달라도 같은 공장·같은 디자인이면 same).',
-    'similar: 같은 품목이고 핵심 기능·쓰는 방법이 같지만 디자인·세부가 조금 다른 상품.',
-    '품목이나 핵심 기능이 다르면 match 0, kind none.',
-    'confidence: 0~1. view: 고른 후보의 쿠팡 사진에 상품 실물이 보이면 visible, 상자·포장만 보이면 packaging, 알 수 없으면 unclear.',
-    'reason: 판단 근거를 한국어 한 문장으로.',
-  ].join('\n') }];
-  for (const a of src) {
-    try { const sm = await visual.shrink(assets.readFile(a), 768); if (sm) parts.push(gemini.imagePart(sm.buf, sm.mime)); } catch { /* 장면 없이도 상품명으로 판단 */ }
+  // SNS 속 상품 장면 (한 번만 준비)
+  const srcParts = [];
+  for (const a of linkAssets(productId).filter((x) => x.asset_type === 'image').slice(0, 2)) {
+    try { const sm = await visual.shrink(assets.readFile(a), 768); if (sm) srcParts.push(gemini.imagePart(sm.buf, sm.mime)); } catch { /* 장면 없이도 상품명으로 판단 */ }
   }
+  const usable = (c) => c.image && !['packaging', 'no_image'].includes(c.image_view);
+  // 규격이 달라 'different' 로 표시된 후보도 비슷한 상품으로는 쓸 수 있음 (뒤로)
+  const order = (list) => [...list.filter((c) => c.verdict !== 'different'), ...list.filter((c) => c.verdict === 'different')];
   const big = (url) => String(url || '').replace(/\/\d+x\d+ex\//, '/492x492ex/');
-  for (const [i, c] of pool.entries()) {
-    parts.push({ text: `\n후보 ${i + 1}: ${c.name}${c.price ? ` (${Number(c.price).toLocaleString()}원)` : ''}` });
-    const im = await visual.fetchSmall(ownerId, big(c.image)).catch(() => null);
-    if (im) parts.push(gemini.imagePart(im.buf, im.mime));
+  const pick = async (pool) => {
+    const parts = [{ text: MATCH_PROMPT }, ...srcParts];
+    for (const [i, c] of pool.entries()) {
+      parts.push({ text: `\n후보 ${i + 1}: ${c.name}${c.price ? ` (${Number(c.price).toLocaleString()}원)` : ''}` });
+      const im = await visual.fetchSmall(ownerId, big(c.image)).catch(() => null);
+      if (im) parts.push(gemini.imagePart(im.buf, im.mime));
+    }
+    const r = await gemini.generateJSON({ ownerId, parts, schema: MATCH_SCHEMA, temperature: 0, system: '당신은 이커머스 상품 판별 전문가입니다. 사진으로 확인되는 것만 근거로 씁니다.' });
+    const cost = settings.getSection('budget').gemini_call_krw || 0;
+    if (cost) require('./budget').recordSpent({ ownerId, productId, provider: 'gemini', modelId: r.model, krw: cost, note: `쿠팡 유사 상품 고르기 · 상품 #${productId}` });
+    const m = r.json || {};
+    const kind = KIND_RANK[m.kind] != null ? m.kind : 'none';
+    const c = kind === 'none' ? null : pool[Number(m.match) - 1] || null;
+    return { c, kind: c ? kind : 'none', conf: Math.max(0, Math.min(1, Number(m.confidence) || 0)), view: m.view, reason: m.reason || null, queries: Array.isArray(m.queries) ? m.queries : [] };
+  };
+  const better = (a, b) => !b || KIND_RANK[a.kind] > KIND_RANK[b.kind] || (KIND_RANK[a.kind] === KIND_RANK[b.kind] && a.conf > b.conf);
+
+  let best = null;
+  let lastReason = null;
+  let queries = [];
+  const pool1 = order(cands.filter(usable)).slice(0, 6);
+  if (pool1.length) {
+    const r1 = await pick(pool1);
+    queries = r1.queries;
+    lastReason = r1.reason;
+    if (r1.c) best = r1;
   }
-  const r = await gemini.generateJSON({ ownerId, parts, schema: MATCH_SCHEMA, temperature: 0, system: '당신은 이커머스 상품 판별 전문가입니다. 사진으로 확인되는 것만 근거로 씁니다.' });
-  const cost = settings.getSection('budget').gemini_call_krw || 0;
-  if (cost) require('./budget').recordSpent({ ownerId, productId, provider: 'gemini', modelId: r.model, krw: cost, note: `쿠팡 유사 상품 고르기 · 상품 #${productId}` });
-  const m = r.json || {};
-  const c = pool[Number(m.match) - 1];
-  const conf = Math.max(0, Math.min(1, Number(m.confidence) || 0));
-  if (!c || m.kind === 'none' || conf < 0.55) {
-    save({ kind: 'none', confidence: conf, reason: m.reason || null });
-    return { ok: false, message: `쿠팡에서 영상 속 상품과 비슷한 상품을 자동으로 고르지 못했어요${m.reason ? ` (${m.reason})` : ''}. 쿠팡 매칭에서 직접 골라 주시면 이어서 진행해요.` };
+  // 같은 상품·비슷한 상품이 아니면 더 넓게 찾아 다시 고른다
+  if (!best || KIND_RANK[best.kind] < KIND_RANK.similar || best.view === 'packaging') {
+    const attrs = db.J(db.one('SELECT attributes FROM products WHERE id = ?', productId).attributes, {});
+    const used = new Set((attrs.search_queries || []).map((q) => String(q).replace(/\s/g, '')));
+    const qs = matching.cleanQueries([...queries, [attrs.shape, attrs.category].filter(Boolean).join(' '), attrs.category])
+      .filter((q) => !used.has(q.replace(/\s/g, '')));
+    const added = qs.length ? await matching.searchMore(ownerId, productId, qs, { max: 2 }) : [];
+    const fresh = order(matching.listCandidates(productId).filter((c) => added.includes(c.id) && usable(c))).slice(0, 6);
+    if (fresh.length) {
+      const r2 = await pick(fresh);
+      if (r2.reason) lastReason = r2.reason;
+      if (r2.c && (better(r2, best) || best?.view === 'packaging')) best = r2;
+    }
+    console.log(`[link] 쿠팡 비슷한 상품 넓게 찾기 #${productId}: 검색어 ${qs.join(', ') || '없음'} · 새 후보 ${added.length}개 · ${best ? `${best.kind} ${Math.round(best.conf * 100)}%` : '못 찾음'}`);
   }
-  if (m.view === 'packaging') {
+  if (!best) {
+    save({ kind: 'none', confidence: 0, reason: lastReason });
+    return { ok: false, message: `쿠팡에서 영상 속 상품과 같은 종류의 상품을 찾지 못했어요${lastReason ? ` (${lastReason})` : ''}. 쿠팡 매칭에서 검색어를 넣어 직접 찾아 주시면 이어서 진행해요.` };
+  }
+  const { c, conf } = best;
+  if (best.view === 'packaging') {
     db.run("UPDATE coupang_candidates SET image_view = 'packaging' WHERE id = ?", c.id);
     return { ok: false, message: '가장 비슷한 쿠팡 상품의 사진이 상자 모습이라 고를 수 없어요. 쿠팡 매칭에서 다른 상품을 골라 주세요.' };
   }
-  if (m.view === 'visible' && c.image_view !== 'visible') db.run("UPDATE coupang_candidates SET image_view = 'visible' WHERE id = ?", c.id);
-  const same = m.kind === 'same' && conf >= 0.7;
+  if (best.view === 'visible' && c.image_view !== 'visible') db.run("UPDATE coupang_candidates SET image_view = 'visible' WHERE id = ?", c.id);
+  const same = best.kind === 'same' && conf >= 0.7;
+  const label = same ? '같은 상품' : best.kind === 'related' ? '같은 종류의 비슷한 상품' : '비슷한 상품';
   const ev = (Array.isArray(c.evidence) ? c.evidence : db.J(c.evidence, [])).filter((e) => e.field !== 'AI 이미지 비교');
-  ev.push({ field: 'AI 이미지 비교', expected: 'SNS 영상·사진 속 상품', found: `${same ? '같은 상품' : '비슷한 상품'} (${Math.round(conf * 100)}%) ${m.reason || ''}`.trim(), result: same ? 'match' : 'unknown' });
+  ev.push({ field: 'AI 이미지 비교', expected: 'SNS 영상·사진 속 상품', found: `${label} (${Math.round(conf * 100)}%) ${best.reason || ''}`.trim(), result: same ? 'match' : 'unknown' });
   db.run('UPDATE coupang_candidates SET evidence = ?, verdict = ? WHERE id = ?', db.S(ev), same ? 'same' : (c.verdict === 'different' ? 'review' : c.verdict), c.id);
-  await matching.confirmMatch(ownerId, productId, c.id);
-  save({ kind: same ? 'same' : 'similar', confidence: conf, reason: m.reason || null, candidate_id: c.id, name: c.name });
+  try { await matching.confirmMatch(ownerId, productId, c.id); } catch (e) {
+    return { ok: false, message: `가장 비슷한 쿠팡 상품(${c.name})을 고르지 못했어요: ${e.message} 쿠팡 매칭에서 골라 주세요.` };
+  }
+  save({ kind: same ? 'same' : 'similar', level: same ? 'same' : best.kind, confidence: conf, reason: best.reason, candidate_id: c.id, name: c.name });
   return { ok: true, kind: same ? 'same' : 'similar' };
 }
 

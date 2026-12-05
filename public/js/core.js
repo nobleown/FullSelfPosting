@@ -65,7 +65,12 @@ api.run = async (p, body = {}, { interval = 1500, timeoutMs = 10 * 60000 } = {})
   while (t.status === 'running') {
     if (Date.now() - started > timeoutMs) throw new ApiError(504, { error: { code: 'TASK_TIMEOUT', message: '작업이 너무 오래 걸려요.', hint: '잠시 뒤 새로고침해 결과를 확인하세요.' } });
     await new Promise((r) => setTimeout(r, document.hidden ? interval * 3 : interval));
-    t = (await api(`/tasks/${t.id}`)).task;
+    try { t = (await api(`/tasks/${t.id}`)).task; } catch (e) {
+      // 다른 앱으로 전환했다 돌아오면 확인 요청이 끊길 수 있음 → 작업은 서버에서 계속되니 화면이 다시 보일 때 이어서 확인
+      if (!['NETWORK', 'SERVER_RESTARTING'].includes(e?.code)) throw e;
+      if (document.hidden) await new Promise((r) => document.addEventListener('visibilitychange', r, { once: true }));
+      await new Promise((r) => setTimeout(r, 1500));
+    }
   }
   if (t.status === 'error') throw new ApiError(400, { error: t.error });
   return t.result;

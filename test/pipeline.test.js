@@ -3490,7 +3490,7 @@ test('샤오홍슈 응답 해석: 영상 노트는 h264 주소 우선·표지를
   assert.deepEqual([dyImg.kind, dyImg.images, dyImg.video], ['images', ['https://dy/1.jpeg', 'https://dy/2.webp'], null]);
 });
 
-test('도우인 링크로 만들기: 글 읽기 → 원본 영상·첫 장면 캡처(권리 미확인) → 상품 식별(한국어) → 쿠팡 비슷한 상품 → 정보 → 글 작성, AI 제작 없음', async () => {
+test('도우인 링크로 만들기: 글 읽기 → 원본 영상·첫 장면 캡처(SNS 원본, 바로 게시) → 상품 식별(한국어) → 쿠팡 비슷한 상품 → 정보 → 글 작성, AI 제작 없음', async () => {
   const li = require('../server/services/linkimport');
   const autopilot = require('../server/services/autopilot');
   const { execFileSync } = require('node:child_process');
@@ -3551,7 +3551,8 @@ test('도우인 링크로 만들기: 글 읽기 → 원본 영상·첫 장면 �
     const vid = la.find((a) => a.asset_type === 'video');
     const frame = la.find((a) => a.asset_type === 'image');
     assert.ok(vid && frame, '영상 + 첫 장면 캡처');
-    assert.deepEqual([vid.kind, vid.source_type, vid.rights_status, vid.include_in_post], ['original_video', 'douyin', 'unverified', 1]);
+    assert.deepEqual([vid.kind, vid.source_type, vid.rights_status, vid.include_in_post], ['original_video', 'douyin', 'sns_original', 1]);
+    assert.equal(assets.decorate(vid).usable, true, '권리 선택 없이 게시 가능');
     assert.match(vid.rights_note, /도우인 @小美 원본 영상 · 원문 https:\/\/www\.douyin\.com\/video\/7592116912205630761 · 워터마크·자막 손대지 않음/);
     assert.equal(frame.mime, 'image/jpeg');
     assert.equal(frame.include_in_post, 1);
@@ -3608,11 +3609,12 @@ test('도우인 링크로 만들기: 글 읽기 → 원본 영상·첫 장면 �
   assert.match(draft.comment_text, /영상 속 제품과 비슷한 상품/, '댓글에도 비슷한 상품이라고 밝힘');
   assert.ok(draft.comment_text.includes('https://link.coupang.com/a/LNK1'));
 
-  // 6) 권리 미확인 원본은 게시 불가 → 권리를 고르면 게시 가능, 또는 쿠팡 이미지로 바꾸기
+  // 6) 원본 영상·사진을 권리 선택 없이 그대로 예약할 수 있고(영상이 맨 앞), 원하면 쿠팡 이미지로 바꿀 수 있음
   const inc = () => db.all('SELECT id FROM media_assets WHERE product_id = ? AND include_in_post = 1 ORDER BY sort_order', pid).map((x) => x.id);
-  assert.throws(() => publisher.schedule(U, pid, { media_asset_ids: inc(), post_text: draft.post_text, comment_text: draft.comment_text }), (e) => e.code === 'RIGHTS_UNVERIFIED');
-  assert.throws(() => li.setRights(U, pid, 'ai_from_verified'), (e) => e.code === 'VALIDATION');
-  assert.equal(li.setRights(U, pid, 'licensed').updated, 2);
+  const job = publisher.schedule(U, pid, { media_asset_ids: inc(), post_text: draft.post_text, comment_text: draft.comment_text, scheduled_at: new Date(Date.now() + 86400000).toISOString() });
+  assert.equal(job.media_asset_ids.length, 2);
+  assert.equal(db.one('SELECT asset_type FROM media_assets WHERE id = ?', job.media_asset_ids[0]).asset_type, 'video');
+  publisher.cancel(U, job.id);
   assert.equal(li.useCoupangImages(U, pid).included >= 1, true);
   const now = db.all('SELECT source_type FROM media_assets WHERE product_id = ? AND include_in_post = 1', pid).map((x) => x.source_type);
   assert.ok(now.length && now.every((x) => x === 'coupang'), '원본은 게시에서 빼고 쿠팡 이미지만');
@@ -3639,7 +3641,7 @@ test('링크 소재: 작성자가 저장을 막은 도우인 영상은 가져오
     const r2 = await li.importMedia(U, pid2);
     assert.equal(r2.images, 2);
     const imgs = li.linkAssets(pid2);
-    assert.deepEqual(imgs.map((a) => [a.mime, a.rights_status, a.include_in_post]), [['image/jpeg', 'unverified', 1], ['image/jpeg', 'unverified', 1]]);
+    assert.deepEqual(imgs.map((a) => [a.mime, a.rights_status, a.include_in_post]), [['image/jpeg', 'sns_original', 1], ['image/jpeg', 'sns_original', 1]]);
     assert.ok(imgs[1].width <= 1440, `폭 1440 이하 (${imgs[1].width})`);
     assert.match(imgs[0].rights_note, /샤오홍슈 @小红 원본 사진 1/);
     assert.equal(r2.frame, null, '사진 글은 캡처 안 함');

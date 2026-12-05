@@ -62,7 +62,7 @@ function schedule(ownerId, productId, { scheduled_at, media_asset_ids, post_text
   for (const id of ids) {
     const a = assets.getOwned(id, ownerId);
     if (a.product_id !== p.id) throw new AppError('VALIDATION', { message: `소재 #${id}은(는) 이 상품의 소재가 아닙니다.` });
-    if (!assets.USABLE_RIGHTS.includes(a.rights_status)) throw new AppError('RIGHTS_UNVERIFIED', { detail: `소재 #${id}` });
+    if (!assets.POSTABLE_RIGHTS.includes(a.rights_status)) throw new AppError('RIGHTS_UNVERIFIED', { detail: `소재 #${id}` });
     if (a.validation_status === 'fail') throw new AppError('QA_FAILED', { detail: `소재 #${id}` });
     if (a.ai_generated) {
       hasAi = true;

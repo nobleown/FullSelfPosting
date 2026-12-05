@@ -260,8 +260,7 @@ r.post('/products/discover', auth.requireFeature('collect'), a(async (req, res) 
   }
   return res.json({ product: products.createManual(uid(req), q) });
 }));
-// 링크로 만든 상품: 원본 소재 권리 한 번에 정하기 · 쿠팡 이미지로 바꾸기 · 다시 가져오기
-r.post('/products/:id/link/rights', (req, res) => res.json(linkimport.setRights(uid(req), int(req.params.id), String(req.body?.rights || ''))));
+// 링크로 만든 상품: 쿠팡 이미지로 바꾸기 · 원본 다시 가져오기
 r.post('/products/:id/link/use-coupang', (req, res) => res.json(linkimport.useCoupangImages(uid(req), int(req.params.id))));
 r.post('/products/:id/link/reimport', heavy('link_reimport', (req) => req.params.id, async (req) => {
   const pid = int(req.params.id);

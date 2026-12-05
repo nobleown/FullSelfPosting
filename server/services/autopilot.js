@@ -132,11 +132,13 @@ async function advance(ownerId, productId) {
       const v = db.J(products.getOwned(productId, ownerId).draft, {}).validation;
       products.patch(ownerId, productId, { stage: 'write' });
       if (linked) {
-        const unverified = db.one("SELECT COUNT(*) AS c FROM media_assets WHERE product_id = ? AND include_in_post = 1 AND rights_status = 'unverified' AND deleted_at IS NULL", productId).c;
+        // 원본을 하나도 못 가져왔으면 쿠팡 상품 이미지로 자동 대체 (사용자 선택 없이 진행)
+        if (!db.one('SELECT id FROM media_assets WHERE product_id = ? AND include_in_post = 1 AND deleted_at IS NULL LIMIT 1', productId)) {
+          try { link.useCoupangImages(ownerId, productId); } catch { /* 쿠팡 이미지도 없으면 글만 */ }
+        }
         const none = !db.one('SELECT id FROM media_assets WHERE product_id = ? AND include_in_post = 1 AND deleted_at IS NULL LIMIT 1', productId);
-        const msg = unverified ? '다 만들었어요. 원본 영상·사진을 게시할 권리를 소재 확인에서 고른 뒤 발행하세요.'
-          : none ? '다 만들었어요. 원본 소재를 가져오지 못했어요. 소재 확인에서 쿠팡 상품 이미지로 바꾸거나 직접 올린 뒤 발행하세요.'
-            : v?.ok ? '다 만들었어요. 글과 영상·사진을 확인하고 발행하세요.' : '다 만들었어요. 글 검사에서 고칠 점이 있으니 확인 후 발행하세요.';
+        const msg = none ? '다 만들었어요. 게시할 영상·사진이 없어요. 소재 확인에서 원본을 다시 가져오거나 직접 올린 뒤 발행하세요.'
+          : v?.ok ? '다 만들었어요. 글과 영상·사진을 확인하고 발행하세요.' : '다 만들었어요. 글 검사에서 고칠 점이 있으니 확인 후 발행하세요.';
         return save(ownerId, productId, { status: 'review', step: 'done', message: msg });
       }
       return save(ownerId, productId, { status: 'review', step: 'done', message: v?.ok ? '다 만들었어요. 글과 이미지를 확인하고 발행하세요.' : '다 만들었어요. 글 검사에서 고칠 점이 있으니 확인 후 발행하세요.' });

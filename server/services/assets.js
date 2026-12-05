@@ -16,8 +16,11 @@ const RIGHTS = {
   supplier: '제조사·공급업체 제공(허가)',
   ai_from_verified: '권리 확인 소재 기반 AI 생성',
   reference_only: 'AI 생성 참고용 (게시 안 함)',
+  sns_original: 'SNS 원본 (링크로 가져옴 · 권리 확인 안 함)',
 };
 const USABLE_RIGHTS = ['owned', 'licensed', 'supplier', 'ai_from_verified'];
+// 게시할 수 있는 소재: 위 + 링크로 가져온 SNS 원본(운영자 결정으로 권리 확인 없이 게시, AI 생성 기준으로는 쓰지 않음)
+const POSTABLE_RIGHTS = [...USABLE_RIGHTS, 'sns_original'];
 const KINDS = ['original_image', 'original_video', 'ai_image', 'ai_video', 'final_video', 'motion_clip', 'scene_ref']; // scene_ref = 비슷한 상품 장면 참고 사진(글로만 씀, 생성·게시 안 함)
 
 function sniff(buf) {
@@ -127,7 +130,7 @@ function decorate(a, review) {
   return {
     ...a,
     rights_label: RIGHTS[a.rights_status] || a.rights_status,
-    usable: USABLE_RIGHTS.includes(a.rights_status),
+    usable: POSTABLE_RIGHTS.includes(a.rights_status),
     clip_start: String(a.rights_note || '').startsWith('시연 영상 시작 장면'), // 시연 영상 재료(게시 안 함)
     url: `/api/assets/${a.id}/file`,
     thumb_url: a.thumb_key ? `/api/assets/${a.id}/thumb` : (a.asset_type === 'image' ? `/api/assets/${a.id}/file` : null),
@@ -145,4 +148,4 @@ function readFile(a) {
   return fs.readFileSync(absPath(a.storage_key));
 }
 
-module.exports = { sniff, saveBuffer, importFromUrl, nearDuplicates, listForProduct, decorate, getOwned, readFile, absPath, RIGHTS, USABLE_RIGHTS, KINDS, MAX_BYTES };
+module.exports = { sniff, saveBuffer, importFromUrl, nearDuplicates, listForProduct, decorate, getOwned, readFile, absPath, RIGHTS, USABLE_RIGHTS, POSTABLE_RIGHTS, KINDS, MAX_BYTES };

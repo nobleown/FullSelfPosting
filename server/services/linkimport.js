@@ -17,7 +17,7 @@ const products = require('./products');
  *   링크 → TikHub 로 글 조회 → 수집 표에 저장 → 상품 생성(링크 모드) → 자동 만들기(링크 단계)
  *   원본 소재 가져오기(영상·이미지, 이미지가 없으면 영상 첫 장면 캡처) → 상품 식별 → 쿠팡 유사 상품 → 상품 정보 → 글·댓글
  * AI 이미지·영상 제작은 쓰지 않는다.
- * 원본 소재는 '권리 미확인'으로 저장한다. 게시하려면 사용자가 권리 근거를 고른다 (기존 게시 규칙 그대로).
+ * 원본 소재는 'SNS 원본'(권리 확인 안 함)으로 저장하고 바로 게시 소재로 쓴다 (운영자 결정: 권리 선택 단계 없음).
  * 워터마크·자막을 지우는 처리는 하지 않는다. 도우인은 공유용 파일(download_addr)이 있으면 그것을 받는다.
  */
 const PLATFORM_LABEL = { douyin: '도우인', xiaohongshu: '샤오홍슈' };
@@ -343,7 +343,7 @@ async function importMedia(ownerId, productId, { refetch = false } = {}) {
         const info = await ffmpeg.probe(src);
         if (!info.width) throw new AppError('FILE_CORRUPT', { message: '영상 파일을 읽지 못했어요.' });
         const tv = await threadsVideo(src, info, dir);
-        const a = await assets.saveBuffer({ ownerId, productId, buffer: fs.readFileSync(tv.file), kind: 'original_video', sourceType: li.platform, sourceUrl: li.url, rights: 'unverified',
+        const a = await assets.saveBuffer({ ownerId, productId, buffer: fs.readFileSync(tv.file), kind: 'original_video', sourceType: li.platform, sourceUrl: li.url, rights: 'sns_original',
           rightsNote: note(`원본 영상${tv.transcoded ? ` (Threads 규격 변환: ${tv.transcoded})` : ''}`), allowDuplicate: true });
         const tooLong = (info.duration || 0) > MAX_VIDEO_SECONDS + 0.5;
         db.run('UPDATE media_assets SET include_in_post = ? WHERE id = ?', tooLong ? 0 : 1, a.id);
@@ -354,7 +354,7 @@ async function importMedia(ownerId, productId, { refetch = false } = {}) {
         if (!(li.images || []).length) {
           const jpg = path.join(dir, 'frame.jpg');
           const at = await firstFrame(tv.file, info.duration, jpg);
-          const f = await assets.saveBuffer({ ownerId, productId, buffer: fs.readFileSync(jpg), kind: 'original_image', sourceType: li.platform, sourceUrl: li.url, rights: 'unverified',
+          const f = await assets.saveBuffer({ ownerId, productId, buffer: fs.readFileSync(jpg), kind: 'original_image', sourceType: li.platform, sourceUrl: li.url, rights: 'sns_original',
             rightsNote: note(`원본 영상 첫 장면 캡처(${at}초, 영상 #${a.id})`), allowDuplicate: true });
           out.frame = f.id;
           saved.push(f.id);
@@ -371,7 +371,7 @@ async function importMedia(ownerId, productId, { refetch = false } = {}) {
       try {
         const { buf } = await tryDownload(ownerId, [u], li.platform);
         const img = await threadsImage(buf, dir, i);
-        const a = await assets.saveBuffer({ ownerId, productId, buffer: img.buf, kind: 'original_image', sourceType: li.platform, sourceUrl: li.url, rights: 'unverified',
+        const a = await assets.saveBuffer({ ownerId, productId, buffer: img.buf, kind: 'original_image', sourceType: li.platform, sourceUrl: li.url, rights: 'sns_original',
           rightsNote: note(`원본 사진 ${i + 1}`), allowDuplicate: true });
         out.images += 1;
         saved.push(a.id);
@@ -398,13 +398,6 @@ function preferLinkMedia(productId) {
 /** 링크 소재 목록 */
 const linkAssets = (productId) => db.all("SELECT * FROM media_assets WHERE product_id = ? AND source_type IN ('douyin','xiaohongshu') AND deleted_at IS NULL ORDER BY sort_order, id", productId);
 
-/** 링크 소재 권리를 한 번에 정한다 (사용자가 고른 근거) */
-function setRights(ownerId, productId, rights) {
-  products.getOwned(productId, ownerId);
-  if (!['owned', 'licensed', 'supplier', 'unverified'].includes(rights)) throw new AppError('VALIDATION', { message: '권리 상태 값이 올바르지 않습니다.' });
-  const n = db.run("UPDATE media_assets SET rights_status = ? WHERE product_id = ? AND owner_id = ? AND source_type IN ('douyin','xiaohongshu') AND deleted_at IS NULL", rights, productId, ownerId).changes;
-  return { updated: n };
-}
 /** 원본 소재 대신 쿠팡 상품 이미지로 게시 */
 function useCoupangImages(ownerId, productId) {
   products.getOwned(productId, ownerId);
@@ -487,4 +480,4 @@ async function matchSimilar(ownerId, productId) {
   return { ok: true, kind: same ? 'same' : 'similar' };
 }
 
-module.exports = { parseLink, isLinkUrl, start, fetchPost, normalizeAweme, normalizeXhs, findXhsNote, xhsVideoUrls, importMedia, preferLinkMedia, linkAssets, setRights, useCoupangImages, matchSimilar, isLink, linkInfo, firstFrame, threadsVideo, PLATFORM_LABEL };
+module.exports = { parseLink, isLinkUrl, start, fetchPost, normalizeAweme, normalizeXhs, findXhsNote, xhsVideoUrls, importMedia, preferLinkMedia, linkAssets, useCoupangImages, matchSimilar, isLink, linkInfo, firstFrame, threadsVideo, PLATFORM_LABEL };

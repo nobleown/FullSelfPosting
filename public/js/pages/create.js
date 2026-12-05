@@ -138,8 +138,8 @@ function mountAutopilot(el, env, step) {
   const AP_STEPS = env.link ? AP_STEPS_LINK : AP_STEPS_AI;
   const apIdx = (s) => (s === 'producing' ? 4 : s === 'done' ? AP_STEPS.length : AP_STEPS.findIndex(([k]) => k === s));
   // 링크로 만든 글은 원본 소재 권리를 고르기 전엔 소재 확인으로 안내
-  const needRights = () => env.link && (!(env.assets || []).some((a) => a.include_in_post) || (env.assets || []).some((a) => a.include_in_post && !a.usable));
-  const reviewGo = () => (needRights() ? ['media', '소재 권리 확인하기'] : ['write', env.link ? '글·영상 확인하기' : '글·이미지 확인하기']);
+  const needMedia = () => env.link && !(env.assets || []).some((a) => a.include_in_post);
+  const reviewGo = () => (needMedia() ? ['media', '소재 확인하기'] : ['write', env.link ? '글·영상 확인하기' : '글·이미지 확인하기']);
   let timer = null;
   let last = env.p().attributes?.autopilot || null;
   const draw = () => {
@@ -154,7 +154,7 @@ function mountAutopilot(el, env, step) {
           : ap.status === 'review' ? (step !== reviewGo()[0] ? `<a class="btn sm primary" href="#/create/${env.id}/${reviewGo()[0]}">${reviewGo()[1]}</a>` : '')
           : `${AP_GO[ap.step] && AP_GO[ap.step] !== step ? `<a class="btn sm" href="#/create/${env.id}/${AP_GO[ap.step]}">직접 확인하기</a>` : ''}<button class="btn sm primary" data-ap="retry" data-busy="다시 시작…">이어서 자동 진행</button><button class="btn sm" data-ap="stop">자동 끄기</button>`}</span></div>
       <ol class="ap-steps">${AP_STEPS.map(([, l], k) => `<li class="${k < i ? 'done' : k === i ? (run ? 'now' : 'stuck') : ''}">${k < i ? '✓' : `${k + 1}/${AP_STEPS.length}`} ${l}</li>`).join('')}</ol>
-      ${ap.message || ap.error ? `<div class="hint" style="margin-top:6px">${esc(env.link && ap.status === 'review' && !ap.error && !needRights() ? '다 만들었어요. 글과 영상·사진을 확인하고 발행하세요.' : ap.error || ap.message)}</div>` : run ? '<div class="hint" style="margin-top:6px">다른 화면으로 가거나 창을 닫아도 서버에서 계속 진행돼요. 발행은 자동으로 하지 않아요.</div>' : ''}
+      ${ap.message || ap.error ? `<div class="hint" style="margin-top:6px">${esc(ap.error || ap.message)}</div>` : run ? '<div class="hint" style="margin-top:6px">다른 화면으로 가거나 창을 닫아도 서버에서 계속 진행돼요. 발행은 자동으로 하지 않아요.</div>' : ''}
     </div>`;
     el.querySelectorAll('[data-ap]').forEach((b) => {
       b.onclick = () => busy(b, async () => {
@@ -180,7 +180,7 @@ function mountAutopilot(el, env, step) {
       if (ap.status === 'review') {
         try { await loadPreviewMedia(env); } catch { /* 예전 목록으로 판단 */ }
         const [go] = reviewGo();
-        toast(needRights() ? '자동 만들기 완료! 원본 영상·사진의 게시 권리를 고른 뒤 발행하세요.' : '자동 만들기 완료! 글과 이미지를 확인하고 발행하세요.');
+        toast(needMedia() ? '자동 만들기 완료! 게시할 영상·사진을 확인해 주세요.' : '자동 만들기 완료! 글과 이미지를 확인하고 발행하세요.');
         location.hash = `#/create/${env.id}/${go}`; if (step === go) window.dispatchEvent(new HashChangeEvent('hashchange')); return;
       }
       if (last && (ap.step !== last.step || ap.status !== last.status)) { last = ap; window.dispatchEvent(new HashChangeEvent('hashchange')); return; }
@@ -1145,24 +1145,22 @@ function etaText(sec) {
 }
 
 // ================= 3'. 소재 확인 (샤오홍슈·도우인 링크로 만든 상품) =================
-// AI 이미지·영상 제작 화면 대신: 원본 영상·사진을 보고, 게시 권리를 고르고, 게시할 소재만 고른다
-const LINK_RIGHTS = [['', '게시 권리를 골라 주세요'], ['licensed', '작성자에게 사용 허락 받음'], ['owned', '내가 직접 촬영·올린 영상·사진'], ['supplier', '제조사·판매처가 제공한 소재']];
+// AI 이미지·영상 제작 화면 대신: 가져온 원본 영상·사진을 확인하고, 필요하면 게시할 소재만 바꾼다
 const LINK_SRC = { douyin: '도우인', xiaohongshu: '샤오홍슈' };
 async function stepLinkMedia(env) {
   const { id, p, body, gate, abInfo } = env;
   const isLinkAsset = (a) => a.source_type === 'douyin' || a.source_type === 'xiaohongshu';
   const running = () => p().attributes?.autopilot?.status === 'running' && p().attributes?.autopilot?.step === 'media';
   const included = () => env.assets.filter((a) => a.include_in_post);
-  const unverified = () => included().filter((a) => !a.usable);
   let busyMsg = '';
-  gate.ok = () => !running() && !busyMsg && included().length > 0 && unverified().length === 0;
-  gate.reason = () => (running() ? '원본 영상·사진을 가져오는 중이에요.' : !included().length ? '게시할 영상·사진을 1개 이상 고르세요.' : unverified().length ? '원본 소재의 게시 권리를 고르거나, 쿠팡 상품 이미지로 바꿔 주세요.' : '');
+  gate.ok = () => !running() && !busyMsg && included().length > 0;
+  gate.reason = () => (running() ? '원본 영상·사진을 가져오는 중이에요.' : !included().length ? '게시할 영상·사진을 1개 이상 고르세요.' : '');
   gate.msg = '';
   const refresh = async () => { await env.reload(); await loadPreviewMedia(env); env.drawPreview(); draw(); env.redrawBanner?.(); };
 
   const card = (a, label) => `<div class="media ${a.include_in_post ? 'picked' : 'excluded'}">
       <div class="frame" data-view="${a.id}" data-type="${a.asset_type}">${a.thumb_url ? `<img src="${a.thumb_url}" alt="" loading="lazy">` : ''}${a.asset_type === 'video' ? '<div class="play"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z" fill="currentColor"/></svg></div>' : ''}</div>
-      <div class="meta"><div class="row"><span class="badge">${esc(label)}</span>${a.usable ? '<span class="badge ok">게시 가능</span>' : '<span class="badge warn">권리 미확인</span>'}</div>
+      <div class="meta"><div class="row"><span class="badge">${esc(label)}</span></div>
         <span class="faint">${a.width || '?'}×${a.height || '?'}${a.asset_type === 'video' && a.duration ? ` · ${Math.round(a.duration)}초` : ''}</span></div>
       <div class="acts"><button data-include="${a.id}" data-on="${a.include_in_post ? 1 : 0}">${a.include_in_post ? '✓ 게시' : '게시 안 함'}</button></div></div>`;
   const labelOf = (a) => (a.asset_type === 'video' ? '원본 영상' : /첫 장면 캡처/.test(a.rights_note || '') ? '영상 첫 장면' : a.source_type === 'coupang' ? '쿠팡 상품 이미지' : a.source_type === 'upload' ? '직접 올림' : '원본 사진');
@@ -1173,7 +1171,6 @@ async function stepLinkMedia(env) {
     const src = LINK_SRC[li.platform] || '원문';
     const linkA = env.assets.filter(isLinkAsset);
     const cp = env.assets.filter((a) => a.source_type === 'coupang' || a.source_type === 'upload');
-    const rightsNow = linkA.length && linkA.every((a) => a.rights_status === linkA[0].rights_status) ? linkA[0].rights_status : '';
     abInfo.textContent = included().length ? `게시할 소재 ${included().length}개 (영상이 맨 앞)` : '';
     body.innerHTML = `
       ${err ? errorBox(err) : ''}
@@ -1186,13 +1183,9 @@ async function stepLinkMedia(env) {
         ${(li.import_notes || []).map((x) => `<div class="alert warn">${esc(x)}</div>`).join('')}
         ${(li.import_errors || []).length ? `<div class="alert bad"><b>일부를 가져오지 못했어요.</b> ${li.import_errors.map(esc).join(' / ')}<div class="hint">링크 주소가 만료됐을 수 있어요. "원본 다시 가져오기"를 눌러 보세요.</div></div>` : ''}
         ${linkA.length ? `<div class="media-grid">${linkA.map((a) => card(a, labelOf(a))).join('')}</div>` : running() ? '<div class="skeleton" style="height:120px"></div>' : empty('가져온 원본 영상·사진이 없어요.')}
-        ${linkA.length ? `
-        <div class="field" style="margin-top:14px"><label for="linkRights"><b>게시 권리</b> (원본 ${linkA.length}개에 한 번에 적용)</label>
-          <select class="input" id="linkRights">${LINK_RIGHTS.map(([k, l]) => `<option value="${k}" ${rightsNow === k || (!k && rightsNow === 'unverified') ? 'selected' : ''}>${l}</option>`).join('')}</select>
-          <div class="hint" style="margin-top:6px">다른 사람이 올린 영상·사진을 허락 없이 내 계정에 올리면 저작권 침해가 될 수 있고, 신고되면 게시물 삭제나 계정 제한으로 이어질 수 있어요. 게시할 권리가 있을 때만 골라 주세요. 권리가 없으면 아래 쿠팡 상품 이미지로 올리면 돼요.</div></div>` : ''}
       </div>
       <div class="card">
-        <div class="card-head"><div><h2>쿠팡 상품 이미지</h2><div class="hint">원본을 게시할 권리가 없을 때 대신 올릴 수 있어요.</div></div>
+        <div class="card-head"><div><h2>쿠팡 상품 이미지</h2><div class="hint">원본 대신 쿠팡 상품 이미지로 올리고 싶을 때만 누르세요.</div></div>
           ${cp.length ? '<button class="btn sm" id="useCp" data-busy="바꾸는 중…">쿠팡 이미지로 게시</button>' : ''}</div>
         ${lm?.kind === 'similar' ? `<div class="alert warn" style="margin-bottom:10px">쿠팡에 같은 상품이 없어 <b>비슷한 상품</b>으로 연결했어요${lm.reason ? ` (${esc(lm.reason)})` : ''}. 댓글에도 "비슷한 상품"이라고 밝혀요. 다른 상품으로 바꾸려면 쿠팡 매칭에서 고르세요.</div>` : lm?.kind === 'same' ? '<div class="hint" style="margin-bottom:10px">원본과 같은 상품으로 연결했어요.</div>' : ''}
         ${cp.length ? `<div class="media-grid">${cp.map((a) => card(a, labelOf(a))).join('')}</div>` : `<div class="hint">${p().matched_candidate_id ? '쿠팡 상품 이미지가 없어요.' : '쿠팡 상품을 고르면 자동으로 가져와요.'}</div>`}
@@ -1203,12 +1196,6 @@ async function stepLinkMedia(env) {
     body.querySelectorAll('[data-include]').forEach((b) => {
       b.onclick = () => busy(b, async () => { try { await api.patch(`/assets/${b.dataset.include}`, { include_in_post: b.dataset.on !== '1' }); await refresh(); } catch (x) { toast(x.message, 'bad'); } });
     });
-    const sel = body.querySelector('#linkRights');
-    if (sel) sel.onchange = async () => {
-      const v = sel.value;
-      if (!v) return;
-      try { await api.post(`/products/${id}/link/rights`, { rights: v }); toast('게시 권리를 저장했어요.'); await refresh(); } catch (x) { toast(x.message, 'bad'); }
-    };
     body.querySelector('#useCp')?.addEventListener('click', (e) => busy(e.currentTarget, async () => {
       try { const r = await api.post(`/products/${id}/link/use-coupang`); toast(`쿠팡 상품 이미지 ${r.included}장으로 바꿨어요. 원본 영상·사진은 게시하지 않아요.`); await refresh(); } catch (x) { toast(x.message, 'bad'); }
     }));

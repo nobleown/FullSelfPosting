@@ -196,6 +196,9 @@ function mountAutopilot(el, env, step) {
 function productHead(p, cost, { linkBusy = false } = {}) {
   const link = p.affiliate?.shorten_url;
   const matched = p.match_status && p.match_status !== 'none';
+  // 매칭된 쿠팡 상품 페이지 (파트너스 링크가 가리키는 상품). 매칭 전에는 원본 게시물
+  const cpId = matched ? String(p.matched?.coupang_product_id || '') : '';
+  const cpPage = /^\d+$/.test(cpId) ? `https://www.coupang.com/vp/products/${cpId}` : null;
   const linkHtml = link
     ? `<a class="badge ok ph-link" href="${esc(link)}" target="_blank" rel="noopener" title="${esc(p.affiliate.via === 'search' ? `쿠팡파트너스 공식 링크(검색 API) · 상품 ID 검증 완료 · ${p.affiliate.note || ''}` : '쿠팡파트너스 링크 · 상품 ID 검증 완료')}">🔗 ${p.affiliate.via === 'search' ? '쿠팡파트너스 공식 링크 (긴 주소)' : esc(link.replace(/^https?:\/\//, ''))}</a><button type="button" class="ph-copy" data-copy="${esc(link)}" title="링크 복사">복사</button>`
     : matched ? `<span class="badge ${linkBusy ? '' : 'warn'}">${linkBusy ? '<span class="spin" style="width:10px;height:10px"></span>파트너스 링크 만드는 중…' : '파트너스 링크 없음'}</span>` : '';
@@ -207,7 +210,8 @@ function productHead(p, cost, { linkBusy = false } = {}) {
         ${linkHtml}
         ${cost ? `<span class="badge ${cost.committed > cost.cap * 0.9 ? 'warn' : ''}" title="분석·이미지·재시도·글 작성 모두 포함">이 스레드 비용 ${cost.committed}원 / ${cost.cap}원</span>` : ''}
         ${p.matched?.price ? `<span class="faint num">${won(p.matched.price)}${p.matched.is_rocket ? ' · 로켓' : ''}</span>` : ''}
-        ${p.source_post?.url ? `<a href="${esc(p.source_post.url)}" target="_blank" rel="noopener" class="faint">원본 게시물 ↗</a>` : ''}
+        ${cpPage ? `<a href="${esc(cpPage)}" target="_blank" rel="noopener" class="faint" title="파트너스 링크가 연결된 쿠팡 상품 페이지 (내 클릭이 파트너스 실적에 섞이지 않게 상품 페이지로 바로 열어요)">쿠팡 상품 페이지 ↗</a>`
+    : p.source_post?.url ? `<a href="${esc(p.source_post.url)}" target="_blank" rel="noopener" class="faint">원본 게시물 ↗</a>` : ''}
       </div></div></div>`;
 }
 

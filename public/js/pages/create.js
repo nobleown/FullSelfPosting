@@ -74,7 +74,7 @@ export async function render(ctx) {
     id, p, data: () => data, conn, accounts, body: el.querySelector('#stepBody'), abInfo: el.querySelector('#abInfo'),
     gate: { ok: () => true, msg: '', reason: null }, preview,
     reload: async () => { data = await api.get(`/products/${id}`); return data; },
-    drawPreview: () => drawPreview(el.querySelector('#preview'), el.querySelector('#pvCount'), preview),
+    drawPreview: () => { preview.comment_image = p()?.matched?.image || null; drawPreview(el.querySelector('#preview'), el.querySelector('#pvCount'), preview); },
     drawHead: (opts) => { const h = el.querySelector('#productHead'); if (h && data) h.outerHTML = productHead(data.product, data.thread_cost, opts); },
     /** 작성 계정 전환: 이 글의 계정으로 저장 → 말투·미리보기·발행 계정이 함께 바뀐다 */
     setAccount: async (accId, { rerender = true } = {}) => {
@@ -84,7 +84,7 @@ export async function render(ctx) {
       try { localStorage.setItem('ta.publish.account', String(a.id)); } catch { /* 저장 안 됨 */ }
       el.querySelectorAll('[name=accsw]').forEach((r) => { r.checked = Number(r.value) === a.id; });
       try { data = { ...data, product: (await api.patch(`/products/${id}`, { options: { account_id: a.id } })).product }; } catch (x) { toast(x.message, 'bad'); }
-      drawPreview(el.querySelector('#preview'), el.querySelector('#pvCount'), preview);
+      env.drawPreview();
       toast(`작성 계정: ${a.label || `@${a.username}`}`);
       if (rerender && (step === 'write' || step === 'publish')) window.dispatchEvent(new HashChangeEvent('hashchange'));
     },
@@ -231,7 +231,7 @@ function drawPreview(box, countEl, pv) {
         ${pv.media.length ? `<div class="th-media">${pv.media.map((a) => `<div class="th-m" data-pv="${a.id}" data-type="${a.asset_type}" role="button" tabindex="0" title="크게 보기">${a.thumb_url ? `<img src="${a.thumb_url}" alt="">` : ''}${a.asset_type === 'video' ? '<span class="badge th-vid">▶ 영상</span>' : ''}</div>`).join('')}</div>` : ''}
         <div class="th-icons">♡ &nbsp; 💬 &nbsp; ↻ &nbsp; ➤</div>
       </div></div>
-    ${pv.comment ? `<div class="th-post th-reply"><div class="th-av sm">${esc((pv.username || 'A')[0].toUpperCase())}</div><div style="min-width:0;flex:1"><div class="th-user">@${esc(pv.username)} <span class="faint">첫 댓글</span></div><div class="th-text">${esc(pv.comment)}</div>${p()?.matched?.image ? `<img src="${esc(p().matched.image)}" alt="" style="width:96px;height:96px;object-fit:cover;border-radius:10px;margin-top:8px;display:block" loading="lazy"><div class="faint" style="font-size:12px;margin-top:4px">쿠팡 상품 사진이 함께 올라가요 (링크 미리보기 카드 없이)</div>` : ''}</div></div>` : ''}
+    ${pv.comment ? `<div class="th-post th-reply"><div class="th-av sm">${esc((pv.username || 'A')[0].toUpperCase())}</div><div style="min-width:0;flex:1"><div class="th-user">@${esc(pv.username)} <span class="faint">첫 댓글</span></div><div class="th-text">${esc(pv.comment)}</div>${pv.comment_image ? `<img src="${esc(pv.comment_image)}" alt="" style="width:96px;height:96px;object-fit:cover;border-radius:10px;margin-top:8px;display:block" loading="lazy"><div class="faint" style="font-size:12px;margin-top:4px">쿠팡 상품 사진이 함께 올라가요 (링크 미리보기 카드 없이)</div>` : ''}</div></div>` : ''}
   </div>`;
   // 미리보기 이미지를 누르면 크게 보기 (오른쪽 위 X 또는 바깥을 누르면 닫힘)
   box.querySelectorAll('[data-pv]').forEach((f) => { f.onclick = () => openMedia(f.dataset.pv, f.dataset.type); });

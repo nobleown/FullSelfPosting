@@ -3385,6 +3385,60 @@ test('첫 댓글: 바로 게시하지 않고 기다렸다 처리 완료 확인, 
   Object.assign(publisher.COMMENT, W);
 });
 
+// 사용자 요청: 첫 댓글에 쿠팡 링크 미리보기 카드가 나오지 않게 (글자만 있는 글의 첫 링크에만 카드가 붙음 → 상품 사진을 붙임)
+test('첫 댓글: 고른 쿠팡 상품 사진을 붙여 사진 댓글로 (링크 미리보기 카드 없음), WebP는 JPEG로, 사진 처리 오류면 글자 댓글로', async () => {
+  const pid = Number(db.run("INSERT INTO products (owner_id, title, stage) VALUES (?, '댓글 사진', 'done')", OWNER).lastInsertRowid);
+  const cid = Number(db.run("INSERT INTO coupang_candidates (product_id, coupang_product_id, name, price, image, url, is_rocket, score, verdict, evidence, image_view) VALUES (?, '5555', '양면 자석 보드', 39000, 'https://img/cmt/230x230ex/a.webp', 'x', 0, 90, 'same', '[]', 'visible')", pid).lastInsertRowid);
+  db.run('UPDATE products SET matched_candidate_id = ? WHERE id = ?', cid, pid);
+  const webp = require('node:path').join(dir, 'cmt.webp');
+  require('node:child_process').execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=orange:s=1600x1600', '-frames:v', '1', webp]);
+  const mkJob = (key, extra = {}) => Number(db.run(`INSERT INTO publication_jobs (product_id, owner_id, media_asset_ids, post_text, comment_text, scheduled_at, dedupe_key, publication_status, platform_post_id, published_at, platform_container_ids)
+    VALUES (?, ?, '[]', '본문', '영상 속 제품 정보 https://link.coupang.com/a/IMG1', ?, ?, 'publishing', 'POSTIMG', ?, ?)`, pid, OWNER, db.now(), key, db.now(), JSON.stringify(extra)).lastInsertRowid);
+  const W = { ...publisher.COMMENT };
+  Object.assign(publisher.COMMENT, { waitMs: 0, checkMs: 0, backoffMin: [0, 0, 0, 0, 0] });
+  const created = [];
+  let status = 'FINISHED';
+  const th = mockFetch([
+    [/^https:\/\/img\/cmt\//, (u) => { created.push({ dl: u }); return bin(fs.readFileSync(webp), 'image/webp'); }],
+    [(u, o) => /\/777\/threads\?/.test(u) && o.method === 'POST', (u) => { const q = new URL(u).searchParams; created.push(Object.fromEntries(q)); return json(200, { id: `C${created.length}` }); }],
+    [/\/C\d+\?fields=id%2Cstatus/, () => json(200, status === 'ERROR' ? { status: 'ERROR', error_message: 'Media download failed' } : { status })],
+    [/threads_publish\?creation_id=C/, () => json(200, { id: 'REPLY_IMG' })],
+  ]);
+  try {
+    const jid = mkJob(`ci-${pid}`);
+    await publisher.tick();
+    let j = publisher.getOwned(OWNER, jid);
+    const c1 = created.find((x) => x.media_type);
+    assert.equal(c1.media_type, 'IMAGE', '사진 댓글');
+    assert.equal(c1.reply_to_id, 'POSTIMG');
+    assert.ok(c1.text.includes('https://link.coupang.com/a/IMG1'), '링크는 글에 그대로');
+    assert.match(c1.image_url, /\/m\//);
+    assert.ok(created.some((x) => x.dl && x.dl.includes('/492x492ex/')), '큰 쿠팡 사진으로 받음');
+    const imgAsset = db.one('SELECT * FROM media_assets WHERE id = ?', j.platform_container_ids.comment_image);
+    assert.equal(imgAsset.mime, 'image/jpeg', 'WebP → JPEG');
+    assert.ok(imgAsset.width <= 1440, `폭 1440 이하 (${imgAsset.width})`);
+    assert.equal(imgAsset.include_in_post, 0, '본문 소재에는 넣지 않음');
+    assert.match(imgAsset.rights_note, /상품 ID 5555/);
+    await publisher.tick();
+    j = publisher.getOwned(OWNER, jid);
+    assert.equal(j.publication_status, 'published', j.last_error_message);
+    assert.equal(j.comment_id, 'REPLY_IMG');
+
+    // 다음 글: 이미 받아 둔 사진을 다시 씀 (다시 받지 않음), Threads가 사진을 처리하지 못하면 글자 댓글로
+    created.length = 0; status = 'ERROR';
+    const jid2 = mkJob(`ci2-${pid}`);
+    await publisher.tick();
+    assert.equal(created.filter((x) => x.dl).length, 0, '받아 둔 사진 재사용');
+    assert.equal(created.find((x) => x.media_type).media_type, 'IMAGE');
+    await publisher.tick(); // 컨테이너 ERROR → 사진 빼고 글자 댓글 새로
+    status = 'FINISHED';
+    const texts = created.filter((x) => x.media_type);
+    assert.deepEqual(texts.map((x) => x.media_type), ['IMAGE', 'TEXT']);
+    const j2 = publisher.getOwned(OWNER, jid2);
+    assert.match(j2.platform_container_ids.comment_image_failed, /Media download failed/);
+  } finally { th.restore(); Object.assign(publisher.COMMENT, W); }
+});
+
 // 사용자 요청: 본문은 빈 줄 없이 3줄·100자 이내, 클릭을 부르는 5가지 패턴(가격 반전·신기한 발견·불편 해결·고가 대체·사용 결과) 중 하나로
 test('본문: 3줄·100자 이내 + 클릭 유도 패턴 — 지시문, 기준 어기면 재작성, 그래도 어기면 다듬기·자연스러운 줄바꿈', async () => {
   assert.deepEqual(Object.keys(writer.PATTERNS), ['price_flip', 'discovery', 'pain_fix', 'premium_alt', 'result']);

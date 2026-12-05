@@ -231,7 +231,7 @@ function drawPreview(box, countEl, pv) {
         ${pv.media.length ? `<div class="th-media">${pv.media.map((a) => `<div class="th-m" data-pv="${a.id}" data-type="${a.asset_type}" role="button" tabindex="0" title="크게 보기">${a.thumb_url ? `<img src="${a.thumb_url}" alt="">` : ''}${a.asset_type === 'video' ? '<span class="badge th-vid">▶ 영상</span>' : ''}</div>`).join('')}</div>` : ''}
         <div class="th-icons">♡ &nbsp; 💬 &nbsp; ↻ &nbsp; ➤</div>
       </div></div>
-    ${pv.comment ? `<div class="th-post th-reply"><div class="th-av sm">${esc((pv.username || 'A')[0].toUpperCase())}</div><div style="min-width:0;flex:1"><div class="th-user">@${esc(pv.username)} <span class="faint">첫 댓글</span></div><div class="th-text">${esc(pv.comment)}</div></div></div>` : ''}
+    ${pv.comment ? `<div class="th-post th-reply"><div class="th-av sm">${esc((pv.username || 'A')[0].toUpperCase())}</div><div style="min-width:0;flex:1"><div class="th-user">@${esc(pv.username)} <span class="faint">첫 댓글</span></div><div class="th-text">${esc(pv.comment)}</div>${p()?.matched?.image ? `<img src="${esc(p().matched.image)}" alt="" style="width:96px;height:96px;object-fit:cover;border-radius:10px;margin-top:8px;display:block" loading="lazy"><div class="faint" style="font-size:12px;margin-top:4px">쿠팡 상품 사진이 함께 올라가요 (링크 미리보기 카드 없이)</div>` : ''}</div></div>` : ''}
   </div>`;
   // 미리보기 이미지를 누르면 크게 보기 (오른쪽 위 X 또는 바깥을 누르면 닫힘)
   box.querySelectorAll('[data-pv]').forEach((f) => { f.onclick = () => openMedia(f.dataset.pv, f.dataset.type); });
@@ -1263,7 +1263,7 @@ async function stepWrite(env) {
       <div id="genOut"></div></div>
     <div class="card"><div class="card-head"><h2>Threads 본문</h2><span class="counter" id="cnt"></span></div>
       <textarea class="input" id="post" style="min-height:200px" placeholder="AI로 만들거나 직접 작성하세요">${esc(d.post_text || '')}</textarea></div>
-    <div class="card"><div class="card-head"><div><h2>본문 발행 후 등록할 첫 댓글</h2><div class="hint">파트너스 링크와 공정위 문구가 자동으로 들어가요.</div></div></div>
+    <div class="card"><div class="card-head"><div><h2>본문 발행 후 등록할 첫 댓글</h2><div class="hint">파트너스 링크와 공정위 문구가 자동으로 들어가요. 쿠팡 상품 사진 1장을 함께 붙여서 링크 미리보기 카드는 생기지 않아요.</div></div></div>
       <div class="chips" id="tpls">${tpls.map((t) => `<button type="button" class="pchip ${Number(st.tpl) === t.id ? 'on' : ''}" data-tpl="${t.id}">${Number(st.tpl) === t.id ? '✓ ' : ''}${esc(t.label)}</button>`).join('')}</div>
       <textarea class="input" id="cmt" style="min-height:120px;margin-top:10px">${esc(d.comment_text || '')}</textarea>
       <div id="val" style="margin-top:10px"></div></div>`;

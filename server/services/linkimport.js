@@ -641,4 +641,4 @@ async function matchSimilar(ownerId, productId) {
   return { ok: true, kind: same ? 'same' : 'similar' };
 }
 
-module.exports = { parseLink, isLinkUrl, start, fetchPost, normalizeAweme, normalizeXhs, findXhsNote, xhsVideoUrls, importMedia, preferLinkMedia, linkAssets, useCoupangImages, matchSimilar, isLink, linkInfo, firstFrame, threadsVideo, PLATFORM_LABEL };
+module.exports = { parseLink, isLinkUrl, start, fetchPost, normalizeAweme, normalizeXhs, findXhsNote, xhsVideoUrls, importMedia, preferLinkMedia, linkAssets, useCoupangImages, matchSimilar, isLink, linkInfo, firstFrame, threadsVideo, threadsImage, PLATFORM_LABEL };

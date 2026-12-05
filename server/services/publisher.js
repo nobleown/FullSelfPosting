@@ -190,6 +190,50 @@ const COMMENT_RETRYABLE = ['PROVIDER_BAD_REQUEST', 'PROVIDER_UNAVAILABLE', 'PROV
 const notFound = (e) => /does not exist|not exist|cannot be loaded|not found|unknown path/i.test(String(e?.detail || e?.message || ''));
 const later = (ms) => new Date(Date.now() + ms).toISOString();
 
+/**
+ * 첫 댓글에 붙일 쿠팡 상품 사진 1장.
+ * Threads는 글자만 있는 글의 첫 링크로 미리보기 카드를 자동으로 만든다(끄는 설정 없음).
+ * 사진이 있는 글에는 카드가 붙지 않으므로, 고른 쿠팡 상품의 사진을 댓글에 붙인다.
+ * 사진을 준비하지 못하면 null (예전처럼 글자만 댓글).
+ */
+const THREADS_IMG = (a) => a && ['image/jpeg', 'image/png'].includes(a.mime) && (!a.width || a.width <= 1440) && (!a.size_bytes || a.size_bytes <= 8 * 1024 * 1024);
+async function commentImage(p) {
+  const prod = db.one('SELECT id, matched_candidate_id FROM products WHERE id = ?', p.product_id);
+  const cand = prod?.matched_candidate_id ? db.one('SELECT coupang_product_id, image FROM coupang_candidates WHERE id = ?', prod.matched_candidate_id) : null;
+  if (!cand) return null;
+  const tag = `상품 ID ${cand.coupang_product_id}`;
+  const have = db.all("SELECT * FROM media_assets WHERE product_id = ? AND source_type = 'coupang' AND asset_type = 'image' AND deleted_at IS NULL ORDER BY id DESC", p.product_id)
+    .filter((a) => String(a.rights_note || '').includes(tag));
+  const ready = have.find(THREADS_IMG);
+  if (ready) return ready.id;
+  let a = have[0] || null;
+  if (!a && cand.image) {
+    const big = cand.image.replace(/\/\d+x\d+ex\//, '/492x492ex/');
+    for (const url of [...new Set([big, cand.image])]) {
+      try {
+        a = await assets.importFromUrl({ ownerId: p.owner_id, productId: p.product_id, url, kind: 'original_image', sourceType: 'coupang', rights: 'supplier', rightsNote: `쿠팡파트너스 상품 이미지 (${tag}) · 첫 댓글용` });
+      } catch (e) {
+        const dupId = e.code === 'ASSET_DUPLICATE' ? Number(String(e.detail || '').match(/#(\d+)/)?.[1]) : null;
+        a = dupId ? db.one('SELECT * FROM media_assets WHERE id = ?', dupId) : null;
+      }
+      if (a) { if (!have.length) db.run('UPDATE media_assets SET include_in_post = 0 WHERE id = ? AND is_cover = 0', a.id); break; }
+    }
+  }
+  if (!a) return null;
+  if (THREADS_IMG(a)) return a.id;
+  // WebP·큰 사진 → Threads 규격 JPEG (폭 1440 이하)
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cmt-img-'));
+  try {
+    const out = await require('./linkimport').threadsImage(assets.readFile(a), dir, 0);
+    const j = await assets.saveBuffer({ ownerId: p.owner_id, productId: p.product_id, buffer: out.buf, kind: 'original_image', sourceType: 'coupang', rights: 'supplier', rightsNote: `쿠팡파트너스 상품 이미지 (${tag}) · 첫 댓글용 JPEG`, allowDuplicate: true });
+    db.run('UPDATE media_assets SET include_in_post = 0 WHERE id = ? AND is_cover = 0', j.id);
+    return THREADS_IMG(j) ? j.id : null;
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
 async function doComment(p) {
   if (!p.comment_text || p.comment_id) { setState(p.id, { publication_status: 'published' }); return; }
   const c = p.platform_container_ids;
@@ -206,6 +250,8 @@ async function doComment(p) {
         return;
       }
       if (!st || st.status === 'ERROR' || st.status === 'EXPIRED') {
+        // 사진 댓글을 Threads가 처리하지 못했으면 다음엔 글자만 (같은 오류 반복 방지)
+        if (st?.status === 'ERROR' && c.comment_image) { c.comment_image_failed = `${st.error_message || 'ERROR'}`.slice(0, 200); delete c.comment_image; }
         delete c.comment;
       } else if (st.status !== 'FINISHED') {
         c.comment_next = later(COMMENT.checkMs);
@@ -214,7 +260,14 @@ async function doComment(p) {
       }
     }
     if (!c.comment) {
-      c.comment = await threads.createContainer(p.owner_id, { media_type: 'TEXT', text: p.comment_text, reply_to_id: p.platform_post_id }, acct);
+      // 쿠팡 상품 사진을 붙여 링크 미리보기 카드가 생기지 않게 (사진을 못 구하면 글자만)
+      if (c.comment_image === undefined && !c.comment_image_failed) {
+        try { c.comment_image = await commentImage(p); } catch (e) { logError(p.owner_id, 'publish', e, { publication_id: p.id, step: 'comment_image' }); c.comment_image = null; }
+      }
+      const params = c.comment_image
+        ? { media_type: 'IMAGE', image_url: mediaUrl(c.comment_image), text: p.comment_text, reply_to_id: p.platform_post_id }
+        : { media_type: 'TEXT', text: p.comment_text, reply_to_id: p.platform_post_id };
+      c.comment = await threads.createContainer(p.owner_id, params, acct);
       c.comment_next = later(COMMENT.checkMs); // 처리될 시간을 두고 다음 차례에 상태 확인 후 게시
       setState(p.id, { platform_container_ids: c, publication_status: 'publishing' });
       return;
@@ -299,4 +352,4 @@ async function tick() {
   }
 }
 
-module.exports = { COMMENT, videoFirst, schedule, process, retry, resolveVerify, cancel, reschedule, list, getOwned, tick, STATUS_LABEL, decorate };
+module.exports = { commentImage, COMMENT, videoFirst, schedule, process, retry, resolveVerify, cancel, reschedule, list, getOwned, tick, STATUS_LABEL, decorate };

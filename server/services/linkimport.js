@@ -26,15 +26,8 @@ const MAX_VIDEO_SECONDS = 300; // Threads 영상 최대 길이 5분
 const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
 const REFERER = { douyin: 'https://www.douyin.com/', xiaohongshu: 'https://www.xiaohongshu.com/' };
 
-/** 붙여 넣은 글(공유 문구 포함)에서 샤오홍슈·도우인 주소를 찾는다 */
-function parseLink(input) {
-  const s = String(input || '').trim();
-  let raw = (s.match(/https?:\/\/[^\s"'<>，。！、）)]+/i) || [])[0];
-  if (!raw) {
-    const bare = s.match(/(?:^|\s)((?:v\.douyin\.com|www\.douyin\.com|douyin\.com|xhslink\.(?:com|cn)|www\.xiaohongshu\.com|xiaohongshu\.com)\/[^\s"'<>，。！、）)]+)/i);
-    if (bare) raw = `https://${bare[1]}`;
-  }
-  if (!raw) return null;
+/** 주소 하나 → 샤오홍슈·도우인 글 정보 (아니면 null) */
+function parseOne(raw) {
   let u;
   try { u = new URL(raw); } catch { return null; }
   const host = u.hostname.toLowerCase();
@@ -42,11 +35,32 @@ function parseLink(input) {
     const id = (u.pathname.match(/\/(?:video|note|slides|share\/video|share\/note|share\/slides)\/(\d{8,})/) || [])[1] || u.searchParams.get('modal_id') || u.searchParams.get('vid') || null;
     return { platform: 'douyin', url: u.toString(), id: id && /^\d{8,}$/.test(id) ? id : null };
   }
-  if (/(^|\.)xiaohongshu\.com$/.test(host) || /(^|\.)xhslink\.(com|cn)$/.test(host)) {
+  const rednote = /(^|\.)rednote\.com$/.test(host);
+  if (/(^|\.)xiaohongshu\.com$/.test(host) || rednote || /(^|\.)xhslink\.(com|cn)$/.test(host)) {
     const id = (u.pathname.match(/\/(?:explore|discovery\/item|item)\/([0-9a-f]{24})/i) || [])[1] || null;
-    return { platform: 'xiaohongshu', url: u.toString(), id, xsec_token: u.searchParams.get('xsec_token') || null };
+    // 토큰은 원문 그대로 (공유 문구엔 인코딩 안 된 '=' 가 붙어 옴, '+' 가 공백으로 바뀌지 않게)
+    const rawTok = (u.search.match(/[?&]xsec_token=([^&#]*)/) || [])[1];
+    let tok = null;
+    if (rawTok) { try { tok = decodeURIComponent(rawTok); } catch { tok = rawTok; } }
+    let url = u.toString();
+    // PC 공유의 rednote.com(해외판) 주소 → 같은 글의 xiaohongshu.com 주소 (TikHub 공유 주소 조회는 xiaohongshu.com·xhslink 만 지원)
+    if (rednote && id) url = `https://www.xiaohongshu.com/discovery/item/${id}${u.search}`;
+    return { platform: 'xiaohongshu', url, id, xsec_token: tok || null };
   }
   return null;
+}
+/**
+ * 붙여 넣은 글(공유 문구 포함)에서 샤오홍슈·도우인 주소를 찾는다.
+ * 앱 공유(xhslink.com 단축 주소)·PC 공유("54 [제목 | rednote ...] 코드 https://www.rednote.com/discovery/item/...") 모두.
+ */
+function parseLink(input) {
+  const s = String(input || '').trim();
+  for (const raw of s.match(/https?:\/\/[^\s"'<>，。！、）)\]】]+/gi) || []) {
+    const r = parseOne(raw);
+    if (r) return r;
+  }
+  const bare = s.match(/(?:^|\s)((?:v\.douyin\.com|www\.douyin\.com|douyin\.com|xhslink\.(?:com|cn)|www\.xiaohongshu\.com|xiaohongshu\.com|www\.rednote\.com|rednote\.com)\/[^\s"'<>，。！、）)\]】]+)/i);
+  return bare ? parseOne(`https://${bare[1]}`) : null;
 }
 const isLinkUrl = (input) => !!parseLink(input);
 
@@ -280,23 +294,32 @@ function webNoteToApp(n, id) {
 const DESKTOP_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 async function xhsFromPage(link, log) {
   if (!link.id) { log.push('페이지 직접: 글 ID 없음'); return null; }
+  // 해외판(rednote.com)이 해외 서버에서 열릴 가능성이 높아 먼저, 안 되면 xiaohongshu.com
+  for (const host of ['www.rednote.com', 'www.xiaohongshu.com']) {
+    const out = await xhsPageAt(host, link, log);
+    if (out) return out;
+  }
+  return null;
+}
+async function xhsPageAt(host, link, log) {
+  const label = `페이지 직접(${host.replace(/^www\./, '')})`;
   const q = link.xsec_token ? `?xsec_token=${encodeURIComponent(link.xsec_token)}&xsec_source=pc_share` : '';
   try {
-    const res = await fetch(`https://www.xiaohongshu.com/explore/${link.id}${q}`, { headers: { 'User-Agent': DESKTOP_UA, Accept: 'text/html,application/xhtml+xml', 'Accept-Language': 'zh-CN,zh;q=0.9,ko;q=0.8' }, redirect: 'follow', signal: AbortSignal.timeout(15000) });
+    const res = await fetch(`https://${host}/explore/${link.id}${q}`, { headers: { 'User-Agent': DESKTOP_UA, Accept: 'text/html,application/xhtml+xml', 'Accept-Language': 'zh-CN,zh;q=0.9,ko;q=0.8' }, redirect: 'follow', signal: AbortSignal.timeout(15000) });
     const html = String(await res.text()).slice(0, 3000000);
     const m = html.match(/window\.__INITIAL_STATE__\s*=\s*(\{[\s\S]*?\})\s*<\/script>/);
     const where = (() => { try { return new URL(res.url || '').pathname.slice(0, 40); } catch { return ''; } })();
-    if (!m) { log.push(`페이지 직접: 글 데이터 없음 (HTTP ${res.status} ${where})`); return null; }
+    if (!m) { log.push(`${label}: 글 데이터 없음 (HTTP ${res.status} ${where})`); return null; }
     const state = JSON.parse(m[1].replace(/([:[,])\s*undefined(?=\s*[,}\]])/g, '$1null'));
     const map = state?.note?.noteDetailMap || {};
     const n = (map[link.id] || Object.values(map).find((v) => v?.note?.noteId === link.id))?.note;
-    if (!n || !(n.noteId || n.title || n.desc || n.imageList)) { log.push(`페이지 직접: 글 없음 (${where})`); return null; }
+    if (!n || !(n.noteId || n.title || n.desc || n.imageList)) { log.push(`${label}: 글 없음 (${where})`); return null; }
     const out = normalizeXhs(webNoteToApp(n, link.id), null);
     if (out.kind === 'video' && !out.video) out.video_error = '영상 주소를 받지 못했어요';
-    console.log(`[link] 샤오홍슈 페이지에서 직접 읽음 (${out.kind}${out.video ? ' · 영상 주소 있음' : ''} · 사진 ${out.images.length}장)`);
+    console.log(`[link] 샤오홍슈 ${host} 페이지에서 직접 읽음 (${out.kind}${out.video ? ' · 영상 주소 있음' : ''} · 사진 ${out.images.length}장)`);
     return out;
   } catch (e) {
-    log.push(`페이지 직접: ${e.name === 'TimeoutError' ? '시간 초과' : String(e.cause?.code || e.message).slice(0, 60)}`);
+    log.push(`${label}: ${e.name === 'TimeoutError' ? '시간 초과' : String(e.cause?.code || e.message).slice(0, 60)}`);
     return null;
   }
 }

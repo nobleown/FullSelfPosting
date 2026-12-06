@@ -252,7 +252,7 @@ async function stepDiscover(env) {
   const drafts = await api.get('/products');
   body.innerHTML = `
     <div class="card">
-      <div class="card-head"><div><h2>직접 상품 찾기</h2><div class="hint">찾아둔 상품명이나 Threads 게시물 주소로 쿠팡 매칭을 시작하세요. <b>샤오홍슈·도우인 링크</b>를 넣으면 원본 영상·사진을 가져와 쿠팡 유사 상품으로 글·댓글까지 자동으로 만들어요(AI 이미지·영상 제작 없음).</div></div></div>
+      <div class="card-head"><div><h2>직접 상품 찾기</h2><div class="hint">찾아둔 상품명이나 Threads 게시물 주소로 쿠팡 매칭을 시작하세요. <b>샤오홍슈·도우인 링크</b>(공유 문구째 붙여 넣어도 돼요)를 넣으면 원본 영상·사진을 가져와 쿠팡 유사 상품으로 글·댓글까지 자동으로 만들어요(AI 이미지·영상 제작 없음).</div></div></div>
       <form class="row" id="disc"><input class="input" id="q" placeholder="예: 이동식 행거 / Threads 게시물 주소 / 샤오홍슈·도우인 링크" style="flex:1;min-width:200px" autofocus>
         <button class="btn primary" data-busy="찾는 중…">상품 찾기</button></form>
       <div id="discOut" style="margin-top:10px"></div>

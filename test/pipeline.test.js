@@ -3520,6 +3520,13 @@ test('샤오홍슈·도우인 링크 주소 인식: 공유 문구째 붙여 넣�
   assert.equal(li.parseLink('https://www.iesdouyin.com/share/video/7592116912205630761/?region=CN').id, '7592116912205630761');
   assert.equal(li.parseLink('https://www.xiaohongshu.com/explore/697c0eee000000000a03c308?xsec_token=AB1').id, '697c0eee000000000a03c308');
   assert.equal(li.parseLink('【收纳神器】 http://xhslink.cn/a/Zz9 复制后打开【小红书】').platform, 'xiaohongshu');
+  // PC 공유 문구: "번호 [제목 | rednote - …] 코드 https://www.rednote.com/discovery/item/…" → 같은 글의 xiaohongshu.com 주소·글 ID·토큰
+  const pc = li.parseLink('54 [轻松熊超实用谷🫨 - 喵哉喵哉| rednote - 나만의 라이프스타일을 발견하고 공유하세요] wKhmb52X8pI7tzH https://www.rednote.com/discovery/item/6b07f085000000002b03f8b5?source=webshare&xhsshare=pc_web&xsec_token=CBcT9xrRL3tmZkjz14IHrSlRkWGFbsk_pKsceaIsPYe_A=&xsec_source=pc_share');
+  assert.deepEqual([pc.platform, pc.id, pc.xsec_token], ['xiaohongshu', '6b07f085000000002b03f8b5', 'CBcT9xrRL3tmZkjz14IHrSlRkWGFbsk_pKsceaIsPYe_A=']);
+  assert.ok(pc.url.startsWith('https://www.xiaohongshu.com/discovery/item/6b07f085000000002b03f8b5?'), pc.url);
+  assert.equal(li.parseLink('rednote.com/explore/6b07f085000000002b03f8b5 공유').id, '6b07f085000000002b03f8b5', 'http 없이도');
+  assert.equal(li.parseLink('https://www.xiaohongshu.com/explore/697c0eee000000000a03c308?xsec_token=AB+c%3D').xsec_token, 'AB+c=', '토큰의 + 는 그대로');
+  assert.equal(li.parseLink('참고 https://example.com/a 그리고 http://xhslink.com/o/AdQloGPJoT0 복사').url, 'http://xhslink.com/o/AdQloGPJoT0', '앞의 다른 주소는 건너뜀');
   assert.equal(li.parseLink('https://www.threads.com/@a/post/xyz'), null);
   assert.equal(li.parseLink('이동식 행거'), null);
 });
@@ -3608,14 +3615,18 @@ test('샤오홍슈: TikHub가 모두 일시 오류면 글 페이지를 직접 �
   const html = `<html><script>window.__INITIAL_STATE__=${JSON.stringify(state).replace('"comments":{}', '"comments":{},"x":undefined')}</script></html>`;
   let page = 'ok';
   const pages = [];
+  const rpages = [];
   const tik = [];
   const mk = mockFetch([
     [/^http:\/\/xhslink\.com\//, () => new Response(null, { status: 302, headers: { location: `https://www.xiaohongshu.com/discovery/item/${NID}?xsec_token=CBp%3D&type=video` } })],
+    [/^https:\/\/www\.rednote\.com\/explore\//, (u) => { rpages.push(u); return new Response('<html>login</html>', { status: 200 }); }],
     [/^https:\/\/www\.xiaohongshu\.com\/explore\//, (u) => { pages.push(u); return page === 'ok' ? new Response(html, { status: 200, headers: { 'content-type': 'text/html' } }) : new Response('<html>login</html>', { status: 200 }); }],
     [/api\.tikhub\.io/, (u) => { tik.push(u); return json(400, { code: 400, message: 'Request failed. Please retry.' }); }],
   ]);
   try {
     const post = await li.fetchPost(U, li.parseLink('http://xhslink.com/o/9goZiKf5MBo'));
+    assert.equal(rpages.length, 1, '해외판(rednote.com) 페이지 먼저');
+    assert.ok(rpages[0].includes(`/explore/${NID}?xsec_token=CBp%3D`));
     assert.equal(pages.length, 1);
     assert.ok(pages[0].includes(`/explore/${NID}?xsec_token=CBp%3D`));
     assert.equal(tik.length, 8, '첫 차례 TikHub 4경로(각 2번) 뒤에 페이지');

@@ -266,14 +266,16 @@ function assertVisible(c) {
   throw new AppError('COUPANG_NO_PRODUCT_VIEW', { message: VIEW_BLOCK[c.image_view] || VIEW_BLOCK.unclear });
 }
 
+const SIM_VERDICT = { identical: 'same', similar: 'review', related: 'review', different: 'different' };
 function rescore(ownerId, productId) {
   const p = products.getOwned(productId, ownerId);
   const attrs = db.J(p.attributes, {});
   for (const c of db.all('SELECT * FROM coupang_candidates WHERE product_id = ?', productId)) {
     const s = scoreCandidate(attrs, c);
     const ev = db.J(c.evidence, []).filter((e) => e.field === 'AI 이미지 비교');
-    db.run('UPDATE coupang_candidates SET score = ?, verdict = ?, evidence = ? WHERE id = ?', s.score,
-      ev.some((e) => e.result === 'mismatch') ? 'different' : s.verdict, db.S([...s.evidence, ...ev]), c.id);
+    // 링크 상품: 영상·사진 비교 결과(sim_level)로 판정을 유지한다
+    const verdict = c.sim_level ? SIM_VERDICT[c.sim_level] || 'review' : ev.some((e) => e.result === 'mismatch') ? 'different' : s.verdict;
+    db.run('UPDATE coupang_candidates SET score = ?, verdict = ?, evidence = ? WHERE id = ?', s.score, verdict, db.S([...s.evidence, ...ev]), c.id);
   }
   return listCandidates(productId);
 }
@@ -306,8 +308,10 @@ async function visualCompare(ownerId, productId, candidateId) {
   return listCandidates(productId);
 }
 
+/** 후보 목록: 같은 상품 → 확인 필요 → 다른 상품, 각각 일치도 높은 순 (링크 상품은 영상·사진 비교 일치도 sim_score) */
 function listCandidates(productId) {
-  return db.all('SELECT * FROM coupang_candidates WHERE product_id = ? ORDER BY CASE verdict WHEN \'same\' THEN 0 WHEN \'review\' THEN 1 ELSE 2 END, score DESC', productId)
+  return db.all(`SELECT * FROM coupang_candidates WHERE product_id = ?
+    ORDER BY CASE verdict WHEN 'same' THEN 0 WHEN 'review' THEN 1 WHEN 'unchecked' THEN 1 ELSE 2 END, COALESCE(sim_score, score) DESC, score DESC, id`, productId)
     .map((c) => ({ ...c, evidence: db.J(c.evidence, []) }));
 }
 
@@ -433,4 +437,4 @@ function verifyAffiliate(d, productId) {
   return { ok: issues.length === 0, issues, passed };
 }
 
-module.exports = { searchMore, subIdFor, searchPartnerUrl, partnerLink, cleanQueries, relevant, checkCandidateViews, assertVisible, VIEW_BLOCK, candidatePartnerLink, importCoupangImages, scoreCandidate, specTokens, extractAttributes, searchCandidates, rescore, visualCompare, listCandidates, confirmMatch, createAffiliateLink, verifyAffiliate };
+module.exports = { SIM_VERDICT, searchMore, subIdFor, searchPartnerUrl, partnerLink, cleanQueries, relevant, checkCandidateViews, assertVisible, VIEW_BLOCK, candidatePartnerLink, importCoupangImages, scoreCandidate, specTokens, extractAttributes, searchCandidates, rescore, visualCompare, listCandidates, confirmMatch, createAffiliateLink, verifyAffiliate };

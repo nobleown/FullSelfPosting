@@ -14,8 +14,9 @@ const products = require('./products');
 
 /**
  * 샤오홍슈·도우인 링크로 만들기.
- *   링크 → TikHub 로 글 조회 → 수집 표에 저장 → 상품 생성(링크 모드) → 자동 만들기(링크 단계)
- *   원본 소재 가져오기(영상·이미지, 이미지가 없으면 영상 첫 장면 캡처) → 상품 식별 → 쿠팡 유사 상품 → 상품 정보 → 글·댓글
+ *   링크 → TikHub 로 글 조회 → 수집 표에 저장 → 상품 생성(링크 모드) → 준비(linkprep)
+ *   원본 소재 가져오기(영상·이미지, 이미지가 없으면 영상 첫 장면 캡처) → 상품 식별 → 쿠팡 후보 일치도 순위
+ *   → 사용자가 쿠팡 매칭에서 상품 선택 → 소재 확인 → 글·댓글 → 발행 (단계마다 직접)
  * AI 이미지·영상 제작은 쓰지 않는다.
  * 원본 소재는 'SNS 원본'(권리 확인 안 함)으로 저장하고 바로 게시 소재로 쓴다 (운영자 결정: 권리 선택 단계 없음).
  * 워터마크·자막을 지우는 처리는 하지 않는다. 도우인은 공유용 파일(download_addr)이 있으면 그것을 받는다.
@@ -226,11 +227,34 @@ function findXhsNote(body, wantId) {
   });
   return note;
 }
+const HEIF_URL = /format\/(heif|heic|avif)|_(heif|heic|avif)_\d|\.(heic|heif|avif)(\?|$)/i;
 function xhsImageUrl(i) {
   if (!i || typeof i !== 'object') return null;
   const info = Array.isArray(i.info_list) ? i.info_list : [];
   const pick = info.find((x) => /DFT|dft/.test(String(x.image_scene))) || info[info.length - 1];
-  return [i.original, i.url_size_large, i.url_default, i.url, pick?.url].find((u) => typeof u === 'string' && /^https?:\/\//.test(u)) || null;
+  const all = [i.original, i.url_size_large, i.url_default, i.url, pick?.url, ...info.map((x) => x?.url)].filter((u) => typeof u === 'string' && /^https?:\/\//.test(u));
+  // HEIF·AVIF 주소보다 JPEG·WebP 주소를 먼저 (Threads 는 JPEG/PNG 만 받고, 서버 FFmpeg 는 HEIF 를 못 읽는 경우가 있다)
+  return all.find((u) => !HEIF_URL.test(u)) || all[0] || null;
+}
+/**
+ * 샤오홍슈 사진 주소 → 받아 볼 주소들 (JPEG 로 달라고 한 주소 먼저, 원래 주소는 마지막).
+ *   …imageView2/2/w/1080/format/heif → format/jpg
+ *   …!nd_dft_wlteh_webp_3 → !nd_dft_wlteh_jpg_3
+ *   쿼리 없는 xhscdn 주소 → ?imageView2/2/w/1440/format/jpg
+ */
+function xhsJpegUrls(u) {
+  if (typeof u !== 'string' || !/^https?:\/\//.test(u)) return [];
+  const https = u.replace(/^http:\/\//, 'https://');
+  const out = [];
+  if (/imageView2\//.test(https)) {
+    if (/\/format\/\w+/.test(https)) out.push(https.replace(/\/format\/\w+/, '/format/jpg'));
+    else out.push(https.replace(/(imageView2\/[^&#]*)/, '$1/format/jpg'));
+  }
+  if (/![\w]+_(webp|heif|heic|avif)_\d+/.test(https)) out.push(https.replace(/(![\w]+?)_(webp|heif|heic|avif)_(\d+)/, '$1_jpg_$3'));
+  if (/(xhscdn\.(com|net)|ci\.xiaohongshu\.com)\//.test(https) && !https.includes('?') && !https.includes('!')) out.push(`${https}?imageView2/2/w/1440/format/jpg`);
+  out.push(https);
+  if (https !== u) out.push(u);
+  return [...new Set(out)];
 }
 /** 영상 주소: h264 → h265 순, 각 화질 항목의 master_url·backup_urls */
 function xhsVideoUrls(body) {
@@ -406,7 +430,7 @@ async function fetchPost(ownerId, link) {
 
 // ---------------- 시작 ----------------
 /**
- * 링크로 만들기 시작: 글을 읽고 상품을 만든 뒤 자동 만들기(링크 단계)를 시작한다.
+ * 링크로 만들기 시작: 글을 읽고 상품을 만든 뒤 준비 작업(원본 소재·식별·쿠팡 후보 비교)을 시작한다.
  * 같은 글로 이미 만든 상품이 있으면 그 상품을 이어서 쓴다.
  */
 async function start(ownerId, input) {
@@ -454,11 +478,12 @@ async function start(ownerId, input) {
       },
     },
   });
-  const ap = require('./autopilot');
-  const st = db.J(db.one('SELECT attributes FROM products WHERE id = ?', product.id).attributes, {}).autopilot;
-  if (st && ['running', 'review'].includes(st.status)) return { product: products.decorate(products.getOwned(product.id, ownerId)), autopilot: st, post: { platform: post.platform, kind: post.kind } };
-  const r = ap.start(ownerId, { productId: product.id });
-  return { ...r, post: { platform: post.platform, kind: post.kind } };
+  // 원본 소재·상품 식별·쿠팡 후보 비교까지 서버에서 준비 (쿠팡 상품은 사용자가 쿠팡 매칭에서 고름)
+  const prep = require('./linkprep');
+  const st = prep.state(products.getOwned(product.id, ownerId));
+  const done = st?.status === 'done' || db.one('SELECT matched_candidate_id FROM products WHERE id = ?', product.id)?.matched_candidate_id;
+  const link_prep = done ? st : prep.start(ownerId, product.id);
+  return { product: products.decorate(products.getOwned(product.id, ownerId)), link_prep, post: { platform: post.platform, kind: post.kind } };
 }
 
 const isLink = (p) => db.J(p?.options, {}).source_mode === 'link';
@@ -496,8 +521,43 @@ async function firstFrame(file, duration, out) {
   }
   return at;
 }
+/** 받은 파일이 어떤 사진 형식인지 (이름만, 오류 문구용) */
+function imageKind(buf) {
+  const t = assets.sniff(buf);
+  if (t) return t.ext.toUpperCase();
+  const h = buf.subarray(0, 32);
+  if (h.subarray(4, 8).toString() === 'ftyp') {
+    const brand = h.subarray(8, 12).toString();
+    if (/^avi[fs]/.test(brand)) return 'AVIF';
+    if (/^(heic|heix|hevc|hevx|heim|heis|mif1|msf1)/.test(brand)) return 'HEIC';
+    return `ftyp ${brand.trim()}`;
+  }
+  if (h[0] === 0x47 && h[1] === 0x49 && h[2] === 0x46) return 'GIF';
+  if (h[0] === 0x42 && h[1] === 0x4d) return 'BMP';
+  const head = buf.subarray(0, 200).toString('utf8').trim();
+  if (/^</.test(head)) return 'HTML';
+  if (/^[{[]/.test(head)) return 'JSON';
+  return null;
+}
+/** HEIC·AVIF → JPEG (libheif 의 heif-convert, 없으면 null) */
+function heifToJpeg(src, dir, n) {
+  const { execFile } = require('node:child_process');
+  const out = path.join(dir, `img${n}.heif.jpg`);
+  return new Promise((resolve) => {
+    execFile(process.env.HEIF_CONVERT || 'heif-convert', ['-q', '92', src, out], { timeout: 60000 }, () => {
+      if (fs.existsSync(out)) return resolve(out);
+      // 사진이 여러 장 든 파일이면 img-1.jpg 처럼 번호를 붙여 저장한다
+      const first = fs.readdirSync(dir).filter((f) => f.startsWith(`img${n}.heif-`) && f.endsWith('.jpg')).sort()[0];
+      resolve(first ? path.join(dir, first) : null);
+    });
+  });
+}
 /** Threads 이미지 규격: JPEG/PNG, 폭 1440 이하, 8MB 이하 → 아니면 JPEG 로 변환 */
 async function threadsImage(buf, dir, n) {
+  const kind = imageKind(buf);
+  if (kind === 'HTML' || kind === 'JSON') {
+    throw new AppError('IMAGE_URL_FETCH_FAILED', { message: '사진 대신 웹페이지(오류 응답)가 받아졌어요.', detail: buf.subarray(0, 120).toString('utf8').replace(/\s+/g, ' ') });
+  }
   const t = assets.sniff(buf);
   const src = path.join(dir, `img${n}.src`);
   fs.writeFileSync(src, buf);
@@ -506,8 +566,35 @@ async function threadsImage(buf, dir, n) {
   const ok = t && ['image/jpeg', 'image/png'].includes(t.mime) && (info.width || 0) <= 1440 && buf.length <= 8 * 1024 * 1024;
   if (ok) return { buf, converted: false };
   const out = path.join(dir, `img${n}.jpg`);
-  await ffmpeg.ff(['-i', src, '-frames:v', '1', '-vf', "scale='min(1440,iw)':-2", '-q:v', '2', out], { timeoutMs: 60000 });
-  return { buf: fs.readFileSync(out), converted: true };
+  const toJpeg = (input) => ffmpeg.ff(['-i', input, '-frames:v', '1', '-vf', "scale='min(1440,iw)':-2", '-q:v', '2', out], { timeoutMs: 60000 });
+  const heif = kind === 'HEIC' || kind === 'AVIF';
+  let first = null;
+  if (!heif) {
+    try { await toJpeg(src); return { buf: fs.readFileSync(out), converted: true }; } catch (e) { first = e; }
+  }
+  // HEIC·AVIF (서버 FFmpeg 가 못 읽는 형식) → heif-convert 로 JPEG 만든 뒤 크기만 맞춘다
+  const mid = await heifToJpeg(src, dir, n);
+  if (mid) {
+    try { await toJpeg(mid); return { buf: fs.readFileSync(out), converted: true }; } catch (e) { first = first || e; }
+  } else if (heif) {
+    try { await toJpeg(src); return { buf: fs.readFileSync(out), converted: true }; } catch (e) { first = e; }
+  }
+  throw new AppError('IMAGE_CONVERT_FAILED', {
+    message: `사진 형식(${kind || '알 수 없음'})을 Threads용 JPEG로 바꾸지 못했어요.`,
+    detail: first?.detail || first?.message,
+  });
+}
+/** 사진 하나: 주소 후보를 차례로 받아 Threads 규격 JPEG 로 (받기·변환 실패면 다음 주소) */
+async function importImage(ownerId, urls, platform, dir, n) {
+  let last = null;
+  for (const u of urls) {
+    try {
+      const buf = await download(ownerId, u, platform);
+      if (!buf?.length) throw new AppError('IMAGE_URL_FETCH_FAILED', { message: '빈 파일이 받아졌어요.' });
+      return { ...(await threadsImage(buf, dir, n)), url: u };
+    } catch (e) { last = e; }
+  }
+  throw last || new AppError('IMAGE_URL_FETCH_FAILED', { message: '사진을 받지 못했어요.' });
 }
 /** Threads 영상 규격(H.264/HEVC 8비트 4:2:0, AAC, 23~60fps, 폭 1920 이하)에 안 맞을 때만 다시 인코딩 */
 async function threadsVideo(file, info, dir) {
@@ -582,14 +669,15 @@ async function importMedia(ownerId, productId, { refetch = false } = {}) {
     // 3) 이미지
     for (const [i, u] of (li.images || []).slice(0, MAX_IMAGES).entries()) {
       try {
-        const { buf } = await tryDownload(ownerId, [u], li.platform);
-        const img = await threadsImage(buf, dir, i);
+        const urls = li.platform === 'xiaohongshu' ? xhsJpegUrls(u) : [u];
+        const img = await importImage(ownerId, urls.length ? urls : [u], li.platform, dir, i);
         const a = await assets.saveBuffer({ ownerId, productId, buffer: img.buf, kind: 'original_image', sourceType: li.platform, sourceUrl: li.url, rights: 'sns_original',
           rightsNote: note(`원본 사진 ${i + 1}`), allowDuplicate: true });
         out.images += 1;
         saved.push(a.id);
       } catch (e) {
         out.errors.push(`사진 ${i + 1}: ${e.message}`);
+        if (i === 0) logError(ownerId, 'linkimport', e, { product_id: productId, step: 'image', url: String(u).slice(0, 300) });
       }
     }
   } finally {
@@ -622,40 +710,69 @@ function useCoupangImages(ownerId, productId) {
 }
 
 // ---------------- 쿠팡 유사 상품 ----------------
-const MATCH_SCHEMA = {
+// ---------------- 쿠팡 후보 순위 (영상·사진 속 상품과 비교) ----------------
+const RANK_SCHEMA = {
   type: 'OBJECT',
   properties: {
-    match: { type: 'INTEGER' }, kind: { type: 'STRING', enum: ['same', 'similar', 'related', 'none'] }, confidence: { type: 'NUMBER' },
-    view: { type: 'STRING', enum: ['visible', 'packaging', 'unclear'] }, reason: { type: 'STRING' },
+    sns_text: { type: 'STRING' },
+    items: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          n: { type: 'INTEGER' }, level: { type: 'STRING', enum: ['identical', 'similar', 'related', 'different'] },
+          score: { type: 'INTEGER' }, model_match: { type: 'STRING', enum: ['yes', 'no', 'unknown'] },
+          view: { type: 'STRING', enum: ['visible', 'packaging', 'unclear'] }, reason: { type: 'STRING' },
+        },
+        required: ['n', 'level', 'score', 'model_match', 'view', 'reason'],
+      },
+    },
     queries: { type: 'ARRAY', items: { type: 'STRING' } },
   },
-  required: ['match', 'kind', 'confidence', 'view', 'reason', 'queries'],
+  required: ['sns_text', 'items', 'queries'],
 };
-const KIND_RANK = { same: 3, similar: 2, related: 1, none: 0 };
-const MATCH_PROMPT = [
+const LEVEL_RANK = { identical: 3, similar: 2, related: 1, different: 0 };
+const LEVEL_RANGE = { identical: [85, 100], similar: [50, 84], related: [25, 49], different: [0, 24] };
+const LEVEL_LABEL = { identical: '같은 상품', similar: '비슷한 상품', related: '같은 종류', different: '다른 상품' };
+const RANK_PROMPT = [
   '첫 사진(들)은 SNS(도우인·샤오홍슈) 글 속 상품 장면, 이어지는 사진은 쿠팡 검색 결과 후보 1~N번의 대표 사진이에요.',
-  'SNS 속 상품과 가장 비슷한 쿠팡 후보를 하나 고르세요. 똑같은 상품이 없어도 가장 비슷한 후보를 고르는 게 목적이에요.',
-  'kind:',
-  '- same: 형태·구조·기능·디자인이 같은 상품(브랜드 표기만 달라도 같은 공장·같은 디자인이면 same).',
-  '- similar: 같은 품목이고 핵심 기능·쓰는 방법이 같지만 디자인·세부가 조금 다른 상품.',
-  '- related: 같은 품목·용도지만 디자인·캐릭터·크기·세부 기능이 꽤 다른 상품 (예: 캐릭터 토이 카메라 ↔ 캐릭터 없는 어린이 디지털 카메라).',
-  '- none: 품목·용도가 같은 후보가 하나도 없을 때만 (예: 카메라 ↔ 인형·폰 케이스).',
-  'match: kind 가 same·similar·related 이면 그중 가장 비슷한 후보 번호(반드시 하나), none 이면 0.',
-  '상자·포장만 보이는 후보는 되도록 고르지 마세요.',
-  'confidence: 0~1, 고른 후보가 SNS 속 상품과 얼마나 비슷한지.',
-  'view: 고른 후보의 쿠팡 사진에 상품 실물이 보이면 visible, 상자·포장만 보이면 packaging, 알 수 없으면 unclear.',
-  'reason: 판단 근거를 한국어 한 문장으로.',
-  'queries: 쿠팡에서 SNS 속 상품과 더 비슷한 상품을 찾을 한국어 검색어 2~3개. 브랜드·캐릭터·모델 이름은 빼고 품목+핵심 특징으로, 각 2~5단어 (예: "어린이 디지털 카메라", "미니 토이 카메라").',
+  '후보마다 SNS 속 상품과 얼마나 같은지 엄격하게 판정하세요. 비슷해 보이는 것과 같은 상품은 달라요.',
+  'level:',
+  '- identical: 100%에 가까운 같은 제품. 형태·구조·비율·색 구성·무늬·캐릭터·로고/글자·버튼·부품 배치가 모두 같아야 해요. 브랜드 표기만 다르고 같은 공장·같은 디자인이면 identical. 하나라도 분명히 다르면 identical 아님.',
+  '- similar: 같은 품목이고 핵심 기능·쓰는 방법이 같지만 디자인·모양·색·세부가 달라요.',
+  '- related: 같은 품목·용도지만 디자인·캐릭터·크기·기능이 꽤 달라요 (예: 돼지 모양 전기 컵 ↔ 일반 휴대용 전기포트).',
+  '- different: 품목·용도가 달라요.',
+  'score: 0~100, SNS 속 상품과 같은 정도. identical 85~100, similar 50~84, related 25~49, different 0~24.',
+  'model_match: SNS 사진·글에 모델명·제품명·브랜드 글자가 보이면 후보 상품명·사진의 글자와 같은지 yes/no, 보이는 글자가 없으면 unknown.',
+  'view: 그 후보의 쿠팡 사진에 상품 실물이 보이면 visible, 상자·포장만 보이면 packaging, 알 수 없으면 unclear.',
+  'reason: 같거나 다른 근거를 한국어 한 문장으로 (예: "돼지 얼굴 뚜껑·분홍 몸통·손잡이 모양이 같음", "같은 전기포트지만 돼지 모양이 아님").',
+  'items: 모든 후보를 빠짐없이 n(후보 번호) 순으로.',
+  'sns_text: SNS 사진·글에서 읽히는 모델명·제품명·브랜드 글자 (없으면 빈 문자열).',
+  'queries: 쿠팡에서 SNS 속 상품과 같은 상품을 찾을 한국어 검색어 2~3개. 모양·캐릭터·핵심 특징을 넣고 각 2~5단어 (예: "돼지 전기 컵", "미니 전기 보온컵").',
 ].join('\n');
 
+/** 사진 지문(dHash) — 쿠팡 판매자가 SNS 원본 사진을 그대로 쓴 경우를 찾는다 */
+async function photoHash(buf) {
+  if (!buf?.length) return null;
+  const tmp = path.join(os.tmpdir(), `ph-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.img`);
+  try {
+    fs.writeFileSync(tmp, buf);
+    const h = await ffmpeg.dhash(tmp);
+    // 무늬가 거의 없는 사진(흰 배경·단색)은 지문이 비슷해져 다른 사진도 같다고 나오므로 쓰지 않는다
+    const ones = h ? [...BigInt(`0x${h}`).toString(2)].filter((b) => b === '1').length : 0;
+    return ones >= 10 && ones <= 54 ? h : null;
+  } catch { return null; } finally { try { fs.unlinkSync(tmp); } catch { /* 없음 */ } }
+}
+const PHOTO_SAME = 5; // 64비트 중 다른 비트 5개 이하면 같은 사진
+
 /**
- * 링크로 만들기의 쿠팡 상품 고르기: 같은 상품이 없어도 가장 비슷한 상품을 자동으로 고른다.
- *   1) 상품명으로 같은 상품이 확인되면 그것
- *   2) 지금 후보 중 사진으로 가장 비슷한 상품 (같음·비슷함·같은 종류)
- *   3) 같은 상품·비슷한 상품이 없으면 브랜드·캐릭터 이름을 뺀 넓은 검색어로 쿠팡을 더 찾아 다시 고름
- *   4) 그래도 같은 종류의 상품이 하나도 없을 때만 사용자에게 넘김
+ * 링크로 만든 상품의 쿠팡 후보를 영상·사진 속 상품과 비교해 일치도 순으로 정렬한다.
+ *   - 상품명·모델명(글자) + Gemini 사진 비교(같은 상품/비슷한/같은 종류/다른 품목) + 사진 지문(같은 사진을 쓴 판매자)
+ *   - 같은 상품·비슷한 상품이 없으면(broaden) 모양·특징 검색어로 쿠팡을 더 찾아 함께 비교
+ *   - 자동 선택은 100%에 가까운 같은 상품일 때만 (autoPick). 아니면 쿠팡 매칭 화면에서 사용자가 고른다.
+ * 돌려줌: { ranked, best, picked, message }
  */
-async function matchSimilar(ownerId, productId) {
+async function rankCandidates(ownerId, productId, { broaden = true, autoPick = false } = {}) {
   const matching = require('./matching');
   const gemini = require('../providers/gemini');
   const visual = require('./visual');
@@ -666,84 +783,133 @@ async function matchSimilar(ownerId, productId) {
       cands = [];
     }
   }
-  const save = (lm) => products.patch(ownerId, productId, { attributes: { link_match: { ...lm, at: db.now() } } });
-  const textSame = cands.filter((c) => c.verdict === 'same' && c.image_view === 'visible').sort((a, b) => b.score - a.score)[0];
-  if (textSame) {
-    await matching.confirmMatch(ownerId, productId, textSame.id);
-    save({ kind: 'same', confidence: Math.round(textSame.score) / 100, reason: '상품명으로 같은 상품 확인', candidate_id: textSame.id, name: textSame.name });
-    return { ok: true, kind: 'same' };
-  }
-  // SNS 속 상품 장면 (한 번만 준비)
+  const attrs = () => db.J(db.one('SELECT attributes FROM products WHERE id = ?', productId).attributes, {});
+  // SNS 속 상품 장면 (사진 또는 영상 첫 장면, 최대 3장)
   const srcParts = [];
-  for (const a of linkAssets(productId).filter((x) => x.asset_type === 'image').slice(0, 2)) {
-    try { const sm = await visual.shrink(assets.readFile(a), 768); if (sm) srcParts.push(gemini.imagePart(sm.buf, sm.mime)); } catch { /* 장면 없이도 상품명으로 판단 */ }
+  const srcHashes = [];
+  for (const a of linkAssets(productId).filter((x) => x.asset_type === 'image').slice(0, 3)) {
+    try {
+      const buf = assets.readFile(a);
+      const sm = await visual.shrink(buf, 768);
+      if (sm) srcParts.push(gemini.imagePart(sm.buf, sm.mime));
+      const h = await photoHash(buf);
+      if (h) srcHashes.push(h);
+    } catch { /* 장면 없이도 상품명으로 판단 */ }
   }
-  const usable = (c) => c.image && !['packaging', 'no_image'].includes(c.image_view);
-  // 규격이 달라 'different' 로 표시된 후보도 비슷한 상품으로는 쓸 수 있음 (뒤로)
-  const order = (list) => [...list.filter((c) => c.verdict !== 'different'), ...list.filter((c) => c.verdict === 'different')];
   const big = (url) => String(url || '').replace(/\/\d+x\d+ex\//, '/492x492ex/');
-  const pick = async (pool) => {
-    const parts = [{ text: MATCH_PROMPT }, ...srcParts];
+  const pid = String(db.one('SELECT c.coupang_product_id FROM products p JOIN coupang_candidates c ON c.id = p.matched_candidate_id WHERE p.id = ?', productId)?.coupang_product_id || '');
+  let queries = [];
+  let snsText = '';
+  const judge = async (pool) => {
+    if (!pool.length) return 0;
+    const parts = [{ text: RANK_PROMPT }, ...srcParts];
+    const hashes = [];
     for (const [i, c] of pool.entries()) {
       parts.push({ text: `\n후보 ${i + 1}: ${c.name}${c.price ? ` (${Number(c.price).toLocaleString()}원)` : ''}` });
-      const im = await visual.fetchSmall(ownerId, big(c.image)).catch(() => null);
-      if (im) parts.push(gemini.imagePart(im.buf, im.mime));
+      const im = c.image ? await visual.fetchSmall(ownerId, big(c.image)).catch(() => null) : null;
+      if (im) parts.push(gemini.imagePart(im.buf, im.mime)); else parts.push({ text: '(사진 없음)' });
+      hashes.push(im && srcHashes.length ? await photoHash(im.buf) : null);
     }
-    const r = await gemini.generateJSON({ ownerId, parts, schema: MATCH_SCHEMA, temperature: 0, system: '당신은 이커머스 상품 판별 전문가입니다. 사진으로 확인되는 것만 근거로 씁니다.' });
+    if (!srcParts.length) parts.push({ text: '\n(SNS 사진이 없어요. 아래 SNS 글과 상품 식별 정보로만 판단하고, 이 경우 identical 은 쓰지 마세요.)' });
+    const a = attrs();
+    parts.push({ text: `\nSNS 속 상품 식별 정보: ${[a.product_name, a.brand && `브랜드 ${a.brand}`, a.model && `모델 ${a.model}`, a.shape, a.color, a.spec].filter(Boolean).join(' · ') || '(없음)'}` });
+    const r = await gemini.generateJSON({ ownerId, parts, schema: RANK_SCHEMA, temperature: 0, system: '당신은 이커머스 동일 상품 판별 전문가입니다. 사진으로 확인되는 것만 근거로 쓰고, 애매하면 낮게 판정합니다.' });
     const cost = settings.getSection('budget').gemini_call_krw || 0;
-    if (cost) require('./budget').recordSpent({ ownerId, productId, provider: 'gemini', modelId: r.model, krw: cost, note: `쿠팡 유사 상품 고르기 · 상품 #${productId}` });
-    const m = r.json || {};
-    const kind = KIND_RANK[m.kind] != null ? m.kind : 'none';
-    const c = kind === 'none' ? null : pool[Number(m.match) - 1] || null;
-    return { c, kind: c ? kind : 'none', conf: Math.max(0, Math.min(1, Number(m.confidence) || 0)), view: m.view, reason: m.reason || null, queries: Array.isArray(m.queries) ? m.queries : [] };
+    if (cost) require('./budget').recordSpent({ ownerId, productId, provider: 'gemini', modelId: r.model, krw: cost, note: `쿠팡 후보 비교 · 상품 #${productId}` });
+    const j = r.json || {};
+    if (Array.isArray(j.queries)) queries = j.queries;
+    if (j.sns_text) snsText = String(j.sns_text).trim();
+    const nameOk = (c, w) => w && norm(c.name).includes(norm(w));
+    let n = 0;
+    for (const it of Array.isArray(j.items) ? j.items : []) {
+      const c = pool[Number(it.n) - 1];
+      if (!c) continue;
+      let level = LEVEL_RANK[it.level] != null ? it.level : 'different';
+      let score = Math.max(0, Math.min(100, Math.round(Number(it.score) || 0)));
+      const notes = [];
+      const dist = hashes[Number(it.n) - 1] ? Math.min(...srcHashes.map((h) => ffmpeg.hamming(h, hashes[Number(it.n) - 1]))) : 64;
+      const photo = dist <= PHOTO_SAME;
+      if (photo) { notes.push('SNS와 같은 사진 사용'); score += 8; }
+      // 모델명·상품명 글자 (식별 정보 또는 SNS에서 읽힌 글자)
+      const ax = attrs();
+      if (ax.model) { if (nameOk(c, ax.model)) { notes.push(`모델명 ${ax.model} 일치`); score += 6; } else { notes.push(`모델명 ${ax.model} 없음`); score -= 8; } }
+      if (ax.brand && nameOk(c, ax.brand)) { notes.push(`브랜드 ${ax.brand} 일치`); score += 3; }
+      if (it.model_match === 'no') { notes.push('제품 글자 다름'); score -= 10; }
+      if (it.model_match === 'yes') { notes.push('제품 글자 일치'); score += 4; }
+      // 글자·사진 근거가 판정과 어긋나면 한 단계 내림
+      if (level === 'identical' && (it.model_match === 'no' || (ax.model && !nameOk(c, ax.model) && !photo))) level = 'similar';
+      if (level === 'similar' && photo && it.model_match !== 'no') level = 'identical';
+      const [lo, hi] = LEVEL_RANGE[level];
+      score = Math.max(lo, Math.min(hi, score));
+      const view = it.view === 'packaging' ? 'packaging' : it.view === 'visible' && !['packaging', 'no_image'].includes(c.image_view) ? 'visible' : null;
+      const reason = [String(it.reason || '').trim(), ...notes].filter(Boolean).join(' · ').slice(0, 300);
+      const ev = (Array.isArray(c.evidence) ? c.evidence : db.J(c.evidence, [])).filter((e) => e.field !== 'AI 이미지 비교');
+      ev.push({ field: 'AI 이미지 비교', expected: 'SNS 영상·사진 속 상품', found: `${LEVEL_LABEL[level]} (${score}%) ${reason}`.trim(), result: level === 'identical' ? 'match' : level === 'different' ? 'mismatch' : 'unknown' });
+      db.run(`UPDATE coupang_candidates SET sim_level = ?, sim_score = ?, sim_reason = ?, photo_match = ?, verdict = ?, evidence = ?,
+                image_view = CASE WHEN ? IS NOT NULL AND (image_view IS NULL OR image_view IN ('unavailable','unclear') OR ? = 'packaging') THEN ? ELSE image_view END WHERE id = ?`,
+      level, score, reason, photo ? 1 : 0, matching.SIM_VERDICT[level], db.S(ev), view, view, view, c.id);
+      n += 1;
+    }
+    return n;
   };
-  const better = (a, b) => !b || KIND_RANK[a.kind] > KIND_RANK[b.kind] || (KIND_RANK[a.kind] === KIND_RANK[b.kind] && a.conf > b.conf);
-
-  let best = null;
-  let lastReason = null;
-  let queries = [];
-  const pool1 = order(cands.filter(usable)).slice(0, 6);
-  if (pool1.length) {
-    const r1 = await pick(pool1);
-    queries = r1.queries;
-    lastReason = r1.reason;
-    if (r1.c) best = r1;
-  }
-  // 같은 상품·비슷한 상품이 아니면 더 넓게 찾아 다시 고른다
-  if (!best || KIND_RANK[best.kind] < KIND_RANK.similar || best.view === 'packaging') {
-    const attrs = db.J(db.one('SELECT attributes FROM products WHERE id = ?', productId).attributes, {});
-    const used = new Set((attrs.search_queries || []).map((q) => String(q).replace(/\s/g, '')));
-    const qs = matching.cleanQueries([...queries, [attrs.shape, attrs.category].filter(Boolean).join(' '), attrs.category])
+  const unranked = (list) => list.filter((c) => !c.sim_level && c.image && String(c.coupang_product_id) !== pid);
+  // 1) 지금 후보 (최대 10개, 아직 비교 안 한 것만)
+  await judge(unranked(cands).slice(0, 10));
+  let ranked = matching.listCandidates(productId);
+  const good = () => ranked.some((c) => ['identical', 'similar'].includes(c.sim_level) && c.image_view !== 'packaging');
+  // 2) 같은 상품·비슷한 상품이 없으면 모양·특징 검색어로 더 찾아 비교 (쿠팡 검색 최대 2번)
+  if (broaden && !good()) {
+    const a = attrs();
+    const used = new Set((a.search_queries || []).map((q) => String(q).replace(/\s/g, '')));
+    const qs = matching.cleanQueries([...queries, snsText, [a.shape, a.category].filter(Boolean).join(' '), a.category])
       .filter((q) => !used.has(q.replace(/\s/g, '')));
     const added = qs.length ? await matching.searchMore(ownerId, productId, qs, { max: 2 }) : [];
-    const fresh = order(matching.listCandidates(productId).filter((c) => added.includes(c.id) && usable(c))).slice(0, 6);
-    if (fresh.length) {
-      const r2 = await pick(fresh);
-      if (r2.reason) lastReason = r2.reason;
-      if (r2.c && (better(r2, best) || best?.view === 'packaging')) best = r2;
-    }
-    console.log(`[link] 쿠팡 비슷한 상품 넓게 찾기 #${productId}: 검색어 ${qs.join(', ') || '없음'} · 새 후보 ${added.length}개 · ${best ? `${best.kind} ${Math.round(best.conf * 100)}%` : '못 찾음'}`);
+    await judge(unranked(matching.listCandidates(productId).filter((c) => added.includes(c.id))).slice(0, 10));
+    ranked = matching.listCandidates(productId);
+    console.log(`[link] 쿠팡 후보 더 찾기 #${productId}: 검색어 ${qs.join(', ') || '없음'} · 새 후보 ${added.length}개`);
   }
-  if (!best) {
-    save({ kind: 'none', confidence: 0, reason: lastReason });
-    return { ok: false, message: `쿠팡에서 영상 속 상품과 같은 종류의 상품을 찾지 못했어요${lastReason ? ` (${lastReason})` : ''}. 쿠팡 매칭에서 검색어를 넣어 직접 찾아 주시면 이어서 진행해요.` };
+  const usable = ranked.filter((c) => c.sim_level && c.sim_level !== 'different' && !['packaging', 'no_image', 'unclear'].includes(c.image_view));
+  const best = usable[0] || null;
+  const summary = ranked.filter((c) => c.sim_level).slice(0, 5).map((c) => `${c.sim_level} ${c.sim_score}% ${String(c.name).slice(0, 24)}`).join(' | ');
+  console.log(`[link] 쿠팡 후보 순위 #${productId}: ${summary || '비교한 후보 없음'}`);
+  // 3) 100%에 가까운 같은 상품만 자동 선택 (영상·사진 비교 identical 90% 이상 + 실물 사진 + 모델명 어긋남 없음)
+  let picked = null;
+  const exact = usable.find((c) => c.sim_level === 'identical' && c.sim_score >= 90 && c.image_view === 'visible');
+  if (autoPick && exact && !db.one('SELECT matched_candidate_id FROM products WHERE id = ?', productId)?.matched_candidate_id) {
+    try {
+      await matching.confirmMatch(ownerId, productId, exact.id);
+      await afterConfirm(ownerId, productId);
+      picked = exact;
+    } catch (e) { logError(ownerId, 'linkimport', e, { product_id: productId, step: 'auto_pick' }); }
   }
-  const { c, conf } = best;
-  if (best.view === 'packaging') {
-    db.run("UPDATE coupang_candidates SET image_view = 'packaging' WHERE id = ?", c.id);
-    return { ok: false, message: '가장 비슷한 쿠팡 상품의 사진이 상자 모습이라 고를 수 없어요. 쿠팡 매칭에서 다른 상품을 골라 주세요.' };
-  }
-  if (best.view === 'visible' && c.image_view !== 'visible') db.run("UPDATE coupang_candidates SET image_view = 'visible' WHERE id = ?", c.id);
-  const same = best.kind === 'same' && conf >= 0.7;
-  const label = same ? '같은 상품' : best.kind === 'related' ? '같은 종류의 비슷한 상품' : '비슷한 상품';
-  const ev = (Array.isArray(c.evidence) ? c.evidence : db.J(c.evidence, [])).filter((e) => e.field !== 'AI 이미지 비교');
-  ev.push({ field: 'AI 이미지 비교', expected: 'SNS 영상·사진 속 상품', found: `${label} (${Math.round(conf * 100)}%) ${best.reason || ''}`.trim(), result: same ? 'match' : 'unknown' });
-  db.run('UPDATE coupang_candidates SET evidence = ?, verdict = ? WHERE id = ?', db.S(ev), same ? 'same' : (c.verdict === 'different' ? 'review' : c.verdict), c.id);
-  try { await matching.confirmMatch(ownerId, productId, c.id); } catch (e) {
-    return { ok: false, message: `가장 비슷한 쿠팡 상품(${c.name})을 고르지 못했어요: ${e.message} 쿠팡 매칭에서 골라 주세요.` };
-  }
-  save({ kind: same ? 'same' : 'similar', level: same ? 'same' : best.kind, confidence: conf, reason: best.reason, candidate_id: c.id, name: c.name });
-  return { ok: true, kind: same ? 'same' : 'similar' };
+  const message = picked ? `쿠팡에서 같은 상품을 찾아 골라 뒀어요 (${picked.sim_score}%). 다르면 아래 후보에서 바꾸세요.`
+    : best?.sim_level === 'identical' ? '같은 상품으로 보이는 후보가 있어요. 확인하고 골라 주세요.'
+      : best ? '쿠팡에 100% 같은 상품이 없어요. 영상·사진과 가장 비슷한 순서로 보여드려요. 골라 주시거나 검색어로 직접 찾아 주세요.'
+        : ranked.length ? '쿠팡 후보 중 영상·사진 속 상품과 같은 종류가 없어요. 검색어로 직접 찾아 주세요.'
+          : '쿠팡에서 후보를 찾지 못했어요. 검색어로 직접 찾아 주세요.';
+  products.patch(ownerId, productId, { attributes: { link_rank: { at: db.now(), best: best ? { id: best.id, level: best.sim_level, score: best.sim_score } : null, picked: picked?.id || null, message } } });
+  return { ranked, best, picked, message };
 }
 
-module.exports = { parseLink, isLinkUrl, start, fetchPost, normalizeAweme, normalizeXhs, findXhsNote, xhsVideoUrls, importMedia, preferLinkMedia, linkAssets, useCoupangImages, matchSimilar, isLink, linkInfo, firstFrame, threadsVideo, threadsImage, webNoteToApp, PLATFORM_LABEL };
+/**
+ * 링크 상품에서 쿠팡 상품을 고른 뒤: 같은 상품/비슷한 상품 표시(댓글 문구에 씀) + 파트너스 링크 + 쿠팡 사진
+ * 원본 영상·사진이 있으면 그것을 게시 소재로 둔다.
+ */
+async function afterConfirm(ownerId, productId) {
+  const matching = require('./matching');
+  const p = products.getOwned(productId, ownerId);
+  const c = p.matched_candidate_id ? db.one('SELECT * FROM coupang_candidates WHERE id = ?', p.matched_candidate_id) : null;
+  if (!c) return null;
+  const same = c.sim_level ? c.sim_level === 'identical' : c.verdict === 'same';
+  products.patch(ownerId, productId, { attributes: { link_match: { kind: same ? 'same' : 'similar', level: c.sim_level || (same ? 'identical' : 'similar'), confidence: c.sim_score != null ? c.sim_score / 100 : c.score / 100, reason: c.sim_reason || null, candidate_id: c.id, name: c.name, at: db.now() } } });
+  const steps = {};
+  if (!db.J(products.getOwned(productId, ownerId).affiliate, {}).shorten_url) {
+    try { await matching.createAffiliateLink(ownerId, productId); steps.affiliate = { ok: true }; } catch (e) { steps.affiliate = { ok: false, error: e.toJSON ? e.toJSON() : { message: e.message } }; }
+  }
+  try { steps.images = await matching.importCoupangImages(ownerId, productId); } catch (e) { steps.images = { imported: 0, errors: [e.message] }; }
+  preferLinkMedia(productId);
+  return steps;
+}
+const norm = (s) => String(s || '').toLowerCase().replace(/[\s\-_/·.,()[\]{}]+/g, '');
+
+module.exports = { parseLink, isLinkUrl, start, fetchPost, normalizeAweme, normalizeXhs, findXhsNote, xhsVideoUrls, importMedia, preferLinkMedia, linkAssets, useCoupangImages, rankCandidates, afterConfirm, isLink, linkInfo, firstFrame, threadsVideo, threadsImage, importImage, xhsJpegUrls, xhsImageUrl, imageKind, webNoteToApp, PLATFORM_LABEL };

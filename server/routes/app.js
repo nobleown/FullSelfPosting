@@ -164,10 +164,6 @@ r.post('/insights/refresh', heavy('insights', () => 'all', async (req) => {
   return m.summary(uid(req));
 }));
 r.get('/insights/best-hours', (req, res) => res.json(require('../services/metrics').bestHours(uid(req))));
-// 원클릭 자동 만들기
-r.post('/autopilot/start', auth.requireFeature('produce'), (req, res) => res.json(require('../services/autopilot').start(uid(req), { postId: int(req.body.post_id) || null, productId: int(req.body.product_id) || null })));
-r.post('/products/:id/autopilot/stop', (req, res) => res.json({ autopilot: require('../services/autopilot').stop(uid(req), int(req.params.id)) }));
-r.post('/products/:id/autopilot/retry', (req, res) => res.json({ autopilot: require('../services/autopilot').retry(uid(req), int(req.params.id)) }));
 r.get('/naver/popular', a(async (req, res) => {
   const naver = require('../services/naver');
   res.json({ ...(await naver.popular({ cid: req.query.cid, gender: req.query.gender, age: req.query.age })), categories: naver.CATEGORIES.map(([id, name]) => ({ id, name })) });
@@ -204,7 +200,7 @@ r.post('/discovery/run', auth.requireFeature('collect'), heavy('discovery', () =
 }));
 r.post('/discovery/:id(\\d+)/dismiss', (req, res) => res.json(discovery.dismiss(uid(req), int(req.params.id))));
 r.post('/discovery/:id(\\d+)/reset', (req, res) => res.json(discovery.reset(uid(req), int(req.params.id))));
-r.post('/discovery/:id(\\d+)/start', auth.requireFeature('match'), a(async (req, res) => res.json(await discovery.start(uid(req), int(req.params.id), { auto: !!req.body?.auto }))));
+r.post('/discovery/:id(\\d+)/start', auth.requireFeature('match'), a(async (req, res) => res.json(await discovery.start(uid(req), int(req.params.id)))));
 r.get('/discovery/settings', (req, res) => res.json({ settings: discovery.getOwnerSettings(uid(req)), watch: discovery.listWatch(uid(req)) }));
 r.put('/discovery/settings', (req, res) => res.json({ settings: discovery.saveOwnerSettings(uid(req), req.body || {}) }));
 r.post('/discovery/watch', (req, res) => res.json({ watch: discovery.addWatch(uid(req), req.body || {}) }));
@@ -228,7 +224,25 @@ r.delete('/products/:id', (req, res) => { products.archive(uid(req), int(req.par
 
 // 매칭
 r.post('/products/:id/attributes/extract', auth.requireFeature('match'), a(async (req, res) => res.json({ product: await matching.extractAttributes(uid(req), int(req.params.id)) })));
-r.post('/products/:id/coupang/search', auth.requireFeature('match'), heavy('coupang_search', (req) => req.params.id, (req) => matching.searchCandidates(uid(req), int(req.params.id), req.body.keyword)));
+r.post('/products/:id/coupang/search', auth.requireFeature('match'), heavy('coupang_search', (req) => req.params.id, async (req) => {
+  const pid = int(req.params.id);
+  const out = await matching.searchCandidates(uid(req), pid, req.body.keyword);
+  // 링크 상품: 검색 결과를 영상·사진 속 상품과 비교해 일치도 순으로 (직접 검색이라 더 넓히지 않고 자동 선택도 안 함)
+  if (linkimport.isLink(products.getOwned(pid, uid(req)))) {
+    try { await linkimport.rankCandidates(uid(req), pid, { broaden: false }); } catch (e) { logError(uid(req), 'match', e, { step: 'link_rank', product_id: pid }); }
+    return { ...out, candidates: matching.listCandidates(pid) };
+  }
+  return out;
+}));
+// 링크 상품 준비(원본 소재·식별·쿠팡 후보 비교)가 멈췄을 때 다시 시작
+r.post('/products/:id/link/prep', auth.requireFeature('match'), (req, res) => res.json({ link_prep: require('../services/linkprep').start(uid(req), int(req.params.id), { force: true }) }));
+// 링크 상품: 지금 후보를 영상·사진과 다시 비교 (같은·비슷한 상품이 없으면 더 찾아봄)
+r.post('/products/:id/link/rank', auth.requireFeature('match'), heavy('link_rank', (req) => req.params.id, async (req) => {
+  const pid = int(req.params.id);
+  products.getOwned(pid, uid(req));
+  const r2 = await linkimport.rankCandidates(uid(req), pid, { broaden: true });
+  return { message: r2.message, candidates: matching.listCandidates(pid) };
+}));
 r.post('/products/:id/coupang/rescore', (req, res) => res.json({ candidates: matching.rescore(uid(req), int(req.params.id)) }));
 r.post('/products/:id/coupang/:cid/visual', a(async (req, res) => res.json({ candidates: await matching.visualCompare(uid(req), int(req.params.id), int(req.params.cid)) })));
 r.post('/products/:id/coupang/:cid/confirm', a(async (req, res) => {
@@ -238,6 +252,10 @@ r.post('/products/:id/coupang/:cid/confirm', a(async (req, res) => {
   const steps = {};
   try { product = await matching.createAffiliateLink(uid(req), pid); steps.affiliate = { ok: true }; } catch (e) { steps.affiliate = { ok: false, error: e.toJSON ? e.toJSON() : { message: e.message } }; }
   try { steps.images = await matching.importCoupangImages(uid(req), pid); } catch (e) { steps.images = { imported: 0, errors: [e.message] }; }
+  // 링크 상품: 같은/비슷한 상품 표시(댓글 문구) + 원본 영상·사진을 게시 소재로 유지
+  if (linkimport.isLink(products.getOwned(pid, uid(req)))) {
+    try { await linkimport.afterConfirm(uid(req), pid); } catch (e) { logError(uid(req), 'match', e, { step: 'link_after_confirm', product_id: pid }); }
+  }
   res.json({ product: products.decorate(products.getOwned(pid, uid(req))), steps });
 }));
 r.post('/products/:id/coupang/:cid/link', a(async (req, res) => res.json({ url: await matching.candidatePartnerLink(uid(req), int(req.params.id), int(req.params.cid)) })));
@@ -247,11 +265,11 @@ r.post('/products/:id/coupang/images', a(async (req, res) => res.json(await matc
 r.post('/products/discover', auth.requireFeature('collect'), heavy('discover', (req) => String(req.body.query || '').trim(), async (req) => {
   const q = String(req.body.query || '').trim();
   if (!q) throw new AppError('VALIDATION', { message: 'Threads 게시물 주소 또는 상품명을 입력하세요.' });
-  // 샤오홍슈·도우인 링크(공유 문구째 붙여 넣어도 됨): 원본 영상·사진으로 바로 자동 만들기
+  // 샤오홍슈·도우인 링크(공유 문구째 붙여 넣어도 됨): 원본 영상·사진을 가져오고 쿠팡 후보를 비교해 둔다
   if (linkimport.isLinkUrl(q)) {
     if (req.user?.role !== 'admin' && req.user?.features?.match === false) throw new AppError('FEATURE_DISABLED');
     const out = await linkimport.start(uid(req), q);
-    return { product: out.product, autopilot: out.autopilot, link: out.post };
+    return { product: out.product, link_prep: out.link_prep, link: out.post };
   }
   if (/^https?:\/\//.test(q)) {
     if (!collector.parseThreadsUrl(q)) throw new AppError('POST_URL_INVALID');

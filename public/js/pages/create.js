@@ -46,7 +46,7 @@ export async function render(ctx) {
   const preview = { username: acc0?.username || '내 Threads 계정', account_id: acc0?.id || null, text: p()?.draft?.post_text || '', comment: p()?.draft?.comment_text || '', media: [] };
 
   el.innerHTML = `
-    <div class="hero"><div><div class="hero-kicker">${icon('spark')} Threads × 쿠팡 파트너스</div><h1>쇼핑 스레드 만들기</h1><p>${LINK ? '샤오홍슈·도우인 원본 영상·사진과 쿠팡 유사 상품으로 글과 댓글까지 자동으로 만들어요.' : '상품을 찾고, 동일 상품으로 링크를 만들고, AI 실사 이미지와 글까지 한 번에 발행하세요.'}</p></div></div>
+    <div class="hero"><div><div class="hero-kicker">${icon('spark')} Threads × 쿠팡 파트너스</div><h1>쇼핑 스레드 만들기</h1><p>${LINK ? '샤오홍슈·도우인 원본 영상·사진을 가져오고, 쿠팡에서 같은 상품(없으면 가장 비슷한 상품)을 골라 글과 댓글을 만들어요.' : '상품을 찾고, 동일 상품으로 링크를 만들고, AI 실사 이미지와 글까지 한 번에 발행하세요.'}</p></div></div>
     <nav class="flow" aria-label="작업 단계">${STEPS.map((s, i) => {
     const can = i === 0 || (id && i <= Math.max(reachedIdx, curIdx));
     return `<a ${can ? `href="${i === 0 ? '#/create' : `#/create/${id}/${s.id}`}"` : ''} class="${i === curIdx ? 'current' : i < curIdx || (id && i <= reachedIdx) ? 'done' : ''} ${can ? '' : 'locked'}"><span class="num">${i + 1}</span><span class="lbl">${s.label}</span></a>`;
@@ -121,71 +121,58 @@ export async function render(ctx) {
   const fn = { discover: stepDiscover, match: stepMatch, media: LINK ? stepLinkMedia : stepMedia, write: stepWrite, publish: stepPublish }[step];
   const stepCleanup = await fn(env);
   syncNext();
-  const apCleanup = id && el.isConnected ? mountAutopilot(el.querySelector('#apBanner'), env, step) : null;
+  const apCleanup = id && el.isConnected ? mountPrep(el.querySelector('#apBanner'), env, step) : null;
   return () => { if (gateTimer) clearInterval(gateTimer); if (typeof stepCleanup === 'function') stepCleanup(); if (apCleanup) apCleanup(); };
 }
 
-function apBadge(d) {
-  const ap = (typeof d.attributes === 'string' ? (() => { try { return JSON.parse(d.attributes); } catch { return {}; } })() : d.attributes || {}).autopilot;
-  if (!ap || ap.status === 'stopped') return '';
-  return { running: '<span class="badge">⚡ 자동 진행 중</span>', review: '<span class="badge ok">✅ 발행 전 확인</span>', needs_user: '<span class="badge warn">✋ 확인 필요</span>', failed: '<span class="badge bad">⚠️ 멈춤</span>' }[ap.status] || '';
+/** 작업 목록 배지: 링크 상품 준비 상태 */
+function prepBadge(d) {
+  const attrs = typeof d.attributes === 'string' ? (() => { try { return JSON.parse(d.attributes); } catch { return {}; } })() : d.attributes || {};
+  const st = attrs.link_prep;
+  if (!st) return '';
+  if (st.status === 'running') return '<span class="badge">⏳ 준비 중</span>';
+  if (st.status === 'failed') return '<span class="badge bad">⚠️ 준비 멈춤</span>';
+  if (st.status === 'done' && !d.matched_candidate_id) return '<span class="badge warn">✋ 쿠팡 상품 고르기</span>';
+  return '';
 }
-// ================= 원클릭 자동 만들기 진행 배너 =================
-const AP_STEPS_AI = [['identify', '상품 식별'], ['match', '쿠팡 매칭·링크'], ['info', '상품 정보'], ['analyze', '촬영 분석'], ['produce', 'AI 이미지'], ['write', '글 작성']];
-const AP_STEPS_LINK = [['media', '원본 영상·사진'], ['identify', '상품 식별'], ['match', '쿠팡 유사 상품·링크'], ['info', '상품 정보'], ['write', '글·댓글 작성']];
-const AP_GO = { media: 'media', match: 'match', producing: 'media', produce: 'media', write: 'write' };
-function mountAutopilot(el, env, step) {
-  const AP_STEPS = env.link ? AP_STEPS_LINK : AP_STEPS_AI;
-  const apIdx = (s) => (s === 'producing' ? 4 : s === 'done' ? AP_STEPS.length : AP_STEPS.findIndex(([k]) => k === s));
-  // 링크로 만든 글은 원본 소재 권리를 고르기 전엔 소재 확인으로 안내
-  const needMedia = () => env.link && !(env.assets || []).some((a) => a.include_in_post);
-  const reviewGo = () => (needMedia() ? ['media', '소재 확인하기'] : ['write', env.link ? '글·영상 확인하기' : '글·이미지 확인하기']);
+// ================= 링크 상품 준비 진행 (원본 소재 → 상품 식별 → 쿠팡 후보 비교) =================
+const PREP_STEPS = [['media', '원본 영상·사진'], ['identify', '상품 식별'], ['match', '쿠팡 후보 찾기·비교']];
+function mountPrep(el, env, step) {
+  if (!el || !env.link) return null;
   let timer = null;
-  let last = env.p().attributes?.autopilot || null;
+  let last = env.p().attributes?.link_prep || null;
   const draw = () => {
-    const ap = env.p().attributes?.autopilot;
-    if (!ap || ap.status === 'stopped' || (ap.status === 'review' && step === 'publish')) { el.innerHTML = ''; return; }
-    const i = apIdx(ap.step);
-    const run = ap.status === 'running';
-    const tone = run ? '' : ap.status === 'review' ? 'ok' : 'warn';
-    el.innerHTML = `<div class="ap-banner ${tone}">
-      <div class="row between" style="gap:8px;flex-wrap:wrap"><b>${run ? '⚡ 자동으로 만드는 중' : ap.status === 'review' ? '✅ 자동 만들기 완료' : ap.status === 'failed' ? '⚠️ 자동 만들기가 멈췄어요' : '✋ 확인이 필요해요'}</b>
-        <span class="row" style="gap:6px">${run ? '<button class="btn sm" data-ap="stop">멈추기</button>'
-          : ap.status === 'review' ? (step !== reviewGo()[0] ? `<a class="btn sm primary" href="#/create/${env.id}/${reviewGo()[0]}">${reviewGo()[1]}</a>` : '')
-          : `${AP_GO[ap.step] && AP_GO[ap.step] !== step ? `<a class="btn sm" href="#/create/${env.id}/${AP_GO[ap.step]}">직접 확인하기</a>` : ''}<button class="btn sm primary" data-ap="retry" data-busy="다시 시작…">이어서 자동 진행</button><button class="btn sm" data-ap="stop">자동 끄기</button>`}</span></div>
-      <ol class="ap-steps">${AP_STEPS.map(([, l], k) => `<li class="${k < i ? 'done' : k === i ? (run ? 'now' : 'stuck') : ''}">${k < i ? '✓' : `${k + 1}/${AP_STEPS.length}`} ${l}</li>`).join('')}</ol>
-      ${ap.message || ap.error ? `<div class="hint" style="margin-top:6px">${esc(ap.error || ap.message)}</div>` : run ? '<div class="hint" style="margin-top:6px">다른 화면으로 가거나 창을 닫아도 서버에서 계속 진행돼요. 발행은 자동으로 하지 않아요.</div>' : ''}
+    const st = env.p().attributes?.link_prep;
+    if (!st || st.status === 'done') { el.innerHTML = ''; return; }
+    const i = PREP_STEPS.findIndex(([k]) => k === st.step);
+    const run = st.status === 'running';
+    el.innerHTML = `<div class="ap-banner ${run ? '' : 'warn'}">
+      <div class="row between" style="gap:8px;flex-wrap:wrap"><b>${run ? '⏳ 원본을 가져오고 쿠팡 후보를 비교하는 중' : '⚠️ 준비가 멈췄어요'}</b>
+        ${run ? '' : '<button class="btn sm primary" data-prep-retry data-busy="다시 시작…">다시 시도</button>'}</div>
+      <ol class="ap-steps">${PREP_STEPS.map(([, l], k) => `<li class="${k < i ? 'done' : k === i ? (run ? 'now' : 'stuck') : ''}">${k < i ? '✓' : `${k + 1}/${PREP_STEPS.length}`} ${l}</li>`).join('')}</ol>
+      <div class="hint" style="margin-top:6px">${st.error ? esc(st.error) : '다른 화면으로 가거나 창을 닫아도 서버에서 계속 진행돼요. 끝나면 쿠팡 후보를 일치도 순으로 보여드려요. 쿠팡 상품 선택·글 작성·발행은 직접 해요.'}</div>
     </div>`;
-    el.querySelectorAll('[data-ap]').forEach((b) => {
-      b.onclick = () => busy(b, async () => {
-        try {
-          const action = b.dataset.ap;
-          await api.post(`/products/${env.id}/autopilot/${action}`);
-          await env.reload();
-          last = env.p().attributes?.autopilot || null;
-          if (action === 'stop') toast('자동 만들기를 껐어요. 이어서 직접 진행할 수 있어요.');
-          draw(); poll();
-        } catch (x) { toast(x.message, 'bad'); }
-      });
+    const b = el.querySelector('[data-prep-retry]');
+    if (b) b.onclick = () => busy(b, async () => {
+      try { await api.post(`/products/${env.id}/link/prep`); await env.reload(); last = env.p().attributes?.link_prep || null; draw(); poll(); } catch (x) { toast(x.message, 'bad'); }
     });
   };
   const poll = () => {
     clearTimeout(timer);
-    if (env.p().attributes?.autopilot?.status !== 'running') return;
+    if (env.p().attributes?.link_prep?.status !== 'running') return;
     timer = setTimeout(async () => {
       if (!el.isConnected) return;
       try { await env.reload(); } catch { /* 다음에 다시 */ }
-      const ap = env.p().attributes?.autopilot || {};
-      // 단계가 바뀌면 지금 화면을 새로 그려 진행 결과(매칭·이미지·글)를 바로 보여준다
-      if (ap.status === 'review') {
-        try { await loadPreviewMedia(env); } catch { /* 예전 목록으로 판단 */ }
-        const [go] = reviewGo();
-        toast(needMedia() ? '자동 만들기 완료! 게시할 영상·사진을 확인해 주세요.' : '자동 만들기 완료! 글과 이미지를 확인하고 발행하세요.');
-        location.hash = `#/create/${env.id}/${go}`; if (step === go) window.dispatchEvent(new HashChangeEvent('hashchange')); return;
+      const st = env.p().attributes?.link_prep || {};
+      if (st.status === 'done') {
+        toast(env.p().matched_candidate_id ? '쿠팡에서 같은 상품을 찾아 골라 뒀어요. 확인해 주세요.' : '쿠팡 후보를 일치도 순으로 정리했어요. 골라 주세요.');
+        if (step !== 'match') location.hash = `#/create/${env.id}/match`; else window.dispatchEvent(new HashChangeEvent('hashchange'));
+        return;
       }
-      if (last && (ap.step !== last.step || ap.status !== last.status)) { last = ap; window.dispatchEvent(new HashChangeEvent('hashchange')); return; }
-      last = ap; draw(); poll();
-    }, 4000);
+      // 단계가 바뀌면 화면을 새로 그려 가져온 영상·사진을 바로 보여준다
+      if (last && (st.step !== last.step || st.status !== last.status)) { last = st; window.dispatchEvent(new HashChangeEvent('hashchange')); return; }
+      last = st; draw(); poll();
+    }, 3000);
   };
   env.redrawBanner = draw;
   draw(); poll();
@@ -252,22 +239,22 @@ async function stepDiscover(env) {
   const drafts = await api.get('/products');
   body.innerHTML = `
     <div class="card">
-      <div class="card-head"><div><h2>직접 상품 찾기</h2><div class="hint">찾아둔 상품명이나 Threads 게시물 주소로 쿠팡 매칭을 시작하세요. <b>샤오홍슈·도우인 링크</b>(공유 문구째 붙여 넣어도 돼요)를 넣으면 원본 영상·사진을 가져와 쿠팡 유사 상품으로 글·댓글까지 자동으로 만들어요(AI 이미지·영상 제작 없음).</div></div></div>
+      <div class="card-head"><div><h2>직접 상품 찾기</h2><div class="hint">찾아둔 상품명이나 Threads 게시물 주소로 쿠팡 매칭을 시작하세요. <b>샤오홍슈·도우인 링크</b>(공유 문구째 붙여 넣어도 돼요)를 넣으면 원본 영상·사진을 가져오고 쿠팡 후보를 영상·사진과 비교해 일치도 순으로 보여드려요(AI 이미지·영상 제작 없음).</div></div></div>
       <form class="row" id="disc"><input class="input" id="q" placeholder="예: 이동식 행거 / Threads 게시물 주소 / 샤오홍슈·도우인 링크" style="flex:1;min-width:200px" autofocus>
         <button class="btn primary" data-busy="찾는 중…">상품 찾기</button></form>
       <div id="discOut" style="margin-top:10px"></div>
     </div>
     <div class="card" id="naverPop"><div class="hint">네이버쇼핑 인기검색어를 불러오는 중…</div></div>
     <div class="card" id="popular"><div class="hint">핫한 상품을 고르는 중…</div></div>
-    ${drafts.items.length ? `<div class="card"><div class="card-head"><h2>이어서 작업하기</h2><a class="btn sm" href="#/drafts">작업 목록</a></div><div class="stack">${drafts.items.slice(0, 5).map((d) => `<a class="row between" href="#/create/${d.id}" style="color:inherit;padding:6px 0"><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(d.title)}</span>${apBadge(d) || `<span class="badge">${esc(BASE_STEPS.find((s) => s.id === (STAGE_TO_STEP[d.stage] || 'match'))?.label || '')}</span>`}</a>`).join('')}</div></div>` : ''}`;
+    ${drafts.items.length ? `<div class="card"><div class="card-head"><h2>이어서 작업하기</h2><a class="btn sm" href="#/drafts">작업 목록</a></div><div class="stack">${drafts.items.slice(0, 5).map((d) => `<a class="row between" href="#/create/${d.id}" style="color:inherit;padding:6px 0"><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(d.title)}</span>${prepBadge(d) || `<span class="badge">${esc(BASE_STEPS.find((s) => s.id === (STAGE_TO_STEP[d.stage] || 'match'))?.label || '')}</span>`}</a>`).join('')}</div></div>` : ''}`;
   body.querySelector('#disc').onsubmit = (e) => {
     e.preventDefault();
     busy(e.submitter, async () => {
       try {
         const r = await api.run('/products/discover', { query: body.querySelector('#q').value });
         if (r.link) {
-          toast(`${r.link.platform === 'douyin' ? '도우인' : '샤오홍슈'} 글을 읽었어요. 원본 ${r.link.kind === 'video' ? '영상' : '사진'}을 가져오고 쿠팡 유사 상품을 찾는 중이에요.`);
-          location.hash = `#/create/${r.product.id}/media`;
+          toast(`${r.link.platform === 'douyin' ? '도우인' : '샤오홍슈'} 글을 읽었어요. 원본 ${r.link.kind === 'video' ? '영상' : '사진'}을 가져오고 쿠팡 후보를 비교하는 중이에요.`);
+          location.hash = `#/create/${r.product.id}/match`;
           return;
         }
         if (r.evaluation && r.evaluation.status === 'rejected') toast(`참고: 인기 기준 미충족 (${r.evaluation.reasons.map((x) => x.label).join(', ')})`);
@@ -340,33 +327,55 @@ async function stepMatch(env) {
     env.drawHead(); draw();
     if (!linkErr) toast(p().affiliate?.via === 'search' ? '쿠팡이 이 상품은 단축 링크를 안 만들어 줘서, 쿠팡 검색 API가 준 공식 파트너스 링크로 연결했어요.' : '쿠팡파트너스 링크를 만들었어요.');
   };
+  const prep = () => (env.link ? p().attributes?.link_prep || null : null);
+  const preparing = () => prep()?.status === 'running';
+  const isLinkAsset = (x) => x.source_type === 'douyin' || x.source_type === 'xiaohongshu';
   const draw = (searchErr) => {
     const a = p().attributes || {};
     const sel = p().matched;
     // 이미 고른 상품은 맨 위 상품 카드에 있으니 후보 목록에서는 뺀다
     const cands = env.data().candidates.filter((c) => c.id !== p().matched_candidate_id);
     abInfo.innerHTML = p().affiliate?.shorten_url ? (p().affiliate.via === 'search' ? '✓ 링크 생성 완료 (쿠팡이 단축 변환을 거부해 검색 API의 공식 파트너스 링크 사용)' : '✓ 링크 생성 완료') : '';
+    // 링크 상품: 원본(SNS) 상품 장면을 위에 두고 쿠팡 후보와 눈으로 비교할 수 있게
+    const src = env.link ? (env.assets || []).filter(isLinkAsset).slice(0, 6) : [];
+    const srcStrip = src.length ? `<div class="card"><div class="card-head"><div><h2>원본 상품 장면</h2><div class="hint">아래 쿠팡 후보와 비교해 보세요. 누르면 크게 보여요.</div></div></div>
+      <div class="row" style="gap:8px;overflow-x:auto;flex-wrap:nowrap">${src.map((x) => `<button type="button" class="th-m" data-src="${x.id}" data-type="${x.asset_type}" style="flex:0 0 auto;width:84px;height:84px;padding:0;border:0;border-radius:10px;overflow:hidden;position:relative">${x.thumb_url ? `<img src="${x.thumb_url}" alt="" style="width:100%;height:100%;object-fit:cover">` : ''}${x.asset_type === 'video' ? '<span class="badge th-vid">▶</span>' : ''}</button>`).join('')}</div></div>` : '';
+    if (preparing()) {
+      body.innerHTML = `${srcStrip}<div class="card"><div class="alert"><span class="spin" style="width:12px;height:12px"></span> 쿠팡 후보를 찾고 영상·사진 속 상품과 비교하는 중이에요. 끝나면 일치도 순으로 보여드려요.</div><div class="skeleton" style="height:90px;margin-top:10px"></div><div class="skeleton" style="height:90px;margin-top:10px"></div></div>`;
+      body.querySelectorAll('[data-src]').forEach((f) => { f.onclick = () => openMedia(f.dataset.src, f.dataset.type); });
+      return;
+    }
+    const rankMsg = env.link && !sel ? (a.link_rank?.message || (prep()?.status === 'done' ? prep().message : '')) : '';
     body.innerHTML = `
+      ${srcStrip}
+      ${rankMsg ? `<div class="alert ${a.link_rank?.best?.level === 'identical' ? '' : 'warn'}">${esc(rankMsg)}</div>` : ''}
+      ${env.link && sel && a.link_match?.kind === 'similar' ? `<div class="alert warn">원본과 100% 같은 상품이 아니라 <b>비슷한 상품</b>으로 골랐어요${a.link_match.reason ? ` (${esc(a.link_match.reason)})` : ''}. 댓글에도 "비슷한 상품"이라고 밝혀요.</div>` : ''}
       ${sel && boxed(sel) ? `<div class="alert bad"><b>선택한 쿠팡 상품 사진이 상자 모습이에요.</b>상품의 실제 모습을 알 수 없어 다음 단계로 진행할 수 없어요. 아래에서 실물 사진이 있는 다른 후보를 고르세요.</div>` : ''}
       ${linkErr ? `<div class="alert bad"><b>파트너스 링크를 만들지 못했어요.</b> ${esc(linkErr.message)}${linkErr.hint ? `<div>${esc(linkErr.hint)}</div>` : ''}
         <div style="margin-top:6px"><button class="btn sm" id="affRetry" data-busy="만드는 중…">링크 다시 만들기</button></div></div>` : ''}
       <div class="card">
-        <div class="card-head"><div><h2>${sel ? '다른 쿠팡 상품 찾기' : '쿠팡에서 동일 상품 찾기'}</h2><div class="hint">${sel
+        <div class="card-head"><div><h2>${sel ? '다른 쿠팡 상품 찾기' : env.link ? '쿠팡에서 같은 상품 고르기' : '쿠팡에서 동일 상품 찾기'}</h2><div class="hint">${sel
           ? '선택한 상품은 맨 위에 있어요. 다른 상품으로 바꾸고 싶을 때만 검색하세요. 검색하면 선택한 상품을 뺀 다른 상품만 보여줘요.'
-          : '일치도와 판정 근거를 참고해 고르세요. 규격·색상이 명확히 다른 상품과 사진이 상자 모습인 상품은 선택할 수 없어요.'}</div></div></div>
+          : env.link ? '영상·사진 속 상품과 비교한 일치도 순서예요(모델명·상품명·사진). 100% 같은 상품이 없으면 가장 비슷한 상품을 고르거나 검색어로 직접 찾아 주세요. 다른 품목과 상자 사진 상품은 고를 수 없어요.'
+            : '일치도와 판정 근거를 참고해 고르세요. 규격·색상이 명확히 다른 상품과 사진이 상자 모습인 상품은 선택할 수 없어요.'}</div></div>
+          ${env.link && cands.length ? '<button type="button" class="btn sm" id="rerank" data-busy="비교 중…" title="지금 후보를 영상·사진과 다시 비교하고, 같은·비슷한 상품이 없으면 더 찾아봐요">영상·사진과 다시 비교</button>' : ''}</div>
         <form class="row" id="search"><input class="input" id="kw" value="${esc(a.search_queries?.[0] || [a.brand, a.model, a.product_name].filter(Boolean).join(' ') || (p().source_post ? '' : p().title))}" placeholder="${p().source_post && !a.extracted_at ? '원본 게시물에서 상품명을 찾는 중…' : '쿠팡 검색어'}" style="flex:1;min-width:200px"><button class="btn primary" data-busy="검색 중…">쿠팡 검색</button></form>
         <details style="margin-top:10px"><summary>상품 식별 정보 (판정 기준)</summary>
           <form class="grid grid-3" id="attrs" style="margin-top:10px">${[['product_name', '품목명'], ['brand', '브랜드'], ['model', '모델명'], ['spec', '규격'], ['color', '색상'], ['shape', '핵심 단어']].map(([k, l]) => `<div class="field"><label>${l}</label><input class="input" name="${k}" value="${esc(a[k] || '')}"></div>`).join('')}</form>
           <div class="row" style="margin-top:8px"><button class="btn sm" id="saveAttrs">저장 후 재판정</button>${p().source_post ? '<button class="btn sm" id="extract" data-busy="분석 중…">원본 게시물에서 AI 추출</button>' : ''}</div></details>
         <div id="searchOut" style="margin-top:10px">${searchErr ? errorBox(searchErr) : ''}</div>
         ${!sel && cands.length && cands.every(boxed) ? '<div class="alert warn" style="margin-top:12px"><b>모든 후보의 쿠팡 사진이 상자 모습이에요.</b>상품의 실제 모습을 알 수 없어 진행할 수 없어요. 다른 검색어로 찾아보거나 다른 상품으로 시작하세요.</div>' : ''}
-        <div class="stack" style="margin-top:12px">${cands.length ? cands.map((c) => candCard(c, p().matched_candidate_id)).join('')
+        <div class="stack" style="margin-top:12px">${cands.length ? cands.map((c, k) => candCard(c, p().matched_candidate_id, env.link && c.sim_level ? k + 1 : 0)).join('')
           : sel ? '<div class="hint">다른 후보가 아직 없어요. 다른 상품으로 바꾸려면 쿠팡 검색을 누르세요.</div>' : ''}</div>
       </div>`;
     const doSearch = async (kw) => {
       try { await api.run(`/products/${id}/coupang/search`, { keyword: kw }); await env.reload(); draw(); } catch (x) { await env.reload().catch(() => {}); draw(x); }
     };
     body.querySelector('#search').onsubmit = (e) => { e.preventDefault(); busy(e.submitter, () => doSearch(body.querySelector('#kw').value)); };
+    body.querySelectorAll('[data-src]').forEach((f) => { f.onclick = () => openMedia(f.dataset.src, f.dataset.type); });
+    body.querySelector('#rerank')?.addEventListener('click', (e) => busy(e.currentTarget, async () => {
+      try { const r = await api.run(`/products/${id}/link/rank`, {}); await env.reload(); draw(); if (r.message) toast(r.message); } catch (x) { await env.reload().catch(() => {}); draw(x); }
+    }));
     body.querySelector('#saveAttrs').onclick = (e) => busy(e.currentTarget, async () => {
       await api.patch(`/products/${id}`, { attributes: Object.fromEntries(new FormData(body.querySelector('#attrs'))) });
       await api.post(`/products/${id}/coupang/rescore`); await env.reload(); draw();
@@ -384,7 +393,8 @@ async function stepMatch(env) {
           linkTried = true;
           env.drawHead(); draw();
           window.scrollTo({ top: 0, behavior: 'smooth' });
-          if (!linkErr) toast(`동일 상품 연결 완료 · 파트너스 링크 생성${r.steps.images?.imported ? ' · 원문 이미지 확보' : ''}`);
+          const lm = p().attributes?.link_match;
+          if (!linkErr) toast(`${env.link && lm?.kind === 'similar' ? '비슷한 상품으로 연결' : '동일 상품 연결 완료'} · 파트너스 링크 생성${r.steps.images?.imported ? ' · 쿠팡 상품 사진 확보' : ''}`);
         } catch (x) { body.querySelector(`#co-${cid}`).innerHTML = errorBox(x); }
       });
     });
@@ -402,23 +412,26 @@ async function stepMatch(env) {
     const retry = body.querySelector('#affRetry');
     if (retry) retry.onclick = () => busy(retry, async () => { linkTried = false; await ensureLink(); });
     // 처음 들어오거나 아직 상품 식별 전이면 자동으로 식별 → 검색 (검색어는 서버가 본문·사진에서 뽑은 상품명 사용)
-    if ((!cands.length || (!a.extracted_at && p().source_post)) && !searchErr && !draw.auto && !p().matched_candidate_id && p().attributes?.autopilot?.status !== 'running') { draw.auto = true; const btn = body.querySelector('#search button'); busy(btn, () => doSearch(a.extracted_at ? body.querySelector('#kw').value : '')); }
+    if ((!cands.length || (!a.extracted_at && p().source_post)) && !searchErr && !draw.auto && !p().matched_candidate_id && !prep()) { draw.auto = true; const btn = body.querySelector('#search button'); busy(btn, () => doSearch(a.extracted_at ? body.querySelector('#kw').value : '')); }
   };
   draw();
   ensureLink();
 }
 
-function candCard(c, selectedId) {
-  const [cls, label] = VERDICT[c.verdict] || VERDICT.unchecked;
+const SIM_BADGE = { identical: ['ok', '같은 상품'], similar: ['warn', '비슷한 상품'], related: ['', '같은 종류'], different: ['bad', '다른 품목 · 선택 불가'] };
+function candCard(c, selectedId, rank = 0) {
+  const [cls, label] = (c.sim_level && SIM_BADGE[c.sim_level]) || VERDICT[c.verdict] || VERDICT.unchecked;
   const sel = selectedId === c.id;
   const vb = VIEW_BADGE[c.image_view];
   const blockedView = ['packaging', 'unclear', 'no_image'].includes(c.image_view);
+  const pct = c.sim_level ? c.sim_score : c.score;
   return `<div class="card" style="padding:14px;margin:0;${sel ? 'border-color:var(--brand)' : ''}">
     <div class="post" style="grid-template-columns:72px minmax(0,1fr)">
       ${c.image ? `<img class="thumb" style="height:72px" src="${esc(c.image)}" alt="" referrerpolicy="no-referrer" onerror="this.style.visibility='hidden'">` : '<div class="thumb" style="height:72px"></div>'}
       <div class="stack" style="gap:6px;min-width:0">
-        <div style="font-weight:600;font-size:14px">${esc(c.name)}</div>
-        <div class="row" style="gap:6px"><span class="badge ${cls}">${label}</span><span class="badge">일치도 ${c.score}%</span>${c.price ? `<span class="faint num">${won(c.price)}</span>` : ''}${c.is_rocket ? '<span class="badge brand">로켓</span>' : ''}${vb ? `<span class="badge ${vb[0]}">${vb[1]}</span>` : ''}${sel ? '<span class="badge ok">선택됨</span>' : ''}</div>
+        <div style="font-weight:600;font-size:14px">${rank ? `<span class="faint">${rank}위 · </span>` : ''}${esc(c.name)}</div>
+        <div class="row" style="gap:6px"><span class="badge ${cls}">${label}</span><span class="badge">일치도 ${pct}%</span>${c.photo_match ? '<span class="badge ok" title="쿠팡 판매자가 원본 SNS와 같은 사진을 써요">같은 사진</span>' : ''}${c.price ? `<span class="faint num">${won(c.price)}</span>` : ''}${c.is_rocket ? '<span class="badge brand">로켓</span>' : ''}${vb ? `<span class="badge ${vb[0]}">${vb[1]}</span>` : ''}${sel ? '<span class="badge ok">선택됨</span>' : ''}</div>
+        ${c.sim_reason ? `<div class="hint">${esc(c.sim_reason)}</div>` : ''}
         <details><summary>판정 근거</summary><div class="table-wrap"><table class="table evidence"><tbody>
           ${c.evidence.map((e) => `<tr><td>${esc(e.field)}</td><td>${esc(e.expected)}</td><td>${esc(e.found)}</td><td>${e.result === 'match' ? '<span class="badge ok">일치</span>' : e.result === 'mismatch' ? '<span class="badge bad">불일치</span>' : '<span class="badge">확인 불가</span>'}</td></tr>`).join('')}
         </tbody></table></div></details>
@@ -1154,7 +1167,7 @@ const LINK_SRC = { douyin: '도우인', xiaohongshu: '샤오홍슈' };
 async function stepLinkMedia(env) {
   const { id, p, body, gate, abInfo } = env;
   const isLinkAsset = (a) => a.source_type === 'douyin' || a.source_type === 'xiaohongshu';
-  const running = () => p().attributes?.autopilot?.status === 'running' && p().attributes?.autopilot?.step === 'media';
+  const running = () => p().attributes?.link_prep?.status === 'running' && p().attributes?.link_prep?.step === 'media';
   const included = () => env.assets.filter((a) => a.include_in_post);
   let busyMsg = '';
   gate.ok = () => !running() && !busyMsg && included().length > 0;

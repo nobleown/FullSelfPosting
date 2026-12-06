@@ -730,8 +730,8 @@ function dismiss(ownerId, id) {
 }
 
 /**
- * 초기화: '만드는 중' 상태를 풀어 다시 관심 없음·직접 만들기·자동으로 만들기를 고를 수 있게 한다.
- * 만들던 작업은 멈추고(자동 만들기·AI 제작 취소) 작업 목록에서 지운다.
+ * 초기화: '만드는 중' 상태를 풀어 다시 관심 없음·직접 만들기를 고를 수 있게 한다.
+ * 만들던 작업은 작업 목록에서 지운다.
  * 단, 이미 발행했거나 발행 예약이 있는 작업은 기록이 남아야 하므로 작업 목록에 그대로 두고 연결만 푼다.
  */
 function reset(ownerId, id) {
@@ -740,7 +740,6 @@ function reset(ownerId, id) {
   const p = d.product_id ? db.one('SELECT id FROM products WHERE id = ? AND owner_id = ? AND archived = 0', d.product_id, ownerId) : null;
   if (p) {
     const products = require('./products');
-    try { require('./autopilot').stop(ownerId, p.id); } catch (e) { logError(ownerId, 'discovery', e, { step: 'reset_autopilot', product_id: p.id }); }
     kept = !!db.one("SELECT 1 FROM publication_jobs WHERE product_id = ? AND publication_status NOT IN ('cancelled', 'failed') LIMIT 1", p.id);
     if (!kept) { products.archive(ownerId, p.id); removed = true; }
   }
@@ -750,9 +749,8 @@ function reset(ownerId, id) {
 
 /**
  * 발굴 상품으로 만들기 시작: 상품을 만들고 식별 정보와 쿠팡 동일 상품(발굴 단계에서 확인)을 넣어 둔다.
- * auto 이면 자동 만들기(식별 단계는 건너뜀)를 바로 시작한다.
  */
-async function start(ownerId, id, { auto = false } = {}) {
+async function start(ownerId, id) {
   const d = getOwned(ownerId, id);
   const products = require('./products');
   const matching = require('./matching');
@@ -777,10 +775,6 @@ async function start(ownerId, id, { auto = false } = {}) {
     product.id, c.coupang_product_id, c.name, c.price ?? null, c.image, c.url, c.is_rocket ? 1 : 0, 95, 'same',
     db.S([{ field: 'AI 이미지 비교', expected: 'SNS 화제 상품과 동일 외형', found: `상품 발굴에서 동일 상품 확인 (${Math.round((c.confidence || 0) * 100)}%)`, result: 'match' }]), 'visible');
     db.run("UPDATE discovery_products SET status = 'picked', product_id = ?, updated_at = ? WHERE id = ?", product.id, db.now(), d.id);
-  }
-  if (auto) {
-    const r = require('./autopilot').start(ownerId, { productId: product.id });
-    return { product: r.product, autopilot: r.autopilot };
   }
   // 직접 만들기: 쿠팡 동일 상품을 바로 선택해 둔다 (파트너스 링크는 다음 단계에서 만들어짐)
   if (!db.one('SELECT matched_candidate_id FROM products WHERE id = ?', product.id).matched_candidate_id) {

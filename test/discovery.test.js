@@ -153,24 +153,21 @@ test('발굴 한 바퀴: 계정 자동 추적 → 새 글 → 상품 식별·묶
   assert.equal(mk2.calls.filter((c) => /fetch_user_posts/.test(c.url)).length, 0);
 });
 
-test('발굴 상품으로 만들기: 상품·식별 정보·쿠팡 동일 상품이 미리 채워지고, 자동 만들기는 식별을 건너뜀', async () => {
+test('발굴 상품으로 만들기: 상품·식별 정보·쿠팡 동일 상품이 미리 채워지고 바로 선택됨 (자동 만들기 없음)', async () => {
   const d = db.one('SELECT * FROM discovery_products WHERE owner_id = ?', U);
-  const r = await discovery.start(U, d.id, { auto: true });
-  assert.equal(r.autopilot.status, 'running');
+  const mk = mockFetch([]); // 외부 호출 없이
+  const r = await discovery.start(U, d.id);
+  mk.restore();
+  assert.equal(r.autopilot, undefined, '자동 만들기는 사이트에서 뺐음');
   const p = db.one('SELECT * FROM products WHERE id = ?', r.product.id);
   const attrs = JSON.parse(p.attributes);
   assert.equal(attrs.extracted_by, 'discovery');
+  assert.equal(attrs.autopilot, undefined);
   assert.equal(p.title, '접이식 실리콘 전기주전자');
   const c = db.one('SELECT * FROM coupang_candidates WHERE product_id = ?', p.id);
   assert.deepEqual([c.coupang_product_id, c.verdict, c.image_view], ['4242', 'same', 'visible']);
+  assert.equal(p.matched_candidate_id, c.id, '발굴에서 확인한 동일 상품을 골라 둠');
   assert.equal(db.one('SELECT status FROM discovery_products WHERE id = ?', d.id).status, 'picked');
-  const autopilot = require('../server/services/autopilot');
-  const mk = mockFetch([]); // 식별 단계에서 외부 호출이 있으면 실패
-  const st = await autopilot.advance(U, p.id);
-  mk.restore();
-  assert.equal(st.step, 'match');
-  assert.equal(mk.calls.length, 0);
-  autopilot.stop(U, p.id);
 });
 
 test('발굴 카드: 사진·제목은 원문 게시물로 연결, 초기화하면 만들던 작업을 지우고 다시 고를 수 있음 (발행한 작업은 남김)', async () => {
@@ -179,16 +176,14 @@ test('발굴 카드: 사진·제목은 원문 게시물로 연결, 초기화하�
   const src = db.one('SELECT url, media FROM threads_posts WHERE discovery_id = ? AND url = ?', d.id, item.source_url);
   assert.ok(src, `원문 주소: ${item.source_url}`);
   assert.ok(JSON.parse(src.media).some((m) => m.url === d.image_url || m.thumb === d.image_url), '카드 사진을 가져온 글');
-  // 자동 만들기 중인 상품 → 초기화
+  // 만드는 중인 상품 → 초기화
   const pid = d.product_id;
-  assert.equal(require('../server/services/autopilot').start(U, { productId: pid }).autopilot.status, 'running');
   const r = discovery.reset(U, d.id);
   assert.ok(r.removed && !r.kept);
   assert.equal(r.item.status, 'new');
   assert.equal(r.item.product_id, null);
-  const old = db.one('SELECT archived, attributes FROM products WHERE id = ?', pid);
+  const old = db.one('SELECT archived FROM products WHERE id = ?', pid);
   assert.equal(old.archived, 1, '작업 목록에서 지움');
-  assert.equal(JSON.parse(old.attributes).autopilot.status, 'stopped', '자동 만들기 멈춤');
   // 다시 만들면 새 상품 (지운 상품 재사용 안 함)
   const mkS = mockFetch([]); // 외부 호출 없이 (링크 생성 실패는 매칭 화면에서 다시 시도)
   const again = await discovery.start(U, d.id);

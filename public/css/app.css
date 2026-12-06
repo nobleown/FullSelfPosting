@@ -368,7 +368,7 @@ label.btn.disabled { opacity: .5; pointer-events: none; }
 .kpi { border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; background: var(--surface); }
 .kpi b { display: block; font-size: 20px; margin-top: 4px; font-variant-numeric: tabular-nums; }
 
-/* 원클릭 자동 만들기 진행 배너 */
+/* 링크 상품 준비 진행 배너 */
 .ap-banner { border: 1px solid color-mix(in srgb, var(--brand) 40%, var(--border)); background: color-mix(in srgb, var(--brand) 7%, var(--surface)); border-radius: 14px; padding: 12px 14px; margin-bottom: 14px; }
 .ap-banner.ok { border-color: color-mix(in srgb, var(--ok) 45%, var(--border)); background: color-mix(in srgb, var(--ok) 8%, var(--surface)); }
 .ap-banner.warn { border-color: color-mix(in srgb, var(--warn) 50%, var(--border)); background: color-mix(in srgb, var(--warn) 9%, var(--surface)); }

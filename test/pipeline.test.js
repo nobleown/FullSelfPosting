@@ -1791,76 +1791,6 @@ test('이미지 구성: 기본 3장(①② 고품질 + ③ 효과 한 장), 한�
   assert.ok(pr.includes('spraying down onto the pan') && pr.includes('single most convincing moment') && !pr.includes('frame 2 of 2'));
 });
 
-test('원클릭 자동 만들기: 식별→매칭(동일·실물만 자동 확정)→링크→정보→분석→제작→글 작성→검토 대기, 불확실하면 멈추고 넘김', async () => {
-  const autopilot = require('../server/services/autopilot');
-  const U = 798;
-  db.run("INSERT OR IGNORE INTO users (id, email, name, password_hash, role) VALUES (?, 'ap@x.co', 'a', 'x', 'member')", U);
-  assert.throws(() => autopilot.start(U, { postId: 1 }), (e) => e.code === 'PROVIDER_NOT_CONFIGURED');
-  creds.save(U, 'gemini', { api_key: 'g-test-key-0123456789' });
-  creds.save(U, 'coupang', { access_key: 'ak-test', secret_key: 'sk-test' });
-  const post = Number(db.run(`INSERT INTO threads_posts (owner_id, remote_id, username, text, media, posted_at, observed_at, like_count, is_shopping, status, provider, item_type, product_view)
-     VALUES (?, 'ap1', 'u', '스마트홈 SR-200 틈새 수납선반 정리 끝 쿠팡', '[]', ?, ?, 300, 1, 'accepted', 'tikhub', 'product', 'visible')`, U, db.now(), db.now()).lastInsertRowid);
-  const { product, autopilot: st } = autopilot.start(U, { postId: post });
-  assert.equal(st.status, 'running'); assert.equal(st.step, 'identify');
-  // 쿠팡 후보가 불확실(추가 확인 필요)하면 자동 확정하지 않고 사용자에게 넘김
-  let mk = mockFetch([
-    [/generateContent/, (u, o) => {
-      const t = JSON.parse(o.body).contents[0].parts.map((x) => x.text || '').join(' ');
-      if (t.includes('실제 상품을 식별')) return geminiReply({ product_name: '틈새 수납선반', brand: '스마트홈', model: 'SR-200', spec: '20cm', color: '화이트', shape: '선반', category: '수납선반', search_queries: ['스마트홈 SR-200 수납선반'] });
-      const ids = JSON.parse(o.body).contents[0].parts.map((x) => x.text?.match(/\[상품 (\d+)\]/)?.[1]).filter(Boolean).map(Number);
-      return geminiReply({ items: ids.map((id) => ({ id, view: 'visible' })) });
-    }],
-    [/products\/search/, () => json(200, { rCode: '0', data: { productData: [{ productId: 777, productName: '다른브랜드 수납선반', productPrice: 9900, productImage: 'https://img/u.jpg', productUrl: 'x' }] } })],
-    [/^https:\/\/img\//, () => bin(makeImage(dir, 'ap-u.jpg', 'gray'), 'image/jpeg')],
-  ]);
-  await autopilot.advance(U, product.id); // identify
-  const after = await autopilot.advance(U, product.id); // match → 불확실
-  mk.restore();
-  assert.equal(after.status, 'needs_user'); assert.equal(after.step, 'match');
-  assert.ok(/자동으로 확정하지 못했어요/.test(after.message));
-  // 사용자가 직접 고른 뒤 이어서: 매칭이 이미 되어 있으면 링크·이미지 확보부터
-  const cid = Number(db.run("INSERT INTO coupang_candidates (product_id, coupang_product_id, name, image, verdict, score, image_view) VALUES (?, '123', '스마트홈 SR-200 수납선반', 'https://img/c.jpg', 'same', 95, 'visible')", product.id).lastInsertRowid);
-  db.run('UPDATE products SET matched_candidate_id = ? WHERE id = ?', cid, product.id);
-  autopilot.retry(U, product.id);
-  mk = mockFetch([
-    [/deeplink/, () => json(200, { rCode: '0', data: [{ originalUrl: 'https://www.coupang.com/vp/products/123', shortenUrl: 'https://link.coupang.com/a/AP1', landingUrl: 'https://link.coupang.com/re/AFFSDP?pageKey=123' }] })],
-    [/^https:\/\/img\//, () => bin(makeImage(dir, 'ap-c.jpg', 'yellow'), 'image/jpeg')],
-    [/generateContent/, () => json(500, { error: { message: 'boom' } })],
-  ]);
-  let s = await autopilot.advance(U, product.id); // match: 링크 + 원문 이미지
-  assert.equal(s.step, 'info');
-  assert.equal(products.getOwned(product.id, U).affiliate.includes('AP1'), true);
-  s = await autopilot.advance(U, product.id); // info 실패해도 진행
-  assert.equal(s.step, 'analyze');
-  mk.restore();
-  // 분석 → 제작 시작(기본 옵션) → 제작 대기 → 글 작성 → 검토 대기
-  db.run(`INSERT INTO product_analysis (product_id, analysis_json, analysis_model, analysis_version, cost_krw) VALUES (?, ?, 'g', 'v', 0)`, product.id, JSON.stringify(ANALYSIS));
-  s = await autopilot.advance(U, product.id);
-  assert.equal(s.step, 'produce');
-  const prodMod = require('../server/services/production');
-  const orig = prodMod.createJob;
-  prodMod.createJob = () => ({ job: { id: 424242 } });
-  s = await autopilot.advance(U, product.id);
-  prodMod.createJob = orig;
-  assert.deepEqual([s.step, s.job_id], ['producing', 424242]);
-  db.run("INSERT INTO generation_jobs (id, owner_id, product_id, generation_options, idempotency_key, budget_cap_krw, job_status, plan) VALUES (424242, ?, ?, '{}', 'ap-job', 250, 'generating_ai_image', '{}')", U, product.id);
-  s = await autopilot.advance(U, product.id);
-  assert.equal(s.step, 'producing', '제작 중이면 기다림');
-  db.run("UPDATE generation_jobs SET job_status = 'completed' WHERE id = 424242");
-  db.run("UPDATE media_assets SET include_in_post = 1 WHERE product_id = ?", product.id);
-  s = await autopilot.advance(U, product.id);
-  assert.equal(s.step, 'write');
-  const writer = require('../server/services/writer');
-  const origW = writer.generate;
-  writer.generate = async () => { products.patch(U, product.id, { draft: { post_text: '글', validation: { ok: true } } }); return {}; };
-  s = await autopilot.advance(U, product.id);
-  writer.generate = origW;
-  assert.deepEqual([s.status, s.step], ['review', 'done']);
-  assert.ok(/발행하세요/.test(s.message));
-  assert.equal(autopilot.stop(U, product.id).status, 'review', '끝난 뒤에는 멈춤 무시');
-  creds.remove(U, 'gemini'); creds.remove(U, 'coupang');
-});
-
 test('AI 이미지 서버가 상태 조회에 계속 5xx를 주면 무한 대기하지 않고 다른 모델로 1회 재생성, 그래도 정체면 그 장면만 건너뛰고 제작 종료', async () => {
   const pid = Number(db.run("INSERT INTO products (owner_id, title, stage) VALUES (?, '정체 테스트', 'produce')", OWNER).lastInsertRowid);
   const ref = await assets.saveBuffer({ ownerId: OWNER, productId: pid, buffer: makeImage(dir, 'st-ref.jpg', 'gray'), kind: 'original_image', sourceType: 'upload', rights: 'owned' });
@@ -1899,7 +1829,7 @@ test('AI 이미지 서버가 상태 조회에 계속 5xx를 주면 무한 대기
   assert.ok(production.TERMINAL.includes(js), `제작이 멈추지 않고 종료: ${js}`);
 });
 
-test('AI 이미지 생성 취소: 바로 멈추고(만드는 중인 이미지는 AI 서버에 취소 요청, 완성된 것은 유지), 처리 중이면 다음 순서에 취소 · 작업 목록 진행률 · 상품 삭제·자동 만들기 연동', async () => {
+test('AI 이미지 생성 취소: 바로 멈추고(만드는 중인 이미지는 AI 서버에 취소 요청, 완성된 것은 유지), 처리 중이면 다음 순서에 취소 · 작업 목록 진행률 · 상품 삭제 연동', async () => {
   const pid = Number(db.run("INSERT INTO products (owner_id, title, stage) VALUES (?, '취소 테스트', 'produce')", OWNER).lastInsertRowid);
   const jid = Number(db.run("INSERT INTO generation_jobs (owner_id, product_id, generation_options, idempotency_key, budget_cap_krw, job_status, plan) VALUES (?, ?, '{}', 'cx-1', 250, 'generating_ai_image', ?)",
     OWNER, pid, JSON.stringify({ options: { ai_image: true }, finals: [], ai_images: [] })).lastInsertRowid);
@@ -1928,12 +1858,6 @@ test('AI 이미지 생성 취소: 바로 멈추고(만드는 중인 이미지는
   const st = (id) => db.one('SELECT scene_status FROM generation_scenes WHERE id = ?', id).scene_status;
   assert.deepEqual([st(s1), st(s2), st(s3)], ['done', 'cancelled', 'cancelled']);
   assert.equal(db.one('SELECT lock_until FROM generation_jobs WHERE id = ?', jid).lock_until, null);
-  // 자동 만들기가 이 제작을 기다리고 있었다면 멈춤 (이어서 직접 진행 가능)
-  const autopilot = require('../server/services/autopilot');
-  products.patch(OWNER, pid, { attributes: { autopilot: { status: 'running', step: 'producing', job_id: jid } } });
-  const ap = await autopilot.advance(OWNER, pid);
-  assert.equal(ap.status, 'stopped');
-  assert.ok(/취소/.test(ap.message));
   // 상품(작업)을 삭제하면 남은 제작은 취소되어 비용을 쓰지 않음
   const jid2 = Number(db.run("INSERT INTO generation_jobs (owner_id, product_id, generation_options, idempotency_key, budget_cap_krw, job_status, plan) VALUES (?, ?, '{}', 'cx-2', 250, 'queued', '{}')", OWNER, pid).lastInsertRowid);
   products.archive(OWNER, pid);
@@ -3668,32 +3592,39 @@ test('링크 읽기 실패 기록: 경로마다 상위 응답(success·msg)을 �
   } finally { console.warn = orig; mk.restore(); delete process.env.LINK_RETRY_MS; creds.remove(U, 'tikhub'); }
 });
 
-test('링크 쿠팡 고르기: 같은 종류가 없으면 브랜드·캐릭터 뺀 넓은 검색어로 더 찾아 가장 비슷한 상품 자동 선택, 그래도 없을 때만 직접 찾기', async () => {
+test('링크 쿠팡 후보: 영상·사진과 비교해 일치도 순으로 정렬, 100% 같은 상품(사진·모델명)만 자동 선택, 아니면 목록에서 고르기', async () => {
   const li = require('../server/services/linkimport');
+  const { execFileSync } = require('node:child_process');
   const U = 818;
   db.run("INSERT OR IGNORE INTO users (id, email, name, password_hash, role) VALUES (?, 'link4@x.co', 'l', 'x', 'member')", U);
   creds.save(U, 'gemini', { api_key: 'g-link4-key-0123456789' });
   creds.save(U, 'coupang', { access_key: 'ak-l4', secret_key: 'sk-l4' });
-  const mkProduct = () => {
-    const p = products.createManual(U, '리락쿠마 CCD 토이 카메라');
+  // 무늬 있는 사진 (사진 지문 비교용): SNS 사진 / 다른 사진
+  const tex = (name, src) => { const f = `${dir}/${name}`; execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', `${src}=size=600x800`, '-frames:v', '1', f]); return fs.readFileSync(f); };
+  const snsImg = tex('l4-sns.jpg', 'testsrc');
+  const otherImg = tex('l4-other.jpg', 'mandelbrot');
+  const mkProduct = async (cands, attrs = {}) => {
+    const p = products.createManual(U, '돼지 전기 보온컵');
     products.patch(U, p.id, { options: { source_mode: 'link', ai_image: false, ai_video: false },
-      attributes: { extracted_at: db.now(), product_name: '리락쿠마 CCD 토이 카메라', category: '토이 카메라', shape: '미니 디지털 카메라', search_queries: ['리락쿠마 토이 카메라', '토이 카메라'] } });
-    for (const [cid, name] of [[701, '리락쿠마 인형 20cm'], [702, '리락쿠마 쿠션']]) {
+      attributes: { extracted_at: db.now(), product_name: '돼지 모양 전기 보온컵', category: '전기 보온컵', shape: '돼지 모양 컵', search_queries: ['돼지 전기 보온컵', '전기 보온컵'], ...attrs } });
+    await assets.saveBuffer({ ownerId: U, productId: p.id, buffer: snsImg, kind: 'original_image', sourceType: 'xiaohongshu', rights: 'sns_original', rightsNote: '샤오홍슈 원본 사진 1', allowDuplicate: true });
+    for (const [cid, name, img] of cands) {
       db.run("INSERT INTO coupang_candidates (product_id, coupang_product_id, name, price, image, url, is_rocket, score, verdict, evidence, image_view) VALUES (?,?,?,?,?,?,0,40,'review','[]','visible')",
-        p.id, cid, name, 15000, `https://img/c${cid}.jpg`, 'x');
+        p.id, String(cid), name, 15000, `https://img/${img}.jpg`, 'x');
     }
     return p.id;
   };
   const searched = [];
-  let round2 = 'related';
+  const rankCalls = [];
+  let judgeBy = {};
+  let queries = [];
   const mk = mockFetch([
     [/generateContent/, (u, o) => {
       const t = JSON.parse(o.body).contents[0].parts.map((x) => x.text || '').join(' ');
-      if (t.includes('가장 비슷한 쿠팡 후보')) {
-        if (t.includes('리락쿠마 인형')) return geminiReply({ match: 0, kind: 'none', confidence: 0.1, view: 'unclear', reason: '후보가 모두 인형·쿠션이에요', queries: ['어린이 디지털 카메라', '미니 토이 카메라', '토이 카메라'] });
-        return round2 === 'none'
-          ? geminiReply({ match: 0, kind: 'none', confidence: 0, view: 'unclear', reason: '카메라가 없어요', queries: [] })
-          : geminiReply({ match: Number(t.match(/후보 (\d+): 키즈 디지털 카메라/)[1]), kind: 'related', confidence: 0.45, view: 'visible', reason: '캐릭터는 없지만 같은 어린이용 디지털 카메라예요', queries: [] });
+      if (t.includes('후보마다 SNS 속 상품과 얼마나 같은지')) {
+        const names = [...t.matchAll(/후보 (\d+): ([^(\n]+?)(?: \(|\n|$)/g)].map((m) => [Number(m[1]), m[2].trim()]);
+        rankCalls.push(names.map(([, n]) => n));
+        return geminiReply({ sns_text: '', queries, items: names.map(([n, name]) => ({ n, model_match: 'unknown', view: 'visible', reason: '', ...(judgeBy[name] || { level: 'different', score: 5 }) })) });
       }
       const ids = JSON.parse(o.body).contents[0].parts.map((x) => x.text?.match(/\[상품 (\d+)\]/)?.[1]).filter(Boolean).map(Number);
       return geminiReply({ items: ids.map((id) => ({ id, view: 'visible' })) });
@@ -3701,32 +3632,120 @@ test('링크 쿠팡 고르기: 같은 종류가 없으면 브랜드·캐릭터 �
     [/products\/search/, (u) => {
       const kw = new URL(u).searchParams.get('keyword');
       searched.push(kw);
-      return json(200, { rCode: '0', data: { productData: round2 === 'none'
-        ? [{ productId: 801, productName: '스마트폰 케이스', productPrice: 9000, productImage: 'https://img/p801.jpg', productUrl: 'y' }]
-        : [{ productId: 800 + searched.length, productName: searched.length === 1 ? '키즈 디지털 카메라 미니' : '토이 필름 카메라 장난감', productPrice: 29000, productImage: `https://img/p${800 + searched.length}.jpg`, productUrl: 'y' }] } });
+      const item = searched.length === 1 ? { productId: 801, productName: '핑크 돼지 전기 보온컵 400ml', productImage: 'https://img/p801.jpg' } : { productId: 802, productName: '미니 전기 보온컵 화이트', productImage: 'https://img/p802.jpg' };
+      return json(200, { rCode: '0', data: { productData: [{ ...item, productPrice: 19000, productUrl: 'y' }] } });
     }],
-    [/^https:\/\/img\//, () => bin(makeImage(dir, 'l4.jpg', 'yellow'), 'image/jpeg')],
+    [/deeplink/, (u, o) => {
+      const pid = JSON.parse(o.body).coupangUrls[0].match(/products\/(\d+)/)[1];
+      return json(200, { rCode: '0', data: [{ originalUrl: `https://www.coupang.com/vp/products/${pid}`, shortenUrl: `https://link.coupang.com/a/L${pid}`, landingUrl: `https://link.coupang.com/re/AFFSDP?lptag=AF1&pageKey=${pid}` }] });
+    }],
+    [/^https:\/\/img\/same/, () => bin(snsImg, 'image/jpeg')],
+    [/^https:\/\/img\//, () => bin(otherImg, 'image/jpeg')],
   ]);
   try {
-    const pid = mkProduct();
-    const r = await li.matchSimilar(U, pid);
-    assert.deepEqual(r, { ok: true, kind: 'similar' });
-    assert.deepEqual(searched, ['어린이 디지털 카메라', '미니 토이 카메라'], '처음 쓴 검색어(토이 카메라)는 빼고 최대 2번');
-    const p = products.decorate(products.getOwned(pid, U));
-    assert.equal(p.matched.name, '키즈 디지털 카메라 미니');
-    assert.deepEqual([p.attributes.link_match.kind, p.attributes.link_match.level], ['similar', 'related']);
-    assert.ok(p.matched.evidence.some((e) => e.field === 'AI 이미지 비교' && /같은 종류의 비슷한 상품/.test(e.found)));
-    assert.equal(db.one('SELECT COUNT(*) AS c FROM coupang_candidates WHERE product_id = ?', pid).c, 4, '처음 후보는 지우지 않고 보탬');
+    // 1) 같은 상품이 없으면: 넓게 더 찾아 비교하고, 고르지 않고 일치도 순으로 보여줌 (다른 품목은 선택 불가)
+    judgeBy = {
+      '도우스 마이포트 1.4L 휴대용 접이식 멀티포트': { level: 'related', score: 40, reason: '같은 전기포트지만 돼지 모양이 아님' },
+      '리락쿠마 쿠션': { level: 'different', score: 3, reason: '쿠션' },
+      '핑크 돼지 전기 보온컵 400ml': { level: 'similar', score: 80, reason: '돼지 얼굴 뚜껑은 같지만 손잡이 모양이 달라요' },
+      '미니 전기 보온컵 화이트': { level: 'related', score: 45, reason: '보온컵이지만 돼지 모양이 아님' },
+    };
+    queries = ['돼지 전기 컵', '미니 전기 보온컵', '전기 보온컵'];
+    const pid = await mkProduct([[701, '도우스 마이포트 1.4L 휴대용 접이식 멀티포트', 'c701'], [702, '리락쿠마 쿠션', 'c702']]);
+    const r = await li.rankCandidates(U, pid, { broaden: true, autoPick: true });
+    assert.equal(r.picked, null, '100% 같은 상품이 아니면 자동으로 고르지 않음');
+    assert.equal(products.getOwned(pid, U).matched_candidate_id, null);
+    assert.deepEqual(searched, ['돼지 전기 컵', '미니 전기 보온컵'], '처음 쓴 검색어(전기 보온컵)는 빼고 최대 2번 더 찾기');
+    assert.deepEqual(matching.listCandidates(pid).map((c) => [c.name, c.sim_level, c.sim_score]), [
+      ['핑크 돼지 전기 보온컵 400ml', 'similar', 80],
+      ['미니 전기 보온컵 화이트', 'related', 45],
+      ['도우스 마이포트 1.4L 휴대용 접이식 멀티포트', 'related', 40],
+      ['리락쿠마 쿠션', 'different', 3],
+    ]);
+    assert.match(r.message, /100% 같은 상품이 없어요/);
+    assert.match(products.getOwned(pid, U).attributes, /"link_rank"/);
+    const cushion = matching.listCandidates(pid).find((c) => c.name === '리락쿠마 쿠션');
+    await assert.rejects(() => matching.confirmMatch(U, pid, cushion.id), (e) => e.code === 'MATCH_NOT_SAME');
+    // 사용자가 목록에서 비슷한 상품을 고르면 '비슷한 상품'으로 표시 (댓글 문구에 씀)
+    const pig = matching.listCandidates(pid)[0];
+    await matching.confirmMatch(U, pid, pig.id);
+    await li.afterConfirm(U, pid);
+    const pp = products.decorate(products.getOwned(pid, U));
+    assert.deepEqual([pp.attributes.link_match.kind, pp.attributes.link_match.level], ['similar', 'similar']);
+    assert.equal(pp.affiliate.shorten_url, 'https://link.coupang.com/a/L801');
 
-    // 넓게 찾아도 같은 종류가 없으면 직접 찾기
-    round2 = 'none'; searched.length = 0;
-    const pid2 = mkProduct();
-    const r2 = await li.matchSimilar(U, pid2);
-    assert.equal(r2.ok, false);
-    assert.match(r2.message, /같은 종류의 상품을 찾지 못했어요/);
-    assert.match(r2.message, /직접 찾아/);
-    assert.equal(products.getOwned(pid2, U).matched_candidate_id, null);
+    // 2) 쿠팡 판매자가 SNS와 같은 사진을 쓰면 같은 상품 → 자동 선택 (더 찾지 않음)
+    searched.length = 0; rankCalls.length = 0;
+    judgeBy = { '핑크 돼지 보온컵 같은사진': { level: 'similar', score: 84 }, '전기포트 1L': { level: 'related', score: 30 } };
+    const pid2 = await mkProduct([[711, '핑크 돼지 보온컵 같은사진', 'same711'], [712, '전기포트 1L', 'c712']]);
+    const r2 = await li.rankCandidates(U, pid2, { broaden: true, autoPick: true });
+    assert.equal(searched.length, 0);
+    const c711 = matching.listCandidates(pid2)[0];
+    assert.deepEqual([c711.coupang_product_id, c711.sim_level, c711.photo_match, c711.sim_score], ['711', 'identical', 1, 92]);
+    assert.match(c711.sim_reason, /SNS와 같은 사진/);
+    assert.equal(r2.picked.id, c711.id);
+    const p2 = products.decorate(products.getOwned(pid2, U));
+    assert.equal(p2.matched_candidate_id, c711.id);
+    assert.equal(p2.attributes.link_match.kind, 'same');
+    assert.equal(p2.affiliate.shorten_url, 'https://link.coupang.com/a/L711');
+    assert.match(r2.message, /같은 상품을 찾아 골라 뒀어요/);
+
+    // 3) 사진 비교가 '같은 상품'이어도 식별한 모델명이 상품명에 없으면 비슷한 상품으로 낮춰 자동 선택 안 함
+    judgeBy = { '핑크 돼지 전기 보온컵': { level: 'identical', score: 95 } };
+    const pid3 = await mkProduct([[721, '핑크 돼지 전기 보온컵', 'c721']], { model: 'PG-300' });
+    const r3 = await li.rankCandidates(U, pid3, { broaden: true, autoPick: true });
+    const c721 = matching.listCandidates(pid3)[0];
+    assert.deepEqual([c721.sim_level, c721.sim_score], ['similar', 84]);
+    assert.match(c721.sim_reason, /모델명 PG-300 없음/);
+    assert.equal(r3.picked, null);
+    assert.equal(products.getOwned(pid3, U).matched_candidate_id, null);
+    assert.equal(searched.length, 0, '비슷한 상품이 있으면 더 찾지 않음');
   } finally { mk.restore(); creds.remove(U, 'gemini'); creds.remove(U, 'coupang'); }
+});
+
+test('샤오홍슈 사진: HEIF 주소는 JPEG 주소로 먼저 받고, 웹페이지가 오면 다음 주소, HEIC 파일은 heif-convert 로 JPEG (영상 오류 문구 안 씀)', async () => {
+  const li = require('../server/services/linkimport');
+  const { execFileSync } = require('node:child_process');
+  const U = 819;
+  db.run("INSERT OR IGNORE INTO users (id, email, name, password_hash, role) VALUES (?, 'link5@x.co', 'l', 'x', 'member')", U);
+  // 주소 고르기·바꾸기
+  assert.equal(li.xhsImageUrl({ url_size_large: 'https://a.xhscdn.com/x?imageView2/2/w/1080/format/heif', url_default: 'https://a.xhscdn.com/x?imageView2/2/w/1080/format/webp' }), 'https://a.xhscdn.com/x?imageView2/2/w/1080/format/webp');
+  assert.deepEqual(li.xhsJpegUrls('http://sns-img.xhscdn.com/1040g?imageView2/2/w/1080/format/heif'),
+    ['https://sns-img.xhscdn.com/1040g?imageView2/2/w/1080/format/jpg', 'https://sns-img.xhscdn.com/1040g?imageView2/2/w/1080/format/heif', 'http://sns-img.xhscdn.com/1040g?imageView2/2/w/1080/format/heif']);
+  assert.deepEqual(li.xhsJpegUrls('https://sns-webpic-qc.xhscdn.com/2026/abc/1040g!nd_dft_wlteh_webp_3'),
+    ['https://sns-webpic-qc.xhscdn.com/2026/abc/1040g!nd_dft_wlteh_jpg_3', 'https://sns-webpic-qc.xhscdn.com/2026/abc/1040g!nd_dft_wlteh_webp_3']);
+  assert.equal(li.xhsJpegUrls('https://ci.xiaohongshu.com/1040gabc')[0], 'https://ci.xiaohongshu.com/1040gabc?imageView2/2/w/1440/format/jpg');
+  // HEIC 파일 (만들 수 있는 환경에서만)
+  let heic = null;
+  try { makeImage(dir, 'x5.jpg', 'orange', '640x800'); execFileSync('heif-enc', ['-q', '50', '-o', `${dir}/x5.heic`, `${dir}/x5.jpg`], { stdio: 'ignore' }); heic = fs.readFileSync(`${dir}/x5.heic`); } catch { heic = null; }
+  let hasConvert = true;
+  try { execFileSync('heif-convert', ['--version'], { stdio: 'ignore' }); } catch (e) { hasConvert = e.code !== 'ENOENT'; }
+  const asked = [];
+  const mk = mockFetch([[/^https?:\/\/xhs\.cdn\//, (u) => {
+    asked.push(u);
+    if (u.includes('n1') && u.includes('format/jpg')) return bin(Buffer.from('<html><body>403 Forbidden</body></html>'), 'text/html');
+    if (u.includes('n1')) return heic ? bin(heic, 'image/heic') : bin(Buffer.from('<html>no</html>'), 'text/html');
+    if (u.includes('n2') && u.includes('format/jpg')) return bin(makeImage(dir, 'n2.jpg', 'green', '800x1000'), 'image/jpeg');
+    if (u.includes('_jpg_3')) return bin(makeImage(dir, 'n3.jpg', 'navy', '800x1000'), 'image/jpeg');
+    return bin(Buffer.from('<html>x</html>'), 'text/html');
+  }]]);
+  try {
+    const pid = Number(db.run("INSERT INTO products (owner_id, title, options, attributes) VALUES (?, '링크', ?, ?)", U, JSON.stringify({ source_mode: 'link' }),
+      JSON.stringify({ link_import: { platform: 'xiaohongshu', url: 'https://www.xiaohongshu.com/explore/bbbbbbbbbbbbbbbbbbbbbbbb', kind: 'images',
+        images: ['http://xhs.cdn/n1?imageView2/2/w/1080/format/heif', 'https://xhs.cdn/n2?imageView2/2/w/1080/format/heif', 'http://xhs.cdn/n3!nd_dft_wlteh_webp_3'] } })).lastInsertRowid);
+    const r = await li.importMedia(U, pid);
+    assert.equal(asked[0], 'https://xhs.cdn/n1?imageView2/2/w/1080/format/jpg', 'JPEG 로 달라고 한 주소 먼저');
+    assert.ok(asked.includes('https://xhs.cdn/n1?imageView2/2/w/1080/format/heif'), '웹페이지가 오면 다음 주소');
+    assert.ok(!asked.some((u) => u.includes('n2') && u.includes('format/heif')), 'JPEG 를 받으면 원래 주소는 안 받음');
+    assert.ok(!r.errors.some((e) => /영상 생성은 완료/.test(e)), r.errors.join(' / '));
+    if (heic && hasConvert) {
+      assert.equal(r.images, 3, r.errors.join(' / '));
+      assert.ok(li.linkAssets(pid).every((a) => a.mime === 'image/jpeg'));
+    } else {
+      assert.equal(r.images, 2);
+      assert.match(r.errors[0], /사진 1: (사진 형식\(HEIC\)을 Threads용 JPEG로 바꾸지 못했어요|사진 대신 웹페이지)/);
+    }
+  } finally { mk.restore(); }
 });
 
 test('샤오홍슈 응답 해석: 영상 노트는 h264 주소 우선·표지를 이미지로 쓰지 않음, 이미지 노트는 사진 목록', () => {
@@ -3751,9 +3770,9 @@ test('샤오홍슈 응답 해석: 영상 노트는 h264 주소 우선·표지를
   assert.deepEqual([dyImg.kind, dyImg.images, dyImg.video], ['images', ['https://dy/1.jpeg', 'https://dy/2.webp'], null]);
 });
 
-test('도우인 링크로 만들기: 글 읽기 → 원본 영상·첫 장면 캡처(SNS 원본, 바로 게시) → 상품 식별(한국어) → 쿠팡 비슷한 상품 → 정보 → 글 작성, AI 제작 없음', async () => {
+test('도우인 링크로 만들기: 글 읽기 → 원본 영상·첫 장면 캡처(SNS 원본, 바로 게시) → 상품 식별(한국어) → 쿠팡 후보 일치도 순위 → 사용자 선택 → 글 작성, AI 제작·자동 만들기 없음', async () => {
   const li = require('../server/services/linkimport');
-  const autopilot = require('../server/services/autopilot');
+  const prep = require('../server/services/linkprep');
   const { execFileSync } = require('node:child_process');
   const U = 815;
   db.run("INSERT OR IGNORE INTO users (id, email, name, password_hash, role) VALUES (?, 'link@x.co', 'l', 'x', 'member')", U);
@@ -3779,7 +3798,12 @@ test('도우인 링크로 만들기: 글 읽기 → 원본 영상·첫 장면 �
       const imgs = body.contents[0].parts.filter((x) => x.inlineData || x.inline_data).length;
       seen.gem.push({ t, imgs });
       if (t.includes('실제 상품을 식별')) return geminiReply({ product_name: '접이식 무선 미니 선풍기', brand: '', model: '', spec: '', color: '화이트', shape: '접이식 선풍기', category: '미니 선풍기', search_queries: ['접이식 무선 미니 선풍기', '미니 선풍기'] });
-      if (t.includes('가장 비슷한 쿠팡 후보')) return geminiReply({ match: Number(t.match(/후보 (\d+): 접이식/)[1]), kind: 'similar', confidence: 0.82, view: 'visible', reason: '같은 접이식 탁상 선풍기지만 버튼 위치가 달라요' });
+      if (t.includes('후보마다 SNS 속 상품과 얼마나 같은지')) {
+        const names = [...t.matchAll(/후보 (\d+): ([^(\n]+?)(?: \(|\n|$)/g)].map((m) => [Number(m[1]), m[2].trim()]);
+        return geminiReply({ sns_text: '', queries: [], items: names.map(([n, name]) => (/접이식/.test(name)
+          ? { n, level: 'similar', score: 82, model_match: 'unknown', view: 'visible', reason: '같은 접이식 탁상 선풍기지만 버튼 위치가 달라요' }
+          : { n, level: 'related', score: 40, model_match: 'unknown', view: 'visible', reason: '선풍기지만 접히지 않아요' })) });
+      }
       const ids = body.contents[0].parts.map((x) => x.text?.match(/\[상품 (\d+)\]/)?.[1]).filter(Boolean).map(Number);
       if (ids.length) return geminiReply({ items: ids.map((id) => ({ id, view: 'visible' })) });
       return json(500, { error: { message: 'boom' } }); // 상품 정보 수집 실패해도 진행
@@ -3795,7 +3819,8 @@ test('도우인 링크로 만들기: 글 읽기 → 원본 영상·첫 장면 �
     const r = await li.start(U, '7.94 复制打开抖音，看看【小美的作品】这个折叠小风扇太好用了 https://v.douyin.com/iAbCdEf/ k@V.yt');
     assert.ok(seen.tik[0].includes('share_url=https%3A%2F%2Fv.douyin.com%2FiAbCdEf%2F'));
     const pid = r.product.id;
-    assert.deepEqual([r.autopilot.status, r.autopilot.step], ['running', 'media'], '링크로 만들기는 원본 소재부터');
+    assert.deepEqual([r.link_prep.status, r.link_prep.step], ['running', 'media'], '링크로 만들기는 원본 소재부터');
+    assert.equal(r.autopilot, undefined, '자동 만들기 없음');
     assert.equal(r.product.options.source_mode, 'link');
     const post = db.one('SELECT platform, origin, text, like_count FROM threads_posts WHERE id = ?', r.product.source_post_id);
     assert.deepEqual([post.platform, post.origin, post.like_count], ['douyin', 'link', 12000]);
@@ -3804,7 +3829,7 @@ test('도우인 링크로 만들기: 글 읽기 → 원본 영상·첫 장면 �
     assert.equal(again.product.id, pid);
 
     // 1) 원본 소재
-    let s = await autopilot.advance(U, pid);
+    let s = await prep.advance(U, pid);
     assert.equal(s.step, 'identify');
     assert.equal(seen.dl[0].u, 'https://dy.cdn/dl.mp4', '공유용 파일 먼저');
     assert.match(seen.dl[0].h.referer, /douyin\.com/);
@@ -3823,29 +3848,34 @@ test('도우인 링크로 만들기: 글 읽기 → 원본 영상·첫 장면 �
     assert.equal(frame.is_cover, 1);
 
     // 2) 상품 식별: 중국 글 안내 + 한국어 검색어 + 영상 중간 장면
-    s = await autopilot.advance(U, pid);
+    s = await prep.advance(U, pid);
     assert.equal(s.step, 'match');
     const idc = seen.gem.find((g) => g.t.includes('실제 상품을 식별'));
     assert.ok(idc.t.includes('도우인') && idc.t.includes('한국어로 쓰세요'));
     assert.ok(idc.imgs >= 3, `캡처 + 영상 중간 장면 2장 (${idc.imgs})`);
     assert.equal(products.getOwned(pid, U).title, '접이식 무선 미니 선풍기');
 
-    // 3) 쿠팡: 상품명으로 같은 상품 확정이 안 되면 원본 장면과 쿠팡 사진을 함께 보고 비슷한 상품 선택
-    s = await autopilot.advance(U, pid);
-    assert.equal(s.step, 'info', s.message || s.error);
+    // 3) 쿠팡: 원본 장면과 쿠팡 사진을 함께 보고 일치도 순으로 정렬. 100% 같은 상품이 아니면 고르지 않고 준비 끝
+    s = await prep.advance(U, pid);
+    assert.deepEqual([s.status, s.step], ['done', 'done'], s.error || '');
+    assert.match(s.message, /가장 비슷한 순서/);
+    assert.equal(products.getOwned(pid, U).matched_candidate_id, null, '비슷한 상품은 자동으로 고르지 않음');
+    const ranked = matching.listCandidates(pid);
+    assert.deepEqual(ranked.map((c) => [c.coupang_product_id, c.sim_level]), [['902', 'similar'], ['901', 'related']]);
+    const rk = seen.gem.find((g) => g.t.includes('후보마다 SNS 속 상품과 얼마나 같은지'));
+    assert.ok(rk.imgs >= 3, '원본 장면 + 후보 사진');
+    assert.ok(ranked[0].evidence.some((e) => e.field === 'AI 이미지 비교' && /비슷한 상품/.test(e.found)));
+    // 사용자가 쿠팡 매칭에서 1위를 고름 → 비슷한 상품 표시 + 파트너스 링크 + 쿠팡 사진(게시에서는 뺌)
+    await matching.confirmMatch(U, pid, ranked[0].id);
+    await li.afterConfirm(U, pid);
     const p3 = products.decorate(products.getOwned(pid, U));
     assert.equal(p3.matched.coupang_product_id, '902');
     assert.equal(p3.attributes.link_match.kind, 'similar');
     assert.ok(p3.affiliate.shorten_url.includes('LNK1'));
-    const pick = seen.gem.find((g) => g.t.includes('가장 비슷한 쿠팡 후보'));
-    assert.ok(pick.imgs >= 3, '원본 장면 + 후보 사진');
-    assert.ok(p3.matched.evidence.some((e) => e.field === 'AI 이미지 비교' && /비슷한 상품/.test(e.found)));
     const cp = db.all("SELECT include_in_post, rights_status FROM media_assets WHERE product_id = ? AND source_type = 'coupang'", pid);
     assert.ok(cp.length && cp.every((x) => x.include_in_post === 0 && x.rights_status === 'supplier'), '쿠팡 이미지는 받아 두되 게시에서 뺌');
-
-    // 4) 상품 정보(실패해도) → 촬영 분석·AI 제작 없이 바로 글 작성
-    s = await autopilot.advance(U, pid);
-    assert.equal(s.step, 'write');
+    // 준비는 여기까지 (이후 단계는 사용자가 직접): 다시 진행해도 아무것도 안 함, AI 제작 없음
+    assert.equal((await prep.advance(U, pid)).status, 'done');
     assert.equal(db.one('SELECT COUNT(*) AS c FROM generation_jobs WHERE product_id = ?', pid).c, 0);
   } finally { mk.restore(); }
 

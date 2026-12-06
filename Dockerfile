@@ -1,7 +1,7 @@
 # 스레드 오토파일럿 (FullSelfPosting) 운영 이미지: Node 22 + FFmpeg
 FROM node:22-bookworm-slim
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ffmpeg ca-certificates fonts-nanum \
+ && apt-get install -y --no-install-recommends ffmpeg libheif-examples ca-certificates fonts-nanum \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY package.json package-lock.json ./

@@ -53,7 +53,7 @@ function scheduledCollect() {
 /**
  * 두 루프로 나눈다.
  *  - 발행 루프(3초): 예약 쇼핑글·일상글 발행만. 시간이 오래 걸리는 작업과 섞지 않아 예약 시각을 지킨다.
- *  - 작업 루프(5초): AI 제작, 일상글 생성, 자동 수집, 토큰 갱신, 성과 수집, 자동 만들기.
+ *  - 작업 루프(5초): AI 제작, 일상글 생성, 자동 수집, 토큰 갱신, 성과 수집, 링크 상품 준비.
  */
 async function publishTick() {
   require('./services/lag').mark('worker:publish');
@@ -77,8 +77,8 @@ async function workTick() {
 workTick.extras = [];
 // 성과 수집 (Threads 인사이트·쿠팡 리포트)
 if (process.env.NODE_ENV !== 'test') workTick.extras.push(function metricsTick() { return require('./services/metrics').tick(); });
-// 원클릭 자동 만들기 (상품마다 한 단계씩)
-if (process.env.NODE_ENV !== 'test') workTick.extras.push(function autopilotTick() { return require('./services/autopilot').tick(); });
+// 링크로 만든 상품 준비: 원본 소재 → 상품 식별 → 쿠팡 후보 비교 (상품마다 한 단계씩)
+if (process.env.NODE_ENV !== 'test') workTick.extras.push(function linkPrepTick() { return require('./services/linkprep').tick(); });
 // 상품 발굴: 주기마다 백그라운드로 한 바퀴 (기다리지 않음)
 if (process.env.NODE_ENV !== 'test') workTick.extras.push(function discoveryTick() { return require('./services/discovery').tick(); });
 

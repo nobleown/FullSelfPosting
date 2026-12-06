@@ -48,13 +48,12 @@ function evidenceBlock(d) {
 function actions(d) {
   if (d.status === 'picked' && d.product_id) {
     return `<div class="row disc-actions"><a class="btn sm primary" href="#/create/${d.product_id}/match">만드는 중인 상품 열기</a>
-      <button type="button" class="btn sm" data-reset="${d.id}" data-busy="초기화 중…" title="만들던 작업을 지우고 처음 상태(관심 없음·직접 만들기·자동으로 만들기)로 돌아가요">↺ 초기화</button></div>`;
+      <button type="button" class="btn sm" data-reset="${d.id}" data-busy="초기화 중…" title="만들던 작업을 지우고 처음 상태(관심 없음·직접 만들기)로 돌아가요">↺ 초기화</button></div>`;
   }
   const ok = d.coupang_status === 'found';
   return `<div class="row disc-actions">
     <button type="button" class="btn sm ghost" data-dismiss="${d.id}" title="이 상품은 추천에서 빼요">관심 없음</button>
-    <button type="button" class="btn sm" data-start="${d.id}" data-busy="준비 중…" ${ok ? '' : 'disabled'}>직접 만들기</button>
-    <button type="button" class="btn sm primary" data-auto="${d.id}" data-busy="시작 중…" ${ok ? '' : 'disabled'} title="쿠팡 링크·이미지·글까지 자동으로 만들고, 발행 전 확인만 하면 돼요">⚡ 자동으로 만들기</button></div>`;
+    <button type="button" class="btn sm primary" data-start="${d.id}" data-busy="준비 중…" ${ok ? '' : 'disabled'}>만들기</button></div>`;
 }
 /** 사진·제목을 누르면 원문 게시물을 새 창으로 연다 */
 const srcLink = (d, inner, cls = '') => (d.source_url
@@ -89,7 +88,7 @@ function bindActions(root, onChange) {
     }
     const rs = e.target.closest('[data-reset]');
     if (rs) {
-      const yes = await confirmBox('초기화할까요?\n만들던 작업(자동 만들기·AI 이미지 생성 포함)을 멈추고 작업 목록에서 지워요. 이미 발행했거나 예약한 글은 작업 목록에 남겨 둬요.', { ok: '초기화', cancel: '그대로 두기', danger: true });
+      const yes = await confirmBox('초기화할까요?\n만들던 작업(AI 이미지 생성 포함)을 멈추고 작업 목록에서 지워요. 이미 발행했거나 예약한 글은 작업 목록에 남겨 둬요.', { ok: '초기화', cancel: '그대로 두기', danger: true });
       if (!yes) return;
       busy(rs, async () => {
         try {
@@ -101,13 +100,11 @@ function bindActions(root, onChange) {
       });
       return;
     }
-    const b = e.target.closest('[data-start],[data-auto]');
+    const b = e.target.closest('[data-start]');
     if (!b) return;
-    const auto = !!b.dataset.auto;
     busy(b, async () => {
       try {
-        const r = await api.post(`/discovery/${b.dataset.auto || b.dataset.start}/start`, { auto });
-        if (auto) toast('자동 만들기를 시작했어요. 다른 화면으로 가도 계속 진행돼요.');
+        const r = await api.post(`/discovery/${b.dataset.start}/start`, {});
         location.hash = `#/create/${r.product.id}/match`;
       } catch (x) { toast(x.message, 'bad'); }
     });

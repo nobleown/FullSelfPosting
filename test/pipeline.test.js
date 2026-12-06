@@ -3564,7 +3564,8 @@ test('링크 읽기: 단축 주소는 직접 풀어 글 ID로 조회, TikHub 일
   try {
     await assert.rejects(() => li.start(U, 'http://xhslink.com/o/AdQloGPJoT0'), (e) => e.code === 'PROVIDER_UNAVAILABLE' && /샤오홍슈 글을 읽지 못했어요/.test(e.message) && /다시 눌러/.test(e.hint) && !/지금 수집/.test(e.hint));
     assert.ok(seen[0].includes('share_text=http%3A%2F%2Fxhslink.com%2Fo%2FAdQloGPJoT0'), '못 풀면 공유 주소로');
-    assert.deepEqual(seen.map((u) => u.match(/app_v2\/(\w+)/)[1]), ['get_image_note_detail', 'get_image_note_detail', 'get_image_note_detail', 'get_image_note_detail', 'get_video_note_detail', 'get_video_note_detail'], '앱 조회 → 잠시 뒤 공유 주소로 다시 → 영상 조회 (각각 일시 오류면 한 번 더)');
+    assert.deepEqual(seen.slice(0, 6).map((u) => u.match(/app_v2\/(\w+)/)[1]), ['get_image_note_detail', 'get_image_note_detail', 'get_image_note_detail', 'get_image_note_detail', 'get_video_note_detail', 'get_video_note_detail'], '앱 조회 → 잠시 뒤 공유 주소로 다시 → 영상 조회 (각각 일시 오류면 한 번 더)');
+    assert.equal(seen.length, 18, '모두 일시 오류(과금 없음)면 간격을 두고 2차례 더');
   } finally { mk.restore(); }
 
   // 3) 인증 오류는 다른 경로로 넘어가지 않고 바로 멈춤
@@ -3590,6 +3591,44 @@ test('링크 읽기: 단축 주소는 직접 풀어 글 ID로 조회, TikHub 일
     assert.equal(seen.length, 1);
     assert.ok(seen[0].includes('aweme_id=7592116912205630761'));
     assert.deepEqual([post.id, post.kind, post.video.duration], ['7592116912205630761', 'video', 5]);
+  } finally { mk.restore(); delete process.env.LINK_RETRY_MS; creds.remove(U, 'tikhub'); }
+});
+
+test('샤오홍슈: TikHub가 모두 일시 오류면 글 페이지를 직접 읽어(무료) 글·영상 주소·사진을 얻고, 그것도 안 되면 다음 차례에 TikHub로', async () => {
+  const li = require('../server/services/linkimport');
+  const U = 819;
+  db.run("INSERT OR IGNORE INTO users (id, email, name, password_hash, role) VALUES (?, 'link5@x.co', 'l', 'x', 'member')", U);
+  creds.save(U, 'tikhub', { api_key: 'tk-link5-0123456789' });
+  process.env.LINK_RETRY_MS = '1';
+  const NID = '6a2f423d000000001003cb77';
+  const state = { global: {}, note: { noteDetailMap: { [NID]: { comments: {}, note: { noteId: NID, type: 'video', title: '캐릭터 쓰레기통', desc: '大容量 #好物', time: 1764900000000,
+    user: { userId: 'u9', nickname: '小绿', avatar: 'x' }, interactInfo: { likedCount: '3.4万', commentCount: '120', collectedCount: '9000', shareCount: '80' },
+    imageList: [{ urlDefault: 'http://sns-webpic.cdn/cover.jpg', infoList: [{ imageScene: 'WB_DFT', url: 'http://sns-webpic.cdn/cover.jpg' }] }],
+    video: { media: { stream: { h264: [{ masterUrl: 'http://sns-video.cdn/v.mp4', backupUrls: ['http://sns-video.cdn/v2.mp4'] }], h265: [] } }, capa: { duration: 15 } } } } } } };
+  const html = `<html><script>window.__INITIAL_STATE__=${JSON.stringify(state).replace('"comments":{}', '"comments":{},"x":undefined')}</script></html>`;
+  let page = 'ok';
+  const pages = [];
+  const tik = [];
+  const mk = mockFetch([
+    [/^http:\/\/xhslink\.com\//, () => new Response(null, { status: 302, headers: { location: `https://www.xiaohongshu.com/discovery/item/${NID}?xsec_token=CBp%3D&type=video` } })],
+    [/^https:\/\/www\.xiaohongshu\.com\/explore\//, (u) => { pages.push(u); return page === 'ok' ? new Response(html, { status: 200, headers: { 'content-type': 'text/html' } }) : new Response('<html>login</html>', { status: 200 }); }],
+    [/api\.tikhub\.io/, (u) => { tik.push(u); return json(400, { code: 400, message: 'Request failed. Please retry.' }); }],
+  ]);
+  try {
+    const post = await li.fetchPost(U, li.parseLink('http://xhslink.com/o/9goZiKf5MBo'));
+    assert.equal(pages.length, 1);
+    assert.ok(pages[0].includes(`/explore/${NID}?xsec_token=CBp%3D`));
+    assert.equal(tik.length, 8, '첫 차례 TikHub 4경로(각 2번) 뒤에 페이지');
+    assert.deepEqual([post.id, post.kind, post.username, post.like_count, post.save_count], [NID, 'video', '小绿', 34000, 9000]);
+    assert.deepEqual(post.video.urls, ['https://sns-video.cdn/v.mp4', 'https://sns-video.cdn/v2.mp4']);
+    assert.equal(post.video.duration, 15);
+    assert.deepEqual(post.images, [], '영상 노트 표지는 이미지로 쓰지 않음');
+
+    // 페이지도 막히면 TikHub 를 간격을 두고 2차례 더 (모두 일시 오류 → 링크용 안내)
+    page = 'blocked'; pages.length = 0; tik.length = 0;
+    await assert.rejects(() => li.start(U, 'http://xhslink.com/o/9goZiKf5MBo'), (e) => e.code === 'PROVIDER_UNAVAILABLE' && /3차례 시도했지만/.test(e.message) && /10~30분 뒤/.test(e.hint));
+    assert.equal(pages.length, 1, '페이지는 한 번만');
+    assert.equal(tik.length, 24);
   } finally { mk.restore(); delete process.env.LINK_RETRY_MS; creds.remove(U, 'tikhub'); }
 });
 

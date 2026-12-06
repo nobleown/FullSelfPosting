@@ -258,8 +258,51 @@ function normalizeXhs(n, videoBody) {
     allow_download: true,
   };
 }
-async function fetchXhs(ownerId, input) {
-  const link = await resolveShort(input);
+/** 샤오홍슈 웹 페이지(camelCase) 노트 → 앱 응답 모양(snake_case) */
+const toHttps = (u) => (typeof u === 'string' ? u.replace(/^http:\/\//i, 'https://') : u);
+function webNoteToApp(n, id) {
+  const st = n.video?.media?.stream || {};
+  const conv = (arr) => (Array.isArray(arr) ? arr : []).map((x) => ({ master_url: toHttps(x.masterUrl || x.master_url), backup_urls: (x.backupUrls || x.backup_urls || []).map(toHttps) }));
+  const ii = n.interactInfo || {};
+  return {
+    note_id: n.noteId || id, type: n.type, title: n.title || '', desc: n.desc || '',
+    user: { nickname: n.user?.nickname || n.user?.nickName || null, user_id: n.user?.userId || null },
+    interact_info: { liked_count: ii.likedCount, comment_count: ii.commentCount, collected_count: ii.collectedCount, share_count: ii.shareCount },
+    image_list: (n.imageList || []).map((i) => ({ url_default: toHttps(i.urlDefault), url: toHttps(i.url), info_list: (i.infoList || []).map((x) => ({ image_scene: x.imageScene, url: toHttps(x.url) })) })),
+    ...(n.type === 'video' || n.video ? { video: { media: { stream: { h264: conv(st.h264), h265: conv(st.h265), av1: conv(st.av1) } }, capa: { duration: Number(n.video?.capa?.duration) || null } } } : {}),
+    time: n.time ?? null,
+  };
+}
+/**
+ * 예비 경로(무료): 샤오홍슈 글 페이지를 직접 읽어 페이지에 들어 있는 글 데이터(__INITIAL_STATE__)를 쓴다.
+ * TikHub가 일시 장애일 때만. 해외 서버라 로그인·보안 확인 페이지로 막히면 null.
+ */
+const DESKTOP_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+async function xhsFromPage(link, log) {
+  if (!link.id) { log.push('페이지 직접: 글 ID 없음'); return null; }
+  const q = link.xsec_token ? `?xsec_token=${encodeURIComponent(link.xsec_token)}&xsec_source=pc_share` : '';
+  try {
+    const res = await fetch(`https://www.xiaohongshu.com/explore/${link.id}${q}`, { headers: { 'User-Agent': DESKTOP_UA, Accept: 'text/html,application/xhtml+xml', 'Accept-Language': 'zh-CN,zh;q=0.9,ko;q=0.8' }, redirect: 'follow', signal: AbortSignal.timeout(15000) });
+    const html = String(await res.text()).slice(0, 3000000);
+    const m = html.match(/window\.__INITIAL_STATE__\s*=\s*(\{[\s\S]*?\})\s*<\/script>/);
+    const where = (() => { try { return new URL(res.url || '').pathname.slice(0, 40); } catch { return ''; } })();
+    if (!m) { log.push(`페이지 직접: 글 데이터 없음 (HTTP ${res.status} ${where})`); return null; }
+    const state = JSON.parse(m[1].replace(/([:[,])\s*undefined(?=\s*[,}\]])/g, '$1null'));
+    const map = state?.note?.noteDetailMap || {};
+    const n = (map[link.id] || Object.values(map).find((v) => v?.note?.noteId === link.id))?.note;
+    if (!n || !(n.noteId || n.title || n.desc || n.imageList)) { log.push(`페이지 직접: 글 없음 (${where})`); return null; }
+    const out = normalizeXhs(webNoteToApp(n, link.id), null);
+    if (out.kind === 'video' && !out.video) out.video_error = '영상 주소를 받지 못했어요';
+    console.log(`[link] 샤오홍슈 페이지에서 직접 읽음 (${out.kind}${out.video ? ' · 영상 주소 있음' : ''} · 사진 ${out.images.length}장)`);
+    return out;
+  } catch (e) {
+    log.push(`페이지 직접: ${e.name === 'TimeoutError' ? '시간 초과' : String(e.cause?.code || e.message).slice(0, 60)}`);
+    return null;
+  }
+}
+
+/** TikHub 경로들을 한 차례 시도. 모두 일시 오류면 err.allTransient */
+async function xhsRound(ownerId, link, log, round) {
   const byId = link.id ? { note_id: link.id } : { share_text: link.url };
   // 1) 앱 이미지 노트 조회(영상 노트도 글·표지는 옴) → 2) 웹 조회(xsec_token 있을 때, 영상 주소까지)
   // → 3) 앱 조회를 공유 주소로 한 번 더(풀린 긴 주소 또는 단축 주소) → 4) 앱 영상 노트 조회
@@ -270,23 +313,26 @@ async function fetchXhs(ownerId, input) {
     { p: '/api/v1/xiaohongshu/app_v2/get_image_note_detail', q: { share_text: share }, kind: 'app', name: '앱·공유주소 다시', wait: 1500 },
     { p: '/api/v1/xiaohongshu/app_v2/get_video_note_detail', q: byId, kind: 'video', name: '앱 영상' },
   ];
+  const tag = round ? ` (${round + 1}차)` : '';
   let last = null;
-  const log = [];
+  let allTransient = true;
   for (const t of tries) {
     if (t.wait) await sleep(Number(process.env.LINK_RETRY_MS) || t.wait);
     let body;
     try { body = await tgetRetry(ownerId, t.p, t.q); } catch (e) {
-      log.push(`${t.name}: ${e.code}${e.detail ? ` ${String(e.detail).slice(0, 80)}` : ''}`);
+      log.push(`${t.name}${tag}: ${e.code}${e.detail ? ` ${String(e.detail).slice(0, 80)}` : ''}`);
       if (!NEXT_ROUTE.includes(e.code)) { e.tried = log; throw e; }
+      if (![...RETRY, 'PROVIDER_TIMEOUT'].includes(e.code)) allTransient = false;
       last = e; continue;
     }
     const n = findXhsNote(body, link.id);
     if (!n) {
-      log.push(`${t.name}: 글 없음 (${shapeOf(body)})`);
+      allTransient = false;
+      log.push(`${t.name}${tag}: 글 없음 (${shapeOf(body)})`);
       last = new AppError('PROVIDER_BAD_RESPONSE', { provider: 'tikhub', message: '샤오홍슈 글을 읽지 못했어요. 삭제·비공개 글이거나, TikHub가 지금 이 글을 못 가져오고 있어요.', hint: '1~2분 뒤 다시 눌러 보세요. 계속되면 브라우저에서 글을 열어 주소창의 긴 주소(xiaohongshu.com/...)로 넣어 보세요.' });
       continue;
     }
-    if (log.length) console.log(`[link] 샤오홍슈 ${t.name}로 읽음 (앞선 실패: ${log.join(' | ')})`);
+    if (log.length) console.log(`[link] 샤오홍슈 ${t.name}${tag}로 읽음 (앞선 실패: ${log.join(' | ').slice(0, 600)})`);
     const id = String(n.note_id || n.id);
     let videoBody = t.kind === 'app' ? null : body;
     if (t.kind === 'app' && (n.type === 'video' || n.video || n.video_info_v2)) {
@@ -298,9 +344,37 @@ async function fetchXhs(ownerId, input) {
     return out;
   }
   const err = last || new AppError('PROVIDER_BAD_RESPONSE', { provider: 'tikhub', message: '샤오홍슈 글을 읽지 못했어요.' });
-  err.tried = log;
-  if (!err.detail || err.code === 'PROVIDER_BAD_RESPONSE') err.detail = log.join(' | ').slice(0, 900);
+  err.allTransient = allTransient && !!last;
   throw err;
+}
+
+/**
+ * 샤오홍슈 글 읽기: TikHub 경로들 → (모두 실패하면) 페이지 직접 읽기(무료)
+ * → TikHub가 일시 장애(과금 없음)면 간격을 두고 최대 2차례 더.
+ */
+const XHS_ROUND_WAIT = [0, 20000, 40000];
+async function fetchXhs(ownerId, input) {
+  const link = await resolveShort(input);
+  const log = [];
+  const rounds = Number(process.env.LINK_ROUNDS) || XHS_ROUND_WAIT.length;
+  let last = null;
+  for (let round = 0; round < rounds; round++) {
+    if (round) await sleep(Number(process.env.LINK_RETRY_MS) || XHS_ROUND_WAIT[round] || 30000);
+    try { return await xhsRound(ownerId, link, log, round); } catch (e) {
+      last = e;
+      if (!NEXT_ROUTE.includes(e.code)) throw e; // 인증·잔액 문제
+    }
+    if (round === 0) {
+      const direct = await xhsFromPage(link, log);
+      if (direct) return direct;
+    }
+    if (!last.allTransient) break; // 글이 없다는 응답(과금됨)은 되풀이하지 않음
+  }
+  last.tried = log;
+  last.rounds = rounds;
+  last.resolved = !!link.id;
+  if (!last.detail || last.code === 'PROVIDER_BAD_RESPONSE') last.detail = log.join(' | ').slice(0, 900);
+  throw last;
 }
 
 async function fetchPost(ownerId, link) {
@@ -324,7 +398,15 @@ async function start(ownerId, input) {
     logError(ownerId, 'linkimport', e, { step: 'fetch', platform: link.platform });
     const label = PLATFORM_LABEL[link.platform];
     if ([...RETRY, 'PROVIDER_TIMEOUT'].includes(e.code)) {
-      throw new AppError(e.code, { provider: 'tikhub', message: `TikHub가 지금 이 ${label} 글을 읽지 못했어요(일시 오류 · 과금 없음).`, hint: '1~2분 뒤 "상품 찾기"를 다시 눌러 주세요. 계속되면 앱의 공유 문구 대신 브라우저 주소창의 긴 주소로 넣어 보세요.', detail: e.detail });
+      const again = e.rounds > 1 ? ` 1분 넘게 ${e.rounds}차례 시도했지만 계속 실패했어요.` : '';
+      throw new AppError(e.code, {
+        provider: 'tikhub',
+        message: `TikHub가 지금 이 ${label} 글을 읽지 못했어요(일시 오류 · 과금 없음).${again}`,
+        hint: e.resolved === false
+          ? '잠시 뒤 "상품 찾기"를 다시 눌러 주세요. 계속되면 앱의 공유 문구 대신 브라우저 주소창의 긴 주소로 넣어 보세요.'
+          : `TikHub의 ${label} 조회가 일시 장애인 것 같아요. 10~30분 뒤 "상품 찾기"를 다시 눌러 주세요.`,
+        detail: e.detail,
+      });
     }
     throw e;
   }
@@ -641,4 +723,4 @@ async function matchSimilar(ownerId, productId) {
   return { ok: true, kind: same ? 'same' : 'similar' };
 }
 
-module.exports = { parseLink, isLinkUrl, start, fetchPost, normalizeAweme, normalizeXhs, findXhsNote, xhsVideoUrls, importMedia, preferLinkMedia, linkAssets, useCoupangImages, matchSimilar, isLink, linkInfo, firstFrame, threadsVideo, threadsImage, PLATFORM_LABEL };
+module.exports = { parseLink, isLinkUrl, start, fetchPost, normalizeAweme, normalizeXhs, findXhsNote, xhsVideoUrls, importMedia, preferLinkMedia, linkAssets, useCoupangImages, matchSimilar, isLink, linkInfo, firstFrame, threadsVideo, threadsImage, webNoteToApp, PLATFORM_LABEL };

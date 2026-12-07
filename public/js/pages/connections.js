@@ -3,7 +3,7 @@ import { api, esc, dt, errorBox, busy, toast, statusBadge, confirmBox, modal } f
 const PERSONA_OPTS = { age: ['20대', '30대', '40대 초반', '40대 후반', '50대+', '무관'], gender: ['남자', '여자', '무관'], job: ['직장인', '자영업', '사업', '주부', '학생', '무관'], tone: ['친근한 반말', '다정한 존댓말', '담백한 정보체', '유머러스'] };
 const PERSONA_LABEL = { age: '연령', gender: '성별', job: '직업', tone: '말투' };
 
-const FIELD_LABEL = { api_key: 'API Key', access_token: 'Access Token (장기 토큰)', user_id: 'Threads 사용자 ID', access_key: 'Access Key', secret_key: 'Secret Key', client_id: 'Client ID', client_secret: 'Client Secret' };
+const FIELD_LABEL = { api_key: 'API Key', access_token: 'Access Token (장기 토큰)', user_id: 'Threads 사용자 ID', access_key: 'Access Key', secret_key: 'Secret Key' };
 const GUIDE = {
   gemini: 'Google AI Studio 에서 발급한 API 키. 연결 테스트는 모델 목록 조회(무과금)로 확인합니다.',
   threads: 'Meta 개발자 앱 → 사용 사례 “Threads API 액세스” → 설정 → 아래쪽 “사용자 토큰 생성기”에서 게시할 Threads 계정 옆 “액세스 토큰 생성”을 눌러 나온 장기 토큰(60일, 보통 TH로 시작)을 붙여넣으세요. 사용자 ID 칸은 비워두면 토큰으로 자동 확인합니다(이메일 아님). 만료 전에 자동 갱신돼요.',
@@ -12,7 +12,6 @@ const GUIDE = {
   anthropic: 'Anthropic 콘솔(platform.claude.com) → API Keys 에서 발급한 키(sk-ant-로 시작)를 넣으세요. 결제 → 크레딧을 충전해야 호출돼요(선불, 쓴 만큼 차감). 연결하면 쇼핑 스레드 글 작성에 Claude Sonnet 5.5를 사용해요. 연결 테스트는 모델 정보 조회(무과금)로 확인합니다.',
   google_vision: '선택 사항. Google Cloud 콘솔 → API 및 서비스 → "Cloud Vision API" 사용 설정 → 사용자 인증 정보에서 API 키를 만들어 넣으세요(결제 계정 필요, 월 1,000회 무료 뒤 1,000회당 약 $3.5). 넣으면 상품 찾기 때 원본 상품 사진으로 같은 사진을 쓴 쿠팡 페이지를 먼저 찾아요. 연결 테스트는 빈 요청으로 키만 확인합니다(무과금).',
   serpapi: '선택 사항. serpapi.com 계정의 API Key. Google Lens 결과로 쿠팡 같은 상품을 찾아요(검색 1회당 요금제 1회 차감). 원본 상품 사진을 15분짜리 임시 주소로 SerpApi에 보내요. 연결 테스트는 계정 조회(무과금)입니다.',
-  naver: '선택 사항 · 무료. 네이버 개발자센터(developers.naver.com) → Application → 애플리케이션 등록 → 사용 API에서 "검색"을 고르고(환경은 WEB 설정, 주소는 이 사이트 주소) 등록하면 나오는 Client ID·Client Secret을 넣으세요. 쿠팡파트너스 검색은 한 번에 10개까지만 돌려줘서, 네이버쇼핑에서 한 번 100개씩 같은 상품을 찾아 그 정확한 상품명으로 쿠팡을 검색해요. 하루 25,000회 무료.',
   fal: 'fal.ai 대시보드 → API Keys 의 키 1개로 이미지 모델을 호출합니다(키는 모델별이 아님). 크레딧이 떨어지면 AI 이미지는 Gemini로 자동 전환돼요. 어떤 모델·화질을 쓸지는 이 사이트가 요청마다 정합니다. 연결 테스트는 무과금 상태 조회로만 확인합니다.',
 };
 const STATUS_LABEL = { connected: '연결됨', error: '오류', untested: '테스트 필요', not_configured: '미연결' };

@@ -29,7 +29,6 @@ const providers = {
   anthropic: require('../providers/claude'),
   google_vision: { test: require('../providers/reverseimage').tests.google_vision },
   serpapi: { test: require('../providers/reverseimage').tests.serpapi },
-  naver: require('../providers/naver'),
 };
 const { AppError } = require('../errors');
 const { logError } = require('../services/logs');

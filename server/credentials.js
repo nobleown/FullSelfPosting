@@ -16,7 +16,6 @@ const PROVIDERS = {
   fal: { label: 'fal.ai', fields: ['api_key'], desc: 'AI 실사 이미지·영상 생성' },
   anthropic: { label: 'Claude API (Anthropic)', fields: ['api_key'], desc: '쇼핑 스레드 글 작성 (Claude Sonnet 5.5)' },
   google_vision: { label: 'Google Cloud Vision (이미지 역검색)', fields: ['api_key'], desc: '샤오홍슈·도우인 상품 사진으로 같은 사진을 쓴 쿠팡 상품 페이지 찾기 (선택)' },
-  naver: { label: '네이버 쇼핑 검색 API', fields: ['client_id', 'client_secret'], desc: '쿠팡 매칭 보조: 네이버쇼핑에서 같은 상품(한 번 100개)을 찾아 정확한 상품명으로 쿠팡 검색 (선택, 무료)' },
   serpapi: { label: 'SerpApi · Google Lens (이미지 역검색)', fields: ['api_key'], desc: 'Google Lens 결과로 쿠팡 같은 상품 찾기 (선택, 유료 요금제)' },
 };
 

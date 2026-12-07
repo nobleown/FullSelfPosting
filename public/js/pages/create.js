@@ -140,7 +140,7 @@ function prepBadge(d) {
 /** 쿠팡 검색 시간당 한도로 잠시 멈춘 상태 (지금까지 찾은 후보는 보여줌) */
 const prepWaiting = (st) => !!(st?.status === 'running' && st.resume_at && Date.parse(st.resume_at) > Date.now());
 const hhmm = (iso) => { try { return new Date(iso).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false }); } catch { return ''; } };
-const PREP_STEPS = [['media', '원본 확보'], ['identify', '상품 사진 추출·분석'], ['web', '이미지 역검색·웹·네이버쇼핑 검색'], ['match', '쿠팡 후보 검증·파트너스 검색']];
+const PREP_STEPS = [['media', '원본 확보'], ['identify', '상품 사진 추출·분석'], ['web', '이미지 역검색·웹 검색'], ['match', '쿠팡 후보 검증·파트너스 검색']];
 function mountPrep(el, env, step) {
   if (!el || !env.link) return null;
   let timer = null;
@@ -455,7 +455,7 @@ const CLASS_BADGE = { EXACT_VERIFIED: ['ok', '같은 상품 확인'], EXACT_UNCE
 const LEGACY_CLASS = { identical: 'EXACT_UNCERTAIN', similar: 'SIMILAR', related: 'REJECTED', different: 'REJECTED' };
 const classOf = (c) => c.match_class || LEGACY_CLASS[c.sim_level] || null;
 const PATH_BADGE = { PARTNERS_EXACT_TITLE: ['ok', '실제 쿠팡 상품명으로 확인', '이미지 역검색·웹 검색에서 찾은 쿠팡 상품을, 실제 상품명 그대로 쿠팡파트너스 검색해서 같은 상품 번호를 확인했어요'], VERIFIED_DEEPLINK: ['', '쿠팡 주소 → 파트너스 링크', '파트너스 검색에는 없어서, 찾은 실제 쿠팡 주소를 파트너스 링크로 바꿨어요'], PARTNERS_FEATURES: ['', '특징 검색', '상품 특징 검색어로 쿠팡파트너스에서 찾은 후보'] };
-const PROVIDER_LABEL = { reverse_google_vision: '이미지 역검색 (Google Vision)', reverse_serpapi: '이미지 역검색 (Google Lens · SerpApi)', web_search: '웹 검색', naver_shop: '네이버쇼핑 검색', coupang_search: '쿠팡파트너스 검색', coupang_deeplink: '쿠팡 링크 변환' };
+const PROVIDER_LABEL = { reverse_google_vision: '이미지 역검색 (Google Vision)', reverse_serpapi: '이미지 역검색 (Google Lens · SerpApi)', web_search: '웹 검색', coupang_search: '쿠팡파트너스 검색', coupang_deeplink: '쿠팡 링크 변환' };
 const PROVIDER_STATUS = { OK: ['ok', '정상'], NO_RESULTS: ['', '결과 없음'], NOT_CONFIGURED: ['', '미연결'], AUTH_ERROR: ['bad', '인증 오류'], RATE_LIMITED: ['warn', '호출 제한'], TIMEOUT: ['warn', '시간 초과'], ACCESS_RESTRICTED: ['bad', '권한·결제 필요'], ERROR: ['bad', '오류'] };
 const RESULT_LABEL = { EXACT_MATCH: ['ok', '같은 상품 확인'], EXACT_UNCERTAIN: ['warn', '같은 상품 추정 · 확인 필요'], SIMILAR_ONLY: ['warn', '비슷한 상품만'], NO_VERIFIED_MATCH: ['bad', '확인된 상품 없음'], NOT_DETERMINED: ['bad', '판단 못 함'] };
 const JOB_LABEL = { COMPLETED: '완료', PARTIAL: '일부 실패', FAILED: '실패', RUNNING: '진행 중', CANCELLED: '취소' };
@@ -467,19 +467,7 @@ function matchSourceCard(pid, a) {
   const srcN = a.match_sources || {};
   return `<div class="card"><div class="card-head"><div><h2>원본 상품 사진</h2><div class="hint">원본 영상·사진에서 상품이 잘 보이는 장면만 골랐어요${srcN.video_sampled ? ` (영상 장면 ${srcN.video_sampled}장 중 흐리거나 겹치는 ${srcN.dropped || 0}장 제외)` : ''}. 누르면 크게 보여요.</div></div></div>
     <div class="row" style="gap:8px;overflow-x:auto;flex-wrap:nowrap">${ms.map((m) => `<a href="/api/products/${pid}/match-image/${esc(m.crop || m.name)}" target="_blank" rel="noopener" style="flex:0 0 auto;width:84px;text-decoration:none"><img src="/api/products/${pid}/match-image/${esc(m.crop || m.name)}" alt="" style="width:84px;height:84px;object-fit:cover;border-radius:10px;display:block"><div class="faint" style="font-size:11px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(m.label || '')}</div></a>`).join('')}</div>
-    ${prof.length || a.must_match?.length ? `<div class="hint" style="margin-top:8px">${prof.map(esc).join(' · ')}${a.must_match?.length ? `${prof.length ? '<br>' : ''}꼭 같아야 하는 특징: ${a.must_match.map((x) => `<span class="badge">${esc(x)}</span>`).join(' ')}` : ''}</div>` : ''}${naverStrip(a)}</div>`;
-}
-
-/** 네이버쇼핑에서 사진으로 같은 상품이라고 본 판매 상품 (쿠팡 후보 아님: 이 상품명으로 쿠팡을 검색) */
-function naverStrip(a) {
-  const nf = a.naver_find;
-  if (!nf || nf.status === 'NOT_CONFIGURED') return '<div class="hint" style="margin-top:8px">네이버쇼핑 검색을 <a href="#/connections">연결</a>하면 한 번에 100개씩 같은 상품을 찾아, 그 정확한 상품명으로 쿠팡을 검색해요 (무료).</div>';
-  const same = nf.same || [];
-  const head = `네이버쇼핑: 상품 ${nf.seen || 0}개 중 ${nf.checked || 0}개를 사진으로 확인 → 같은 상품 ${same.length}개${nf.similar ? ` · 비슷한 상품 ${nf.similar}개` : ''}`;
-  const qs = [...(nf.titles || []).slice(0, 2), ...(nf.keywords || [])];
-  return `<div style="margin-top:10px"><div class="hint">${esc(nf.status === 'OK' ? head : `네이버쇼핑 검색: ${(PROVIDER_STATUS[nf.status] || ['', nf.status])[1]}`)}</div>
-    ${same.length ? `<div class="row" style="gap:8px;overflow-x:auto;flex-wrap:nowrap;margin-top:6px">${same.map((x) => `<a href="${esc(x.link || '#')}" target="_blank" rel="noopener noreferrer" title="${esc(x.title)}" style="flex:0 0 auto;width:84px;text-decoration:none"><img src="${esc(x.image || '')}" alt="" loading="lazy" referrerpolicy="no-referrer" style="width:84px;height:84px;object-fit:cover;border-radius:10px;display:block"><div class="faint" style="font-size:11px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(x.mall || '')}</div></a>`).join('')}</div>` : ''}
-    ${qs.length ? `<div class="hint" style="margin-top:4px">이 상품명으로 쿠팡 검색: ${qs.map((q) => `<span class="badge">${esc(q)}</span>`).join(' ')}</div>` : ''}</div>`;
+    ${prof.length || a.must_match?.length ? `<div class="hint" style="margin-top:8px">${prof.map(esc).join(' · ')}${a.must_match?.length ? `${prof.length ? '<br>' : ''}꼭 같아야 하는 특징: ${a.must_match.map((x) => `<span class="badge">${esc(x)}</span>`).join(' ')}` : ''}</div>` : ''}</div>`;
 }
 
 /** 매칭 결과 요약: 결과·작업 상태·공급자 상태 */

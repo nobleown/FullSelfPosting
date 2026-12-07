@@ -400,34 +400,22 @@ test('쿠팡 검색어: 관점별 짧은 검색어, 품목 이름이 다른 검�
   assert.equal(cm.planQueries({ ...a, brand: 'Bear', model: 'X1', category: '수전' })[0], 'Bear X1 수전');
 });
 
-test('네이버쇼핑: 미연결이면 건너뜀 · 100개 중 원본 단어가 많은 상품을 사진으로 확인 → 같은 상품의 상품명으로 쿠팡 검색 → 쿠팡 상위 10개 밖이던 같은 상품 찾음', async () => {
-  const kw = [{ q: '캐릭터 수전', angle: 'design' }, { q: '버섯 수전', angle: 'design' }, { q: '수도꼭지', angle: 'category' }, { q: '유아 세면대 수전', angle: 'target' }];
-  const pid = await linkProduct('캐릭터 수전', { category: '수전', look: '버섯 모자 요정 캐릭터', must_match: ['버섯 모양 손잡이'], ko_keywords: kw, search_queries: ['캐릭터 수전'] });
-  // 1) 키가 없으면 건너뜀 (오류 아님)
-  assert.equal((await li.naverFind(U, pid)).status, 'NOT_CONFIGURED');
-  creds.save(U, 'naver', { client_id: 'nid-1234567', client_secret: 'nsec-1234567' });
-  // 네이버: 검색어마다 100개, 같은 상품은 46위(쿠팡 판매)·71위(스마트스토어)
-  const naverItems = Array.from({ length: 100 }, (_, i) => ({ title: `세면대 <b>수전</b> 일반형 ${i}`, link: `https://search.shopping.naver.com/x/${i}`, image: `https://shop.naver.test/${i}.jpg`, lprice: '15000', mallName: '수전마트', productId: String(80000 + i), productType: '2', brand: '', maker: '', category1: '생활/건강' }));
-  naverItems[45] = { ...naverItems[45], title: '키즈탭 <b>버섯</b> 캐릭터 수전 요정 세면대 회전 수도꼭지', mallName: '쿠팡', brand: '키즈탭' };
-  naverItems[70] = { ...naverItems[70], title: '키즈탭 버섯 캐릭터 수전 유아 세면대 [무료배송]', mallName: '키즈탭스토어', brand: '키즈탭' };
-  const naverCalls = [];
+test('웹 검색에서 찾은 같은 상품의 판매 상품명으로 먼저 쿠팡 검색 → 짧은 검색어 상위 10개 밖이던 같은 상품 찾음 · 특징 검색은 설정한 횟수(5번)까지', async () => {
+  const kw = [{ q: '캐릭터 수전', angle: 'design' }, { q: '버섯 수전', angle: 'design' }, { q: '수도꼭지', angle: 'category' }, { q: '유아 세면대 수전', angle: 'target' }, { q: '회전 수전', angle: 'feature' }];
+  const pid = await linkProduct('캐릭터 수전', { category: '수전', look: '버섯 모자 요정 캐릭터', must_match: ['버섯 모양 손잡이'], ko_keywords: kw, search_queries: ['캐릭터 수전'],
+    web_find: { v: li.WEB_V, status: 'OK', pages: [], coupang_ids: [], titles: ['[무료배송] 키즈탭 버섯 캐릭터 수전 요정 세면대 회전 수도꼭지'], keywords: [] } });
   const coupangQs = [];
   const sameName = '키즈탭 버섯 캐릭터 수전 요정 세면대 회전 수도꼭지, 1개';
-  const routes = [
-    [/openapi\.naver\.com/, (u, o) => { naverCalls.push({ u, h: o.headers }); return json(200, { total: 5321, start: 1, display: 100, items: naverItems }); }],
-    [/shop\.naver\.test/, () => bin(BLUE, 'image/jpeg')],
+  const mk = mockFetch([
     [/products\/search/, (u) => {
       const q = new URL(u).searchParams.get('keyword');
       coupangQs.push(q);
-      // 쿠팡 검색: 짧은 검색어 상위 10개에는 같은 상품이 없고, 정확한 상품명으로 검색하면 맨 위
+      // 짧은 검색어 상위 10개에는 같은 상품이 없고, 정확한 상품명으로 검색하면 맨 위
       return /키즈탭 버섯 캐릭터 수전/.test(q) ? searchReply([cpItem(7001, sameName), cpItem(7002, '오리 수도꼭지 연장탭')])
         : searchReply(Array.from({ length: 10 }, (_, i) => cpItem(7100 + coupangQs.length * 10 + i, `일반 세면대 수전 ${i}`)));
     }],
     [/generativelanguage/, (u, o) => {
       const t = JSON.parse(o.body).contents[0].parts.map((x) => x.text || '').join('\n');
-      if (t.includes('네이버쇼핑 상품 사진마다')) {
-        return geminiReply({ items: [...t.matchAll(/상품 (\d+): ([^\n]+)/g)].map((m) => ({ n: Number(m[1]), level: /버섯/.test(m[2]) ? 'same' : /수전/.test(m[2]) ? 'similar' : 'different' })) });
-      }
       if (t.includes('후보마다 SNS 속 상품과 얼마나 같은지')) {
         return judgeReply(t, (name) => (/버섯/.test(name) ? { level: 'identical', look: 1, structure: 1, function: 1, brand_model: null, spec: null, matched: ['버섯 모양 손잡이'] }
           : { level: 'different', look: 0.2, structure: 0.3, function: 1, different: ['버섯 캐릭터 없음'] }));
@@ -435,43 +423,16 @@ test('네이버쇼핑: 미연결이면 건너뜀 · 100개 중 원본 단어가 
       return geminiReply({ items: [...t.matchAll(/\[상품 (\d+)\]/g)].map((m) => ({ id: Number(m[1]), view: 'visible' })) });
     }],
     [/img\.cp/, () => bin(RED, 'image/jpeg')],
-  ];
-  let mk = mockFetch(routes);
-  let nf;
-  try { nf = await li.naverFind(U, pid); } finally { mk.restore(); }
-  const mcfg = require('../server/settings').getSection('match');
-  assert.equal(naverCalls.length, mcfg.naver_queries_max, '짧은 검색어마다 1번');
-  const nu = new URL(naverCalls[0].u);
-  assert.deepEqual([nu.searchParams.get('display'), nu.searchParams.get('query')], ['100', '캐릭터 수전'], '한 번에 100개');
-  assert.equal(naverCalls[0].h['X-Naver-Client-Id'], 'nid-1234567');
-  assert.equal(nf.status, 'OK');
-  assert.equal(nf.seen, 300);
-  assert.ok(nf.checked <= mcfg.naver_check_max);
-  assert.equal(nf.same.length, 2, '46위·71위 같은 상품을 원본 단어 점수로 추려 사진으로 확인');
-  assert.deepEqual([nf.same[0].mall, nf.same[0].rank], ['쿠팡', 46], '쿠팡에서 파는 같은 상품 먼저');
-  assert.equal(nf.titles[0], '키즈탭 버섯 캐릭터 수전 요정 세면대', '상품명 → 쿠팡 검색어 (앞 6단어, 광고 문구·태그 제외)');
-  assert.ok(nf.keywords.includes('키즈탭 수전'), '여러 판매처가 함께 쓴 브랜드');
-  assert.ok(nf.similar > 0);
-  // 2) 쿠팡 매칭: 같은 상품 상품명으로 먼저 검색 → 같은 상품을 찾아 비교, 나머지 특징 검색은 남은 횟수만
-  mk = mockFetch(routes);
+  ]);
   let r;
   try { r = await li.rankCandidates(U, pid, { broaden: true, autoPick: true }); } finally { mk.restore(); }
-  assert.equal(coupangQs[0], nf.titles[0], '같은 상품의 상품명으로 먼저 쿠팡 검색');
-  assert.ok(coupangQs.length <= mcfg.partners_feature_queries_max);
+  const mcfg = require('../server/settings').getSection('match');
+  assert.equal(coupangQs[0], '키즈탭 버섯 캐릭터 수전 요정 세면대', '웹에서 찾은 판매 상품명(광고 문구 빼고 앞 6단어)으로 먼저 검색');
+  assert.equal(coupangQs.length, mcfg.partners_feature_queries_max, '특징 검색이 3번에서 멈추지 않고 설정한 횟수까지');
   const hit = matching.listCandidates(pid).find((c) => c.coupang_product_id === '7001');
   assert.ok(hit, '짧은 검색어 상위 10개에는 없던 같은 상품을 찾음');
-  assert.equal(hit.match_class, 'EXACT_UNCERTAIN', '네이버에서 사진으로 고른 것은 독립 증거가 아님 → 확인 필요');
+  assert.equal(hit.match_class, 'EXACT_UNCERTAIN', '독립 증거(같은 사진·모델명) 없으면 확인 필요');
   assert.equal(r.result, 'EXACT_UNCERTAIN');
-  const lr = db.J(products.getOwned(pid, U).attributes, {}).link_rank;
-  assert.equal(lr.providers.naver_shop, 'OK');
-  // 3) 인증 오류여도 매칭 결과를 '일부 실패'로 만들지 않음 (선택 보조 경로)
-  mk = mockFetch([[/openapi\.naver\.com/, () => json(401, { errorMessage: 'Authentication failed. (인증에 실패했습니다.)', errorCode: '024' })], ...routes.slice(1)]);
-  try { nf = await li.naverFind(U, pid); r = await li.rankCandidates(U, pid, { broaden: true, autoPick: true, research: true }); } finally { mk.restore(); }
-  assert.equal(nf.status, 'AUTH_ERROR');
-  const lr2 = db.J(products.getOwned(pid, U).attributes, {}).link_rank;
-  assert.equal(lr2.providers.naver_shop, 'AUTH_ERROR');
-  assert.equal(lr2.status, 'COMPLETED');
-  creds.remove(U, 'naver');
 });
 
 test('쿠팡 검색어: 다른 판매처 상품명 → 광고 문구·수량·괄호 빼고 앞 6단어', () => {

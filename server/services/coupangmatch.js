@@ -172,6 +172,16 @@ function cleanTitle(t) {
     .replace(/(^|\s)\d+\s*(개입|개|팩|세트|박스|EA|ea|매입)(?=\s|$)/g, ' ')
     .replace(/[,/|]+/g, ' ').replace(/\s+/g, ' ').trim();
 }
+/** 다른 판매처에서 찾은 같은 상품의 상품명 → 쿠팡 검색어 (광고 문구·수량 빼고 앞 6단어·40자 이내) */
+function titleQuery(t) {
+  const w = cleanTitle(String(t || '').replace(/\([^)]*\)/g, ' ')).replace(/[+~!?*'"“”]/g, ' ').replace(/\s+/g, ' ').trim().split(' ').filter(Boolean);
+  const out = [];
+  for (const x of w) {
+    if (out.length >= 6 || [...out, x].join(' ').length > 40) break;
+    out.push(x);
+  }
+  return out.join(' ');
+}
 /** 쿠팡 검색 결과 주소에서 옵션 번호 */
 const itemOf = (url) => ({ itemId: String(url || '').match(/[?&]itemId=(\d+)/)?.[1] || null, vendorItemId: String(url || '').match(/[?&]vendorItemId=(\d+)/)?.[1] || null });
 
@@ -306,4 +316,4 @@ function summarize(cands, run) {
   return { status, result, failed: failed.map(([k, v]) => `${k}=${v}`), counts: { exact: exact.length, uncertain: uncertain.length, similar: similar.length, rejected: by('REJECTED').length, compared } };
 }
 
-module.exports = { newRun, mark, statusOf, search, searchesLastHour, quotaFreeAt, planQueries, reverseFind, resolveDiscovered, cleanTitle, itemOf, addFound, classify, classOf, levelOf, summarize, WEIGHTS, DIM_LABEL, REVERSE_V };
+module.exports = { newRun, mark, statusOf, search, searchesLastHour, quotaFreeAt, planQueries, reverseFind, resolveDiscovered, cleanTitle, titleQuery, itemOf, addFound, classify, classOf, levelOf, summarize, WEIGHTS, DIM_LABEL, REVERSE_V };

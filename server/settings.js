@@ -168,6 +168,7 @@ const DEFAULTS = {
     gemini_base: 'https://generativelanguage.googleapis.com/v1beta',
     fal_queue_base: 'https://queue.fal.run',
     coupang_base: 'https://api-gateway.coupang.com',
+    naver_base: 'https://openapi.naver.com',
   },
   publishing: {
     link_placement: 'comment',  // comment | body
@@ -205,6 +206,9 @@ const DEFAULTS = {
     partners_search_per_run_max: 7,  // 상품 1건 매칭에서 쿠팡 검색 API 호출 상한 (찾은 상품 확인 2 + 특징 검색 5)
     partners_search_hourly_max: 10,  // 쿠팡 검색 API 시간당 제한 (발굴·직접 검색 포함 전체)
     judge_max: 20,                   // 사진 비교할 후보 (10개씩)
+    naver_queries_max: 3,            // 네이버 쇼핑 검색어 (한 번 100개, 무료·하루 25,000회)
+    naver_check_max: 30,             // 네이버 상품 중 사진으로 같은 상품인지 확인할 수 (Gemini 1회)
+    partners_title_queries_max: 2,   // 네이버·웹에서 찾은 같은 상품의 상품명으로 쿠팡 검색 (특징 검색 횟수 안에서)
     similar_max: 10,                 // 유사 상품 최대 표시
     exact_observed_min: 95, exact_coverage_min: 80,     // 같은 상품 확인: 관측 일치도·확인율
     uncertain_observed_min: 85,                         // 같은 상품인지 확인 필요

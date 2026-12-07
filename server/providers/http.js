@@ -19,7 +19,7 @@ function classifyStatus(status) {
 function extractMessage(body) {
   if (!body) return '';
   if (typeof body === 'string') return body.slice(0, 500);
-  const cands = [body.error?.message, body.error_message, body.message, body.detail?.message, body.detail, body.msg, body.error?.error_user_msg, body.error];
+  const cands = [body.error?.message, body.error_message, body.errorMessage, body.message, body.detail?.message, body.detail, body.msg, body.error?.error_user_msg, body.error];
   for (const c of cands) {
     if (typeof c === 'string' && c) return c;
     if (Array.isArray(c) && c.length) return JSON.stringify(c).slice(0, 500);

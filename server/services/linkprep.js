@@ -10,7 +10,7 @@ const { logError } = require('./logs');
  *   이후(소재 확인·글 작성·발행)는 사용자가 단계마다 직접 진행한다.
  * 상태는 상품(attributes.link_prep)에 저장해 서버가 다시 시작돼도 작업 루프가 이어서 진행한다.
  */
-const STEPS = [['media', '원본 확보'], ['identify', '상품 사진 추출·분석'], ['web', '이미지 역검색·웹 검색'], ['match', '쿠팡 후보 검증·파트너스 검색']];
+const STEPS = [['media', '원본 확보'], ['identify', '상품 사진 추출·분석'], ['web', '이미지 역검색·웹·네이버쇼핑 검색'], ['match', '쿠팡 후보 검증·파트너스 검색']];
 const LABEL = Object.fromEntries(STEPS);
 
 const state = (p) => db.J(p?.attributes, {}).link_prep || null;
@@ -101,6 +101,17 @@ async function advance(ownerId, productId) {
           products.patch(ownerId, productId, { attributes: { web_find: { ...prevWeb, status: cm.statusOf(e), failed_at: db.now() } } });
         }
       } else products.patch(ownerId, productId, { attributes: { web_find: { ...prevWeb, status: 'NOT_CONFIGURED' } } });
+      // 네이버쇼핑 (선택·무료): 한 번 100개씩 찾아 사진으로 같은 상품 → 그 상품명으로 쿠팡 검색
+      if (require('../credentials').resolve(ownerId, 'gemini', { required: false })) {
+        save(ownerId, productId, { phase: '네이버쇼핑에서 같은 상품 찾기' });
+        try {
+          const nf = await link.naverFind(ownerId, productId);
+          if ((nf.titles || []).length || (nf.keywords || []).length) research = research || matching.listCandidates(productId).length > 0;
+        } catch (e) {
+          logError(ownerId, 'linkprep', e, { step: 'naver', product_id: productId });
+          products.patch(ownerId, productId, { attributes: { naver_find: { v: link.NAVER_V, at: db.now(), status: cm.statusOf(e) } } });
+        }
+      }
       return save(ownerId, productId, { step: 'match', phase: null, research });
     }
     case 'match': {

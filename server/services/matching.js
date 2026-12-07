@@ -312,7 +312,7 @@ async function searchMore(ownerId, productId, queries, { max = 2, run = null } =
   const have = new Set(db.all('SELECT coupang_product_id FROM coupang_candidates WHERE product_id = ?', productId).map((r) => String(r.coupang_product_id)));
   const added = [];
   const tried = [...(attrs.searched_queries || [])];
-  for (const q of cleanQueries(queries).slice(0, max)) {
+  for (const q of cleanQueries(queries, Math.max(3, max)).slice(0, max)) {
     let items;
     // 링크 매칭(run): 같은 검색어 캐시·시간당 상한·공급자 상태 기록
     const cm = run ? require('./coupangmatch') : null;

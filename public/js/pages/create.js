@@ -1252,6 +1252,8 @@ async function stepWrite(env) {
   const refChecked = new Set(prevRefIds.length ? prevRefIds.filter((x) => refs.some((r) => r.id === x)) : refs.slice(0, 3).map((r) => r.id));
   const st = { style: d.style || persona.style, tpl: d.comment_template || persona.comment_template, used: !!d.actually_used };
   let validation = d.validation || null;
+  // 첫 줄 후킹: 고른 유형과 바꿔 볼 수 있는 다른 첫 줄 후보
+  const hk = { type: d.hook_type || null, label: d.hook_label || null, options: (d.hook_options || []).map((o) => ({ ...o })), dirty: false };
   gate.ok = () => validation?.ok;
   gate.msg = '본문을 만들고 검사를 통과해야 발행으로 넘어갈 수 있어요.';
   const chips = (name, opts, cur) => opts.map((v) => `<button type="button" class="pchip ${cur === v ? 'on' : ''}" data-p="${name}" data-v="${esc(v)}">${cur === v ? '✓ ' : ''}${esc(v)}</button>`).join('');
@@ -1304,7 +1306,8 @@ async function stepWrite(env) {
     abInfo.textContent = v?.ok ? '✓ 검사 통과' : '검사 필요';
   };
   const validate = debounce(async () => {
-    try { validation = (await api.post(`/products/${id}/draft/validate`, { post_text: post.value, comment_text: cmt.value, actually_used: used.checked, media_asset_ids: preview.media.map((a) => a.id) })).validation; } catch { validation = null; }
+    const hookPick = hk.dirty ? { type: hk.type, options: hk.options } : undefined;
+    try { validation = (await api.post(`/products/${id}/draft/validate`, { post_text: post.value, comment_text: cmt.value, actually_used: used.checked, media_asset_ids: preview.media.map((a) => a.id), hook: hookPick })).validation; if (hookPick) hk.dirty = false; } catch { validation = null; }
     drawVal();
   }, 450);
   post.oninput = () => { sync(); validate(); }; cmt.oninput = () => { sync(); validate(); }; used.onchange = validate;
@@ -1325,16 +1328,51 @@ async function stepWrite(env) {
       cb.closest('.ref-item').classList.toggle('on', cb.checked);
     };
   });
+  // 본문 첫 줄을 다른 후보로 바꾸고, 원래 첫 줄은 후보 자리로 돌려 다시 고를 수 있게
+  const swapHook = (i) => {
+    const o = hk.options[i];
+    if (!o) return;
+    const lines = post.value.split('\n');
+    let at = lines.findIndex((l) => l.trim());
+    if (at < 0) { lines.unshift(''); at = 0; }
+    const old = lines[at].trim();
+    lines[at] = o.text;
+    post.value = lines.join('\n');
+    hk.options[i] = { type: hk.type, label: hk.label, text: old };
+    if (!old) hk.options.splice(i, 1);
+    Object.assign(hk, { type: o.type, label: o.label, dirty: true });
+    drawHook(); sync(); validate();
+  };
+  const drawHook = () => {
+    const box = body.querySelector('#hookBox');
+    if (!box) return;
+    box.innerHTML = !hk.label && !hk.options.length ? '' : `<div class="hook-box">
+      <div class="row" style="gap:6px"><b>🪝 첫 줄 후킹</b>${hk.label ? `<span class="badge brand">${esc(hk.label)}</span>` : '<span class="faint">직접 쓴 첫 줄</span>'}</div>
+      ${hk.options.length ? `<div class="hint" style="margin-top:6px">다른 첫 줄로 바꿔 보기 (누르면 본문 첫 줄이 바뀌고, 지금 첫 줄은 후보로 남아요)</div>
+        <div class="stack" style="gap:6px;margin-top:6px">${hk.options.map((o, i) => `<button type="button" class="hook-opt" data-hook="${i}">${o.label ? `<small>${esc(o.label)}</small>` : ''}<span>${esc(o.text)}</span></button>`).join('')}</div>` : ''}</div>`;
+    box.querySelectorAll('[data-hook]').forEach((b) => { b.onclick = () => swapHook(Number(b.dataset.hook)); });
+  };
   const showGen = (dr) => {
     const bm = dr.benchmark;
     const hc = dr.human_check;
+    const hi = dr.hook_insight;
+    Object.assign(hk, { type: dr.hook_type || null, label: dr.hook_label || null, options: (dr.hook_options || []).map((o) => ({ ...o })), dirty: false });
     body.querySelector('#genOut').innerHTML = `
+      <div id="hookBox" style="margin-top:10px"></div>
+      ${dr.hook_proof?.length ? `<div class="hint" style="margin-top:6px">화제성 근거(확인된 사실만 사용): ${dr.hook_proof.map(esc).join(' · ')}</div>` : ''}
+      ${hi ? `<details class="hook-insight" style="margin-top:8px"><summary>요즘 반응 좋은 후킹 분석 (인기 쇼핑 글 ${n(hi.sample)}개)</summary>
+        ${hi.summary ? `<div style="margin-top:6px">${esc(hi.summary)}</div>` : ''}
+        ${hi.types?.length ? `<ul style="margin:6px 0 0">${hi.types.map((t) => `<li><b>${esc(t.label)}</b> · 인기 글의 ${t.share}%${t.lift ? ` · 평균 반응의 ${t.lift}배` : ''}${t.examples?.[0] ? `<div class="faint">예) ${esc(t.examples[0])}</div>` : ''}</li>`).join('')}</ul>` : ''}
+        ${hi.tricks?.length ? `<div class="hint" style="margin-top:6px">본문 기법: ${hi.tricks.map(esc).join(' · ')}</div>` : ''}
+        <div class="faint" style="margin-top:4px">좋아요·댓글·리포스트·인용·공유를 반영해 하루 한 번 새로 분석해요.</div></details>` : ''}`
+      + `
       ${bm ? `<div class="alert info" style="margin-top:10px"><b>벤치마킹 포인트${dr.reference_posts ? ` (인기 글 ${dr.reference_posts}개 분석)` : ''}</b><ul style="margin:6px 0 0">
         <li>훅: ${esc(bm.hook)}</li><li>구조: ${esc(bm.structure)}</li><li>말투: ${esc(bm.tone)}</li><li>마무리: ${esc(bm.ending)}</li></ul></div>` : ''}
       ${hc ? `<div class="hint" style="margin-top:8px">${hc.ok ? '✓ AI 느낌 검사 통과' : '⚠ AI 느낌 검사: 아래 경고를 확인하세요'}${hc.revised ? ' · AI 티 나는 표현을 자동으로 고쳐 다시 썼어요' : ''}</div>` : ''}
       <div class="hint" style="margin-top:4px">${dr.pattern_label ? `글 패턴 ${esc(dr.pattern_label)} · ` : ''}작성 모델 ${esc(dr.generated_by || '')}${dr.cost_krw != null ? ` · 비용 약 ${dr.cost_krw}원` : ''}</div>`;
+    drawHook();
   };
-  if (d.post_text && (d.benchmark || d.human_check)) showGen(d);
+  if (d.post_text && (d.benchmark || d.human_check || d.hook_label)) showGen(d);
   body.querySelector('#gen').onclick = (e) => busy(e.currentTarget, async () => {
     try {
       const r = await api.run(`/products/${id}/write`, { style: st.style, comment_template: st.tpl, persona: personaVal(), actually_used: used.checked, extra: body.querySelector('#extra').value, reference_ids: [...body.querySelectorAll('[data-ref]:checked')].map((x) => Number(x.dataset.ref)) });

@@ -22,7 +22,8 @@ const BANNED = [
 
 const EMOJI_RE = /\p{Extended_Pictographic}/gu;
 const MAX_EMOJI = 2;
-const MAX_EXCLAIM = 1;
+const MAX_EXCLAIM = 2; // 느낌표 강조는 두 군데까지 ("!!"처럼 이어 쓴 건 한 군데로 셈)
+const MAX_EXCLAIM_RUN = 2; // 한 군데에 최대 "!!"
 const MAX_LINE = 40;
 
 function strip(text, { remove = [] } = {}) {
@@ -58,8 +59,8 @@ function detect(text, { tone = '', refs = [], remove = [], recentFirst = [] } = 
   }
   const emoji = (t.match(EMOJI_RE) || []).length;
   if (emoji > MAX_EMOJI) issues.push({ code: 'AI_EMOJI', message: `이모지가 ${emoji}개예요 (최대 ${MAX_EMOJI}개).` });
-  const ex = (t.match(/[!！]/g) || []).length;
-  if (ex > MAX_EXCLAIM) issues.push({ code: 'AI_EXCLAIM', message: `느낌표가 ${ex}개예요 (최대 ${MAX_EXCLAIM}개).` });
+  const ex = (t.match(/[!！]+/g) || []).length;
+  if (ex > MAX_EXCLAIM) issues.push({ code: 'AI_EXCLAIM', message: `느낌표를 ${ex}군데에 썼어요 (강조는 최대 ${MAX_EXCLAIM}군데, 첫 줄 반응처럼 꼭 필요한 곳에만).` });
   const tags = (t.match(/(^|\s)#[^\s#]+/g) || []).length;
   if (tags > 1) issues.push({ code: 'AI_HASHTAG', message: `해시태그가 ${tags}개예요 (최대 1개).` });
   if (/[—–]/.test(t)) issues.push({ code: 'AI_PUNCT', message: '긴 대시(—)는 AI 글에서 자주 보이는 문장부호예요.' });
@@ -204,7 +205,7 @@ function cleanup(text) {
   let n = 0;
   t = t.replace(EMOJI_RE, (m) => (++n <= MAX_EMOJI ? m : ''));
   let e = 0;
-  t = t.replace(/[!！]+/g, () => (++e <= MAX_EXCLAIM ? '!' : '.'));
+  t = t.replace(/[!！]+/g, (m) => (++e <= MAX_EXCLAIM ? '!'.repeat(Math.min(m.length, MAX_EXCLAIM_RUN)) : '.'));
   t = t.replace(/\s*[—–]\s*/g, ' ');
   t = t.replace(/^\s*여러분[,\s]*/gm, '');
   let h = 0;
@@ -217,7 +218,7 @@ const RULES = [
   '광고처럼 시작하지 마세요("오늘 소개할", "여러분", "꿀템 공유합니다" 금지). 첫 줄은 실제 사람이 툭 던지는 혼잣말·상황·질문으로.',
   '"~해보세요!", "강력 추천", "추천드립니다", "인생템", "역대급", "놓치지 마세요", "지금 바로" 같은 상투적 홍보·재촉 표현 금지.',
   '"완벽한·최고의·혁신적" 같은 광고 형용사, "결론적으로·무엇보다·뿐만 아니라" 같은 글쓰기 교과서식 접속어 금지.',
-  `이모지 ${MAX_EMOJI}개 이하, 느낌표 ${MAX_EXCLAIM}개 이하, 해시태그 1개 이하. 긴 대시(—)·번호 목록·글머리표 금지.`,
+  `이모지 ${MAX_EMOJI}개 이하, 느낌표는 첫 줄 반응처럼 강조할 곳 ${MAX_EXCLAIM}군데까지("!!"까지), 해시태그 1개 이하. 긴 대시(—)·번호 목록·글머리표 금지.`,
   `한 줄은 ${MAX_LINE}자 이내로 짧게 끊고, 문장 길이와 어미를 섞어 리듬을 주세요(모든 줄을 같은 어미로 끝내지 않기).`,
   '매끄러운 요약문보다 약간 투박해도 실제 사람 말투가 좋아요. 확인된 사실 안에서 구체적인 상황·숫자 하나를 넣으세요.',
   '마지막 줄은 댓글로 자연스럽게 이어지게: 경험을 묻는 공감 질문이나, "어디 거냐고 물어볼까 봐 댓글에 남겨둠"·"궁금한 사람은 댓글 봐"처럼 친구에게 말하듯 댓글을 보게 만드는 한 줄. "구매하세요"·"링크 클릭" 같은 판매 문구 금지. 매번 같은 마무리 금지.',

@@ -551,14 +551,16 @@ test('글 작성: Claude 연결 시 Sonnet 5.5로 작성(구조화 출력·effor
 
 test('AI 느낌 검사: 상투어·이모지·느낌표·대시·말투·베끼기 감지와 서버 정리', () => {
   const humanize = require('../server/services/humanize');
-  const bad = '여러분 이거 강력 추천해요!!\n완벽한 수납 — 인생템 😍😍😍\n지금 바로 확인해보세요!';
+  const bad = '여러분 이거 강력 추천해요!!\n완벽한 수납! — 인생템 😍😍😍\n지금 바로 확인해보세요!';
   const codes = humanize.detect(bad, { tone: '친근한 반말' }).issues.map((i) => i.code);
   for (const c of ['AI_PHRASE', 'AI_EMOJI', 'AI_EXCLAIM', 'AI_PUNCT']) assert.ok(codes.includes(c), c);
   assert.ok(humanize.detect('정리 끝났습니다.\n편해요', { tone: '친근한 반말' }).issues.some((i) => i.code === 'AI_TONE'));
   assert.ok(humanize.detect('현관이 좁아서 신발이 늘 엉망이었는데', { refs: ['우리집 현관이 좁아서 신발이 늘 엉망이었는데 이걸로'] }).issues.some((i) => i.code === 'AI_COPY'));
-  const c = humanize.cleanup('좋아!! 진짜!\n😀😀😀😀 — 끝 #a #b');
+  const c = humanize.cleanup('좋아!! 진짜!!!!\n😀😀😀😀 — 끝! #a #b');
   assert.equal((c.match(/\p{Extended_Pictographic}/gu) || []).length, 2);
-  assert.equal((c.match(/!/g) || []).length, 1);
+  assert.ok(c.startsWith('좋아!! 진짜!!\n'), `강조 "!!"는 두 군데까지 살림: ${c}`);
+  assert.equal((c.match(/!/g) || []).length, 4, '세 번째 느낌표는 마침표로');
+  assert.ok(humanize.detect('와!! 이게 접힌다고?\n반으로 접히는 인덕션이래\n수납장에 쏙 들어가겠다!!', { tone: '친근한 반말' }).ok, '첫 줄 반응 "와!!" 정도는 자연스러움');
   assert.ok(!/—/.test(c) && !c.includes('#b'));
   assert.ok(humanize.detect('아침마다 현관 신발 정리하느라 5분씩 썼거든\n이거 붙이고 나서 그냥 쓱 넣어\n너네 현관은 어때?', { tone: '친근한 반말' }).ok, '자연스러운 글은 통과');
 });
@@ -3429,6 +3431,114 @@ test('본문: 3줄·100자 이내 + 클릭 유도 패턴 — 지시문, 기준 �
   assert.equal(d.shape.fixed_by, 'server');
   assert.deepEqual(writer.shapeIssues(d.post_text), [], d.post_text);
   assert.ok(d.validation.ok, JSON.stringify(d.validation));
+});
+
+test('첫 줄 후킹: 인기 글 반응(댓글·리포스트·공유 가중) 분석 → 유형별 비중·배수는 서버 계산, 하루 캐시, 글 작성에 반영·후보 바꾸기', async () => {
+  const hooks = require('../server/services/hooks');
+  const U = 882;
+  db.run("INSERT OR IGNORE INTO users (id, email, name, password_hash, role) VALUES (?, 'hook@x.co', 'h', 'x', 'member')", U);
+  creds.save(U, 'gemini', { api_key: 'g-key-123456789' });
+  const ins = (i, { likes = 100, replies = 5, reposts = 0, shares = 0, text, days = 3, shopping = 1 } = {}) => Number(db.run(
+    `INSERT INTO threads_posts (owner_id, remote_id, username, text, media, posted_at, observed_at, like_count, reply_count, repost_count, quote_count, share_count, is_shopping, shopping_signals, status, reject_reasons, provider)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'["쿠팡"]','rejected','[]','tikhub')`, U, `hk${i}`, `u${i}`, text || `첫 줄 후킹 ${i}번이에요\n본문 둘째 줄이에요 쿠팡 링크는 댓글`, '[]',
+    new Date(Date.now() - days * 86400000).toISOString(), db.now(), likes, replies, reposts, 0, shares, shopping).lastInsertRowid);
+  // 7개뿐이면 분석하지 않음
+  for (let i = 0; i < 7; i++) ins(i, { likes: 100 + i });
+  assert.equal(await hooks.analyze(U), null, '수집 글 8개 미만이면 분석 안 함');
+  // 댓글·공유가 많은 글이 좋아요만 많은 글보다 위 (가중치)
+  ins(7, { likes: 300, replies: 0, text: '좋아요만 많은 글이에요\n둘째 줄은 조금 더 길게 써요' });                 // 300
+  ins(8, { likes: 100, replies: 40, shares: 30, text: '설마 이게 된다고?\n해봤더니 진짜 되더라' });  // 100+120+120 = 340
+  ins(9, { likes: 50, replies: 10, text: '쇼핑 아닌 글', shopping: 0 });
+  ins(10, { likes: 9000, text: '아주 오래된 글이에요\n둘째 줄', days: 40 });
+  const top = hooks.collected(U);
+  assert.equal(top.length, 9, '쇼핑·최근 21일만');
+  assert.ok(top[0].text.startsWith('설마 이게'), '댓글·공유 가중 반응 1위');
+  assert.equal(top[1].text.startsWith('좋아요만'), true);
+  const sent = [];
+  let mk = mockFetch([[/generativelanguage\.googleapis\.com/, (u, o) => {
+    sent.push(JSON.parse(o.body));
+    return geminiReply({ summary: '첫 줄에 의문을 던지고 둘째 줄에서 바로 답한다', tricks: ['둘째 줄에 숫자 결과', '마지막 줄은 질문형'], endings: ['댓글 질문'], avoid: ['상품명으로 시작'],
+      new_types: [{ id: 'confession', label: '고백형', how: '내 실수를 먼저 털어놓기' }],
+      posts: [{ n: 1, type: 'doubt_q', trick: '설마' }, { n: 2, type: 'wow_reco', trick: '감탄' }, { n: 3, type: 'doubt_q', trick: '의문' }, { n: 4, type: 'confession', trick: '고백' },
+        { n: 5, type: 'made_up', trick: '?' }, { n: 6, type: 'wow_reco', trick: '감탄' }, { n: 99, type: 'doubt_q', trick: '없는 번호' }] });
+  }]]);
+  const a = await hooks.analyze(U);
+  mk.restore();
+  const prompt0 = sent[0].contents[0].parts[0].text;
+  assert.ok(prompt0.includes('[반응 상위]') && prompt0.includes('댓글 40') && prompt0.includes('공유 30'), '반응 수치를 함께 보냄');
+  assert.ok(!prompt0.includes('쇼핑 아닌 글') && !prompt0.includes('아주 오래된'), '쇼핑 아닌 글·기간 밖 글 제외');
+  const byType = Object.fromEntries(a.types.map((x) => [x.type, x]));
+  assert.equal(byType.doubt_q.posts, 2, '없는 번호(99)는 무시');
+  assert.equal(byType.doubt_q.share, Math.round((2 / 9) * 100), '비중은 서버 계산');
+  assert.ok(byType.doubt_q.lift > 1, '반응 1위 글이 속한 유형은 평균보다 높음');
+  assert.equal(byType.doubt_q.examples[0], '설마 이게 된다고?');
+  assert.equal(byType.confession.label, '고백형', '새로 발견한 유형');
+  assert.ok(byType.other, '모르는 유형 id 는 기타로');
+  assert.deepEqual(a.new_types.map((x) => x.id), ['confession']);
+  assert.equal(a.sample, 9);
+  assert.ok(db.one("SELECT * FROM hook_insights WHERE owner_id = ?", U));
+  assert.ok(db.one("SELECT * FROM budget_ledger WHERE owner_id = ? AND note LIKE '인기 글 후킹 분석%'", U), '분석 비용 기록');
+  // 하루 안에는 다시 분석하지 않음
+  let calls = 0;
+  mk = mockFetch([[/generativelanguage\.googleapis\.com/, () => { calls++; return json(500, {}); }]]);
+  assert.equal((await hooks.ensure(U)).summary, a.summary);
+  assert.equal(calls, 0, '24시간 캐시');
+  // 오래된 분석 + 분석 실패 → 예전 분석 그대로
+  db.run("UPDATE hook_insights SET updated_at = ? WHERE owner_id = ?", new Date(Date.now() - 30 * 3600000).toISOString(), U);
+  assert.equal((await hooks.ensure(U)).summary, a.summary);
+  assert.equal(calls, 1);
+  mk.restore();
+
+  // 화제성 근거: 원본 글의 확인된 반응만 (기준 미만은 빼고)
+  const src = ins(20, { likes: 12000, replies: 3, text: '원본 글' });
+  db.run("UPDATE threads_posts SET platform = 'douyin', save_count = 2500, share_count = 10 WHERE id = ?", src);
+  const proof = hooks.proofFacts({ source_post_id: src, attributes: '{}' });
+  assert.deepEqual(proof, ['중국 도우인에서 이 상품 글이 좋아요 1.2만 · 저장 2.5천']);
+  assert.deepEqual(hooks.proofFacts({ source_post_id: null, attributes: '{}' }), []);
+  // 프롬프트: 화제성 근거가 없으면 화제 증거형 금지, 인기 글 분석·새 유형·안 써 본 사용 후기 금지
+  const pr = hooks.prompt({ insights: a, proof: [], recentTypes: ['doubt_q'], actuallyUsed: false, tone: '친근한 반말' }).join('\n');
+  assert.match(pr, /trend_proof \([^)]+\):.*이번엔 쓰지 마세요/);
+  assert.ok(pr.includes('고백형') && pr.includes('첫 줄에 의문을 던지고') && pr.includes('인기 글의 22%'), pr);
+  assert.ok(pr.includes('hook_options'));
+  const pr2 = hooks.prompt({ insights: null, proof, actuallyUsed: false }).join('\n');
+  assert.ok(!/trend_proof \([^)]+\):.*이번엔 쓰지 마세요/.test(pr2) && pr2.includes('좋아요 1.2만'), '확인된 근거가 있으면 화제 증거형 허용');
+
+  // 글 작성: 후킹 블록·유형 enum 전달, 첫 줄 후보(지금 첫 줄과 같은 건 제외)·분석 요약 저장
+  db.run(`INSERT INTO hook_insights (owner_id, data, posts, model, updated_at) VALUES (?,?,?,?,?)
+          ON CONFLICT(owner_id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at`, OWNER, JSON.stringify(a), a.sample, 'g', db.now());
+  db.run('UPDATE budget_ledger SET product_id = NULL WHERE product_id = ?', productId);
+  creds.save(OWNER, 'anthropic', { api_key: 'sk-ant-test-key-0123456789' });
+  const bodies = [];
+  const first = '설마 이걸로 싱크대가 정리된다고?';
+  mk = mockFetch([[/api\.anthropic\.com\/v1\/messages/, (u, o) => {
+    bodies.push(JSON.parse(o.body));
+    return json(200, { id: 'm', type: 'message', role: 'assistant', model: 'claude-sonnet-5-5', stop_reason: 'end_turn', usage: { input_tokens: 2000, output_tokens: 500 },
+      content: [{ type: 'text', text: JSON.stringify({ benchmark: { hook: '의문', structure: '3줄', tone: '반말', ending: '댓글' }, pattern: 'pain_fix', topic: '정리',
+        hook_type: 'doubt_q', hook_options: [{ type: 'doubt_q', text: first }, { type: 'wow_reco', text: '와 이건 진짜 챙겨!!!' }, { type: 'confession', text: '나만 몰랐던 싱크대 정리법' }],
+        post_text: `${first}\n안쪽 물건이 손에 안 닿았는데 슬라이드 선반이면 쏙 빠지네\n어디 거냐고 물어볼까 봐 댓글에 남겨둠`, comment_hook: '정리 선반이야', comment_uses: ['싱크대 아래 꽉 찼을 때'] }) }] });
+  }]]);
+  const d = await writer.generate(OWNER, productId, { persona: { tone: '친근한 반말' } });
+  mk.restore();
+  creds.remove(OWNER, 'anthropic');
+  const wp = bodies[0].messages[0].content;
+  assert.ok(wp.includes('[첫 줄 후킹') && wp.includes('설마 의문형') && wp.includes('고백형'), '후킹 유형·인기 글 분석이 프롬프트에');
+  const sch = bodies[0].output_config.format.schema;
+  assert.ok(sch.required.includes('hook_options') && sch.required.includes('hook_type'));
+  assert.ok(sch.properties.hook_type.enum.includes('confession'), '새로 발견한 유형도 고를 수 있음');
+  assert.equal(d.hook_type, 'doubt_q');
+  assert.equal(d.hook_label, '설마 의문형');
+  assert.deepEqual(d.hook_options.map((o) => o.type), ['wow_reco', 'confession'], '지금 첫 줄과 같은 후보는 뺌');
+  assert.equal(d.hook_options[0].text, '와 이건 진짜 챙겨!!', '느낌표는 !!까지');
+  assert.equal(d.hook_insight.sample, 9);
+  assert.ok(d.hook_insight.types.length <= 3 && d.hook_insight.summary);
+  // 화면에서 후보로 바꾸면 유형·남은 후보 저장 (모르는 유형은 받지 않음)
+  const pick = writer.hookChoice(d, { type: 'confession', options: [{ type: 'doubt_q', text: first }, { type: 'hacked', text: '이상한 값' }] });
+  assert.deepEqual(pick, { hook_type: 'confession', hook_label: '고백형', hook_options: [{ type: 'doubt_q', text: first, label: '설마 의문형' }, { type: null, text: '이상한 값', label: null }] });
+  assert.equal(writer.hookChoice(d, { type: 'nope' }).hook_type, null);
+  // 다음 글에는 최근 첫 줄 유형을 알려 같은 유형 연속을 피함
+  db.run("UPDATE products SET draft = json_set(COALESCE(draft, '{}'), '$.hook_type', 'doubt_q') WHERE id = ?", productId);
+  assert.ok(hooks.recent(OWNER, 0).includes('doubt_q'));
+  db.run('DELETE FROM hook_insights WHERE owner_id = ?', OWNER);
 });
 
 test('샤오홍슈·도우인 링크 주소 인식: 공유 문구째 붙여 넣어도 주소·글 ID를 찾고, Threads 주소·상품명은 기존 흐름', () => {

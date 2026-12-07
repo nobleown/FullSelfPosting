@@ -4,6 +4,7 @@ const gemini = require('../providers/gemini');
 const claude = require('../providers/claude');
 const humanize = require('./humanize');
 const creativeSvc = require('./creative');
+const hooks = require('./hooks');
 const budget = require('./budget');
 const settings = require('../settings');
 const products = require('./products');
@@ -68,7 +69,7 @@ function patternPrompt({ hasPrice, recent = [], shape, tone }) {
     '[클릭을 부르는 본문 — 아래 5가지 중 이 상품에 가장 잘 맞는 패턴 하나를 골라 pattern 에 적고, 그 구조로 쓰기]',
     ...Object.entries(PATTERNS).map(([id, x]) => `- ${id} (${x.label}): ${x.how} 예) "${x.ex}"${x.needsPrice && !hasPrice ? ' ← 가격 정보가 없어서 이번엔 고르지 마세요' : ''}`),
     recent.length ? `이 계정 최근 글 패턴(최신순): ${recent.map((x) => PATTERNS[x].label).join(', ')}. 바로 앞 글과 같은 패턴은 피하고, 상품에 잘 맞으면 덜 쓴 패턴을 우선하세요.` : '',
-    `구성: ${shape.lines}줄 중 1~${shape.lines - 1}줄은 고른 패턴, 마지막 줄은 댓글을 열어볼 이유를 주는 한마디. (예시는 구조만 참고하고 말투는 설정대로)`,
+    `구성: ${shape.lines}줄 중 1~${shape.lines - 1}줄은 고른 패턴(첫 줄은 아래 [첫 줄 후킹]에서 고른 후보로), 마지막 줄은 댓글을 열어볼 이유를 주거나 감정으로 맺는 한마디. (예시는 구조만 참고하고 말투는 설정대로)`,
     '',
     '[카피 원칙 — 사람들이 댓글과 링크를 눌러 보게]',
     '- 첫 줄 하나로 스크롤을 멈추게: 설명 대신 장면·반전·놀라움·구체적인 디테일 하나. 관심을 끄는 말을 문장 앞쪽에.',
@@ -324,11 +325,11 @@ function pickWriter(ownerId) {
 const cleanRef = (t) => String(t || '').replace(/https?:\/\/\S+/g, '').replace(/\n{3,}/g, '\n\n').trim();
 
 /**
- * 벤치마킹 후보: 이 상품을 발견한 원본 인기 글(있으면 맨 앞) + 최근 30일 좋아요가 많은 쇼핑 글, 최대 5개
+ * 벤치마킹 후보: 이 상품을 발견한 원본 인기 글(있으면 맨 앞) + 최근 30일 반응(좋아요·댓글·리포스트·인용·공유)이 큰 쇼핑 글, 최대 5개
  */
 function references(ownerId, productId, limit = 5) {
   const p = productId ? db.one('SELECT source_post_id FROM products WHERE id = ? AND owner_id = ?', productId, ownerId) : null;
-  const pick = 'id, username, url, text, like_count, reply_count, repost_count, posted_at';
+  const pick = 'id, username, url, text, like_count, reply_count, repost_count, quote_count, share_count, posted_at';
   const out = [];
   if (p?.source_post_id) {
     const src = db.one(`SELECT ${pick} FROM threads_posts WHERE id = ? AND owner_id = ? AND length(text) >= 30 AND COALESCE(platform, 'threads') IN ('threads', 'instagram')`, p.source_post_id, ownerId);
@@ -337,7 +338,7 @@ function references(ownerId, productId, limit = 5) {
   const since = new Date(Date.now() - 30 * 86400000).toISOString();
   const rows = db.all(`SELECT ${pick} FROM threads_posts WHERE owner_id = ? AND hidden = 0 AND is_shopping = 1 AND (item_type IS NULL OR item_type = 'product') AND COALESCE(platform, 'threads') IN ('threads', 'instagram')
       AND COALESCE(reject_reasons, '') NOT LIKE '%EXCLUDED_TERM%' AND length(text) BETWEEN 40 AND 500 AND posted_at >= ?
-      ORDER BY like_count DESC NULLS LAST, id DESC LIMIT ?`, ownerId, since, limit + 1);
+      ORDER BY ${hooks.ENGAGE_SQL} DESC, id DESC LIMIT ?`, ownerId, since, limit + 1);
   for (const r of rows) if (out.length < limit && !out.some((x) => x.id === r.id)) out.push({ ...r, source: false });
   return out.map((r) => ({ ...r, text: cleanRef(r.text) })).filter((r) => r.text.length >= 30);
 }
@@ -362,13 +363,15 @@ function pickReferences(ownerId, productId, ids) {
 const BENCHMARK_FIELDS = { hook: '참고 글들의 첫 줄 훅 방식', structure: '줄 수·호흡·전개 구조', tone: '말투·어휘 특징', ending: '마무리 방식' };
 
 /** 모델 호출 (Claude 우선, 미연결 시 Gemini) — 비용을 함께 돌려준다 */
-async function callWriter(ownerId, provider, { system, prompt }) {
+async function callWriter(ownerId, provider, { system, prompt, hookIds = Object.keys(hooks.HOOK_TYPES) }) {
   if (provider === 'claude') {
     const r = await claude.generateJSON({
       ownerId, system, prompt,
       schema: {
-        type: 'object', additionalProperties: false, required: ['benchmark', 'pattern', 'post_text', 'topic', 'comment_hook', 'comment_uses'],
+        type: 'object', additionalProperties: false, required: ['benchmark', 'hook_options', 'hook_type', 'pattern', 'post_text', 'topic', 'comment_hook', 'comment_uses'],
         properties: {
+          hook_options: { type: 'array', description: '서로 다른 유형의 첫 줄 후보 3개', items: { type: 'object', additionalProperties: false, required: ['type', 'text'], properties: { type: { type: 'string', enum: hookIds }, text: { type: 'string' } } } },
+          hook_type: { type: 'string', enum: hookIds, description: '본문 첫 줄로 고른 후킹 유형' },
           pattern: { type: 'string', enum: Object.keys(PATTERNS), description: '고른 클릭 유도 패턴' },
           benchmark: { type: 'object', additionalProperties: false, required: Object.keys(BENCHMARK_FIELDS), properties: Object.fromEntries(Object.entries(BENCHMARK_FIELDS).map(([k, d]) => [k, { type: 'string', description: d }])) },
           post_text: { type: 'string' }, topic: { type: 'string' },
@@ -382,8 +385,10 @@ async function callWriter(ownerId, provider, { system, prompt }) {
   const r = await gemini.generateJSON({
     ownerId, parts: [{ text: prompt }], system, temperature: 0.8,
     schema: {
-      type: 'OBJECT', required: ['benchmark', 'pattern', 'post_text', 'topic', 'comment_hook', 'comment_uses'],
+      type: 'OBJECT', required: ['benchmark', 'hook_options', 'hook_type', 'pattern', 'post_text', 'topic', 'comment_hook', 'comment_uses'],
       properties: {
+        hook_options: { type: 'ARRAY', items: { type: 'OBJECT', properties: { type: { type: 'STRING', enum: hookIds }, text: { type: 'STRING' } }, required: ['type', 'text'] } },
+        hook_type: { type: 'STRING', enum: hookIds },
         pattern: { type: 'STRING', enum: Object.keys(PATTERNS) },
         benchmark: { type: 'OBJECT', required: Object.keys(BENCHMARK_FIELDS), properties: Object.fromEntries(Object.keys(BENCHMARK_FIELDS).map((k) => [k, { type: 'STRING' }])) },
         post_text: { type: 'STRING' }, topic: { type: 'STRING' },
@@ -438,7 +443,12 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   const recentFirst = creativeSvc.recentFirstLines(ownerId, productId, 10);
   const recentLast = creativeSvc.recentLastLines(ownerId, productId, 8);
   const recentPats = recentPatterns(ownerId, productId, 3);
-  const refTexts = refs.map((r) => r.text);
+  // 첫 줄 후킹: 기본 유형(사용자 제공 인기 글) + 요즘 인기 글 분석(하루 1번) + 내 계정 성과
+  const insights = await hooks.ensure(ownerId).catch(() => null);
+  const hookProof = hooks.proofFacts(p);
+  const hookBlock = hooks.prompt({ insights, mineStats: hooks.mine(ownerId), proof: hookProof, recentTypes: hooks.recent(ownerId, productId, 3), actuallyUsed: actually_used, tone: per.tone });
+  const hookIds = [...Object.keys(hooks.HOOK_TYPES), ...(insights?.new_types || []).map((x) => x.id)];
+  const refTexts = [...refs.map((r) => r.text), ...hooks.EXAMPLE_TEXTS, ...(insights?.types || []).flatMap((t) => t.examples || []).filter(Boolean)];
   const prompt = [
     parts[0].text,
     '',
@@ -458,6 +468,8 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
     ...(recentLast.length ? ['[이 계정 최근 글의 마무리 — 같은 마무리를 반복하지 마세요]', ...recentLast.map((x) => `- ${x}`), ''] : []),
     ...patternPrompt({ hasPrice: !!f.price, recent: recentPats, shape, tone: per.tone }),
     '',
+    ...hookBlock,
+    '',
     '[필수 규칙 — AI가 쓴 티가 나지 않게]',
     ...humanize.rulesFor(per.tone).map((x) => `- ${x}`),
     ...(refs.length ? [
@@ -474,7 +486,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
       '참고할 인기 글이 없으니 benchmark 에는 이 글에 적용한 훅·구조·말투·마무리 전략을 적으세요.',
     ]),
     '',
-    `post_text 에는 게시물 본문만(빈 줄 없이 ${shape.lines}줄 · ${shape.max}자 이내), pattern 에는 고른 패턴 id, topic 에는 이 글의 주제를 10자 이내로 넣으세요.`,
+    `post_text 에는 게시물 본문만(빈 줄 없이 ${shape.lines}줄 · ${shape.max}자 이내, 첫 줄은 고른 후킹), hook_options 에 첫 줄 후보 3개, hook_type 에 고른 후킹 유형 id, pattern 에는 고른 패턴 id, topic 에는 이 글의 주제를 10자 이내로 넣으세요.`,
     '',
     '[첫 댓글용 문장 — 링크·광고 문구는 서버가 넣어요]',
     `- comment_hook: 이 상품이 뭘 하는 물건인지 한 줄. 25자 이내, 본문과 같은 말투(${per.tone}), 이모지 없이. 예) ${{ banmal: '"방충망 구석에 낀 묵은 때 밀어내는 솔이야"', haeyo: '"방충망 구석에 낀 묵은 때를 밀어내는 솔이에요"', plain: '"방충망 구석 묵은 때 제거용 솔"' }[humanize.toneOf(per.tone).register]}`,
@@ -487,7 +499,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   // 남은 금액이 Claude 1회 비용(약 30원)보다 적으면 저가 모델(Gemini)로 작성
   const writerProvider = left < 30 ? 'gemini' : pickWriter(ownerId);
   const costs = [];
-  let r = await callWriter(ownerId, writerProvider, { system, prompt });
+  let r = await callWriter(ownerId, writerProvider, { system, prompt, hookIds });
   costs.push(r);
   if (!r.json?.post_text || typeof r.json.post_text !== 'string') throw new AppError('PROVIDER_BAD_RESPONSE', { provider: r.cost.provider, detail: '본문 없음' });
   // AI 느낌 검사 → 문제가 있으면 고칠 점을 알려 주고 1회 재작성
@@ -501,10 +513,10 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   const leftAfter = budget.productSpent(productId).remaining - (costs[0].cost.krw || 0);
   if (!check.ok && leftAfter >= (costs[0].cost.krw || 30)) {
     const fix = await callWriter(ownerId, writerProvider, {
-      system,
+      system, hookIds,
       prompt: `${prompt}\n\n[1차 작성본]\n${r.json.post_text}\n\n[고칠 점 — AI가 쓴 티가 나는 부분]\n${check.issues.map((i) => `- ${i.message}`).join('\n')}\n\n위 문제를 모두 고쳐 같은 상품으로 다시 쓰세요. 좋은 부분(훅·구조)은 살리세요.`,
     }).catch(() => null);
-    if (fix?.json?.post_text) { costs.push(fix); r = { ...fix, json: { ...fix.json, benchmark: fix.json.benchmark || r.json.benchmark } }; revised = true; }
+    if (fix?.json?.post_text) { costs.push(fix); r = { ...fix, json: { ...fix.json, benchmark: fix.json.benchmark || r.json.benchmark, hook_options: fix.json.hook_options?.length ? fix.json.hook_options : r.json.hook_options } }; revised = true; }
   }
   // 남은 기계적 문제(이모지·느낌표·대시 등)는 서버에서 정리
   let cleaned = humanize.cleanup(r.json.post_text);
@@ -536,7 +548,18 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   const d = assemble({ post: r.json.post_text, comment: buildComment(p, tpl, commentParts), link: aff.shorten_url, hasAi, pub, commentHasLink: true });
   const v = validateDraft({ ...d, actually_used, link_url: aff.shorten_url, hasAiMedia: hasAi });
   const pattern = PATTERNS[r.json.pattern] ? r.json.pattern : null;
-  const draft = { ...d, actually_used, style: style || per.style, pattern, pattern_label: pattern ? PATTERNS[pattern].label : null, comment_template: tpl, topic: r.json.topic, generated_by: r.model, generated_at: db.now(), cost_krw: totalKrw, benchmark: r.json.benchmark || null, creative: creative ? { angle_id: creative.angle_id, label: creative.label, reason: creative.reason } : null, comment_parts: commentParts,
+  const hookLabel = (id) => hooks.HOOK_TYPES[id]?.label || (insights?.new_types || []).find((x) => x.id === id)?.label || null;
+  const hookType = hookLabel(r.json.hook_type) ? r.json.hook_type : null;
+  const firstNow = bodyLines(r.json.post_text)[0] || '';
+  // 다른 첫 줄 후보 (화면에서 눌러 바꿀 수 있게): 고른 첫 줄과 같은 건 빼고 정리
+  const hookOptions = (Array.isArray(r.json.hook_options) ? r.json.hook_options : [])
+    .map((o) => ({ type: hookLabel(o?.type) ? o.type : null, text: humanize.cleanup(String(o?.text || '').split('\n')[0]).trim().slice(0, 40) }))
+    .filter((o) => o.text && o.text.replace(/\s/g, '') !== firstNow.replace(/\s/g, '')).slice(0, 3)
+    .map((o) => ({ ...o, label: hookLabel(o.type) }));
+  const draft = { ...d, actually_used, style: style || per.style, pattern, pattern_label: pattern ? PATTERNS[pattern].label : null,
+    hook_type: hookType, hook_label: hookLabel(hookType), hook_options: hookOptions,
+    hook_insight: insights?.types?.length ? { summary: insights.summary, sample: insights.sample, updated_at: insights.updated_at, types: insights.types.slice(0, 3).map((t) => ({ label: t.label, share: t.share, lift: t.lift, examples: (t.examples || []).slice(0, 1) })), tricks: (insights.tricks || []).slice(0, 3) } : null,
+    hook_proof: hookProof, comment_template: tpl, topic: r.json.topic, generated_by: r.model, generated_at: db.now(), cost_krw: totalKrw, benchmark: r.json.benchmark || null, creative: creative ? { angle_id: creative.angle_id, label: creative.label, reason: creative.reason } : null, comment_parts: commentParts,
     references: refs.map((x) => ({ id: x.id, username: x.username, like_count: x.like_count })), reference_posts: refs.length,
     human_check: { ok: check.ok, revised, issues: check.issues }, shape: { ...shape, fixed_by: shaped }, validation: v };
   products.patch(ownerId, productId, { draft, stage: 'write' });
@@ -576,4 +599,17 @@ function assemble({ post, comment, link, hasAi, pub = settings.getSection('publi
   return { post_text: body, comment_text: cmt };
 }
 
-module.exports = { PATTERNS, recentPatterns, postShape, shapeIssues, fitShape, splitNatural, generate, references, assemble, validateDraft, findFakeReview, hasDisclosure, buildComment, getPersona, savePersona, STYLES, COMMENT_TEMPLATES, MAX_POST };
+/**
+ * 화면에서 첫 줄 후보를 눌러 바꿨을 때 저장할 값. 유형은 기존 후보·고른 유형 안에서만 받는다.
+ */
+function hookChoice(prev, { type, options } = {}) {
+  const known = new Map([[prev.hook_type, prev.hook_label], ...(prev.hook_options || []).map((o) => [o.type, o.label])]);
+  const label = (id) => hooks.HOOK_TYPES[id]?.label || known.get(id) || null;
+  const t = typeof type === 'string' && label(type) ? type : null;
+  const opts = (Array.isArray(options) ? options : []).slice(0, 3)
+    .map((o) => ({ type: typeof o?.type === 'string' && label(o.type) ? o.type : null, text: String(o?.text || '').split('\n')[0].trim().slice(0, 40) }))
+    .filter((o) => o.text).map((o) => ({ ...o, label: label(o.type) }));
+  return { hook_type: t, hook_label: label(t), hook_options: opts };
+}
+
+module.exports = { hookChoice, PATTERNS, recentPatterns, postShape, shapeIssues, fitShape, splitNatural, generate, references, assemble, validateDraft, findFakeReview, hasDisclosure, buildComment, getPersona, savePersona, STYLES, COMMENT_TEMPLATES, MAX_POST };

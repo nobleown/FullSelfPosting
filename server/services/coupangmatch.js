@@ -68,6 +68,29 @@ async function search(ownerId, keyword, run) {
   return items;
 }
 
+// ───────────── 특징 검색어 순서 (지시서 STEP 7) ─────────────
+const ANGLE_ORDER = { brand: 0, design: 1, target: 2, feature: 3, category: 4 };
+/**
+ * 쿠팡파트너스 특징 검색어 순서: 짧은 검색어(4단어 이하)만, 관점 순서(브랜드 → 디자인 → 사용자·장소 → 기능 → 품목명)로 두되
+ * 먼저 품목 이름(마지막 단어)이 서로 다른 검색어를 하나씩 → 품목을 잘못 알아봐도(예: 수전을 연장기로) 다른 품목 이름으로도 찾게.
+ * 쿠팡 검색 API 는 검색어당 10개만 주므로 같은 품목 안에서도 디자인 표현을 여러 개 쓴다.
+ */
+function planQueries(a, extra = [], max = 10) {
+  const matching = require('./matching');
+  const lookQ = a.look && a.category ? `${String(a.look).replace(/\s*(모양|형태)$/, '')} ${a.category}` : '';
+  const bm = a.brand || a.model ? [a.brand, a.model, a.category].filter(Boolean).join(' ') : '';
+  const kws = [...(a.ko_keywords || [])].sort((x, y) => (ANGLE_ORDER[x.angle] ?? 5) - (ANGLE_ORDER[y.angle] ?? 5)).map((k) => k.q);
+  const pool = matching.cleanQueries([bm, ...kws, lookQ, ...(a.alt_names || []), ...(a.search_queries || []), ...extra, a.category], 40).filter((q) => q.split(' ').length <= 4);
+  const head = (q) => q.split(' ').at(-1);
+  const out = [];
+  const heads = new Set();
+  for (const q of pool) if (!heads.has(head(q))) { heads.add(head(q)); out.push(q); }
+  for (const q of pool) if (!out.includes(q)) out.push(q);
+  // 첫 검색어는 관점 순서상 가장 앞선 것(디자인 등)으로
+  if (pool[0] && out[0] !== pool[0]) out.splice(out.indexOf(pool[0]), 1), out.unshift(pool[0]);
+  return out.slice(0, max);
+}
+
 // ───────────── 이미지 역검색 ─────────────
 const REVERSE_V = 1;
 /**
@@ -283,4 +306,4 @@ function summarize(cands, run) {
   return { status, result, failed: failed.map(([k, v]) => `${k}=${v}`), counts: { exact: exact.length, uncertain: uncertain.length, similar: similar.length, rejected: by('REJECTED').length, compared } };
 }
 
-module.exports = { newRun, mark, statusOf, search, searchesLastHour, quotaFreeAt, reverseFind, resolveDiscovered, cleanTitle, itemOf, addFound, classify, classOf, levelOf, summarize, WEIGHTS, DIM_LABEL, REVERSE_V };
+module.exports = { newRun, mark, statusOf, search, searchesLastHour, quotaFreeAt, planQueries, reverseFind, resolveDiscovered, cleanTitle, itemOf, addFound, classify, classOf, levelOf, summarize, WEIGHTS, DIM_LABEL, REVERSE_V };

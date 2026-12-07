@@ -374,6 +374,7 @@ async function stepMatch(env) {
             : '일치도와 판정 근거를 참고해 고르세요. 규격·색상이 명확히 다른 상품과 사진이 상자 모습인 상품은 선택할 수 없어요.'}</div></div>
           ${env.link ? '<button type="button" class="btn sm" id="rerank" data-busy="찾는 중… (1~2분)" title="웹에서 같은 상품을 다시 찾고, 쿠팡을 새로 검색해 영상·사진과 비교해요">영상·사진과 다시 비교</button>' : ''}</div>
         <form class="row" id="search"><input class="input" id="kw" value="${esc(a.search_queries?.[0] || [a.brand, a.model, a.product_name].filter(Boolean).join(' ') || (p().source_post ? '' : p().title))}" placeholder="${p().source_post && !a.extracted_at ? '원본 게시물에서 상품명을 찾는 중…' : '쿠팡 검색어'}" style="flex:1;min-width:200px"><button class="btn primary" data-busy="검색 중…">쿠팡 검색</button></form>
+        ${env.link && (a.search_plan || []).length ? `<div class="row" style="gap:6px;flex-wrap:wrap;margin-top:8px"><span class="faint" style="font-size:12px">추천 검색어</span>${a.search_plan.slice(0, 10).map((q) => { const done = (a.searched_queries || []).some((x) => String(x).replace(/\s/g, '') === q.replace(/\s/g, '')); return `<button type="button" class="badge ${done ? 'ok' : ''}" data-kw="${esc(q)}" title="${done ? '이미 검색했어요. 다시 누르면 다시 검색해요' : '이 검색어로 쿠팡 검색'}" style="cursor:pointer;border:0">${done ? '✓ ' : ''}${esc(q)}</button>`; }).join('')}</div>` : ''}
         <form class="row" id="byUrl" style="margin-top:8px"><input class="input" id="cpUrl" placeholder="쿠팡에서 찾은 상품 주소 붙여넣기" style="flex:2;min-width:220px"><input class="input" id="cpName" placeholder="상품명 (선택)" style="flex:1;min-width:120px"><button class="btn" data-busy="가져오는 중…">주소로 추가</button></form>
         <details style="margin-top:10px"><summary>상품 식별 정보 (판정 기준)</summary>
           <form class="grid grid-3" id="attrs" style="margin-top:10px">${[['product_name', '품목명'], ['brand', '브랜드'], ['model', '모델명'], ['spec', '규격'], ['color', '색상'], ['shape', '핵심 단어'], ...(env.link ? [['look', '외형 특징']] : [])].map(([k, l]) => `<div class="field"><label>${l}</label><input class="input" name="${k}" value="${esc(a[k] || '')}"></div>`).join('')}</form>
@@ -388,6 +389,7 @@ async function stepMatch(env) {
       try { await api.run(`/products/${id}/coupang/search`, { keyword: kw }); await env.reload(); draw(); } catch (x) { await env.reload().catch(() => {}); draw(x); }
     };
     body.querySelector('#search').onsubmit = (e) => { e.preventDefault(); busy(e.submitter, () => doSearch(body.querySelector('#kw').value)); };
+    body.querySelectorAll('[data-kw]').forEach((b) => { b.onclick = () => { body.querySelector('#kw').value = b.dataset.kw; busy(body.querySelector('#search button'), () => doSearch(b.dataset.kw)); }; });
     body.querySelectorAll('[data-src]').forEach((f) => { f.onclick = () => openMedia(f.dataset.src, f.dataset.type); });
     body.querySelector('#rerank')?.addEventListener('click', (e) => busy(e.currentTarget, async () => {
       try { const r = await api.run(`/products/${id}/link/rank`, {}); await env.reload(); draw(); if (r.message) toast(r.message); } catch (x) { await env.reload().catch(() => {}); draw(x); }

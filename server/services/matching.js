@@ -92,7 +92,7 @@ function scoreCandidate(attrs, cand) {
  * - 상품 제목이 본문 첫 줄 그대로면 추출한 상품명으로 바꾼다
  */
 /** 상품 식별 방식 버전: 올라가면 링크 상품을 다시 식별하고 새 검색어로 다시 찾는다 */
-const IDENTIFY_V = 4; // 3: 영상 장면 여러 장 + 상품 프로필(필수 일치 특징·확인/추정 구분·중국어 검색어) + 검색용 사진 선택 · 4: 장면 선명도 측정 수정(3 에서는 영상 장면이 전부 빠졌음) → 다시 식별
+const IDENTIFY_V = 5; // 5: 한국 쇼핑몰 품목명·본체/부속품 구분·관점별 짧은 쿠팡 검색어(ko_keywords) → 다시 식별 // 3: 영상 장면 여러 장 + 상품 프로필(필수 일치 특징·확인/추정 구분·중국어 검색어) + 검색용 사진 선택 · 4: 장면 선명도 측정 수정(3 에서는 영상 장면이 전부 빠졌음) → 다시 식별
 
 async function extractAttributes(ownerId, productId) {
   const p = products.getOwned(productId, ownerId);
@@ -104,6 +104,8 @@ async function extractAttributes(ownerId, productId) {
       '한국 쿠팡에서 같은 상품을 찾을 거예요. product_name·category·shape·look·alt_names·search_queries는 모두 한국어로 쓰세요.',
       '중국식 품목명을 한자음 그대로 옮기지 마세요 (예: 养生壶·养生杯 → "양생포트"·"양생컵" 금지 → "전기포트"·"전기 보온컵"). 한국 쿠팡 판매자가 상품명에 실제로 쓰는 말로 쓰세요.',
       '중국 브랜드·모델은 쿠팡에 없는 경우가 많아요. brand·model은 로고·글자가 영문·숫자로 분명히 보일 때만 쓰고, 아니면 빈 문자열.',
+      '품목은 한국 쇼핑몰 표준 이름으로: 水龙头 → 수전(세면대 수전·욕실 수전·주방 수전, 일상어 수도꼭지), 养生壶 → 전기포트, 置物架 → 선반, 收纳盒 → 수납함, 挂钩 → 걸이·후크, 保温杯 → 보온병·텀블러, 加湿器 → 가습기.',
+      '본체인지 부속품인지는 사진 속 구조로 판단하세요. 손잡이(레버)·밸브·토출구가 한 몸이면 본체(예: 수전)예요. 기존 제품 끝에 끼우는 것만 연장기·연장탭·커버 같은 부속품이에요. 본문의 아이·유치원 같은 말만 보고 부속품으로 단정하지 마세요.',
     ] : []),
     '본문 첫 줄은 대개 후킹 문장(질문·상황)이라 상품명이 아닙니다. 본문 전체에서 브랜드·모델명·품목을 찾고, 사진 속 제품의 로고·글자·형태도 확인하세요.',
     '텍스트나 사진으로 확인되지 않는 값은 빈 문자열로 두고 추정하지 마세요.',
@@ -153,6 +155,11 @@ async function extractAttributes(ownerId, productId) {
   // 브랜드·모델 조합은 브랜드나 모델이 있을 때만 (없으면 품목명만 남아 외형 특징 검색어보다 앞서게 됨)
   const bm = attrs.brand || attrs.model ? [[attrs.brand, attrs.model, attrs.category].filter(Boolean).join(' '), [attrs.brand, attrs.category].filter(Boolean).join(' ')] : [];
   attrs.search_queries = cleanQueries([...(attrs.search_queries || []), bm[0], lookQ, bm[1], ...(attrs.alt_names || []), attrs.category], 4);
+  // 링크 상품: 관점별 짧은 검색어로 쿠팡 검색 순서 (품목 이름이 다른 검색어를 먼저 섞어 품목을 잘못 알아본 경우에도 대비)
+  if (attrs.ko_keywords?.length) {
+    attrs.search_plan = require('./coupangmatch').planQueries(attrs);
+    attrs.search_queries = attrs.search_plan.slice(0, 4);
+  }
   attrs.identify_v = IDENTIFY_V;
   const cost = require('../settings').getSection('budget').gemini_call_krw || 0;
   if (cost) require('./budget').recordSpent({ ownerId, productId, provider: 'gemini', modelId: r.model, krw: cost, note: `상품 식별 · 상품 #${productId}` });
@@ -172,6 +179,10 @@ const PROFILE_GUIDE = [
   '- functions(핵심 기능), distinctive_features(같은 품목의 다른 상품과 구별되는 특징: 모양·캐릭터·버튼·연결부·헤드 등), structure(부품 구성), material, included_items(구성품), usage(사용 목적): 사진·본문에서 확인되는 것만, 각 1~5개.',
   '- must_match: 쿠팡 상품이 "같은 상품"이려면 반드시 같아야 하는 특징 2~5개 (예: "분홍 돼지 얼굴 뚜껑", "몸통 옆 원형 전원 버튼"). variant_features: 옵션이라 달라도 되는 것 (예: 색상, 용량).',
   '- unknown_fields: 확인할 수 없었던 항목 이름 (예: 브랜드, 용량). evidence_list: 주요 특징마다 {feature, source} — source 는 "사진 3" / "본문" 처럼.',
+  '- ko_keywords: 쿠팡 검색어 8~10개, 각 {q, angle}. q 는 2~3단어로 짧게 (긴 문장형 검색어는 쿠팡에서 잘 안 나와요). angle 은 관점:',
+  '  design(디자인·캐릭터·모양 + 품목, 예: 캐릭터 수전·버섯 수전·귀여운 수전 — 사진 속 모양을 판매자가 부를 만한 말로 2~4개) / category(한국 표준 품목명과 동의어, 예: 수전·세면대 수전·수도꼭지) /',
+  '  target(사용자·장소 + 품목, 예: 유아 세면대 수전·욕실 수전) / feature(기능·구조 + 품목, 예: 회전 수전·레버 수전) / brand(확인된 브랜드·모델이 있을 때만).',
+  '  본체인지 부속품인지 애매하면 두 품목 이름을 모두 넣으세요.',
   '- best_images: 상품이 가장 선명하고 크게 보이는 사진 번호를 좋은 순서로 최대 5개, 서로 다른 각도·부품이 보이면 좋아요. 사람·배경만 있는 사진, 흐린 사진은 빼세요.',
   '  각 항목: n(사진 번호), box(그 사진에서 주력 상품 영역 [ymin, xmin, ymax, xmax], 0~1000 비율), view(정면·측면·윗면·부품·사용 장면 중 하나).',
 ].join('\n');
@@ -182,10 +193,11 @@ const PROFILE_PROPS = {
   brand_status: { type: 'STRING', enum: ['confirmed', 'guessed', 'unknown'] }, model_status: { type: 'STRING', enum: ['confirmed', 'guessed', 'unknown'] },
   functions: STR_ARR, distinctive_features: STR_ARR, structure: STR_ARR, material: { type: 'STRING' }, included_items: STR_ARR, usage: STR_ARR,
   must_match: STR_ARR, variant_features: STR_ARR, unknown_fields: STR_ARR,
+  ko_keywords: { type: 'ARRAY', items: { type: 'OBJECT', properties: { q: { type: 'STRING' }, angle: { type: 'STRING', enum: ['brand', 'design', 'category', 'target', 'feature'] } }, required: ['q', 'angle'] } },
   evidence_list: { type: 'ARRAY', items: { type: 'OBJECT', properties: { feature: { type: 'STRING' }, source: { type: 'STRING' } }, required: ['feature', 'source'] } },
   best_images: { type: 'ARRAY', items: { type: 'OBJECT', properties: { n: { type: 'INTEGER' }, box: { type: 'ARRAY', items: { type: 'NUMBER' } }, view: { type: 'STRING' } }, required: ['n'] } },
 };
-const PROFILE_REQUIRED = ['main_product', 'main_confidence', 'name_zh', 'brand_status', 'model_status', 'functions', 'distinctive_features', 'must_match', 'best_images'];
+const PROFILE_REQUIRED = ['main_product', 'main_confidence', 'name_zh', 'brand_status', 'model_status', 'functions', 'distinctive_features', 'must_match', 'ko_keywords', 'best_images'];
 const arr = (v, n = 6) => (Array.isArray(v) ? v.map((x) => String(x || '').trim()).filter(Boolean).slice(0, n) : []);
 
 /** 프로필 정리 + 검색용 사진 저장 (추정 브랜드·모델은 같은 상품 근거로 쓰지 않게 따로 둔다) */
@@ -195,6 +207,9 @@ async function applyProfile(productId, attrs, src) {
     if (attrs[k] && st !== 'confirmed') { attrs[`${k}_guess`] = attrs[k]; attrs[k] = ''; }
   }
   for (const k of ['other_products', 'keywords_zh', 'functions', 'distinctive_features', 'structure', 'included_items', 'usage', 'must_match', 'variant_features', 'unknown_fields']) attrs[k] = arr(attrs[k]);
+  const ANGLES = ['brand', 'design', 'category', 'target', 'feature'];
+  attrs.ko_keywords = (Array.isArray(attrs.ko_keywords) ? attrs.ko_keywords : []).map((k) => ({ q: String(k?.q || '').replace(/\s+/g, ' ').trim(), angle: ANGLES.includes(k?.angle) ? k.angle : 'category' }))
+    .filter((k) => k.q && !(k.angle === 'brand' && !attrs.brand && !attrs.model)).slice(0, 12);
   attrs.evidence_list = (Array.isArray(attrs.evidence_list) ? attrs.evidence_list : []).slice(0, 10).map((e) => ({ feature: String(e?.feature || '').slice(0, 80), source: String(e?.source || '').slice(0, 30) })).filter((e) => e.feature);
   let picks = (Array.isArray(attrs.best_images) ? attrs.best_images : []).filter((b) => Number(b?.n) >= 1 && Number(b.n) <= src.items.length);
   // 고른 사진이 없으면 선명한 순서로 (원본 사진 먼저)
@@ -250,13 +265,16 @@ async function searchCandidates(ownerId, productId, keyword) {
   // 쿠팡 검색 API 는 시간당 호출 제한이 있어 최대 2번: 첫 검색 결과에 관련 상품이 없으면 다음 검색어로 한 번 더
   let used = q0;
   const tried = [q0];
-  let items = others(await coupang.search(ownerId, q0, 10));
+  // 같은 검색어는 캐시(자동 매칭이 이미 검색한 추천 검색어를 눌러도 쿠팡 API 를 다시 부르지 않음) + 시간당 한도 확인
+  const cm = require('./coupangmatch');
+  let items = others(await cm.search(ownerId, q0, null));
   if (auto && queries[1] && !items.some((it) => relevant(attrs, it))) {
     tried.push(queries[1]);
-    const more = others(await coupang.search(ownerId, queries[1], 10).catch(() => []));
+    const more = others(await cm.search(ownerId, queries[1], null).catch(() => []));
     if (more.some((it) => relevant(attrs, it)) || !items.length) { items = more; used = queries[1]; }
   }
-  products.patch(ownerId, productId, { attributes: { searched_queries: tried } });
+  // 직접 검색한 검색어는 기록에 더함 (자동 매칭이 검색한 기록과 함께 화면에 ✓ 표시)
+  products.patch(ownerId, productId, { attributes: { searched_queries: auto ? tried : [...new Set([...(attrs.searched_queries || []), ...tried])] } });
   if (!items.length) {
     throw new AppError('COUPANG_NO_RESULT', selPid ? { detail: used, message: '선택한 상품 말고는 다른 검색 결과가 없어요.', hint: '브랜드·품목 이름을 바꿔 다시 검색해 보세요.' } : { detail: used });
   }

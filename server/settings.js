@@ -201,8 +201,8 @@ const DEFAULTS = {
     search_images_max: 5,            // 식별·검색에 쓰는 상품 사진
     reverse_images_max: 3,           // 이미지 역검색에 보내는 사진 (첫 호출 1장, 못 찾으면 다른 각도로)
     web_queries_max: 5,              // 텍스트 웹 검색어
-    partners_feature_queries_max: 3, // 특징 기반 쿠팡파트너스 검색어
-    partners_search_per_run_max: 6,  // 상품 1건 매칭에서 쿠팡 검색 API 호출 상한
+    partners_feature_queries_max: 5, // 특징 기반 쿠팡파트너스 검색어 (지시서 초기값 5)
+    partners_search_per_run_max: 7,  // 상품 1건 매칭에서 쿠팡 검색 API 호출 상한 (찾은 상품 확인 2 + 특징 검색 5)
     partners_search_hourly_max: 10,  // 쿠팡 검색 API 시간당 제한 (발굴·직접 검색 포함 전체)
     judge_max: 20,                   // 사진 비교할 후보 (10개씩)
     similar_max: 10,                 // 유사 상품 최대 표시

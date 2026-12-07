@@ -1047,12 +1047,10 @@ async function rankCandidates(ownerId, productId, { broaden = true, autoPick = f
     const a = attrs();
     const used = new Set((a.searched_queries || []).map((q) => String(q).replace(/\s/g, '')));
     const lookQ = a.look && a.category ? `${String(a.look).replace(/\s*(모양|형태)$/, '')} ${a.category}` : '';
-    const bmQ = a.brand || a.model ? [a.brand, a.model, a.category].filter(Boolean).join(' ') : '';
     const featQ = a.category && (a.must_match || [])[0] ? `${a.category} ${a.must_match[0]}` : '';
-    const pool0 = newFlow
-      ? [bmQ, ...(a.search_queries || []), lookQ, featQ, ...(a.alt_names || []), ...queries, snsText, [a.shape, a.category].filter(Boolean).join(' '), a.category]
-      : [...(a.search_queries || []), lookQ, ...(a.alt_names || []), ...queries, snsText, [a.shape, a.category].filter(Boolean).join(' '), a.category];
-    const qs = matching.cleanQueries(pool0, 12).filter((q) => !used.has(q.replace(/\s/g, '')));
+    const qs = newFlow
+      ? cm.planQueries(a, [featQ, ...queries, snsText, [a.shape, a.category].filter(Boolean).join(' ')], 20).filter((q) => !used.has(q.replace(/\s/g, '')))
+      : matching.cleanQueries([...(a.search_queries || []), lookQ, ...(a.alt_names || []), ...queries, snsText, [a.shape, a.category].filter(Boolean).join(' '), a.category], 12).filter((q) => !used.has(q.replace(/\s/g, '')));
     // 특징 검색은 이번 매칭 전체에서 partners_feature_queries_max 번까지 (한도 대기 후 이어서 찾을 때는 남은 횟수만)
     const max = newFlow ? Math.max(0, Math.min(mcfg.partners_feature_queries_max - (a.searched_queries || []).length, mcfg.partners_search_per_run_max - run.searches)) : 2;
     if (newFlow) setPhase(ownerId, productId, '쿠팡파트너스 특징 검색·비교');

@@ -376,9 +376,26 @@ test('쿠팡 검색 시간당 한도: 지금까지 후보는 남기고 한도가
   mk = mockFetch(routes);
   try { st = await prep.advance(U, pid); } finally { mk.restore(); }
   assert.deepEqual([st.status, st.step], ['done', 'done']);
-  assert.equal(searches, 3, '처음 1번 + 이어서 남은 2번 (특징 검색 전체 3번)');
+  const fmax = settings.getSection('match').partners_feature_queries_max;
+  const done = db.J(products.getOwned(pid, U).attributes, {}).searched_queries;
+  assert.ok(searches > 1 && searches <= fmax, `처음 1번 + 이어서 남은 만큼 (특징 검색 전체 ${fmax}번 이내: ${searches})`);
+  assert.equal(new Set(done).size, done.length, '이어서 찾을 때 이미 검색한 검색어는 다시 쓰지 않음');
+  assert.ok(done.length >= searches, '검색한 검색어 기록 = 쿠팡 호출 + 6시간 캐시로 받은 검색어');
   const lr2 = db.J(products.getOwned(pid, U).attributes, {}).link_rank;
   assert.deepEqual([lr2.status, lr2.result], ['COMPLETED', 'NO_VERIFIED_MATCH']);
-  assert.equal(matching.listCandidates(pid).length, 3, '앞서 찾은 후보 + 새 후보');
+  assert.ok(matching.listCandidates(pid).length >= searches, '앞서 찾은 후보 + 새 후보');
   assert.ok(require('../server/services/discovery').coupangBudget(U, { coupang_per_hour: 4 }).left > 0, '매칭이 끝나면 발굴도 다시 검색');
+});
+
+test('쿠팡 검색어: 관점별 짧은 검색어, 품목 이름이 다른 검색어를 먼저 섞음(품목을 잘못 알아봐도 대비), 긴 문장형 검색어 제외', () => {
+  const a = { category: '수도꼭지 연장기', search_queries: ['수도꼭지 연장기 요정 캐릭터 디자인'],
+    ko_keywords: [{ q: '수도꼭지 연장기', angle: 'category' }, { q: '수전', angle: 'category' }, { q: '캐릭터 수전', angle: 'design' }, { q: '버섯 수전', angle: 'design' },
+      { q: '귀여운 수도꼭지', angle: 'design' }, { q: '유아 세면대 수전', angle: 'target' }, { q: '회전 수전', angle: 'feature' }] };
+  const plan = cm.planQueries(a);
+  assert.equal(plan[0], '캐릭터 수전', '디자인 검색어부터');
+  assert.ok(plan.slice(0, 5).includes('귀여운 수도꼭지') && plan.slice(0, 5).includes('수도꼭지 연장기'), '앞 5개 안에 품목 이름이 다른 검색어(수전·수도꼭지·연장기)가 모두');
+  assert.ok(!plan.includes('수도꼭지 연장기 요정 캐릭터 디자인'), '5단어 이상 긴 검색어는 쓰지 않음');
+  assert.equal(new Set(plan).size, plan.length);
+  // 확인된 브랜드가 있으면 맨 앞
+  assert.equal(cm.planQueries({ ...a, brand: 'Bear', model: 'X1', category: '수전' })[0], 'Bear X1 수전');
 });

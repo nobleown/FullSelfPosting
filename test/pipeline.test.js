@@ -1050,6 +1050,7 @@ test('쿠팡 검색어: 본문 첫 줄(후킹 문장)이 아니라 본문·사�
   ]);
   await assert.rejects(() => matching.searchCandidates(U, p.id, '루메나 가습기'), (e) => e.code === 'COUPANG_NO_RESULT' && /선택한 상품 말고는/.test(e.message));
   only = false;
+  db.run('DELETE FROM coupang_search_cache'); // 같은 검색어는 6시간 캐시 → 쿠팡 결과가 바뀐 상황을 보려고 비움
   const r2 = await matching.searchCandidates(U, p.id, '루메나 가습기');
   mk2.restore();
   assert.deepEqual(r2.candidates.map((c) => c.coupang_product_id).sort(), ['12', '13'], '선택한 상품은 한 번만');

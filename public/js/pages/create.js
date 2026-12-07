@@ -136,7 +136,7 @@ function prepBadge(d) {
   return '';
 }
 // ================= 링크 상품 준비 진행 (원본 소재 → 상품 식별 → 쿠팡 후보 비교) =================
-const PREP_STEPS = [['media', '원본 영상·사진'], ['identify', '상품 식별'], ['match', '쿠팡 후보 찾기·비교']];
+const PREP_STEPS = [['media', '원본 영상·사진'], ['identify', '상품 식별'], ['web', '웹에서 같은 상품 찾기'], ['match', '쿠팡 후보 찾기·비교']];
 function mountPrep(el, env, step) {
   if (!el || !env.link) return null;
   let timer = null;
@@ -253,7 +253,8 @@ async function stepDiscover(env) {
       try {
         const r = await api.run('/products/discover', { query: body.querySelector('#q').value });
         if (r.link) {
-          toast(`${r.link.platform === 'douyin' ? '도우인' : '샤오홍슈'} 글을 읽었어요. 원본 ${r.link.kind === 'video' ? '영상' : '사진'}을 가져오고 쿠팡 후보를 비교하는 중이에요.`);
+          toast(r.kept ? '이 글의 상품은 이미 직접 고른 쿠팡 상품이 있어 그대로 뒀어요. 다시 찾으려면 쿠팡 매칭에서 "영상·사진과 다시 비교"를 누르세요.'
+            : `${r.link.platform === 'douyin' ? '도우인' : '샤오홍슈'} 글을 읽었어요. 원본 ${r.link.kind === 'video' ? '영상' : '사진'}을 가져오고, 웹과 쿠팡에서 같은 상품을 찾는 중이에요.`);
           location.hash = `#/create/${r.product.id}/match`;
           return;
         }
@@ -358,11 +359,12 @@ async function stepMatch(env) {
           ? '선택한 상품은 맨 위에 있어요. 다른 상품으로 바꾸고 싶을 때만 검색하세요. 검색하면 선택한 상품을 뺀 다른 상품만 보여줘요.'
           : env.link ? '영상·사진 속 상품과 비교한 일치도 순서예요(모델명·상품명·사진). 100% 같은 상품이 없으면 가장 비슷한 상품을 고르거나 검색어로 직접 찾아 주세요. 다른 품목과 상자 사진 상품은 고를 수 없어요.'
             : '일치도와 판정 근거를 참고해 고르세요. 규격·색상이 명확히 다른 상품과 사진이 상자 모습인 상품은 선택할 수 없어요.'}</div></div>
-          ${env.link && cands.length ? '<button type="button" class="btn sm" id="rerank" data-busy="비교 중…" title="지금 후보를 영상·사진과 다시 비교하고, 같은·비슷한 상품이 없으면 더 찾아봐요">영상·사진과 다시 비교</button>' : ''}</div>
+          ${env.link ? '<button type="button" class="btn sm" id="rerank" data-busy="찾는 중… (1~2분)" title="웹에서 같은 상품을 다시 찾고, 쿠팡을 새로 검색해 영상·사진과 비교해요">영상·사진과 다시 비교</button>' : ''}</div>
         <form class="row" id="search"><input class="input" id="kw" value="${esc(a.search_queries?.[0] || [a.brand, a.model, a.product_name].filter(Boolean).join(' ') || (p().source_post ? '' : p().title))}" placeholder="${p().source_post && !a.extracted_at ? '원본 게시물에서 상품명을 찾는 중…' : '쿠팡 검색어'}" style="flex:1;min-width:200px"><button class="btn primary" data-busy="검색 중…">쿠팡 검색</button></form>
+        <form class="row" id="byUrl" style="margin-top:8px"><input class="input" id="cpUrl" placeholder="쿠팡에서 찾은 상품 주소 붙여넣기" style="flex:2;min-width:220px"><input class="input" id="cpName" placeholder="상품명 (선택)" style="flex:1;min-width:120px"><button class="btn" data-busy="가져오는 중…">주소로 추가</button></form>
         <details style="margin-top:10px"><summary>상품 식별 정보 (판정 기준)</summary>
           <form class="grid grid-3" id="attrs" style="margin-top:10px">${[['product_name', '품목명'], ['brand', '브랜드'], ['model', '모델명'], ['spec', '규격'], ['color', '색상'], ['shape', '핵심 단어'], ...(env.link ? [['look', '외형 특징']] : [])].map(([k, l]) => `<div class="field"><label>${l}</label><input class="input" name="${k}" value="${esc(a[k] || '')}"></div>`).join('')}</form>
-          ${env.link ? `<div class="hint" style="margin-top:8px">${a.alt_names?.length ? `다른 이름: ${esc(a.alt_names.join(' · '))}<br>` : ''}쿠팡 검색에 쓴 검색어: ${esc((a.link_rank?.queries?.length ? a.link_rank.queries : a.searched_queries || a.search_queries || []).join(' · ') || '아직 없음')}${a.link_rank?.compared != null ? `<br>영상·사진과 비교한 후보 ${a.link_rank.compared}개` : ''}<br><span class="faint">쿠팡은 사진으로 검색할 수 없어서, 위 검색어로 찾은 후보의 사진을 원본 영상·사진과 하나씩 비교해 순위를 매겨요.</span></div>` : ''}
+          ${env.link ? `<div class="hint" style="margin-top:8px">${a.web_find ? `웹 검색: ${a.web_find.meaning ? `원문 뜻 "${esc(a.web_find.meaning)}" · ` : ''}같은 상품 판매 페이지 ${a.web_find.titles?.length || 0}개${a.web_find.coupang_ids?.length ? ` · 쿠팡 상품 번호 ${a.web_find.coupang_ids.length}개` : ''}${a.web_find.titles?.length ? `<br><span class="faint">${a.web_find.titles.slice(0, 3).map(esc).join('<br>')}</span>` : ''}<br>` : ''}${a.alt_names?.length ? `다른 이름: ${esc(a.alt_names.join(' · '))}<br>` : ''}쿠팡 검색에 쓴 검색어: ${esc((a.link_rank?.queries?.length ? a.link_rank.queries : a.searched_queries || a.search_queries || []).join(' · ') || '아직 없음')}${a.link_rank?.compared != null ? `<br>영상·사진과 비교한 후보 ${a.link_rank.compared}개` : ''}<br><span class="faint">쿠팡은 사진으로 검색할 수 없어서, 위 검색어로 찾은 후보의 사진을 원본 영상·사진과 하나씩 비교해 순위를 매겨요.</span></div>` : ''}
           <div class="row" style="margin-top:8px"><button class="btn sm" id="saveAttrs">저장 후 재판정</button>${p().source_post ? '<button class="btn sm" id="extract" data-busy="분석 중…">원본 게시물에서 AI 추출</button>' : ''}</div></details>
         <div id="searchOut" style="margin-top:10px">${searchErr ? errorBox(searchErr) : ''}</div>
         ${!sel && cands.length && cands.every(boxed) ? '<div class="alert warn" style="margin-top:12px"><b>모든 후보의 쿠팡 사진이 상자 모습이에요.</b>상품의 실제 모습을 알 수 없어 진행할 수 없어요. 다른 검색어로 찾아보거나 다른 상품으로 시작하세요.</div>' : ''}
@@ -377,6 +379,19 @@ async function stepMatch(env) {
     body.querySelector('#rerank')?.addEventListener('click', (e) => busy(e.currentTarget, async () => {
       try { const r = await api.run(`/products/${id}/link/rank`, {}); await env.reload(); draw(); if (r.message) toast(r.message); } catch (x) { await env.reload().catch(() => {}); draw(x); }
     }));
+    body.querySelector('#byUrl').onsubmit = (e) => {
+      e.preventDefault();
+      const url = body.querySelector('#cpUrl').value.trim();
+      if (!url) { toast('쿠팡 상품 주소를 붙여 넣어 주세요.', 'bad'); return; }
+      busy(e.submitter, async () => {
+        try {
+          const r = await api.run(`/products/${id}/coupang/url`, { url, name: body.querySelector('#cpName').value.trim() });
+          await env.reload(); draw();
+          const c = r.candidate;
+          if (c) toast(c.sim_level ? `추가했어요: ${c.name.slice(0, 30)} · 일치도 ${c.sim_score}%` : `추가했어요: ${c.name.slice(0, 30)}`);
+        } catch (x) { body.querySelector('#searchOut').innerHTML = errorBox(x); }
+      });
+    };
     body.querySelector('#saveAttrs').onclick = (e) => busy(e.currentTarget, async () => {
       await api.patch(`/products/${id}`, { attributes: Object.fromEntries(new FormData(body.querySelector('#attrs'))) });
       await api.post(`/products/${id}/coupang/rescore`); await env.reload(); draw();

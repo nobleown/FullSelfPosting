@@ -1649,6 +1649,22 @@ test('네이버쇼핑 인기검색어: 데이터랩 분야별 순위 20개 + 전
   naver._cache.clear();
   await assert.rejects(() => naver.popular({ cid: '50000004' }), (e) => e.code === 'PROVIDER_BAD_RESPONSE');
   bad.restore();
+  // 쿠키 없는 요청을 막으면: 데이터랩 화면을 한 번 열어 쿠키를 받고 다시 요청
+  naver._cache.clear();
+  const cookies = [];
+  const ck = mockFetch([
+    [/sCategory\.naver/, () => new Response('<html>ok</html>', { status: 200, headers: { 'set-cookie': 'NNB=abc123; Path=/; Domain=.naver.com' } })],
+    [/getCategoryKeywordRank/, (u, o) => {
+      const c = (o.headers || {}).cookie || '';
+      cookies.push(c);
+      return c.includes('NNB=abc123') ? json(200, { ranks: [{ rank: 1, keyword: '전기포트' }] }) : new Response('<html>login</html>', { status: 200 });
+    }],
+  ]);
+  const ok = await naver.popular({ cid: '50000003' });
+  ck.restore();
+  assert.equal(ok.items[0].keyword, '전기포트');
+  assert.equal(cookies[0], '', '처음엔 쿠키 없이');
+  assert.ok(cookies[1].includes('NNB=abc123'), '화면에서 받은 쿠키로 재시도');
 });
 
 test('사용기 영상 캡처 같은 역동적 장면: ③④는 같은 영상의 연속 두 장면(④는 ③ 결과를 이전 프레임으로), AI 티 방지 지시·검수', async () => {
@@ -3823,7 +3839,7 @@ test('링크 쿠팡 후보: 영상·사진과 비교해 일치도 순으로 정�
     const pid4 = await mkProduct([[731, '도우스 마이포트 1.4L 휴대용 접이식 멀티포트', 'c731'], [732, '분홍 돼지 전기컵 350ml', 'c732']]);
     const old = matching.listCandidates(pid4).find((c) => c.coupang_product_id === '731');
     db.run("UPDATE products SET matched_candidate_id = ?, match_status = 'matched_manual', affiliate = ? WHERE id = ?", old.id, JSON.stringify({ shorten_url: 'https://link.coupang.com/a/OLD' }), pid4);
-    products.patch(U, pid4, { attributes: { link_match: { kind: 'similar', confidence: 0.7, reason: '접이식 구조와 휴대용 손잡이', candidate_id: old.id, name: old.name, at: db.now() } } });
+    products.patch(U, pid4, { attributes: { link_match: { kind: 'similar', level: 'similar', confidence: 0.7, reason: '접이식 구조와 휴대용 손잡이', candidate_id: old.id, name: old.name, at: db.now() } } });
     await assets.saveBuffer({ ownerId: U, productId: pid4, buffer: otherImg, kind: 'original_image', sourceType: 'coupang', rights: 'supplier', rightsNote: '쿠팡파트너스 상품 이미지 (상품 ID 731)', allowDuplicate: true });
     assert.equal(li.pickedBy(products.getOwned(pid4, U)), 'legacy_auto');
     const r4 = await li.rankCandidates(U, pid4, { broaden: false, autoPick: true });
@@ -3867,6 +3883,111 @@ test('링크 상품 식별: 중국식 직역 대신 한국 쇼핑 용어, 외형
   assert.equal(a.identify_v, matching.IDENTIFY_V);
   assert.deepEqual(a.search_queries, ['돼지 전기 보온컵', '휴대용 전기 보온컵', '분홍 돼지 얼굴 전기 보온컵', '휴대용 전기포트']);
   assert.ok(matching.relevant(a, { name: '꿀꿀 돼지 머그 전기컵' }), '외형 단어(돼지)도 관련 후보로 봄');
+});
+
+test('링크 상품 다시 찾기: 예전 자동 선택 해제 → 웹에서 같은 상품(판매 상품명·쿠팡 번호) → 그 상품명으로 쿠팡 새로 검색 → 사진 비교, 쿠팡 주소로 직접 추가', async () => {
+  const li = require('../server/services/linkimport');
+  const prep = require('../server/services/linkprep');
+  const { execFileSync } = require('node:child_process');
+  const U = 821;
+  db.run("INSERT OR IGNORE INTO users (id, email, name, password_hash, role) VALUES (?, 'link7@x.co', 'l', 'x', 'member')", U);
+  creds.save(U, 'gemini', { api_key: 'g-link7-key-0123456789' });
+  creds.save(U, 'coupang', { access_key: 'ak-l7', secret_key: 'sk-l7' });
+  const tex = (name, src) => { const f = `${dir}/${name}`; execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', `${src}=size=600x800`, '-frames:v', '1', f]); return fs.readFileSync(f); };
+  const snsImg = tex('l7-sns.jpg', 'testsrc');
+  const otherImg = tex('l7-other.jpg', 'mandelbrot');
+  const post = Number(db.run(`INSERT INTO threads_posts (owner_id, remote_id, username, text, media, posted_at, observed_at, is_shopping, shopping_signals, status, reject_reasons, provider, platform)
+    VALUES (?, 'xhs-pig7', 'u', '谁家小猪还会烧水呀🥣 软乎乎小猪养生杯', '[]', ?, ?, 1, '["link"]', 'accepted', '[]', 'tikhub', 'xiaohongshu')`, U, db.now(), db.now()).lastInsertRowid);
+  const pid = products.createFromPost(U, post).id;
+  products.patch(U, pid, { options: { source_mode: 'link', ai_image: false, ai_video: false },
+    attributes: { link_import: { platform: 'xiaohongshu', imported_at: db.now() }, extracted_at: db.now(), identify_v: matching.IDENTIFY_V, product_name: '돼지 모양 전기 보온컵', category: '전기 보온컵', look: '분홍 돼지 얼굴 모양', search_queries: ['미니 양생포트'], searched_queries: ['미니 양생포트'] } });
+  await assets.saveBuffer({ ownerId: U, productId: pid, buffer: snsImg, kind: 'original_image', sourceType: 'xiaohongshu', rights: 'sns_original', rightsNote: '샤오홍슈 원본 사진 1', allowDuplicate: true });
+  // 예전 '자동으로 만들기'가 고른 접이식 멀티포트 (level 까지 저장돼 있었음)
+  db.run("INSERT INTO coupang_candidates (product_id, coupang_product_id, name, price, image, url, is_rocket, score, verdict, evidence, image_view) VALUES (?, '500', '도우스 마이포트 1.4L 휴대용 접이식 멀티포트', 33800, 'https://img/c500.jpg', 'x', 1, 0, 'review', '[]', 'visible')", pid);
+  const oldC = db.one("SELECT id FROM coupang_candidates WHERE product_id = ? AND coupang_product_id = '500'", pid).id;
+  db.run("UPDATE products SET matched_candidate_id = ?, match_status = 'matched_manual', affiliate = ? WHERE id = ?", oldC, JSON.stringify({ shorten_url: 'https://link.coupang.com/a/OLD' }), pid);
+  products.patch(U, pid, { attributes: { link_match: { kind: 'similar', level: 'similar', confidence: 0.8, reason: '접이식 구조', candidate_id: oldC, name: '도우스 마이포트', at: db.now() } } });
+  assert.equal(li.pickedBy(products.getOwned(pid, U)), 'legacy_auto', 'level 이 있어도 지금 방식으로 비교된 적 없으면 예전 자동 선택');
+
+  const searched = [];
+  const grounded = [];
+  let judgeBy = {};
+  const mk = mockFetch([
+    [/generateContent/, (u, o) => {
+      const body = JSON.parse(o.body);
+      const t = body.contents[0].parts.map((x) => x.text || '').join(' ');
+      if (body.tools) {
+        grounded.push(body);
+        return json(200, { candidates: [{ content: { parts: [{ text: '찾았어요.\n{"meaning":"아기 돼지 모양 전기 건강컵","titles":["[꿀꿀] 아기돼지 캐릭터 전기포트 휴대용 미니 전기컵 400ml","돼지 전기컵 여행용 포트"],"coupang_ids":["9805424280"],"keywords":["돼지 캐릭터 전기포트","아기돼지 전기컵"]}' }] },
+          groundingMetadata: { groundingChunks: [{ web: { uri: 'https://vertexaisearch.example/r1', title: 'coupang.com' } }], webSearchQueries: ['아기돼지 전기컵 쿠팡'] } }] });
+      }
+      if (t.includes('후보마다 SNS 속 상품과 얼마나 같은지')) {
+        const names = [...t.matchAll(/후보 (\d+): ([^(\n]+?)(?: \(|\n|$)/g)].map((m) => [Number(m[1]), m[2].trim()]);
+        return geminiReply({ sns_text: '', queries: [], items: names.map(([n, name]) => ({ n, model_match: 'unknown', view: 'visible', reason: '', ...(judgeBy[name] || { level: 'different', score: 5 }) })) });
+      }
+      const ids = body.contents[0].parts.map((x) => x.text?.match(/\[상품 (\d+)\]/)?.[1]).filter(Boolean).map(Number);
+      return geminiReply({ items: ids.map((id) => ({ id, view: 'visible' })) });
+    }],
+    [/products\/search/, (u) => {
+      const kw = new URL(u).searchParams.get('keyword');
+      searched.push(kw);
+      const items = kw === '분홍 돼지 전기컵' ? [{ productId: 9163552065, productName: '분홍 돼지 전기컵 350ml', productImage: 'https://img/c9163.jpg' }]
+        : [{ productId: 9658732639, productName: '아기돼지 전기컵 휴대용 미니포트', productImage: 'https://img/c9658.jpg' }, { productId: 600, productName: '스텐 전기포트 1.7L', productImage: 'https://img/c600.jpg' }];
+      return json(200, { rCode: '0', data: { productData: items.map((x) => ({ ...x, productPrice: 25000, productUrl: 'y' })) } });
+    }],
+    [/www\.coupang\.com\/vp\/products\/9805424280/, () => new Response('<html><head><meta property="og:title" content="아기돼지 캐릭터 전기포트 휴대용 미니 전기컵 400ml - 쿠팡!"><meta property="og:image" content="//img/same9805.jpg"></head></html>', { status: 200 })],
+    [/www\.coupang\.com\/vp\/products\/9163552065/, () => new Response('<html>Access Denied</html>', { status: 403 })],
+    [/deeplink/, (u, o) => {
+      const id = JSON.parse(o.body).coupangUrls[0].match(/products\/(\d+)/)[1];
+      return json(200, { rCode: '0', data: [{ originalUrl: `https://www.coupang.com/vp/products/${id}`, shortenUrl: `https://link.coupang.com/a/L${id}`, landingUrl: `https://link.coupang.com/re/AFFSDP?lptag=AF1&pageKey=${id}` }] });
+    }],
+    [/^https:\/\/img\/same/, () => bin(snsImg, 'image/jpeg')],
+    [/^https:\/\/img\//, () => bin(otherImg, 'image/jpeg')],
+  ]);
+  try {
+    judgeBy = {
+      '도우스 마이포트 1.4L 휴대용 접이식 멀티포트': { level: 'related', score: 35, reason: '돼지 모양 아님' },
+      '아기돼지 캐릭터 전기포트 휴대용 미니 전기컵 400ml': { level: 'similar', score: 84, reason: '같은 돼지 얼굴 컵' },
+      '아기돼지 전기컵 휴대용 미니포트': { level: 'similar', score: 80, reason: '돼지 얼굴 컵, 손잡이 다름' },
+      '분홍 돼지 전기컵 350ml': { level: 'similar', score: 82 },
+    };
+    const st = await prep.runNow(U, pid);
+    assert.equal(st.status, 'done', JSON.stringify(st));
+    // 웹 검색: 원본 사진을 함께 보내고, 중국어 뜻 → 한국 판매 상품명
+    assert.equal(grounded.length, 1);
+    assert.ok(grounded[0].contents[0].parts.some((x) => x.inlineData), '원본 사진을 같이 보냄');
+    assert.ok(grounded[0].contents[0].parts[0].text.includes('小猪养生杯'));
+    const a = products.decorate(products.getOwned(pid, U)).attributes;
+    assert.equal(a.web_find.meaning, '아기 돼지 모양 전기 건강컵');
+    assert.deepEqual(a.web_find.coupang_ids, ['9805424280']);
+    assert.equal(a.search_queries[0], '돼지 캐릭터 전기포트', '웹에서 찾은 판매 상품명 검색어가 맨 앞');
+    assert.equal(searched[0], '돼지 캐릭터 전기포트', '예전 검색어(미니 양생포트) 대신 새 검색어로 다시 검색');
+    assert.ok(!searched.includes('미니 양생포트'));
+    // 웹에서 찾은 쿠팡 번호: 검색 결과에 없어도 상품 페이지에서 이름·사진을 읽어 후보로 → 원본과 같은 사진이라 같은 상품으로 자동 선택
+    const c9805 = matching.listCandidates(pid).find((c) => c.coupang_product_id === '9805424280');
+    assert.equal(c9805.name, '아기돼지 캐릭터 전기포트 휴대용 미니 전기컵 400ml');
+    assert.deepEqual([c9805.sim_level, c9805.photo_match], ['identical', 1]);
+    const pp = products.decorate(products.getOwned(pid, U));
+    assert.equal(pp.matched_candidate_id, c9805.id, '예전 선택을 풀고 같은 상품을 고름');
+    assert.equal(pp.attributes.link_match.by, 'auto');
+    assert.equal(pp.affiliate.shorten_url, 'https://link.coupang.com/a/L9805424280');
+    assert.match(st.message, /예전에 자동으로 골랐던 "도우스 마이포트[^"]*"은\(는\) 원본과 같은 상품이 아니라서 선택을 풀었어요/);
+    assert.match(st.message, /같은 상품을 찾아 골라 뒀어요/);
+    assert.ok(db.one("SELECT * FROM budget_ledger WHERE owner_id = ? AND note LIKE '쿠팡 같은 상품 웹 검색%'", U));
+
+    // 쿠팡 주소로 직접 추가: 상품 페이지가 막히면 상품명으로 검색해 같은 번호를 찾고, 영상·사진과 비교
+    await assert.rejects(() => li.addCoupangUrl(U, pid, { url: 'https://www.coupang.com/vp/products/9163552065' }), (e) => e.code === 'COUPANG_NO_RESULT' && /상품명/.test(e.hint));
+    const r = await li.addCoupangUrl(U, pid, { url: '쿠팡 https://www.coupang.com/vp/products/9163552065?itemId=1', name: '분홍 돼지 전기컵' });
+    assert.equal(r.candidate.coupang_product_id, '9163552065');
+    assert.deepEqual([r.candidate.sim_level, r.candidate.sim_score], ['similar', 82], '추가한 상품도 사진 비교');
+    assert.equal(products.getOwned(pid, U).matched_candidate_id, c9805.id, '주소 추가가 고른 상품을 바꾸지 않음');
+    await assert.rejects(() => li.addCoupangUrl(U, pid, { url: 'https://example.com/x' }), (e) => e.code === 'VALIDATION');
+
+    // 사용자가 직접 고른 상품이 있으면 같은 링크를 다시 넣어도 그대로
+    const pick = matching.listCandidates(pid).find((c) => c.coupang_product_id === '9658732639');
+    await matching.confirmMatch(U, pid, pick.id); await li.afterConfirm(U, pid);
+    assert.equal(li.pickedBy(products.getOwned(pid, U)), 'user');
+  } finally { mk.restore(); creds.remove(U, 'gemini'); creds.remove(U, 'coupang'); }
 });
 
 test('샤오홍슈 사진: HEIF 주소는 JPEG 주소로 먼저 받고, 웹페이지가 오면 다음 주소, HEIC 파일은 heif-convert 로 JPEG (영상 오류 문구 안 씀)', async () => {
@@ -4015,11 +4136,14 @@ test('도우인 링크로 만들기: 글 읽기 → 원본 영상·첫 장면 �
 
     // 2) 상품 식별: 중국 글 안내 + 한국어 검색어 + 영상 중간 장면
     s = await prep.advance(U, pid);
-    assert.equal(s.step, 'match');
+    assert.equal(s.step, 'web');
     const idc = seen.gem.find((g) => g.t.includes('실제 상품을 식별'));
     assert.ok(idc.t.includes('도우인') && idc.t.includes('한국어로 쓰세요'));
     assert.ok(idc.imgs >= 3, `캡처 + 영상 중간 장면 2장 (${idc.imgs})`);
     assert.equal(products.getOwned(pid, U).title, '접이식 무선 미니 선풍기');
+    // 2-1) 웹에서 같은 상품 찾기 (결과가 없어도 다음 단계로)
+    s = await prep.advance(U, pid);
+    assert.equal(s.step, 'match');
 
     // 3) 쿠팡: 원본 장면과 쿠팡 사진을 함께 보고 일치도 순으로 정렬. 100% 같은 상품이 아니면 고르지 않고 준비 끝
     s = await prep.advance(U, pid);

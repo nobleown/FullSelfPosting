@@ -18,20 +18,39 @@ const cache = new Map();
 
 const kstDay = (offsetDays) => new Date(Date.now() + 9 * 3600000 - offsetDays * 86400000).toISOString().slice(0, 10);
 
-async function fetchRanks({ cid, day, gender, age, count = 20 }) {
+const PAGE = 'https://datalab.naver.com/shoppingInsight/sCategory.naver';
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
+let cookie = '';
+/** 데이터랩 화면을 한 번 열어 쿠키를 받는다 (쿠키 없는 요청을 막는 경우 대비) */
+async function primeCookie() {
+  try {
+    const r = await fetch(PAGE, { signal: AbortSignal.timeout(15000), headers: { 'user-agent': UA, accept: 'text/html', 'accept-language': 'ko-KR,ko;q=0.9' } });
+    const set = typeof r.headers.getSetCookie === 'function' ? r.headers.getSetCookie() : [r.headers.get('set-cookie')].filter(Boolean);
+    cookie = set.map((c) => String(c).split(';')[0]).filter(Boolean).join('; ');
+    await r.text().catch(() => '');
+    console.log(`[naver] 데이터랩 화면 HTTP ${r.status} · 쿠키 ${set.length}개`);
+  } catch (e) { console.warn(`[naver] 데이터랩 화면 연결 실패 ${e.message}`); }
+}
+
+async function fetchRanks({ cid, day, gender, age, count = 20 }, retried = false) {
   const body = new URLSearchParams({ cid, timeUnit: 'date', startDate: day, endDate: day, age: age || '', gender: gender || '', device: '', page: '1', count: String(count) }).toString();
   let r;
   try {
     r = await fetch(URL_RANK, {
       method: 'POST', body, signal: AbortSignal.timeout(15000),
-      headers: { 'content-type': 'application/x-www-form-urlencoded; charset=UTF-8', referer: 'https://datalab.naver.com/shoppingInsight/sCategory.naver', 'x-requested-with': 'XMLHttpRequest',
-        'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36' },
+      headers: { 'content-type': 'application/x-www-form-urlencoded; charset=UTF-8', referer: PAGE, origin: 'https://datalab.naver.com', 'x-requested-with': 'XMLHttpRequest',
+        accept: 'application/json, text/javascript, */*; q=0.01', 'accept-language': 'ko-KR,ko;q=0.9', 'user-agent': UA, ...(cookie ? { cookie } : {}) },
     });
   } catch (e) { throw new AppError('PROVIDER_NETWORK', { provider: 'naver', message: '네이버 데이터랩에 연결하지 못했어요.', detail: e.message }); }
   const text = await r.text();
   let j = null;
   try { j = JSON.parse(text); } catch { /* HTML 등 */ }
-  if (!r.ok || !j || !Array.isArray(j.ranks)) throw new AppError('PROVIDER_BAD_RESPONSE', { provider: 'naver', message: '네이버 인기검색어를 가져오지 못했어요.', detail: `HTTP ${r.status}: ${text.slice(0, 120)}` });
+  if (!r.ok || !j || !Array.isArray(j.ranks)) {
+    // 원인 확인용 (응답 앞부분만): 운영 로그에 남긴다
+    console.warn(`[naver] 인기검색어 응답 이상 HTTP ${r.status} ${r.headers.get('content-type') || ''} ${retried ? '(쿠키 받고 재시도)' : ''}: ${text.replace(/\s+/g, ' ').slice(0, 300)}`);
+    if (!retried) { await primeCookie(); return fetchRanks({ cid, day, gender, age, count }, true); }
+    throw new AppError('PROVIDER_BAD_RESPONSE', { provider: 'naver', message: '네이버 인기검색어를 가져오지 못했어요.', detail: `HTTP ${r.status}: ${text.slice(0, 120)}` });
+  }
   return { range: j.range || day, ranks: j.ranks.map((x) => ({ rank: Number(x.rank), keyword: String(x.keyword || '').trim() })).filter((x) => x.keyword) };
 }
 

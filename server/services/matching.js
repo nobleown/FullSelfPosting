@@ -228,6 +228,16 @@ async function searchCandidates(ownerId, productId, keyword) {
  * 후보를 지우지 않고 검색어로 더 찾아 보탠다 (링크로 만들기: 비슷한 상품을 넓게 찾을 때).
  * 쿠팡 검색 API 시간당 제한 때문에 최대 max 번. 새로 들어온 후보 ID 목록을 돌려준다.
  */
+/** 쿠팡 상품 하나를 후보에 넣기 (이미 있으면 그대로). 후보 id 반환 */
+function addCandidate(ownerId, productId, it) {
+  const attrs = db.J(products.getOwned(productId, ownerId).attributes, {});
+  const sc = scoreCandidate(attrs, it);
+  db.run(`INSERT INTO coupang_candidates (product_id, coupang_product_id, name, price, image, url, is_rocket, score, verdict, evidence)
+          VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(product_id, coupang_product_id) DO NOTHING`,
+  productId, String(it.coupang_product_id), it.name, it.price ?? null, it.image || null, it.url || `https://www.coupang.com/vp/products/${it.coupang_product_id}`, it.is_rocket ? 1 : 0, sc.score, sc.verdict, db.S(sc.evidence));
+  return db.one('SELECT id FROM coupang_candidates WHERE product_id = ? AND coupang_product_id = ?', productId, String(it.coupang_product_id))?.id || null;
+}
+
 async function searchMore(ownerId, productId, queries, { max = 2 } = {}) {
   const p = products.getOwned(productId, ownerId);
   const attrs = db.J(p.attributes, {});
@@ -466,4 +476,4 @@ function verifyAffiliate(d, productId) {
   return { ok: issues.length === 0, issues, passed };
 }
 
-module.exports = { IDENTIFY_V, unmatch, SIM_VERDICT, searchMore, subIdFor, searchPartnerUrl, partnerLink, cleanQueries, relevant, checkCandidateViews, assertVisible, VIEW_BLOCK, candidatePartnerLink, importCoupangImages, scoreCandidate, specTokens, extractAttributes, searchCandidates, rescore, visualCompare, listCandidates, confirmMatch, createAffiliateLink, verifyAffiliate };
+module.exports = { IDENTIFY_V, unmatch, addCandidate, SIM_VERDICT, searchMore, subIdFor, searchPartnerUrl, partnerLink, cleanQueries, relevant, checkCandidateViews, assertVisible, VIEW_BLOCK, candidatePartnerLink, importCoupangImages, scoreCandidate, specTokens, extractAttributes, searchCandidates, rescore, visualCompare, listCandidates, confirmMatch, createAffiliateLink, verifyAffiliate };

@@ -199,15 +199,15 @@ async function editImage({ ownerId, model, prompt, images, timeoutMs = 120000 })
  * Google 검색 그라운딩: 웹에서 확인되는 정보를 찾아 답하고 출처(URL)를 함께 반환한다.
  * (구조화 출력과 동시에 쓸 수 없어 텍스트로 받은 뒤 서버에서 JSON 을 추출한다)
  */
-async function groundedSearch({ ownerId, model, prompt, timeoutMs = 90000 }) {
-  return withTextModel(ownerId, model, (m) => groundedSearchWith({ ownerId, m, prompt, timeoutMs }));
+async function groundedSearch({ ownerId, model, prompt, parts = [], timeoutMs = 90000 }) {
+  return withTextModel(ownerId, model, (m) => groundedSearchWith({ ownerId, m, prompt, parts, timeoutMs }));
 }
 
-async function groundedSearchWith({ ownerId, m, prompt, timeoutMs }) {
+async function groundedSearchWith({ ownerId, m, prompt, parts = [], timeoutMs }) {
   const c = creds.resolve(ownerId, 'gemini');
   const r = await withThinking(m, (thinking) => request('gemini', `${base()}/models/${encodeURIComponent(m)}:generateContent`, {
     method: 'POST', headers: { 'x-goog-api-key': c.api_key, 'content-type': 'application/json' },
-    body: { contents: [{ role: 'user', parts: [{ text: prompt }] }], tools: [{ google_search: {} }], generationConfig: { temperature: 0.2, ...(thinking ? { thinkingConfig: thinking } : {}) } },
+    body: { contents: [{ role: 'user', parts: [{ text: prompt }, ...parts] }], tools: [{ google_search: {} }], generationConfig: { temperature: 0.2, ...(thinking ? { thinkingConfig: thinking } : {}) } },
     ownerId, timeoutMs,
   }));
   const cand = r.body?.candidates?.[0];

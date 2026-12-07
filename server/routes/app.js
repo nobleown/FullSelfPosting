@@ -240,8 +240,15 @@ r.post('/products/:id/link/prep', auth.requireFeature('match'), (req, res) => re
 r.post('/products/:id/link/rank', auth.requireFeature('match'), heavy('link_rank', (req) => req.params.id, async (req) => {
   const pid = int(req.params.id);
   products.getOwned(pid, uid(req));
-  const r2 = await linkimport.rankCandidates(uid(req), pid, { broaden: true, reidentify: true });
-  return { message: r2.message, candidates: matching.listCandidates(pid) };
+  // 식별(방식이 바뀐 경우) → 웹에서 같은 상품 찾기 → 쿠팡 새로 검색 → 영상·사진 비교까지 바로 진행
+  const st = await require('../services/linkprep').runNow(uid(req), pid);
+  return { message: st?.message || null, link_prep: st, candidates: matching.listCandidates(pid) };
+}));
+// 쿠팡에서 직접 찾은 상품 주소로 후보 추가 (링크 상품이면 영상·사진과 바로 비교)
+r.post('/products/:id/coupang/url', auth.requireFeature('match'), heavy('coupang_url', (req) => req.params.id, async (req) => {
+  const pid = int(req.params.id);
+  products.getOwned(pid, uid(req));
+  return linkimport.addCoupangUrl(uid(req), pid, { url: String(req.body?.url || ''), name: String(req.body?.name || '') });
 }));
 r.post('/products/:id/coupang/rescore', (req, res) => res.json({ candidates: matching.rescore(uid(req), int(req.params.id)) }));
 r.post('/products/:id/coupang/:cid/visual', a(async (req, res) => res.json({ candidates: await matching.visualCompare(uid(req), int(req.params.id), int(req.params.cid)) })));
@@ -269,7 +276,7 @@ r.post('/products/discover', auth.requireFeature('collect'), heavy('discover', (
   if (linkimport.isLinkUrl(q)) {
     if (req.user?.role !== 'admin' && req.user?.features?.match === false) throw new AppError('FEATURE_DISABLED');
     const out = await linkimport.start(uid(req), q);
-    return { product: out.product, link_prep: out.link_prep, link: out.post };
+    return { product: out.product, link_prep: out.link_prep, kept: out.kept, link: out.post };
   }
   if (/^https?:\/\//.test(q)) {
     if (!collector.parseThreadsUrl(q)) throw new AppError('POST_URL_INVALID');

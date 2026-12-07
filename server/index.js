@@ -49,6 +49,15 @@ function bootDiagnostics() {
         console.log(`[diag] job=${j.id} product=${pr?.id} posts=${JSON.stringify(posts)} scene=${JSON.stringify({ v: ss.version, st: ss.status, reason: ss.reason, src: ss.source?.kind, frames: (ss.frame_files || []).length, use: ss.has_usage_scene, match: ss.function_matches_product, mism: ss.mismatch_ko, tf: ss.has_transformation, tr: String(ss.transformation || '').slice(0, 200), km: String(ss.key_moment || '').slice(0, 200), hook: String(ss.hook_scene || '').slice(0, 300), fn: String(ss.function_shown || '').slice(0, 160) })} creative=${JSON.stringify({ a: at.creative?.angle_id, src: !!at.creative?.from_source, scene: String(at.creative?.scene || '').slice(0, 200), op: at.creative?.operation ? Object.fromEntries(Object.entries(at.creative.operation).map(([k, v]) => [k, String(v).slice(0, 100)])) : null })}`);
       } catch (e) { console.log(`[diag] job=${j.id} scene diag 실패 ${e.message}`); }
     }
+    // 최근 링크 상품의 쿠팡 매칭 상태 (상품명·검색어·후보 순위만)
+    try {
+      const li = require('./services/linkimport');
+      for (const pr of db.all("SELECT * FROM products WHERE json_extract(options, '$.source_mode') = 'link' AND archived = 0 ORDER BY updated_at DESC LIMIT 3")) {
+        const at = db.J(pr.attributes, {});
+        const top = db.all('SELECT coupang_product_id AS id, sim_level AS l, sim_score AS s, substr(name,1,24) AS n FROM coupang_candidates WHERE product_id = ? ORDER BY COALESCE(sim_score, -1) DESC LIMIT 4', pr.id);
+        console.log(`[diag] link product=${pr.id} title=${String(pr.title).slice(0, 30)} matched=${pr.matched_candidate_id || '-'} by=${li.pickedBy(pr) || '-'} prep=${at.link_prep?.status || '-'}/${at.link_prep?.step || '-'} err=${String(at.link_prep?.error || '').slice(0, 120)} v=${at.identify_v || '-'} look=${at.look || '-'} queries=${JSON.stringify(at.search_queries || [])} searched=${JSON.stringify(at.searched_queries || [])} web=${JSON.stringify(at.web_find ? { m: at.web_find.meaning, t: (at.web_find.titles || []).slice(0, 3), ids: at.web_find.coupang_ids, k: at.web_find.keywords } : null)} top=${JSON.stringify(top)}`);
+      }
+    } catch (e) { console.log(`[diag] link diag 실패 ${e.message}`); }
     const errs = db.all("SELECT created_at, area, code, substr(message,1,200) AS m FROM error_logs WHERE created_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-3 hours') ORDER BY id DESC LIMIT 25");
     console.log(`[diag] errors(3h) ${JSON.stringify(errs)}`);
   } catch (e) { console.warn('[diag] 실패', e.message); }

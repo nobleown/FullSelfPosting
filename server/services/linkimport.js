@@ -481,13 +481,14 @@ async function start(ownerId, input) {
   // 원본 소재·상품 식별·쿠팡 후보 비교까지 서버에서 준비 (쿠팡 상품은 사용자가 쿠팡 매칭에서 고름)
   // 같은 링크를 다시 넣으면: 사용자가 직접 고른 쿠팡 상품이 있거나 지금 방식으로 이미 비교를 마친 경우만 그대로 두고,
   // 예전 방식(자동으로 만들기·옛 식별)으로 고른 상품이면 식별·검색·비교를 다시 한다.
+  // 같은 링크를 다시 넣으면 처음부터 다시 찾는다 (사용자가 직접 고른 쿠팡 상품이 있을 때만 그대로 둠)
   const prep = require('./linkprep');
   const cur2 = products.getOwned(product.id, ownerId);
   const st = prep.state(cur2);
-  const a2 = db.J(cur2.attributes, {});
-  const current = st?.status === 'running' || (st?.status === 'done' && a2.link_rank && a2.identify_v === require('./matching').IDENTIFY_V);
-  const link_prep = current || pickedBy(cur2) === 'user' ? st : prep.start(ownerId, product.id, { force: true });
-  return { product: products.decorate(products.getOwned(product.id, ownerId)), link_prep, post: { platform: post.platform, kind: post.kind } };
+  const kept = pickedBy(cur2) === 'user';
+  const link_prep = st?.status === 'running' || kept ? st : prep.start(ownerId, product.id, { force: true });
+  console.log(`[link] 상품 찾기 #${product.id}: ${kept ? '직접 고른 쿠팡 상품 유지' : `준비 시작 (${link_prep?.step})`}`);
+  return { product: products.decorate(products.getOwned(product.id, ownerId)), link_prep, kept, post: { platform: post.platform, kind: post.kind } };
 }
 
 const isLink = (p) => db.J(p?.options, {}).source_mode === 'link';
@@ -500,8 +501,10 @@ function pickedBy(p) {
   const a = db.J(p.attributes, {});
   const lm = a.link_match;
   if (lm?.by) return lm.candidate_id === p.matched_candidate_id ? lm.by : 'user';
-  if (lm && !lm.level && lm.candidate_id === p.matched_candidate_id) return 'legacy_auto';
   if (lm && a.link_rank?.picked === p.matched_candidate_id) return 'auto';
+  // 예전 '자동으로 만들기'가 고른 상품: by 없이 저장됐고, 지금 방식(영상·사진 비교)으로 한 번도 비교된 적 없음
+  const sim = db.one('SELECT sim_level FROM coupang_candidates WHERE id = ?', p.matched_candidate_id)?.sim_level;
+  if (lm && lm.candidate_id === p.matched_candidate_id && !sim) return 'legacy_auto';
   return 'user';
 }
 const linkInfo = (p) => db.J(p?.attributes, {}).link_import || null;
@@ -789,7 +792,7 @@ const PHOTO_SAME = 5; // 64비트 중 다른 비트 5개 이하면 같은 사진
  *   - 자동 선택은 100%에 가까운 같은 상품일 때만 (autoPick). 아니면 쿠팡 매칭 화면에서 사용자가 고른다.
  * 돌려줌: { ranked, best, picked, message }
  */
-async function rankCandidates(ownerId, productId, { broaden = true, autoPick = false, research = false, reidentify = false } = {}) {
+async function rankCandidates(ownerId, productId, { broaden = true, autoPick = false, research = false, reidentify = false, only = null } = {}) {
   const matching = require('./matching');
   const gemini = require('../providers/gemini');
   const visual = require('./visual');
@@ -799,14 +802,22 @@ async function rankCandidates(ownerId, productId, { broaden = true, autoPick = f
     await matching.extractAttributes(ownerId, productId);
     research = true;
   }
+  // 누가 고른 상품인지는 비교 전에 판단 (비교하면 sim_level 이 생겨 예전 자동 선택과 구별되지 않음)
+  const byBefore = pickedBy(products.getOwned(productId, ownerId));
   let cands = matching.listCandidates(productId);
-  if (!cands.length || research) {
+  if (!only && (!cands.length || research)) {
     try { cands = (await matching.searchCandidates(ownerId, productId)).candidates; } catch (e) {
       if (e.code !== 'COUPANG_NO_RESULT') throw e;
       cands = [];
     }
   }
   const attrs = () => db.J(db.one('SELECT attributes FROM products WHERE id = ?', productId).attributes, {});
+  // 웹 검색에서 찾은 쿠팡 상품 번호는 검색 결과에 없어도 후보로 넣음 (상품 페이지에서 이름·사진 읽기)
+  const webIds = only ? [] : (attrs().web_find?.coupang_ids || []);
+  if (webIds.length) {
+    const added0 = await addByIds(ownerId, productId, webIds).catch((e) => { logError(ownerId, 'linkimport', e, { step: 'web_ids', product_id: productId }); return []; });
+    if (added0.length) cands = matching.listCandidates(productId);
+  }
   // SNS 속 상품 장면 (사진 또는 영상 첫 장면, 최대 3장)
   const srcParts = [];
   const srcHashes = [];
@@ -876,15 +887,20 @@ async function rankCandidates(ownerId, productId, { broaden = true, autoPick = f
     return n;
   };
   // 아직 비교 안 한 후보 (지금 고른 상품도 포함: 예전에 강제로 고른 상품이 정말 같은지 확인)
-  const unranked = (list) => list.filter((c) => !c.sim_level && c.image);
-  const selFirst = (list) => [...list.filter((c) => String(c.coupang_product_id) === pid), ...list.filter((c) => String(c.coupang_product_id) !== pid)];
-  // 1) 지금 후보 (최대 10개)
-  await judge(selFirst(unranked(cands)).slice(0, 10));
+  const unranked = (list) => list.filter((c) => !c.sim_level && c.image && (!only || only.includes(c.id)));
+  // 비교 순서: 지금 고른 상품 → 웹에서 찾은 번호 → 웹 판매 상품명·외형 단어가 많이 겹치는 후보
+  const a0 = attrs();
+  const words = [...new Set([a0.look, a0.category, ...(a0.web_find?.titles || []), ...(a0.web_find?.keywords || [])].join(' ').split(/\s+/).map(norm).filter((w) => w.length >= 2))];
+  const prio = (c) => (String(c.coupang_product_id) === pid ? 1000 : 0) + (webIds.includes(String(c.coupang_product_id)) ? 500 : 0) + words.filter((w) => norm(c.name).includes(w)).length;
+  const order = (list) => [...list].sort((x, y) => prio(y) - prio(x));
+  // 1) 지금 후보 (최대 20개, 10개씩)
+  const first = order(unranked(cands)).slice(0, 20);
+  for (let k = 0; k < first.length; k += 10) await judge(first.slice(k, k + 10));
   let ranked = matching.listCandidates(productId);
   // 예전 '자동으로 만들기'가 고른 상품이 같은 상품이 아니면 선택을 푼다 (비슷한 상품은 사용자가 직접 고르게)
   let released = null;
   const p1 = products.getOwned(productId, ownerId);
-  if (pickedBy(p1) === 'legacy_auto') {
+  if (!only && byBefore === 'legacy_auto') {
     const sel = ranked.find((c) => c.id === p1.matched_candidate_id);
     if (sel && sel.sim_level !== 'identical') {
       matching.unmatch(ownerId, productId);
@@ -894,14 +910,15 @@ async function rankCandidates(ownerId, productId, { broaden = true, autoPick = f
   }
   const exactFound = () => ranked.some((c) => c.sim_level === 'identical' && !['packaging', 'no_image'].includes(c.image_view));
   // 2) 100% 같은 상품이 없으면 외형 특징·다른 이름 검색어로 더 찾아 비교 (쿠팡 검색 최대 2번, 비슷한 상품만 있어도 더 찾음)
-  if (broaden && !exactFound()) {
+  if (broaden && !only && !exactFound()) {
     const a = attrs();
     const used = new Set((a.searched_queries || []).map((q) => String(q).replace(/\s/g, '')));
     const lookQ = a.look && a.category ? `${String(a.look).replace(/\s*(모양|형태)$/, '')} ${a.category}` : '';
     const qs = matching.cleanQueries([...(a.search_queries || []), lookQ, ...(a.alt_names || []), ...queries, snsText, [a.shape, a.category].filter(Boolean).join(' '), a.category], 12)
       .filter((q) => !used.has(q.replace(/\s/g, '')));
     const added = qs.length ? await matching.searchMore(ownerId, productId, qs, { max: 2 }) : [];
-    await judge(unranked(matching.listCandidates(productId).filter((c) => added.includes(c.id))).slice(0, 10));
+    const more = order(unranked(matching.listCandidates(productId).filter((c) => added.includes(c.id)))).slice(0, 20);
+    for (let k = 0; k < more.length; k += 10) await judge(more.slice(k, k + 10));
     ranked = matching.listCandidates(productId);
     console.log(`[link] 쿠팡 후보 더 찾기 #${productId}: 검색어 ${qs.slice(0, 2).join(', ') || '없음'} · 새 후보 ${added.length}개`);
   }
@@ -930,6 +947,91 @@ async function rankCandidates(ownerId, productId, { broaden = true, autoPick = f
   return { ranked, best, picked, message };
 }
 
+/** 웹 검색 방식 버전 */
+const WEB_V = 1;
+/** 판매 페이지 상품명 → 쿠팡 검색어 (괄호·대괄호·용량 숫자 등을 빼고 앞 5단어) */
+function shortTitle(t) {
+  return String(t || '').replace(/\[[^\]]*\]|\([^)]*\)|【[^】]*】/g, ' ').replace(/[,/|+]/g, ' ').replace(/\b\d+(\.\d+)?\s*(ml|l|L|ML|g|kg|cm|mm|개|매|입|p|P|W|w)\b/g, ' ')
+    .replace(/\s+/g, ' ').trim().split(' ').slice(0, 5).join(' ');
+}
+
+/**
+ * 웹에서 같은 상품 찾기 (Gemini 웹 검색 1회): 원본 사진·중국어 본문을 보고 한국 판매 페이지(쿠팡 우선)를 찾아
+ * 판매자들이 실제로 쓰는 상품명과 쿠팡 상품 번호를 얻는다. 그 상품명을 쿠팡 검색어 맨 앞에 둔다.
+ */
+async function webFind(ownerId, productId) {
+  const matching = require('./matching');
+  const gemini = require('../providers/gemini');
+  const visual = require('./visual');
+  const p = products.getOwned(productId, ownerId);
+  const a = db.J(p.attributes, {});
+  const post = p.source_post_id ? db.one('SELECT text, platform FROM threads_posts WHERE id = ?', p.source_post_id) : null;
+  const imgs = [];
+  for (const x of linkAssets(productId).filter((m) => m.asset_type === 'image').slice(0, 2)) {
+    try { const sm = await visual.shrink(assets.readFile(x), 768); if (sm) imgs.push(gemini.imagePart(sm.buf, sm.mime)); } catch { /* 사진 없이 본문으로 */ }
+  }
+  const label = PLATFORM_LABEL[post?.platform] || 'SNS';
+  const prompt = [
+    `첨부 사진과 아래 ${label} 게시물(중국어일 수 있음)의 상품과 같은 상품을, 한국 쇼핑몰에서 웹 검색으로 찾으세요. 쿠팡(coupang.com)을 가장 먼저, 없으면 네이버쇼핑·11번가·G마켓 등.`,
+    '1) 중국어 본문의 뜻을 먼저 한국어로 옮기세요 (예: 小猪养生杯 → 아기 돼지 건강컵 → 한국에서는 "돼지 전기컵"·"캐릭터 전기포트"·"휴대용 전기 보온컵"처럼 불러요).',
+    '2) 한국 판매자들이 상품명에 쓰는 여러 표현(품목·캐릭터·모양·기능)으로 여러 번 검색하세요.',
+    '3) 사진 속 상품과 모양·색·캐릭터가 같은 판매 페이지만 고르세요. 같은 품목이라도 모양이 다르면 빼세요.',
+    `참고(앞 단계 식별): ${[a.product_name, a.look, a.category].filter(Boolean).join(' · ') || '(없음)'}`,
+    '게시물 본문:', String(post?.text || '(없음)').slice(0, 800),
+    '반드시 아래 형식의 JSON 하나만 출력하세요 (설명 문장 금지):',
+    '{"meaning":"중국어 본문의 핵심 뜻 (한국어 한 줄)","titles":["찾은 같은 상품 판매 페이지의 상품명 그대로 (최대 5개)"],"coupang_ids":["찾은 쿠팡 주소 coupang.com/vp/products/숫자 의 숫자"],"keywords":["쿠팡 검색어 3~4개: 판매 페이지 상품명에 실제로 있는 단어 조합, 각 2~5단어"]}',
+  ].join('\n');
+  const r = await gemini.groundedSearch({ ownerId, prompt, parts: imgs });
+  const cost = settings.getSection('budget').gemini_search_krw || 0;
+  if (cost) require('./budget').recordSpent({ ownerId, productId, provider: 'gemini', modelId: r.model, krw: cost, note: `쿠팡 같은 상품 웹 검색 · 상품 #${productId}` });
+  const j = require('./productinfo').extractJson(r.text) || {};
+  const ids = [...new Set([...(Array.isArray(j.coupang_ids) ? j.coupang_ids : []), ...[...r.text.matchAll(/coupang\.com\/v[pm]\/products\/(\d{6,})/g)].map((m) => m[1])].map(String))].filter((x) => /^\d{6,}$/.test(x)).slice(0, 5);
+  const titles = (Array.isArray(j.titles) ? j.titles : []).map((t) => String(t).replace(/\s+/g, ' ').trim()).filter((t) => t.length >= 4).slice(0, 5);
+  const keywords = matching.cleanQueries([...(Array.isArray(j.keywords) ? j.keywords : []), ...titles.map(shortTitle)], 6);
+  const web = { v: WEB_V, at: db.now(), meaning: String(j.meaning || '').slice(0, 120), titles, coupang_ids: ids, keywords, searched: r.queries.slice(0, 6),
+    sources: r.sources.slice(0, 6).map((s) => ({ title: String(s.title || '').slice(0, 80), uri: s.uri })), model: r.model };
+  products.patch(ownerId, productId, { attributes: { web_find: web, search_queries: matching.cleanQueries([...keywords.slice(0, 3), ...(a.search_queries || [])], 5) } });
+  console.log(`[link] 웹에서 같은 상품 찾기 #${productId}: 뜻 "${web.meaning}" · 판매 상품명 ${titles.length}개 · 쿠팡 번호 ${ids.length}개 · 검색어 ${keywords.slice(0, 3).join(', ') || '없음'}`);
+  return web;
+}
+
+/** 쿠팡 상품 번호로 후보 넣기: 검색 결과에 없으면 상품 페이지에서 이름·사진을 읽음. 넣은 후보 id 목록 */
+async function addByIds(ownerId, productId, ids, { keyword = null, name = null } = {}) {
+  const matching = require('./matching');
+  const coupang = require('../providers/coupang');
+  const out = [];
+  for (const raw of ids) {
+    const id = String(raw?.productId || raw);
+    const have = db.one('SELECT id FROM coupang_candidates WHERE product_id = ? AND coupang_product_id = ?', productId, id);
+    if (have) { out.push(have.id); continue; }
+    let it = await coupang.productPage(id, raw?.itemId ? { itemId: raw.itemId, vendorItemId: raw.vendorItemId } : {});
+    // 페이지가 막히면 상품명·검색어로 쿠팡 검색해서 같은 번호를 찾음
+    for (const q of [name, keyword].filter(Boolean)) {
+      if (it) break;
+      try { it = (await coupang.search(ownerId, q, 10)).find((x) => x.coupang_product_id === id) || null; } catch (e) { logError(ownerId, 'match', e, { step: 'add_by_id', product_id: productId, query: q }); }
+    }
+    if (!it) { console.warn(`[link] 쿠팡 상품 ${id} 정보를 가져오지 못함 (#${productId})`); continue; }
+    const cid = matching.addCandidate(ownerId, productId, it);
+    if (cid) out.push(cid);
+  }
+  if (out.length) await matching.checkCandidateViews(ownerId, productId, out).catch((e) => logError(ownerId, 'match', e, { step: 'image_view', product_id: productId }));
+  return out;
+}
+
+/** 사용자가 쿠팡에서 찾은 상품 주소로 후보 추가 → 영상·사진과 비교 */
+async function addCoupangUrl(ownerId, productId, { url, name } = {}) {
+  const coupang = require('../providers/coupang');
+  const parsed = await coupang.parseProductUrl(url);
+  if (!parsed) throw new AppError('VALIDATION', { message: '쿠팡 상품 주소를 확인해 주세요. (예: https://www.coupang.com/vp/products/1234567890)' });
+  const ids = await addByIds(ownerId, productId, [parsed], { keyword: parsed.keyword, name: String(name || '').trim() || null });
+  if (!ids.length) {
+    throw new AppError('COUPANG_NO_RESULT', { message: '이 쿠팡 상품의 이름·사진을 가져오지 못했어요.', hint: '쿠팡 상품 페이지의 상품명을 복사해 "상품명" 칸에 같이 넣고 다시 추가해 주세요.', detail: parsed.productId });
+  }
+  if (isLink(products.getOwned(productId, ownerId))) await rankCandidates(ownerId, productId, { broaden: false, only: ids });
+  const c = db.one('SELECT * FROM coupang_candidates WHERE id = ?', ids[0]);
+  return { candidate: c, candidates: require('./matching').listCandidates(productId) };
+}
+
 /**
  * 링크 상품에서 쿠팡 상품을 고른 뒤: 같은 상품/비슷한 상품 표시(댓글 문구에 씀) + 파트너스 링크 + 쿠팡 사진
  * 원본 영상·사진이 있으면 그것을 게시 소재로 둔다.
@@ -951,4 +1053,4 @@ async function afterConfirm(ownerId, productId, { by = 'user' } = {}) {
 }
 const norm = (s) => String(s || '').toLowerCase().replace(/[\s\-_/·.,()[\]{}]+/g, '');
 
-module.exports = { parseLink, isLinkUrl, start, fetchPost, normalizeAweme, normalizeXhs, findXhsNote, xhsVideoUrls, importMedia, preferLinkMedia, linkAssets, useCoupangImages, rankCandidates, afterConfirm, pickedBy, isLink, linkInfo, firstFrame, threadsVideo, threadsImage, importImage, xhsJpegUrls, xhsImageUrl, imageKind, webNoteToApp, PLATFORM_LABEL };
+module.exports = { parseLink, isLinkUrl, start, fetchPost, normalizeAweme, normalizeXhs, findXhsNote, xhsVideoUrls, importMedia, preferLinkMedia, linkAssets, useCoupangImages, rankCandidates, afterConfirm, pickedBy, webFind, addByIds, addCoupangUrl, shortTitle, WEB_V, isLink, linkInfo, firstFrame, threadsVideo, threadsImage, importImage, xhsJpegUrls, xhsImageUrl, imageKind, webNoteToApp, PLATFORM_LABEL };

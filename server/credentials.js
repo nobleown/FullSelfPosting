@@ -15,6 +15,8 @@ const PROVIDERS = {
   coupang: { label: '쿠팡파트너스 API', fields: ['access_key', 'secret_key'], desc: '상품 검색·파트너스 링크 생성' },
   fal: { label: 'fal.ai', fields: ['api_key'], desc: 'AI 실사 이미지·영상 생성' },
   anthropic: { label: 'Claude API (Anthropic)', fields: ['api_key'], desc: '쇼핑 스레드 글 작성 (Claude Sonnet 5.5)' },
+  google_vision: { label: 'Google Cloud Vision (이미지 역검색)', fields: ['api_key'], desc: '샤오홍슈·도우인 상품 사진으로 같은 사진을 쓴 쿠팡 상품 페이지 찾기 (선택)' },
+  serpapi: { label: 'SerpApi · Google Lens (이미지 역검색)', fields: ['api_key'], desc: 'Google Lens 결과로 쿠팡 같은 상품 찾기 (선택, 유료 요금제)' },
 };
 
 function save(ownerId, provider, secretObj, meta = {}) {

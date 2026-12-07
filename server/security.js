@@ -87,7 +87,24 @@ function verifyMediaToken(token) {
   return Number(id);
 }
 
+/** 상품 매칭 사진 임시 주소 (이미지 역검색 공급자가 사진을 가져갈 수 있게, 짧게) */
+function signMatchImageToken(productId, name, ttlSec = 15 * 60) {
+  const exp = Math.floor(Date.now() / 1000) + ttlSec;
+  const payload = `${productId}.${name}.${exp}`;
+  const sig = crypto.createHmac('sha256', key()).update(`matchimg:${payload}`).digest('base64url').slice(0, 32);
+  return `${payload}.${sig}`;
+}
+function verifyMatchImageToken(token) {
+  const m = String(token).match(/^(\d+)\.([0-9a-f]{16}(?:-crop)?\.jpg)\.(\d+)\.([\w-]{32})$/);
+  if (!m) return null;
+  const [, pid, name, exp, sig] = m;
+  if (Number(exp) < Date.now() / 1000) return null;
+  const expect = crypto.createHmac('sha256', key()).update(`matchimg:${pid}.${name}.${exp}`).digest('base64url').slice(0, 32);
+  if (!crypto.timingSafeEqual(Buffer.from(expect), Buffer.from(sig))) return null;
+  return { productId: Number(pid), name };
+}
+
 module.exports = {
   checkPasswordPolicy, hashPassword, verifyPassword, randomToken, sha256,
-  encrypt, decrypt, mask, signMediaToken, verifyMediaToken,
+  encrypt, decrypt, mask, signMediaToken, verifyMediaToken, signMatchImageToken, verifyMatchImageToken,
 };

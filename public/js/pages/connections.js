@@ -10,6 +10,8 @@ const GUIDE = {
   tikhub: 'TikHub 대시보드의 API 토큰. 401=토큰 오류, 402=잔액/구독 부족, 400=요청 형식(엔드포인트) 오류로 구분해 안내합니다.',
   coupang: '쿠팡파트너스 > 추가 기능 > Open API 의 Access/Secret Key. 상품 검색 API는 시간당 호출 제한이 있습니다.',
   anthropic: 'Anthropic 콘솔(platform.claude.com) → API Keys 에서 발급한 키(sk-ant-로 시작)를 넣으세요. 결제 → 크레딧을 충전해야 호출돼요(선불, 쓴 만큼 차감). 연결하면 쇼핑 스레드 글 작성에 Claude Sonnet 5.5를 사용해요. 연결 테스트는 모델 정보 조회(무과금)로 확인합니다.',
+  google_vision: '선택 사항. Google Cloud 콘솔 → API 및 서비스 → "Cloud Vision API" 사용 설정 → 사용자 인증 정보에서 API 키를 만들어 넣으세요(결제 계정 필요, 월 1,000회 무료 뒤 1,000회당 약 $3.5). 넣으면 상품 찾기 때 원본 상품 사진으로 같은 사진을 쓴 쿠팡 페이지를 먼저 찾아요. 연결 테스트는 빈 요청으로 키만 확인합니다(무과금).',
+  serpapi: '선택 사항. serpapi.com 계정의 API Key. Google Lens 결과로 쿠팡 같은 상품을 찾아요(검색 1회당 요금제 1회 차감). 원본 상품 사진을 15분짜리 임시 주소로 SerpApi에 보내요. 연결 테스트는 계정 조회(무과금)입니다.',
   fal: 'fal.ai 대시보드 → API Keys 의 키 1개로 이미지 모델을 호출합니다(키는 모델별이 아님). 크레딧이 떨어지면 AI 이미지는 Gemini로 자동 전환돼요. 어떤 모델·화질을 쓸지는 이 사이트가 요청마다 정합니다. 연결 테스트는 무과금 상태 조회로만 확인합니다.',
 };
 const STATUS_LABEL = { connected: '연결됨', error: '오류', untested: '테스트 필요', not_configured: '미연결' };

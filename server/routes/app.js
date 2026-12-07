@@ -27,6 +27,8 @@ const providers = {
   coupang: require('../providers/coupang'),
   fal: require('../providers/fal'),
   anthropic: require('../providers/claude'),
+  google_vision: { test: require('../providers/reverseimage').tests.google_vision },
+  serpapi: { test: require('../providers/reverseimage').tests.serpapi },
 };
 const { AppError } = require('../errors');
 const { logError } = require('../services/logs');
@@ -288,6 +290,15 @@ r.post('/products/discover', auth.requireFeature('collect'), heavy('discover', (
 }));
 // 링크로 만든 상품: 쿠팡 이미지로 바꾸기 · 원본 다시 가져오기
 r.post('/products/:id/link/use-coupang', (req, res) => res.json(linkimport.useCoupangImages(uid(req), int(req.params.id))));
+// 상품 매칭에 쓴 원본 사진(영상 장면·상품 영역) 보기
+r.get('/products/:id/match-image/:name', (req, res, next) => {
+  products.getOwned(int(req.params.id), uid(req));
+  const file = require('../services/matchframes').filePath(int(req.params.id), req.params.name);
+  if (!file) return next(new AppError('NOT_FOUND'));
+  res.type('image/jpeg');
+  res.setHeader('Cache-Control', 'private, max-age=3600');
+  res.sendFile(file);
+});
 r.post('/products/:id/link/reimport', heavy('link_reimport', (req) => req.params.id, async (req) => {
   const pid = int(req.params.id);
   products.getOwned(pid, uid(req));

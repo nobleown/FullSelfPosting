@@ -136,7 +136,7 @@ function prepBadge(d) {
   return '';
 }
 // ================= 링크 상품 준비 진행 (원본 소재 → 상품 식별 → 쿠팡 후보 비교) =================
-const PREP_STEPS = [['media', '원본 영상·사진'], ['identify', '상품 식별'], ['web', '웹에서 같은 상품 찾기'], ['match', '쿠팡 후보 찾기·비교']];
+const PREP_STEPS = [['media', '원본 확보'], ['identify', '상품 사진 추출·분석'], ['web', '이미지 역검색·웹 검색'], ['match', '쿠팡 후보 검증·파트너스 검색']];
 function mountPrep(el, env, step) {
   if (!el || !env.link) return null;
   let timer = null;
@@ -150,6 +150,7 @@ function mountPrep(el, env, step) {
       <div class="row between" style="gap:8px;flex-wrap:wrap"><b>${run ? '⏳ 원본을 가져오고 쿠팡 후보를 비교하는 중' : '⚠️ 준비가 멈췄어요'}</b>
         ${run ? '' : '<button class="btn sm primary" data-prep-retry data-busy="다시 시작…">다시 시도</button>'}</div>
       <ol class="ap-steps">${PREP_STEPS.map(([, l], k) => `<li class="${k < i ? 'done' : k === i ? (run ? 'now' : 'stuck') : ''}">${k < i ? '✓' : `${k + 1}/${PREP_STEPS.length}`} ${l}</li>`).join('')}</ol>
+      ${run && st.phase ? `<div class="hint" style="margin-top:4px">지금: ${esc(st.phase)}</div>` : ''}
       <div class="hint" style="margin-top:6px">${st.error ? esc(st.error) : '다른 화면으로 가거나 창을 닫아도 서버에서 계속 진행돼요. 끝나면 쿠팡 후보를 일치도 순으로 보여드려요. 쿠팡 상품 선택·글 작성·발행은 직접 해요.'}</div>
     </div>`;
     const b = el.querySelector('[data-prep-retry]');
@@ -339,7 +340,8 @@ async function stepMatch(env) {
     abInfo.innerHTML = p().affiliate?.shorten_url ? (p().affiliate.via === 'search' ? '✓ 링크 생성 완료 (쿠팡이 단축 변환을 거부해 검색 API의 공식 파트너스 링크 사용)' : '✓ 링크 생성 완료') : '';
     // 링크 상품: 원본(SNS) 상품 장면을 위에 두고 쿠팡 후보와 눈으로 비교할 수 있게
     const src = env.link ? (env.assets || []).filter(isLinkAsset).slice(0, 6) : [];
-    const srcStrip = src.length ? `<div class="card"><div class="card-head"><div><h2>원본 상품 장면</h2><div class="hint">아래 쿠팡 후보와 비교해 보세요. 누르면 크게 보여요.</div></div></div>
+    const mimgs = env.link ? (a.match_images || []) : [];
+    const srcStrip = mimgs.length ? matchSourceCard(id, a) : src.length ? `<div class="card"><div class="card-head"><div><h2>원본 상품 장면</h2><div class="hint">아래 쿠팡 후보와 비교해 보세요. 누르면 크게 보여요.</div></div></div>
       <div class="row" style="gap:8px;overflow-x:auto;flex-wrap:nowrap">${src.map((x) => `<button type="button" class="th-m" data-src="${x.id}" data-type="${x.asset_type}" style="flex:0 0 auto;width:84px;height:84px;padding:0;border:0;border-radius:10px;overflow:hidden;position:relative">${x.thumb_url ? `<img src="${x.thumb_url}" alt="" style="width:100%;height:100%;object-fit:cover">` : ''}${x.asset_type === 'video' ? '<span class="badge th-vid">▶</span>' : ''}</button>`).join('')}</div></div>` : '';
     if (preparing()) {
       body.innerHTML = `${srcStrip}<div class="card"><div class="alert"><span class="spin" style="width:12px;height:12px"></span> 쿠팡 후보를 찾고 영상·사진 속 상품과 비교하는 중이에요. 끝나면 일치도 순으로 보여드려요.</div><div class="skeleton" style="height:90px;margin-top:10px"></div><div class="skeleton" style="height:90px;margin-top:10px"></div></div>`;
@@ -347,9 +349,10 @@ async function stepMatch(env) {
       return;
     }
     const rankMsg = env.link && !sel ? (a.link_rank?.message || (prep()?.status === 'done' ? prep().message : '')) : '';
+    const v2 = env.link && a.link_rank?.v === 2;
     body.innerHTML = `
       ${srcStrip}
-      ${rankMsg ? `<div class="alert ${a.link_rank?.best?.level === 'identical' ? '' : 'warn'}">${esc(rankMsg)}</div>` : ''}
+      ${v2 ? matchResultBanner(a, rankMsg) : rankMsg ? `<div class="alert ${a.link_rank?.best?.level === 'identical' ? '' : 'warn'}">${esc(rankMsg)}</div>` : ''}
       ${env.link && sel && a.link_match?.kind === 'similar' ? `<div class="alert warn">원본과 100% 같은 상품이 아니라 <b>비슷한 상품</b>으로 골랐어요${a.link_match.reason ? ` (${esc(a.link_match.reason)})` : ''}. 댓글에도 "비슷한 상품"이라고 밝혀요.</div>` : ''}
       ${sel && boxed(sel) ? `<div class="alert bad"><b>선택한 쿠팡 상품 사진이 상자 모습이에요.</b>상품의 실제 모습을 알 수 없어 다음 단계로 진행할 수 없어요. 아래에서 실물 사진이 있는 다른 후보를 고르세요.</div>` : ''}
       ${linkErr ? `<div class="alert bad"><b>파트너스 링크를 만들지 못했어요.</b> ${esc(linkErr.message)}${linkErr.hint ? `<div>${esc(linkErr.hint)}</div>` : ''}
@@ -368,7 +371,7 @@ async function stepMatch(env) {
           <div class="row" style="margin-top:8px"><button class="btn sm" id="saveAttrs">저장 후 재판정</button>${p().source_post ? '<button class="btn sm" id="extract" data-busy="분석 중…">원본 게시물에서 AI 추출</button>' : ''}</div></details>
         <div id="searchOut" style="margin-top:10px">${searchErr ? errorBox(searchErr) : ''}</div>
         ${!sel && cands.length && cands.every(boxed) ? '<div class="alert warn" style="margin-top:12px"><b>모든 후보의 쿠팡 사진이 상자 모습이에요.</b>상품의 실제 모습을 알 수 없어 진행할 수 없어요. 다른 검색어로 찾아보거나 다른 상품으로 시작하세요.</div>' : ''}
-        <div class="stack" style="margin-top:12px">${cands.length ? cands.map((c, k) => candCard(c, p().matched_candidate_id, env.link && c.sim_level ? k + 1 : 0, env.link)).join('')
+        <div class="stack" style="margin-top:12px">${cands.length ? (v2 ? candGroups(cands, p().matched_candidate_id) : cands.map((c, k) => candCard(c, p().matched_candidate_id, env.link && c.sim_level ? k + 1 : 0, env.link)).join(''))
           : sel ? '<div class="hint">다른 후보가 아직 없어요. 다른 상품으로 바꾸려면 쿠팡 검색을 누르세요.</div>' : ''}</div>
       </div>`;
     const doSearch = async (kw) => {
@@ -435,18 +438,73 @@ async function stepMatch(env) {
 }
 
 const SIM_BADGE = { identical: ['ok', '같은 상품'], similar: ['warn', '비슷한 상품'], related: ['', '같은 종류'], different: ['bad', '다른 품목 · 선택 불가'] };
+// ---- 링크 상품 매칭 결과 (지시서 §6: 같은 상품 확인 → 확인 필요 → 비슷한 상품, 공급자 상태) ----
+const CLASS_BADGE = { EXACT_VERIFIED: ['ok', '같은 상품 확인'], EXACT_UNCERTAIN: ['warn', '같은 상품 · 확인 필요'], SIMILAR: ['', '비슷한 상품'], REJECTED: ['bad', '제외'] };
+const LEGACY_CLASS = { identical: 'EXACT_UNCERTAIN', similar: 'SIMILAR', related: 'REJECTED', different: 'REJECTED' };
+const classOf = (c) => c.match_class || LEGACY_CLASS[c.sim_level] || null;
+const PATH_BADGE = { PARTNERS_EXACT_TITLE: ['ok', '실제 쿠팡 상품명으로 확인', '이미지 역검색·웹 검색에서 찾은 쿠팡 상품을, 실제 상품명 그대로 쿠팡파트너스 검색해서 같은 상품 번호를 확인했어요'], VERIFIED_DEEPLINK: ['', '쿠팡 주소 → 파트너스 링크', '파트너스 검색에는 없어서, 찾은 실제 쿠팡 주소를 파트너스 링크로 바꿨어요'], PARTNERS_FEATURES: ['', '특징 검색', '상품 특징 검색어로 쿠팡파트너스에서 찾은 후보'] };
+const PROVIDER_LABEL = { reverse_google_vision: '이미지 역검색 (Google Vision)', reverse_serpapi: '이미지 역검색 (Google Lens · SerpApi)', web_search: '웹 검색', coupang_search: '쿠팡파트너스 검색', coupang_deeplink: '쿠팡 링크 변환' };
+const PROVIDER_STATUS = { OK: ['ok', '정상'], NO_RESULTS: ['', '결과 없음'], NOT_CONFIGURED: ['', '미연결'], AUTH_ERROR: ['bad', '인증 오류'], RATE_LIMITED: ['warn', '호출 제한'], TIMEOUT: ['warn', '시간 초과'], ACCESS_RESTRICTED: ['bad', '권한·결제 필요'], ERROR: ['bad', '오류'] };
+const RESULT_LABEL = { EXACT_MATCH: ['ok', '같은 상품 확인'], EXACT_UNCERTAIN: ['warn', '같은 상품 추정 · 확인 필요'], SIMILAR_ONLY: ['warn', '비슷한 상품만'], NO_VERIFIED_MATCH: ['bad', '확인된 상품 없음'], NOT_DETERMINED: ['bad', '판단 못 함'] };
+const JOB_LABEL = { COMPLETED: '완료', PARTIAL: '일부 실패', FAILED: '실패', RUNNING: '진행 중', CANCELLED: '취소' };
+
+/** 매칭에 쓴 원본 사진 (영상 장면·상품 영역) + 상품 프로필 */
+function matchSourceCard(pid, a) {
+  const ms = a.match_images || [];
+  const prof = [a.name_zh && `중국어 상품명 ${a.name_zh}`, a.brand ? `브랜드 ${a.brand}` : a.brand_guess ? `브랜드 추정 ${a.brand_guess} (확인 안 됨)` : '', a.model ? `모델 ${a.model}` : a.model_guess ? `모델 추정 ${a.model_guess} (확인 안 됨)` : ''].filter(Boolean);
+  const srcN = a.match_sources || {};
+  return `<div class="card"><div class="card-head"><div><h2>원본 상품 사진</h2><div class="hint">원본 영상·사진에서 상품이 잘 보이는 장면만 골랐어요${srcN.video_sampled ? ` (영상 장면 ${srcN.video_sampled}장 중 흐리거나 겹치는 ${srcN.dropped || 0}장 제외)` : ''}. 누르면 크게 보여요.</div></div></div>
+    <div class="row" style="gap:8px;overflow-x:auto;flex-wrap:nowrap">${ms.map((m) => `<a href="/api/products/${pid}/match-image/${esc(m.crop || m.name)}" target="_blank" rel="noopener" style="flex:0 0 auto;width:84px;text-decoration:none"><img src="/api/products/${pid}/match-image/${esc(m.crop || m.name)}" alt="" style="width:84px;height:84px;object-fit:cover;border-radius:10px;display:block"><div class="faint" style="font-size:11px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(m.label || '')}</div></a>`).join('')}</div>
+    ${prof.length || a.must_match?.length ? `<div class="hint" style="margin-top:8px">${prof.map(esc).join(' · ')}${a.must_match?.length ? `${prof.length ? '<br>' : ''}꼭 같아야 하는 특징: ${a.must_match.map((x) => `<span class="badge">${esc(x)}</span>`).join(' ')}` : ''}</div>` : ''}</div>`;
+}
+
+/** 매칭 결과 요약: 결과·작업 상태·공급자 상태 */
+function matchResultBanner(a, msg) {
+  const r = a.link_rank || {};
+  const [rc, rl] = RESULT_LABEL[r.result] || ['', r.result || ''];
+  const prov = Object.entries(r.providers || {});
+  const notConfigured = prov.some(([k, v]) => k.startsWith('reverse_') && v === 'NOT_CONFIGURED') && !prov.some(([k, v]) => k.startsWith('reverse_') && v !== 'NOT_CONFIGURED');
+  const cn = r.counts || {};
+  return `<div class="alert ${r.result === 'EXACT_MATCH' ? '' : 'warn'}">
+    <div class="row" style="gap:6px;flex-wrap:wrap"><span class="badge ${rc}">${esc(rl)}</span><span class="badge">${esc(JOB_LABEL[r.status] || r.status || '')}</span><span class="faint">같은 상품 ${cn.exact || 0} · 확인 필요 ${cn.uncertain || 0} · 비슷한 상품 ${cn.similar || 0} · 비교 ${cn.compared || 0}개${r.searches != null ? ` · 쿠팡 검색 ${r.searches}번${r.cached ? `(캐시 ${r.cached})` : ''}` : ''}</span></div>
+    ${msg ? `<div style="margin-top:6px">${esc(msg)}</div>` : ''}
+    ${prov.length ? `<div class="row" style="gap:6px;flex-wrap:wrap;margin-top:6px">${prov.map(([k, v]) => { const [c, l] = PROVIDER_STATUS[v] || ['', v]; return `<span class="badge ${c}" title="${esc(k)}">${esc(PROVIDER_LABEL[k] || k)}: ${esc(l)}</span>`; }).join('')}</div>` : ''}
+    ${notConfigured ? '<div class="hint" style="margin-top:6px">이미지 역검색이 연결되지 않아 사진으로 쿠팡 페이지를 찾는 단계는 건너뛰었어요. <a href="#/connections">연결 설정</a>에서 Google Cloud Vision 또는 SerpApi 키를 넣으면 다음 매칭부터 사용해요 (유료, 키 없이도 나머지 검색은 동작해요).</div>' : ''}
+  </div>`;
+}
+
+/** 후보를 결과 묶음으로: 같은 상품 확인 → 확인 필요 → 비슷한 상품(최대 10개) → 비교 전 → 제외(접어 둠) */
+function candGroups(cands, selectedId) {
+  const g = { EXACT_VERIFIED: [], EXACT_UNCERTAIN: [], SIMILAR: [], none: [], REJECTED: [] };
+  for (const c of cands) (g[classOf(c)] || g.none).push(c);
+  const sec = (title, hint, list, total = list.length) => (list.length ? `<div style="margin-top:4px"><h3 style="margin:6px 0">${title} <span class="faint">${total > list.length ? `${list.length} / ${total}개 중 일치도 높은 순` : list.length}</span></h3>${hint ? `<div class="hint" style="margin-bottom:6px">${hint}</div>` : ''}<div class="stack">${list.map((c) => candCard(c, selectedId, 0, true)).join('')}</div></div>` : '');
+  const simShown = g.SIMILAR.slice(0, 10);
+  return [
+    sec('같은 상품 확인', '외형·구조·기능이 같고, 같은 사진·모델명·역검색 일치 같은 독립 증거가 있어요.', g.EXACT_VERIFIED),
+    sec('같은 상품일 가능성 · 확인 필요', '대부분 같지만 모델명·규격처럼 확인할 수 없는 부분이 있어요. 상세 페이지에서 확인하고 골라 주세요.', g.EXACT_UNCERTAIN),
+    sec('비슷한 상품', '같은 상품은 아니지만 품목·핵심 기능이 비슷해요. 고르면 글과 댓글에 "비슷한 상품"이라고 밝혀요.', simShown, g.SIMILAR.length),
+    sec('아직 비교하지 않은 후보', '', g.none),
+    g.REJECTED.length ? `<details style="margin-top:6px"><summary>제외한 후보 ${g.REJECTED.length}개 (품목·기능이 다르거나 판단 근거 부족)</summary><div class="stack" style="margin-top:8px">${g.REJECTED.map((c) => candCard(c, selectedId, 0, true)).join('')}</div></details>` : '',
+  ].join('');
+}
+
 function candCard(c, selectedId, rank = 0, link = false) {
-  const [cls, label] = (c.sim_level && SIM_BADGE[c.sim_level]) || VERDICT[c.verdict] || VERDICT.unchecked;
+  const cl = link ? classOf(c) : null;
+  const [cls, label] = (cl && c.match_class && CLASS_BADGE[cl]) || (c.sim_level && SIM_BADGE[c.sim_level]) || VERDICT[c.verdict] || VERDICT.unchecked;
   const sel = selectedId === c.id;
   const vb = VIEW_BADGE[c.image_view];
   const blockedView = ['packaging', 'unclear', 'no_image'].includes(c.image_view);
   const pct = c.sim_level ? c.sim_score : c.score;
+  const md = (() => { try { return typeof c.match_detail === 'string' ? JSON.parse(c.match_detail) : c.match_detail || null; } catch { return null; } })();
+  const pb = PATH_BADGE[c.search_path];
+  const chips = md?.v === 2 ? `<div class="row" style="gap:4px;flex-wrap:wrap">${(md.matched || []).map((x) => `<span class="badge ok" title="같은 특징">✓ ${esc(x)}</span>`).join('')}${(md.different || []).map((x) => `<span class="badge bad" title="다른 특징">✗ ${esc(x)}</span>`).join('')}${(md.unknown || []).map((x) => `<span class="badge" title="확인할 수 없는 특징">? ${esc(x)}</span>`).join('')}</div>${md.critical ? `<div class="hint" style="color:var(--bad)">중대한 차이: ${esc(md.critical)}</div>` : ''}${md.option_note ? `<div class="hint">옵션 차이: ${esc(md.option_note)}</div>` : ''}` : '';
   return `<div class="card" style="padding:14px;margin:0;${sel ? 'border-color:var(--brand)' : ''}">
     <div class="post" style="grid-template-columns:72px minmax(0,1fr)">
       ${c.image ? `<img class="thumb" style="height:72px" src="${esc(c.image)}" alt="" referrerpolicy="no-referrer" onerror="this.style.visibility='hidden'">` : '<div class="thumb" style="height:72px"></div>'}
       <div class="stack" style="gap:6px;min-width:0">
         <div style="font-weight:600;font-size:14px">${rank ? `<span class="faint">${rank}위 · </span>` : ''}${esc(c.name)}</div>
-        <div class="row" style="gap:6px"><span class="badge ${cls}">${label}</span>${link && !c.sim_level ? '<span class="badge" title="영상·사진과 아직 비교하지 않았어요. 위의 \'영상·사진과 다시 비교\'를 누르세요.">사진 비교 전</span>' : `<span class="badge">일치도 ${pct}%</span>`}${c.photo_match ? '<span class="badge ok" title="쿠팡 판매자가 원본 SNS와 같은 사진을 써요">같은 사진</span>' : ''}${c.price ? `<span class="faint num">${won(c.price)}</span>` : ''}${c.is_rocket ? '<span class="badge brand">로켓</span>' : ''}${vb ? `<span class="badge ${vb[0]}">${vb[1]}</span>` : ''}${sel ? '<span class="badge ok">선택됨</span>' : ''}</div>
+        <div class="row" style="gap:6px"><span class="badge ${cls}">${label}</span>${link && !c.sim_level ? '<span class="badge" title="영상·사진과 아직 비교하지 않았어요. 위의 \'영상·사진과 다시 비교\'를 누르세요.">사진 비교 전</span>' : md?.v === 2 ? `<span class="badge" title="확인한 항목 기준 일치 정도">일치도 ${md.observed ?? '-'}%</span><span class="badge" title="외형·구조·기능·브랜드·규격 중 확인할 수 있었던 비중">확인율 ${md.coverage ?? 0}%</span>` : `<span class="badge">일치도 ${pct}%</span>`}${pb ? `<span class="badge ${pb[0]}" title="${esc(pb[2])}">${pb[1]}</span>` : ''}${c.affiliate_status === 'ERROR' ? '<span class="badge bad" title="파트너스 링크로 바꾸지 못했어요">링크 확인 실패</span>' : ''}${c.photo_match ? '<span class="badge ok" title="쿠팡 판매자가 원본 SNS와 같은 사진을 써요">같은 사진</span>' : ''}${c.price ? `<span class="faint num">${won(c.price)}</span>` : ''}${c.is_rocket ? '<span class="badge brand">로켓</span>' : ''}${vb ? `<span class="badge ${vb[0]}">${vb[1]}</span>` : ''}${sel ? '<span class="badge ok">선택됨</span>' : ''}</div>
+        ${chips}
         ${c.sim_reason ? `<div class="hint">${esc(c.sim_reason)}</div>` : ''}
         <details><summary>판정 근거</summary><div class="table-wrap"><table class="table evidence"><tbody>
           ${c.evidence.map((e) => `<tr><td>${esc(e.field)}</td><td>${esc(e.expected)}</td><td>${esc(e.found)}</td><td>${e.result === 'match' ? '<span class="badge ok">일치</span>' : e.result === 'mismatch' ? '<span class="badge bad">불일치</span>' : '<span class="badge">확인 불가</span>'}</td></tr>`).join('')}

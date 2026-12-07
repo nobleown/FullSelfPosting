@@ -36,6 +36,15 @@ function createApp() {
   app.get('/healthz', (_req, res) => res.json({ ok: true, time: new Date().toISOString() }));
 
   /** Threads(Meta) 서버용 공개 미디어 URL — 서명·만료 토큰, 로그인 세션 불필요 */
+  // 상품 매칭 사진 임시 주소 (이미지 역검색 공급자용, 15분)
+  app.get('/mi/:token', (req, res, next) => {
+    const v = sec.verifyMatchImageToken(req.params.token);
+    const file = v && require('./services/matchframes').filePath(v.productId, v.name);
+    if (!file) return next(new AppError('NOT_FOUND'));
+    res.type('image/jpeg');
+    res.setHeader('Cache-Control', 'private, max-age=900');
+    return res.sendFile(file);
+  });
   app.get('/m/:token', (req, res, next) => {
     const id = sec.verifyMediaToken(req.params.token);
     if (!id) return next(new AppError('NOT_FOUND'));

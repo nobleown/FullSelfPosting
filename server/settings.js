@@ -23,6 +23,8 @@ const DEFAULTS = {
     fees_bps: 1000,              // 확인된 세금·결제 수수료 (해외 디지털 서비스 부가세 10% 기본)
     gemini_call_krw: 2,          // Gemini 분석/검수 1회 추정 비용
     gemini_search_krw: 2,        // Gemini 웹 검색(그라운딩) 1회 추정 비용 — 무료 한도 초과 시 약 53원/회로 조정
+    reverse_vision_krw: 6,       // Google Cloud Vision 웹 감지(이미지 역검색) 1회 — 월 1,000회 무료, 이후 1,000회당 약 $3.5
+    reverse_serpapi_krw: 23,     // SerpApi Google Lens 1회 — 요금제에 따라 다름(예: $75/5,000회)
     ffmpeg_job_krw: 1,           // 편집 변동 연산비
     storage_job_krw: 1,          // 저장/전송 변동비
     clip_cap_krw: 0,             // 시연 영상 1개 상한 (0 = 따로 두지 않음: 스레드 남은 한도 안에서만). 0보다 크면 영상은 스레드 한도와 따로 계산 (최대 1000)
@@ -192,6 +194,23 @@ const DEFAULTS = {
     coupang_per_hour: 4,             // 쿠팡 검색 API 시간당 제한을 사용자 검색과 나눠 쓰기 위해 발굴은 시간당 4번까지만
     best_categories: [1010, 1011, 1013, 1014, 1015, 1016, 1017, 1018, 1020, 1021, 1024, 1029],
     thresholds: { interest: 35, needs: 25, trend: 25, unique: 40 },
+  },
+  // 샤오홍슈·도우인 → 쿠팡 상품 매칭 (지시서 기본값, 실제 결과를 보고 조정)
+  match: {
+    frames_max: 12,                  // 영상에서 고르는 후보 장면 (1초 간격 + 장면 전환)
+    search_images_max: 5,            // 식별·검색에 쓰는 상품 사진
+    reverse_images_max: 3,           // 이미지 역검색에 보내는 사진 (첫 호출 1장, 못 찾으면 다른 각도로)
+    web_queries_max: 5,              // 텍스트 웹 검색어
+    partners_feature_queries_max: 3, // 특징 기반 쿠팡파트너스 검색어
+    partners_search_per_run_max: 6,  // 상품 1건 매칭에서 쿠팡 검색 API 호출 상한
+    partners_search_hourly_max: 10,  // 쿠팡 검색 API 시간당 제한 (발굴·직접 검색 포함 전체)
+    judge_max: 20,                   // 사진 비교할 후보 (10개씩)
+    similar_max: 10,                 // 유사 상품 최대 표시
+    exact_observed_min: 95, exact_coverage_min: 80,     // 같은 상품 확인: 관측 일치도·확인율
+    uncertain_observed_min: 85,                         // 같은 상품인지 확인 필요
+    similar_observed_min: 60, similar_coverage_min: 60, // 비슷한 상품
+    search_cache_hours: 6,           // 쿠팡 검색 결과 캐시
+    reverse_cache_days: 14,          // 이미지 역검색 결과 캐시
   },
   member_defaults: {
     shared_credentials: true, // 회원이 운영자 공용 API 키를 사용할 수 있는지

@@ -4139,7 +4139,9 @@ test('도우인 링크로 만들기: 글 읽기 → 원본 영상·첫 장면 �
     assert.equal(s.step, 'web');
     const idc = seen.gem.find((g) => g.t.includes('실제 상품을 식별'));
     assert.ok(idc.t.includes('도우인') && idc.t.includes('한국어로 쓰세요'));
-    assert.ok(idc.imgs >= 3, `캡처 + 영상 중간 장면 2장 (${idc.imgs})`);
+    // 시험 영상(testsrc)은 장면이 거의 같아서 첫 장면 캡처와 같은 장면은 빠짐 (지시서 STEP 1: 중복 장면 제거)
+    assert.ok(idc.imgs >= 1, `캡처 + 서로 다른 영상 장면만 (${idc.imgs})`);
+    assert.match(idc.t, /사진 1 \(원본 영상 (첫 장면|표지)\)/, '사진마다 출처 표시');
     assert.equal(products.getOwned(pid, U).title, '접이식 무선 미니 선풍기');
     // 2-1) 웹에서 같은 상품 찾기 (결과가 없어도 다음 단계로)
     s = await prep.advance(U, pid);
@@ -4299,7 +4301,7 @@ test('링크 원본 가져오기 메모리 보호: 영상은 디스크로 바로
     const p2 = mkP({ status: 'running', step: 'media', try_step: 'media', tries: 2 });
     const s2 = await prep.advance(U, p2);
     assert.equal(s2.status, 'failed');
-    assert.match(s2.error, /원본 영상·사진 단계에서 서버가 여러 번 멈춰서 중단/);
+    assert.match(s2.error, /원본 확보 단계에서 서버가 여러 번 멈춰서 중단/);
     assert.equal(db.J(products.getOwned(p2, U).attributes, {}).link_import.imported_at, undefined, '다시 가져오지 않음');
     // 5) 다시 시작하면 시도 기록은 처음부터
     const s3 = prep.start(U, p2, { force: true });

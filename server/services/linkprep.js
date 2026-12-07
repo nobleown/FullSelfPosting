@@ -10,7 +10,7 @@ const { logError } = require('./logs');
  *   이후(소재 확인·글 작성·발행)는 사용자가 단계마다 직접 진행한다.
  * 상태는 상품(attributes.link_prep)에 저장해 서버가 다시 시작돼도 작업 루프가 이어서 진행한다.
  */
-const STEPS = [['media', '원본 영상·사진'], ['identify', '상품 식별'], ['web', '웹에서 같은 상품 찾기'], ['match', '쿠팡 후보 찾기·비교']];
+const STEPS = [['media', '원본 확보'], ['identify', '상품 사진 추출·분석'], ['web', '이미지 역검색·웹 검색'], ['match', '쿠팡 후보 검증·파트너스 검색']];
 const LABEL = Object.fromEntries(STEPS);
 
 const state = (p) => db.J(p?.attributes, {}).link_prep || null;
@@ -29,9 +29,12 @@ function start(ownerId, productId, { force = false } = {}) {
   const attrs = db.J(p.attributes, {});
   const V = require('./matching').IDENTIFY_V;
   const WV = require('./linkimport').WEB_V;
-  const step = !attrs.link_import?.imported_at ? 'media' : (!attrs.extracted_at || attrs.identify_v !== V) ? 'identify' : attrs.web_find?.v !== WV ? 'web' : 'match';
-  // 다시 시작(같은 링크 다시 넣기·다시 비교)이면 쿠팡도 새로 검색
-  return save(ownerId, productId, { status: 'running', step, message: null, error: null, research: !!force, started_at: db.now(), try_step: null, tries: 0 });
+  const RV = require('./coupangmatch').REVERSE_V;
+  let step = !attrs.link_import?.imported_at ? 'media' : (!attrs.extracted_at || attrs.identify_v !== V) ? 'identify'
+    : (attrs.web_find?.v !== WV || (attrs.match_images && attrs.reverse_find?.v !== RV)) ? 'web' : 'match';
+  // 다시 시작(같은 링크 다시 넣기·다시 비교)이면 역검색·웹 검색부터 다시 (같은 사진 역검색은 캐시), 쿠팡도 새로 검색
+  if (force && step === 'match' && attrs.match_images) step = 'web';
+  return save(ownerId, productId, { status: 'running', step, phase: null, message: null, error: null, research: !!force, started_at: db.now(), try_step: null, tries: 0 });
 }
 
 /**
@@ -77,20 +80,30 @@ async function advance(ownerId, productId) {
       return save(ownerId, productId, { step: 'web', research: research || !!st.research });
     }
     case 'web': {
-      // 웹 검색이 안 되면(Gemini 미연결·검색 오류) 건너뛰고 식별한 검색어로 찾는다
+      // 이미지 역검색(키가 연결된 공급자만) → 텍스트 웹 검색. 하나가 안 돼도(미연결·오류) 상태만 남기고 다음 경로로 계속
       const matching = require('./matching');
+      const cm = require('./coupangmatch');
       let research = !!st.research;
+      if (db.J(p.attributes, {}).match_images) {
+        save(ownerId, productId, { phase: '상품 사진으로 이미지 역검색' });
+        try { await cm.reverseFind(ownerId, productId); } catch (e) { logError(ownerId, 'linkprep', e, { step: 'reverse', product_id: productId }); }
+      }
+      const prevWeb = db.J(db.one('SELECT attributes FROM products WHERE id = ?', productId).attributes, {}).web_find || {};
       if (require('../credentials').resolve(ownerId, 'gemini', { required: false })) {
+        save(ownerId, productId, { phase: '웹에서 쿠팡 판매 페이지 찾기' });
         try {
           const w = await link.webFind(ownerId, productId);
           if (w.keywords.length || w.coupang_ids.length) research = research || matching.listCandidates(productId).length > 0;
-        } catch (e) { logError(ownerId, 'linkprep', e, { step: 'web', product_id: productId }); }
-      }
-      return save(ownerId, productId, { step: 'match', research });
+        } catch (e) {
+          logError(ownerId, 'linkprep', e, { step: 'web', product_id: productId });
+          products.patch(ownerId, productId, { attributes: { web_find: { ...prevWeb, status: cm.statusOf(e), failed_at: db.now() } } });
+        }
+      } else products.patch(ownerId, productId, { attributes: { web_find: { ...prevWeb, status: 'NOT_CONFIGURED' } } });
+      return save(ownerId, productId, { step: 'match', phase: null, research });
     }
     case 'match': {
       const r = await link.rankCandidates(ownerId, productId, { broaden: true, autoPick: true, research: !!st.research });
-      return save(ownerId, productId, { status: 'done', step: 'done', message: r.message, picked: r.picked?.id || null });
+      return save(ownerId, productId, { status: 'done', step: 'done', phase: null, message: r.message, picked: r.picked?.id || null, result: r.result || null });
     }
     default: return save(ownerId, productId, { status: 'failed', error: `알 수 없는 단계: ${st.step}` });
   }
@@ -113,7 +126,7 @@ function tick() {
   for (const r of rows) {
     if (busy.size >= MAX_PARALLEL) break;
     if (busy.has(r.id)) continue;
-    if (r.step === 'media') {
+    if (r.step === 'media' || r.step === 'identify') { // 영상 장면 뽑기도 메모리를 써서 원본 가져오기와 같이 하나씩
       if (heavy.size) continue;
       heavy.add(r.id);
     }

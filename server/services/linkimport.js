@@ -479,14 +479,31 @@ async function start(ownerId, input) {
     },
   });
   // 원본 소재·상품 식별·쿠팡 후보 비교까지 서버에서 준비 (쿠팡 상품은 사용자가 쿠팡 매칭에서 고름)
+  // 같은 링크를 다시 넣으면: 사용자가 직접 고른 쿠팡 상품이 있거나 지금 방식으로 이미 비교를 마친 경우만 그대로 두고,
+  // 예전 방식(자동으로 만들기·옛 식별)으로 고른 상품이면 식별·검색·비교를 다시 한다.
   const prep = require('./linkprep');
-  const st = prep.state(products.getOwned(product.id, ownerId));
-  const done = st?.status === 'done' || db.one('SELECT matched_candidate_id FROM products WHERE id = ?', product.id)?.matched_candidate_id;
-  const link_prep = done ? st : prep.start(ownerId, product.id);
+  const cur2 = products.getOwned(product.id, ownerId);
+  const st = prep.state(cur2);
+  const a2 = db.J(cur2.attributes, {});
+  const current = st?.status === 'running' || (st?.status === 'done' && a2.link_rank && a2.identify_v === require('./matching').IDENTIFY_V);
+  const link_prep = current || pickedBy(cur2) === 'user' ? st : prep.start(ownerId, product.id, { force: true });
   return { product: products.decorate(products.getOwned(product.id, ownerId)), link_prep, post: { platform: post.platform, kind: post.kind } };
 }
 
 const isLink = (p) => db.J(p?.options, {}).source_mode === 'link';
+/**
+ * 지금 고른 쿠팡 상품을 누가 골랐는지: user(사용자) · auto(같은 상품 90% 이상 자동 선택) · legacy_auto(예전 '자동으로 만들기'가 강제로 고름) · null(선택 없음)
+ * 예전 자동 선택은 link_match 에 level 이 없고, 고른 후보가 그대로일 때.
+ */
+function pickedBy(p) {
+  if (!p?.matched_candidate_id) return null;
+  const a = db.J(p.attributes, {});
+  const lm = a.link_match;
+  if (lm?.by) return lm.candidate_id === p.matched_candidate_id ? lm.by : 'user';
+  if (lm && !lm.level && lm.candidate_id === p.matched_candidate_id) return 'legacy_auto';
+  if (lm && a.link_rank?.picked === p.matched_candidate_id) return 'auto';
+  return 'user';
+}
 const linkInfo = (p) => db.J(p?.attributes, {}).link_import || null;
 
 // ---------------- 소재 가져오기 ----------------
@@ -772,12 +789,18 @@ const PHOTO_SAME = 5; // 64비트 중 다른 비트 5개 이하면 같은 사진
  *   - 자동 선택은 100%에 가까운 같은 상품일 때만 (autoPick). 아니면 쿠팡 매칭 화면에서 사용자가 고른다.
  * 돌려줌: { ranked, best, picked, message }
  */
-async function rankCandidates(ownerId, productId, { broaden = true, autoPick = false } = {}) {
+async function rankCandidates(ownerId, productId, { broaden = true, autoPick = false, research = false, reidentify = false } = {}) {
   const matching = require('./matching');
   const gemini = require('../providers/gemini');
   const visual = require('./visual');
+  // 식별 방식이 바뀐 뒤 처음이면 다시 식별하고 새 검색어로 다시 찾는다
+  const p0 = products.getOwned(productId, ownerId);
+  if (reidentify && p0.source_post_id && db.J(p0.attributes, {}).identify_v !== matching.IDENTIFY_V) {
+    await matching.extractAttributes(ownerId, productId);
+    research = true;
+  }
   let cands = matching.listCandidates(productId);
-  if (!cands.length) {
+  if (!cands.length || research) {
     try { cands = (await matching.searchCandidates(ownerId, productId)).candidates; } catch (e) {
       if (e.code !== 'COUPANG_NO_RESULT') throw e;
       cands = [];
@@ -852,21 +875,35 @@ async function rankCandidates(ownerId, productId, { broaden = true, autoPick = f
     }
     return n;
   };
-  const unranked = (list) => list.filter((c) => !c.sim_level && c.image && String(c.coupang_product_id) !== pid);
-  // 1) 지금 후보 (최대 10개, 아직 비교 안 한 것만)
-  await judge(unranked(cands).slice(0, 10));
+  // 아직 비교 안 한 후보 (지금 고른 상품도 포함: 예전에 강제로 고른 상품이 정말 같은지 확인)
+  const unranked = (list) => list.filter((c) => !c.sim_level && c.image);
+  const selFirst = (list) => [...list.filter((c) => String(c.coupang_product_id) === pid), ...list.filter((c) => String(c.coupang_product_id) !== pid)];
+  // 1) 지금 후보 (최대 10개)
+  await judge(selFirst(unranked(cands)).slice(0, 10));
   let ranked = matching.listCandidates(productId);
-  const good = () => ranked.some((c) => ['identical', 'similar'].includes(c.sim_level) && c.image_view !== 'packaging');
-  // 2) 같은 상품·비슷한 상품이 없으면 모양·특징 검색어로 더 찾아 비교 (쿠팡 검색 최대 2번)
-  if (broaden && !good()) {
+  // 예전 '자동으로 만들기'가 고른 상품이 같은 상품이 아니면 선택을 푼다 (비슷한 상품은 사용자가 직접 고르게)
+  let released = null;
+  const p1 = products.getOwned(productId, ownerId);
+  if (pickedBy(p1) === 'legacy_auto') {
+    const sel = ranked.find((c) => c.id === p1.matched_candidate_id);
+    if (sel && sel.sim_level !== 'identical') {
+      matching.unmatch(ownerId, productId);
+      released = sel;
+      console.log(`[link] 예전 자동 선택 해제 #${productId}: ${String(sel.name).slice(0, 40)} (${sel.sim_level || '비교 못 함'} ${sel.sim_score ?? ''})`);
+    }
+  }
+  const exactFound = () => ranked.some((c) => c.sim_level === 'identical' && !['packaging', 'no_image'].includes(c.image_view));
+  // 2) 100% 같은 상품이 없으면 외형 특징·다른 이름 검색어로 더 찾아 비교 (쿠팡 검색 최대 2번, 비슷한 상품만 있어도 더 찾음)
+  if (broaden && !exactFound()) {
     const a = attrs();
-    const used = new Set((a.search_queries || []).map((q) => String(q).replace(/\s/g, '')));
-    const qs = matching.cleanQueries([...queries, snsText, [a.shape, a.category].filter(Boolean).join(' '), a.category])
+    const used = new Set((a.searched_queries || []).map((q) => String(q).replace(/\s/g, '')));
+    const lookQ = a.look && a.category ? `${String(a.look).replace(/\s*(모양|형태)$/, '')} ${a.category}` : '';
+    const qs = matching.cleanQueries([...(a.search_queries || []), lookQ, ...(a.alt_names || []), ...queries, snsText, [a.shape, a.category].filter(Boolean).join(' '), a.category], 12)
       .filter((q) => !used.has(q.replace(/\s/g, '')));
     const added = qs.length ? await matching.searchMore(ownerId, productId, qs, { max: 2 }) : [];
     await judge(unranked(matching.listCandidates(productId).filter((c) => added.includes(c.id))).slice(0, 10));
     ranked = matching.listCandidates(productId);
-    console.log(`[link] 쿠팡 후보 더 찾기 #${productId}: 검색어 ${qs.join(', ') || '없음'} · 새 후보 ${added.length}개`);
+    console.log(`[link] 쿠팡 후보 더 찾기 #${productId}: 검색어 ${qs.slice(0, 2).join(', ') || '없음'} · 새 후보 ${added.length}개`);
   }
   const usable = ranked.filter((c) => c.sim_level && c.sim_level !== 'different' && !['packaging', 'no_image', 'unclear'].includes(c.image_view));
   const best = usable[0] || null;
@@ -878,16 +915,18 @@ async function rankCandidates(ownerId, productId, { broaden = true, autoPick = f
   if (autoPick && exact && !db.one('SELECT matched_candidate_id FROM products WHERE id = ?', productId)?.matched_candidate_id) {
     try {
       await matching.confirmMatch(ownerId, productId, exact.id);
-      await afterConfirm(ownerId, productId);
+      await afterConfirm(ownerId, productId, { by: 'auto' });
       picked = exact;
     } catch (e) { logError(ownerId, 'linkimport', e, { product_id: productId, step: 'auto_pick' }); }
   }
-  const message = picked ? `쿠팡에서 같은 상품을 찾아 골라 뒀어요 (${picked.sim_score}%). 다르면 아래 후보에서 바꾸세요.`
+  const releasedMsg = released ? `예전에 자동으로 골랐던 "${String(released.name).slice(0, 30)}"은(는) 원본과 같은 상품이 아니라서 선택을 풀었어요. ` : '';
+  const message = releasedMsg + (picked ? `쿠팡에서 같은 상품을 찾아 골라 뒀어요 (${picked.sim_score}%). 다르면 아래 후보에서 바꾸세요.`
     : best?.sim_level === 'identical' ? '같은 상품으로 보이는 후보가 있어요. 확인하고 골라 주세요.'
       : best ? '쿠팡에 100% 같은 상품이 없어요. 영상·사진과 가장 비슷한 순서로 보여드려요. 골라 주시거나 검색어로 직접 찾아 주세요.'
         : ranked.length ? '쿠팡 후보 중 영상·사진 속 상품과 같은 종류가 없어요. 검색어로 직접 찾아 주세요.'
-          : '쿠팡에서 후보를 찾지 못했어요. 검색어로 직접 찾아 주세요.';
-  products.patch(ownerId, productId, { attributes: { link_rank: { at: db.now(), best: best ? { id: best.id, level: best.sim_level, score: best.sim_score } : null, picked: picked?.id || null, message } } });
+          : '쿠팡에서 후보를 찾지 못했어요. 검색어로 직접 찾아 주세요.');
+  const aEnd = attrs();
+  products.patch(ownerId, productId, { attributes: { link_rank: { at: db.now(), best: best ? { id: best.id, level: best.sim_level, score: best.sim_score } : null, picked: picked?.id || null, released: released ? released.name : null, queries: aEnd.searched_queries || [], compared: ranked.filter((c) => c.sim_level).length, message } } });
   return { ranked, best, picked, message };
 }
 
@@ -895,13 +934,13 @@ async function rankCandidates(ownerId, productId, { broaden = true, autoPick = f
  * 링크 상품에서 쿠팡 상품을 고른 뒤: 같은 상품/비슷한 상품 표시(댓글 문구에 씀) + 파트너스 링크 + 쿠팡 사진
  * 원본 영상·사진이 있으면 그것을 게시 소재로 둔다.
  */
-async function afterConfirm(ownerId, productId) {
+async function afterConfirm(ownerId, productId, { by = 'user' } = {}) {
   const matching = require('./matching');
   const p = products.getOwned(productId, ownerId);
   const c = p.matched_candidate_id ? db.one('SELECT * FROM coupang_candidates WHERE id = ?', p.matched_candidate_id) : null;
   if (!c) return null;
   const same = c.sim_level ? c.sim_level === 'identical' : c.verdict === 'same';
-  products.patch(ownerId, productId, { attributes: { link_match: { kind: same ? 'same' : 'similar', level: c.sim_level || (same ? 'identical' : 'similar'), confidence: c.sim_score != null ? c.sim_score / 100 : c.score / 100, reason: c.sim_reason || null, candidate_id: c.id, name: c.name, at: db.now() } } });
+  products.patch(ownerId, productId, { attributes: { link_match: { by, kind: same ? 'same' : 'similar', level: c.sim_level || (same ? 'identical' : 'similar'), confidence: c.sim_score != null ? c.sim_score / 100 : c.score / 100, reason: c.sim_reason || null, candidate_id: c.id, name: c.name, at: db.now() } } });
   const steps = {};
   if (!db.J(products.getOwned(productId, ownerId).affiliate, {}).shorten_url) {
     try { await matching.createAffiliateLink(ownerId, productId); steps.affiliate = { ok: true }; } catch (e) { steps.affiliate = { ok: false, error: e.toJSON ? e.toJSON() : { message: e.message } }; }
@@ -912,4 +951,4 @@ async function afterConfirm(ownerId, productId) {
 }
 const norm = (s) => String(s || '').toLowerCase().replace(/[\s\-_/·.,()[\]{}]+/g, '');
 
-module.exports = { parseLink, isLinkUrl, start, fetchPost, normalizeAweme, normalizeXhs, findXhsNote, xhsVideoUrls, importMedia, preferLinkMedia, linkAssets, useCoupangImages, rankCandidates, afterConfirm, isLink, linkInfo, firstFrame, threadsVideo, threadsImage, importImage, xhsJpegUrls, xhsImageUrl, imageKind, webNoteToApp, PLATFORM_LABEL };
+module.exports = { parseLink, isLinkUrl, start, fetchPost, normalizeAweme, normalizeXhs, findXhsNote, xhsVideoUrls, importMedia, preferLinkMedia, linkAssets, useCoupangImages, rankCandidates, afterConfirm, pickedBy, isLink, linkInfo, firstFrame, threadsVideo, threadsImage, importImage, xhsJpegUrls, xhsImageUrl, imageKind, webNoteToApp, PLATFORM_LABEL };

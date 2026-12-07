@@ -3716,7 +3716,7 @@ test('링크 쿠팡 후보: 영상·사진과 비교해 일치도 순으로 정�
   const mkProduct = async (cands, attrs = {}) => {
     const p = products.createManual(U, '돼지 전기 보온컵');
     products.patch(U, p.id, { options: { source_mode: 'link', ai_image: false, ai_video: false },
-      attributes: { extracted_at: db.now(), product_name: '돼지 모양 전기 보온컵', category: '전기 보온컵', shape: '돼지 모양 컵', search_queries: ['돼지 전기 보온컵', '전기 보온컵'], ...attrs } });
+      attributes: { extracted_at: db.now(), identify_v: matching.IDENTIFY_V, product_name: '돼지 모양 전기 보온컵', category: '전기 보온컵', shape: '돼지 모양 컵', search_queries: ['돼지 전기 보온컵', '전기 보온컵'], searched_queries: ['돼지 전기 보온컵', '전기 보온컵'], ...attrs } });
     await assets.saveBuffer({ ownerId: U, productId: p.id, buffer: snsImg, kind: 'original_image', sourceType: 'xiaohongshu', rights: 'sns_original', rightsNote: '샤오홍슈 원본 사진 1', allowDuplicate: true });
     for (const [cid, name, img] of cands) {
       db.run("INSERT INTO coupang_candidates (product_id, coupang_product_id, name, price, image, url, is_rocket, score, verdict, evidence, image_view) VALUES (?,?,?,?,?,?,0,40,'review','[]','visible')",
@@ -3781,7 +3781,9 @@ test('링크 쿠팡 후보: 영상·사진과 비교해 일치도 순으로 정�
     await matching.confirmMatch(U, pid, pig.id);
     await li.afterConfirm(U, pid);
     const pp = products.decorate(products.getOwned(pid, U));
-    assert.deepEqual([pp.attributes.link_match.kind, pp.attributes.link_match.level], ['similar', 'similar']);
+    assert.deepEqual([pp.attributes.link_match.kind, pp.attributes.link_match.level, pp.attributes.link_match.by], ['similar', 'similar', 'user']);
+    assert.equal(li.pickedBy(products.getOwned(pid, U)), 'user');
+    assert.deepEqual(pp.attributes.link_rank.queries, ['돼지 전기 보온컵', '전기 보온컵', '돼지 전기 컵', '미니 전기 보온컵'], '화면에 보여줄 실제 검색어');
     assert.equal(pp.affiliate.shorten_url, 'https://link.coupang.com/a/L801');
 
     // 2) 쿠팡 판매자가 SNS와 같은 사진을 쓰면 같은 상품 → 자동 선택 (더 찾지 않음)
@@ -3797,20 +3799,74 @@ test('링크 쿠팡 후보: 영상·사진과 비교해 일치도 순으로 정�
     const p2 = products.decorate(products.getOwned(pid2, U));
     assert.equal(p2.matched_candidate_id, c711.id);
     assert.equal(p2.attributes.link_match.kind, 'same');
+    assert.equal(li.pickedBy(products.getOwned(pid2, U)), 'auto');
     assert.equal(p2.affiliate.shorten_url, 'https://link.coupang.com/a/L711');
     assert.match(r2.message, /같은 상품을 찾아 골라 뒀어요/);
 
     // 3) 사진 비교가 '같은 상품'이어도 식별한 모델명이 상품명에 없으면 비슷한 상품으로 낮춰 자동 선택 안 함
+    //    비슷한 상품만 있으면 같은 상품을 찾으려고 아직 안 쓴 검색어(외형 특징·다른 이름)로 더 찾음
     judgeBy = { '핑크 돼지 전기 보온컵': { level: 'identical', score: 95 } };
-    const pid3 = await mkProduct([[721, '핑크 돼지 전기 보온컵', 'c721']], { model: 'PG-300' });
+    queries = [];
+    const pid3 = await mkProduct([[721, '핑크 돼지 전기 보온컵', 'c721']], { model: 'PG-300', look: '분홍 돼지 얼굴 모양', alt_names: ['휴대용 전기포트'], searched_queries: ['돼지 전기 보온컵'] });
     const r3 = await li.rankCandidates(U, pid3, { broaden: true, autoPick: true });
     const c721 = matching.listCandidates(pid3)[0];
     assert.deepEqual([c721.sim_level, c721.sim_score], ['similar', 84]);
     assert.match(c721.sim_reason, /모델명 PG-300 없음/);
     assert.equal(r3.picked, null);
     assert.equal(products.getOwned(pid3, U).matched_candidate_id, null);
-    assert.equal(searched.length, 0, '비슷한 상품이 있으면 더 찾지 않음');
+    assert.deepEqual(searched, ['전기 보온컵', '분홍 돼지 얼굴 전기 보온컵'], '비슷한 상품만 있으면 안 쓴 검색어·외형 특징으로 더 찾기');
+    assert.equal(matching.listCandidates(pid3)[0].name, '핑크 돼지 전기 보온컵', '더 찾은 후보도 비교해 순위에 넣음');
+
+    // 4) 예전 '자동으로 만들기'가 강제로 고른 비슷한 상품: 지금 방식으로 비교해 같은 상품이 아니면 선택·링크·쿠팡 사진을 풀고 목록에서 고르게
+    searched.length = 0; rankCalls.length = 0; queries = [];
+    judgeBy = { '도우스 마이포트 1.4L 휴대용 접이식 멀티포트': { level: 'related', score: 40, reason: '접이식 전기포트, 돼지 모양 아님' }, '분홍 돼지 전기컵 350ml': { level: 'similar', score: 78 } };
+    const pid4 = await mkProduct([[731, '도우스 마이포트 1.4L 휴대용 접이식 멀티포트', 'c731'], [732, '분홍 돼지 전기컵 350ml', 'c732']]);
+    const old = matching.listCandidates(pid4).find((c) => c.coupang_product_id === '731');
+    db.run("UPDATE products SET matched_candidate_id = ?, match_status = 'matched_manual', affiliate = ? WHERE id = ?", old.id, JSON.stringify({ shorten_url: 'https://link.coupang.com/a/OLD' }), pid4);
+    products.patch(U, pid4, { attributes: { link_match: { kind: 'similar', confidence: 0.7, reason: '접이식 구조와 휴대용 손잡이', candidate_id: old.id, name: old.name, at: db.now() } } });
+    await assets.saveBuffer({ ownerId: U, productId: pid4, buffer: otherImg, kind: 'original_image', sourceType: 'coupang', rights: 'supplier', rightsNote: '쿠팡파트너스 상품 이미지 (상품 ID 731)', allowDuplicate: true });
+    assert.equal(li.pickedBy(products.getOwned(pid4, U)), 'legacy_auto');
+    const r4 = await li.rankCandidates(U, pid4, { broaden: false, autoPick: true });
+    assert.ok(rankCalls[0].includes('도우스 마이포트 1.4L 휴대용 접이식 멀티포트'), '고른 상품도 비교');
+    const p4 = products.decorate(products.getOwned(pid4, U));
+    assert.equal(p4.matched_candidate_id, null, '같은 상품이 아니면 선택 해제');
+    assert.equal(p4.match_status, 'none');
+    assert.equal(p4.affiliate.shorten_url, undefined, '예전 파트너스 링크도 뺌');
+    assert.equal(p4.attributes.link_match, null);
+    assert.equal(db.one("SELECT COUNT(*) AS n FROM media_assets WHERE product_id = ? AND source_type = 'coupang' AND deleted_at IS NULL", pid4).n, 0, '예전 상품의 쿠팡 사진도 뺌');
+    assert.match(r4.message, /예전에 자동으로 골랐던 "도우스 마이포트[^"]*"은\(는\) 원본과 같은 상품이 아니라서 선택을 풀었어요/);
+    assert.equal(r4.picked, null);
+    // 사용자가 직접 고른 상품은 비교만 하고 그대로 둠
+    const pig4 = matching.listCandidates(pid4).find((c) => c.coupang_product_id === '732');
+    await matching.confirmMatch(U, pid4, pig4.id); await li.afterConfirm(U, pid4);
+    db.run('UPDATE coupang_candidates SET sim_level = NULL WHERE id = ?', pig4.id);
+    await li.rankCandidates(U, pid4, { broaden: false });
+    assert.equal(products.getOwned(pid4, U).matched_candidate_id, pig4.id, '사용자가 고른 건 유지');
   } finally { mk.restore(); creds.remove(U, 'gemini'); creds.remove(U, 'coupang'); }
+});
+
+test('링크 상품 식별: 중국식 직역 대신 한국 쇼핑 용어, 외형 특징·다른 이름까지 검색어로 (최대 4개)', async () => {
+  const U = 820;
+  db.run("INSERT OR IGNORE INTO users (id, email, name, password_hash, role) VALUES (?, 'link6@x.co', 'l', 'x', 'member')", U);
+  creds.save(U, 'gemini', { api_key: 'g-link6-key-0123456789' });
+  const post = Number(db.run(`INSERT INTO threads_posts (owner_id, remote_id, username, text, media, posted_at, observed_at, is_shopping, shopping_signals, status, reject_reasons, provider, platform)
+    VALUES (?, 'xhs-pig', 'u', '谁家小猪还会烧水呀🥣 软乎乎小猪养生杯', '[]', ?, ?, 1, '["link"]', 'accepted', '[]', 'tikhub', 'xiaohongshu')`, U, db.now(), db.now()).lastInsertRowid);
+  const p = products.createFromPost(U, post);
+  const sent = [];
+  const mk = mockFetch([[/generateContent/, (u, o) => {
+    sent.push(JSON.parse(o.body));
+    return geminiReply({ product_name: '돼지 모양 휴대용 전기 보온컵', brand: '', model: '', spec: '350ml', color: '분홍', shape: '둥근 컵', look: '분홍 돼지 얼굴 모양', category: '전기 보온컵',
+      alt_names: ['휴대용 전기포트', '미니 전기 텀블러'], search_queries: ['돼지 전기 보온컵', '휴대용 전기 보온컵'] });
+  }]]);
+  try { await matching.extractAttributes(U, p.id); } finally { mk.restore(); creds.remove(U, 'gemini'); }
+  const prompt = sent[0].contents[0].parts[0].text;
+  assert.ok(prompt.includes('"양생포트"') && prompt.includes('금지'), '한자음 직역 금지 안내');
+  assert.ok(prompt.includes('look:') && prompt.includes('alt_names:'), '외형 특징·다른 이름 요청');
+  assert.ok(sent[0].generationConfig.responseSchema.required.includes('look'));
+  const a = products.decorate(products.getOwned(p.id, U)).attributes;
+  assert.equal(a.identify_v, matching.IDENTIFY_V);
+  assert.deepEqual(a.search_queries, ['돼지 전기 보온컵', '휴대용 전기 보온컵', '분홍 돼지 얼굴 전기 보온컵', '휴대용 전기포트']);
+  assert.ok(matching.relevant(a, { name: '꿀꿀 돼지 머그 전기컵' }), '외형 단어(돼지)도 관련 후보로 봄');
 });
 
 test('샤오홍슈 사진: HEIF 주소는 JPEG 주소로 먼저 받고, 웹페이지가 오면 다음 주소, HEIC 파일은 heif-convert 로 JPEG (영상 오류 문구 안 씀)', async () => {

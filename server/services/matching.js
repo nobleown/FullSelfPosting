@@ -91,6 +91,9 @@ function scoreCandidate(attrs, cand) {
  * - search_queries 는 쿠팡 검색창에 넣을 짧은 검색어 (브랜드+모델+품목 → 브랜드+품목 → 품목)
  * - 상품 제목이 본문 첫 줄 그대로면 추출한 상품명으로 바꾼다
  */
+/** 상품 식별 방식 버전: 올라가면 링크 상품을 다시 식별하고 새 검색어로 다시 찾는다 */
+const IDENTIFY_V = 2;
+
 async function extractAttributes(ownerId, productId) {
   const p = products.getOwned(productId, ownerId);
   const post = p.source_post_id ? db.one('SELECT text, media, platform FROM threads_posts WHERE id = ?', p.source_post_id) : null;
@@ -98,15 +101,19 @@ async function extractAttributes(ownerId, productId) {
   const parts = [{ text: [
     foreign ? `다음 ${post.platform === 'douyin' ? '도우인' : '샤오홍슈'} 게시물(중국 SNS, 본문이 중국어일 수 있음)의 영상·사진에 나오는 실제 상품을 식별하세요.` : '다음 Threads 쇼핑 게시물이 판매·추천하는 실제 상품을 식별하세요.',
     ...(foreign ? [
-      '한국 쿠팡에서 찾을 상품이에요. product_name·category·shape·search_queries는 모두 한국어로 쓰세요(중국어 그대로 쓰지 않기).',
-      '중국 브랜드·모델은 쿠팡에 없는 경우가 많아요. brand·model은 로고·글자가 영문으로 분명히 보일 때만 쓰고, 아니면 빈 문자열.',
-      'search_queries 순서: 1) 품목+핵심 특징 (예: "접이식 무선 미니 선풍기") 2) 품목 (예: "미니 선풍기") 3) 브랜드·모델이 분명하면 브랜드+품목.',
+      '한국 쿠팡에서 같은 상품을 찾을 거예요. product_name·category·shape·look·alt_names·search_queries는 모두 한국어로 쓰세요.',
+      '중국식 품목명을 한자음 그대로 옮기지 마세요 (예: 养生壶·养生杯 → "양생포트"·"양생컵" 금지 → "전기포트"·"전기 보온컵"). 한국 쿠팡 판매자가 상품명에 실제로 쓰는 말로 쓰세요.',
+      '중국 브랜드·모델은 쿠팡에 없는 경우가 많아요. brand·model은 로고·글자가 영문·숫자로 분명히 보일 때만 쓰고, 아니면 빈 문자열.',
     ] : []),
     '본문 첫 줄은 대개 후킹 문장(질문·상황)이라 상품명이 아닙니다. 본문 전체에서 브랜드·모델명·품목을 찾고, 사진 속 제품의 로고·글자·형태도 확인하세요.',
     '텍스트나 사진으로 확인되지 않는 값은 빈 문자열로 두고 추정하지 마세요.',
     'product_name: "브랜드 모델 품목" 형태의 실제 상품명 (예: "루메나 H3X 무선 가습기"). 문장이나 후킹 문구 금지.',
     'category: 품목 이름 (예: 무선 가습기).',
-    'search_queries: 쿠팡 검색창에 넣을 검색어 2~3개, 각 2~5단어. 1) 브랜드+모델+품목 2) 브랜드+품목 3) 품목+핵심 특징. 문장·이모지·해시태그 금지.',
+    'look: 같은 품목의 다른 상품과 한눈에 구별되는 외형 (캐릭터·동물 모양, 독특한 형태·색, 예: "분홍 돼지 얼굴 모양"). 평범한 모양이면 빈 문자열.',
+    'alt_names: 한국 쇼핑몰에서 이 품목을 부르는 다른 이름 2~3개 (예: 전기 보온컵 → 휴대용 전기포트, 전기 텀블러).',
+    'search_queries: 쿠팡 검색창에 넣을 검색어 3~4개, 각 2~5단어, 같은 상품이 나올 가능성이 높은 순서로:',
+    '  1) 브랜드·모델이 분명하면 브랜드+모델+품목 2) 외형 특징+품목 (예: "돼지 모양 전기컵") 3) 품목+핵심 기능 (예: "휴대용 전기 보온컵") 4) 다른 이름 (예: "미니 전기포트 텀블러").',
+    '  해당 없는 순서는 건너뛰기. 문장·이모지·해시태그 금지.',
     `상품명(사용자 입력): ${p.title}`, '게시물 본문:', post?.text || '(없음)',
   ].join('\n') }];
   // 스레드 사진 (인기 글 원문) — 식별용으로만 보고 저장하지 않는다
@@ -126,14 +133,19 @@ async function extractAttributes(ownerId, productId) {
     type: 'OBJECT',
     properties: {
       product_name: { type: 'STRING' }, brand: { type: 'STRING' }, model: { type: 'STRING' }, spec: { type: 'STRING' },
-      color: { type: 'STRING' }, shape: { type: 'STRING' }, category: { type: 'STRING' },
+      color: { type: 'STRING' }, shape: { type: 'STRING' }, look: { type: 'STRING' }, category: { type: 'STRING' },
+      alt_names: { type: 'ARRAY', items: { type: 'STRING' } },
       search_queries: { type: 'ARRAY', items: { type: 'STRING' } }, evidence: { type: 'STRING' },
     },
-    required: ['product_name', 'brand', 'model', 'spec', 'color', 'shape', 'category', 'search_queries'],
+    required: ['product_name', 'brand', 'model', 'spec', 'color', 'shape', 'look', 'category', 'alt_names', 'search_queries'],
   };
   const r = await gemini.generateJSON({ ownerId, parts, schema, temperature: 0, system: '당신은 이커머스 상품 식별 전문가입니다. 확인 가능한 정보만 사용합니다.' });
   const attrs = r.json;
-  attrs.search_queries = cleanQueries([...(attrs.search_queries || []), [attrs.brand, attrs.model, attrs.category].filter(Boolean).join(' '), [attrs.brand, attrs.category].filter(Boolean).join(' '), attrs.category]);
+  const lookQ = attrs.look && attrs.category ? `${String(attrs.look).replace(/\s*(모양|형태)$/, '')} ${attrs.category}` : '';
+  // 브랜드·모델 조합은 브랜드나 모델이 있을 때만 (없으면 품목명만 남아 외형 특징 검색어보다 앞서게 됨)
+  const bm = attrs.brand || attrs.model ? [[attrs.brand, attrs.model, attrs.category].filter(Boolean).join(' '), [attrs.brand, attrs.category].filter(Boolean).join(' ')] : [];
+  attrs.search_queries = cleanQueries([...(attrs.search_queries || []), bm[0], lookQ, bm[1], ...(attrs.alt_names || []), attrs.category], 4);
+  attrs.identify_v = IDENTIFY_V;
   const cost = require('../settings').getSection('budget').gemini_call_krw || 0;
   if (cost) require('./budget').recordSpent({ ownerId, productId, provider: 'gemini', modelId: r.model, krw: cost, note: `상품 식별 · 상품 #${productId}` });
   const postFirst = post ? String(post.text || '').split('\n')[0].slice(0, 80) : null;
@@ -143,8 +155,8 @@ async function extractAttributes(ownerId, productId) {
   return products.patch(ownerId, productId, patchBody);
 }
 
-/** 검색어 정리: 이모지·기호 제거, 2~40자, 중복 제거, 최대 3개 */
-function cleanQueries(list) {
+/** 검색어 정리: 이모지·기호 제거, 2~40자, 중복 제거, 최대 max개 */
+function cleanQueries(list, max = 3) {
   const seen = new Set();
   const out = [];
   for (const q0 of list) {
@@ -155,13 +167,13 @@ function cleanQueries(list) {
     seen.add(key);
     out.push(q);
   }
-  return out.slice(0, 3);
+  return out.slice(0, max);
 }
 
 /** 후보가 찾는 상품과 관련 있는지: 브랜드·모델·품목 단어가 상품명에 있는지 */
 function relevant(attrs, c) {
   const n = norm(c.name);
-  const words = [attrs.brand, attrs.model, ...String(attrs.category || '').split(/\s+/)].map((w) => norm(w || '')).filter((w) => w.length >= 2);
+  const words = [attrs.brand, attrs.model, ...String(attrs.category || '').split(/\s+/), ...String(attrs.look || '').split(/\s+/).filter((w) => !/^(모양|형태|얼굴|색|분홍|흰|검은)$/.test(w))].map((w) => norm(w || '')).filter((w) => w.length >= 2);
   return words.length ? words.some((w) => n.includes(w)) : true;
 }
 
@@ -187,11 +199,14 @@ async function searchCandidates(ownerId, productId, keyword) {
   const others = (list) => (selPid ? list.filter((it) => String(it.coupang_product_id) !== String(selPid)) : list);
   // 쿠팡 검색 API 는 시간당 호출 제한이 있어 최대 2번: 첫 검색 결과에 관련 상품이 없으면 다음 검색어로 한 번 더
   let used = q0;
+  const tried = [q0];
   let items = others(await coupang.search(ownerId, q0, 10));
   if (auto && queries[1] && !items.some((it) => relevant(attrs, it))) {
+    tried.push(queries[1]);
     const more = others(await coupang.search(ownerId, queries[1], 10).catch(() => []));
     if (more.some((it) => relevant(attrs, it)) || !items.length) { items = more; used = queries[1]; }
   }
+  products.patch(ownerId, productId, { attributes: { searched_queries: tried } });
   if (!items.length) {
     throw new AppError('COUPANG_NO_RESULT', selPid ? { detail: used, message: '선택한 상품 말고는 다른 검색 결과가 없어요.', hint: '브랜드·품목 이름을 바꿔 다시 검색해 보세요.' } : { detail: used });
   }
@@ -218,9 +233,12 @@ async function searchMore(ownerId, productId, queries, { max = 2 } = {}) {
   const attrs = db.J(p.attributes, {});
   const have = new Set(db.all('SELECT coupang_product_id FROM coupang_candidates WHERE product_id = ?', productId).map((r) => String(r.coupang_product_id)));
   const added = [];
+  const tried = [...(attrs.searched_queries || [])];
   for (const q of cleanQueries(queries).slice(0, max)) {
     let items;
     try { items = await coupang.search(ownerId, q, 10); } catch (e) { logError(ownerId, 'match', e, { step: 'search_more', product_id: productId, query: q }); break; }
+    tried.push(q);
+    products.patch(ownerId, productId, { attributes: { searched_queries: tried } });
     for (const it of items) {
       if (have.has(String(it.coupang_product_id))) continue;
       have.add(String(it.coupang_product_id));
@@ -337,6 +355,17 @@ async function confirmMatch(ownerId, productId, candidateId) {
   return products.decorate(db.one('SELECT * FROM products WHERE id = ?', productId));
 }
 
+/**
+ * 고른 쿠팡 상품 풀기 (예전 '자동으로 만들기'가 강제로 고른 비슷한 상품 등): 파트너스 링크와 그 상품에서 가져온 쿠팡 사진도 함께 뺀다.
+ */
+function unmatch(ownerId, productId) {
+  const p = products.getOwned(productId, ownerId);
+  const c = p.matched_candidate_id ? db.one('SELECT coupang_product_id FROM coupang_candidates WHERE id = ?', p.matched_candidate_id) : null;
+  if (c) db.run("UPDATE media_assets SET deleted_at = ? WHERE product_id = ? AND source_type = 'coupang' AND deleted_at IS NULL AND rights_note LIKE ?", db.now(), productId, `%상품 ID ${c.coupang_product_id})%`);
+  db.run("UPDATE products SET matched_candidate_id = NULL, match_status = 'none', affiliate = '{}', updated_at = ? WHERE id = ?", db.now(), productId);
+  products.patch(ownerId, productId, { attributes: { link_match: null } });
+}
+
 /** 쿠팡 리포트에서 이 글(상품)의 클릭·주문을 구분하는 태그 (영문+숫자) */
 const subIdFor = (productId) => `ta${productId}`;
 
@@ -437,4 +466,4 @@ function verifyAffiliate(d, productId) {
   return { ok: issues.length === 0, issues, passed };
 }
 
-module.exports = { SIM_VERDICT, searchMore, subIdFor, searchPartnerUrl, partnerLink, cleanQueries, relevant, checkCandidateViews, assertVisible, VIEW_BLOCK, candidatePartnerLink, importCoupangImages, scoreCandidate, specTokens, extractAttributes, searchCandidates, rescore, visualCompare, listCandidates, confirmMatch, createAffiliateLink, verifyAffiliate };
+module.exports = { IDENTIFY_V, unmatch, SIM_VERDICT, searchMore, subIdFor, searchPartnerUrl, partnerLink, cleanQueries, relevant, checkCandidateViews, assertVisible, VIEW_BLOCK, candidatePartnerLink, importCoupangImages, scoreCandidate, specTokens, extractAttributes, searchCandidates, rescore, visualCompare, listCandidates, confirmMatch, createAffiliateLink, verifyAffiliate };

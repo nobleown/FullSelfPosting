@@ -361,11 +361,12 @@ async function stepMatch(env) {
           ${env.link && cands.length ? '<button type="button" class="btn sm" id="rerank" data-busy="비교 중…" title="지금 후보를 영상·사진과 다시 비교하고, 같은·비슷한 상품이 없으면 더 찾아봐요">영상·사진과 다시 비교</button>' : ''}</div>
         <form class="row" id="search"><input class="input" id="kw" value="${esc(a.search_queries?.[0] || [a.brand, a.model, a.product_name].filter(Boolean).join(' ') || (p().source_post ? '' : p().title))}" placeholder="${p().source_post && !a.extracted_at ? '원본 게시물에서 상품명을 찾는 중…' : '쿠팡 검색어'}" style="flex:1;min-width:200px"><button class="btn primary" data-busy="검색 중…">쿠팡 검색</button></form>
         <details style="margin-top:10px"><summary>상품 식별 정보 (판정 기준)</summary>
-          <form class="grid grid-3" id="attrs" style="margin-top:10px">${[['product_name', '품목명'], ['brand', '브랜드'], ['model', '모델명'], ['spec', '규격'], ['color', '색상'], ['shape', '핵심 단어']].map(([k, l]) => `<div class="field"><label>${l}</label><input class="input" name="${k}" value="${esc(a[k] || '')}"></div>`).join('')}</form>
+          <form class="grid grid-3" id="attrs" style="margin-top:10px">${[['product_name', '품목명'], ['brand', '브랜드'], ['model', '모델명'], ['spec', '규격'], ['color', '색상'], ['shape', '핵심 단어'], ...(env.link ? [['look', '외형 특징']] : [])].map(([k, l]) => `<div class="field"><label>${l}</label><input class="input" name="${k}" value="${esc(a[k] || '')}"></div>`).join('')}</form>
+          ${env.link ? `<div class="hint" style="margin-top:8px">${a.alt_names?.length ? `다른 이름: ${esc(a.alt_names.join(' · '))}<br>` : ''}쿠팡 검색에 쓴 검색어: ${esc((a.link_rank?.queries?.length ? a.link_rank.queries : a.searched_queries || a.search_queries || []).join(' · ') || '아직 없음')}${a.link_rank?.compared != null ? `<br>영상·사진과 비교한 후보 ${a.link_rank.compared}개` : ''}<br><span class="faint">쿠팡은 사진으로 검색할 수 없어서, 위 검색어로 찾은 후보의 사진을 원본 영상·사진과 하나씩 비교해 순위를 매겨요.</span></div>` : ''}
           <div class="row" style="margin-top:8px"><button class="btn sm" id="saveAttrs">저장 후 재판정</button>${p().source_post ? '<button class="btn sm" id="extract" data-busy="분석 중…">원본 게시물에서 AI 추출</button>' : ''}</div></details>
         <div id="searchOut" style="margin-top:10px">${searchErr ? errorBox(searchErr) : ''}</div>
         ${!sel && cands.length && cands.every(boxed) ? '<div class="alert warn" style="margin-top:12px"><b>모든 후보의 쿠팡 사진이 상자 모습이에요.</b>상품의 실제 모습을 알 수 없어 진행할 수 없어요. 다른 검색어로 찾아보거나 다른 상품으로 시작하세요.</div>' : ''}
-        <div class="stack" style="margin-top:12px">${cands.length ? cands.map((c, k) => candCard(c, p().matched_candidate_id, env.link && c.sim_level ? k + 1 : 0)).join('')
+        <div class="stack" style="margin-top:12px">${cands.length ? cands.map((c, k) => candCard(c, p().matched_candidate_id, env.link && c.sim_level ? k + 1 : 0, env.link)).join('')
           : sel ? '<div class="hint">다른 후보가 아직 없어요. 다른 상품으로 바꾸려면 쿠팡 검색을 누르세요.</div>' : ''}</div>
       </div>`;
     const doSearch = async (kw) => {
@@ -419,7 +420,7 @@ async function stepMatch(env) {
 }
 
 const SIM_BADGE = { identical: ['ok', '같은 상품'], similar: ['warn', '비슷한 상품'], related: ['', '같은 종류'], different: ['bad', '다른 품목 · 선택 불가'] };
-function candCard(c, selectedId, rank = 0) {
+function candCard(c, selectedId, rank = 0, link = false) {
   const [cls, label] = (c.sim_level && SIM_BADGE[c.sim_level]) || VERDICT[c.verdict] || VERDICT.unchecked;
   const sel = selectedId === c.id;
   const vb = VIEW_BADGE[c.image_view];
@@ -430,7 +431,7 @@ function candCard(c, selectedId, rank = 0) {
       ${c.image ? `<img class="thumb" style="height:72px" src="${esc(c.image)}" alt="" referrerpolicy="no-referrer" onerror="this.style.visibility='hidden'">` : '<div class="thumb" style="height:72px"></div>'}
       <div class="stack" style="gap:6px;min-width:0">
         <div style="font-weight:600;font-size:14px">${rank ? `<span class="faint">${rank}위 · </span>` : ''}${esc(c.name)}</div>
-        <div class="row" style="gap:6px"><span class="badge ${cls}">${label}</span><span class="badge">일치도 ${pct}%</span>${c.photo_match ? '<span class="badge ok" title="쿠팡 판매자가 원본 SNS와 같은 사진을 써요">같은 사진</span>' : ''}${c.price ? `<span class="faint num">${won(c.price)}</span>` : ''}${c.is_rocket ? '<span class="badge brand">로켓</span>' : ''}${vb ? `<span class="badge ${vb[0]}">${vb[1]}</span>` : ''}${sel ? '<span class="badge ok">선택됨</span>' : ''}</div>
+        <div class="row" style="gap:6px"><span class="badge ${cls}">${label}</span>${link && !c.sim_level ? '<span class="badge" title="영상·사진과 아직 비교하지 않았어요. 위의 \'영상·사진과 다시 비교\'를 누르세요.">사진 비교 전</span>' : `<span class="badge">일치도 ${pct}%</span>`}${c.photo_match ? '<span class="badge ok" title="쿠팡 판매자가 원본 SNS와 같은 사진을 써요">같은 사진</span>' : ''}${c.price ? `<span class="faint num">${won(c.price)}</span>` : ''}${c.is_rocket ? '<span class="badge brand">로켓</span>' : ''}${vb ? `<span class="badge ${vb[0]}">${vb[1]}</span>` : ''}${sel ? '<span class="badge ok">선택됨</span>' : ''}</div>
         ${c.sim_reason ? `<div class="hint">${esc(c.sim_reason)}</div>` : ''}
         <details><summary>판정 근거</summary><div class="table-wrap"><table class="table evidence"><tbody>
           ${c.evidence.map((e) => `<tr><td>${esc(e.field)}</td><td>${esc(e.expected)}</td><td>${esc(e.found)}</td><td>${e.result === 'match' ? '<span class="badge ok">일치</span>' : e.result === 'mismatch' ? '<span class="badge bad">불일치</span>' : '<span class="badge">확인 불가</span>'}</td></tr>`).join('')}

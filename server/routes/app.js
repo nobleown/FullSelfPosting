@@ -240,7 +240,7 @@ r.post('/products/:id/link/prep', auth.requireFeature('match'), (req, res) => re
 r.post('/products/:id/link/rank', auth.requireFeature('match'), heavy('link_rank', (req) => req.params.id, async (req) => {
   const pid = int(req.params.id);
   products.getOwned(pid, uid(req));
-  const r2 = await linkimport.rankCandidates(uid(req), pid, { broaden: true });
+  const r2 = await linkimport.rankCandidates(uid(req), pid, { broaden: true, reidentify: true });
   return { message: r2.message, candidates: matching.listCandidates(pid) };
 }));
 r.post('/products/:id/coupang/rescore', (req, res) => res.json({ candidates: matching.rescore(uid(req), int(req.params.id)) }));

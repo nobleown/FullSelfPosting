@@ -27,8 +27,9 @@ function start(ownerId, productId, { force = false } = {}) {
   const cur = state(p);
   if (cur?.status === 'running' && !force) return cur;
   const attrs = db.J(p.attributes, {});
-  const step = !attrs.link_import?.imported_at ? 'media' : !attrs.extracted_at ? 'identify' : 'match';
-  return save(ownerId, productId, { status: 'running', step, message: null, error: null, started_at: db.now() });
+  const V = require('./matching').IDENTIFY_V;
+  const step = !attrs.link_import?.imported_at ? 'media' : (!attrs.extracted_at || attrs.identify_v !== V) ? 'identify' : 'match';
+  return save(ownerId, productId, { status: 'running', step, message: null, error: null, research: false, started_at: db.now() });
 }
 
 /** 한 단계 진행 */
@@ -43,11 +44,18 @@ async function advance(ownerId, productId) {
       return save(ownerId, productId, { step: 'identify' });
     }
     case 'identify': {
-      if (!db.J(p.attributes, {}).extracted_at) await require('./matching').extractAttributes(ownerId, productId);
-      return save(ownerId, productId, { step: 'match' });
+      // 처음이거나 식별 방식이 바뀐 뒤면 다시 식별 → 예전 검색어로 찾은 후보는 새 검색어로 다시 찾기
+      const matching = require('./matching');
+      const a = db.J(p.attributes, {});
+      let research = false;
+      if (!a.extracted_at || a.identify_v !== matching.IDENTIFY_V) {
+        research = !!a.extracted_at || matching.listCandidates(productId).length > 0;
+        await matching.extractAttributes(ownerId, productId);
+      }
+      return save(ownerId, productId, { step: 'match', research });
     }
     case 'match': {
-      const r = await link.rankCandidates(ownerId, productId, { broaden: true, autoPick: true });
+      const r = await link.rankCandidates(ownerId, productId, { broaden: true, autoPick: true, research: !!st.research });
       return save(ownerId, productId, { status: 'done', step: 'done', message: r.message, picked: r.picked?.id || null });
     }
     default: return save(ownerId, productId, { status: 'failed', error: `알 수 없는 단계: ${st.step}` });

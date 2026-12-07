@@ -49,6 +49,13 @@ function bootDiagnostics() {
         console.log(`[diag] job=${j.id} product=${pr?.id} posts=${JSON.stringify(posts)} scene=${JSON.stringify({ v: ss.version, st: ss.status, reason: ss.reason, src: ss.source?.kind, frames: (ss.frame_files || []).length, use: ss.has_usage_scene, match: ss.function_matches_product, mism: ss.mismatch_ko, tf: ss.has_transformation, tr: String(ss.transformation || '').slice(0, 200), km: String(ss.key_moment || '').slice(0, 200), hook: String(ss.hook_scene || '').slice(0, 300), fn: String(ss.function_shown || '').slice(0, 160) })} creative=${JSON.stringify({ a: at.creative?.angle_id, src: !!at.creative?.from_source, scene: String(at.creative?.scene || '').slice(0, 200), op: at.creative?.operation ? Object.fromEntries(Object.entries(at.creative.operation).map(([k, v]) => [k, String(v).slice(0, 100)])) : null })}`);
       } catch (e) { console.log(`[diag] job=${j.id} scene diag 실패 ${e.message}`); }
     }
+    // 메모리·CPU (ffmpeg 스레드 수는 서버에 보이는 CPU 수를 따른다)
+    try {
+      const os = require('node:os');
+      let lim = '';
+      try { lim = require('node:fs').readFileSync('/sys/fs/cgroup/memory.max', 'utf8').trim(); } catch { /* cgroup v1 등 */ }
+      console.log(`[diag] mem rss=${Math.round(process.memoryUsage().rss / 1048576)}MB cpus=${os.cpus().length} parallel=${os.availableParallelism?.() || '-'} cgroup_mem=${lim || '-'}`);
+    } catch (e) { console.log(`[diag] mem 실패 ${e.message}`); }
     // 최근 링크 상품의 쿠팡 매칭 상태 (상품명·검색어·후보 순위만)
     try {
       const li = require('./services/linkimport');

@@ -4228,3 +4228,60 @@ test('링크 소재: 작성자가 저장을 막은 도우인 영상은 가져오
     assert.equal(r2.frame, null, '사진 글은 캡처 안 함');
   } finally { mk.restore(); }
 });
+
+test('링크 원본 가져오기 메모리 보호: 영상은 디스크로 바로(크기 제한), 변환은 스레드 제한, 원본 단계에서 서버가 멈췄으면 다음엔 영상 빼고·또 멈추면 중단', async () => {
+  const li = require('../server/services/linkimport');
+  const prep = require('../server/services/linkprep');
+  const { downloadToFile } = require('../server/providers/http');
+  const path = require('node:path');
+  const { execFileSync } = require('node:child_process');
+  const U = 822;
+  db.run("INSERT OR IGNORE INTO users (id, email, name, password_hash, role) VALUES (?, 'oom@x.co', 'l', 'x', 'member')", U);
+  const big = Buffer.alloc(3 * 1024 * 1024, 7);
+  const stream = (buf) => new Response(new ReadableStream({ start(c) { for (let i = 0; i < buf.length; i += 65536) c.enqueue(buf.subarray(i, i + 65536)); c.close(); } }), { status: 200 });
+  const mk = mockFetch([
+    [/^https:\/\/dl\.test\/len/, () => new Response(big, { status: 200, headers: { 'content-length': String(big.length) } })],
+    [/^https:\/\/dl\.test\/stream/, () => stream(big)],
+    [/^https:\/\/xhs\.cdn\/v\.mp4/, () => { throw new Error('영상은 받으면 안 됨'); }],
+    [/^https:\/\/xhs\.cdn\//, () => bin(makeImage(dir, 'oom-img.jpg', 'yellow'), 'image/jpeg')],
+  ]);
+  try {
+    // 1) 크기 제한: Content-Length 로 바로, 없으면 받는 도중에 끊고 파일은 남기지 않음
+    const f = path.join(dir, 'dl-test.bin');
+    await assert.rejects(() => downloadToFile('download', 'https://dl.test/len', { file: f, maxBytes: 1024 * 1024 }), (e) => e.code === 'ASSET_TOO_LARGE');
+    assert.equal(fs.existsSync(f), false);
+    await assert.rejects(() => downloadToFile('download', 'https://dl.test/stream', { file: f, maxBytes: 1024 * 1024 }), (e) => e.code === 'ASSET_TOO_LARGE');
+    assert.equal(fs.existsSync(f), false, '받다가 끊으면 파일 삭제');
+    const ok = await downloadToFile('download', 'https://dl.test/stream', { file: f, maxBytes: 8 * 1024 * 1024 });
+    assert.equal(ok.bytes, big.length);
+    assert.ok(fs.readFileSync(f).equals(big), '디스크에 그대로');
+
+    // 2) Threads 규격 변환은 스레드를 묶어 두고도 정상 변환
+    const src = path.join(dir, 'oom-444.mp4');
+    execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=size=320x480:rate=30:duration=1', '-c:v', 'libx264', '-pix_fmt', 'yuv444p', src]);
+    const vdir = fs.mkdtempSync(path.join(dir, 'tv-'));
+    const tv = await li.threadsVideo(src, await ffmpeg.probe(src), vdir);
+    assert.match(tv.transcoded, /픽셀 yuv444p/);
+    assert.equal((await ffmpeg.probe(tv.file)).pix_fmt, 'yuv420p');
+
+    // 3) 원본 단계에서 서버가 멈춘 뒤(시도 기록만 남음) → 두 번째는 영상 빼고 사진만, 다음 단계로
+    const mkP = (prepState) => Number(db.run("INSERT INTO products (owner_id, title, options, attributes) VALUES (?, '쓰레기통', ?, ?)", U, JSON.stringify({ source_mode: 'link' }),
+      JSON.stringify({ link_import: { platform: 'xiaohongshu', url: 'https://www.xiaohongshu.com/explore/bbbbbbbbbbbbbbbbbbbbbbbb', kind: 'video', video: { urls: ['https://xhs.cdn/v.mp4'] }, images: ['https://xhs.cdn/1.jpg'] }, link_prep: prepState })).lastInsertRowid);
+    const p1 = mkP({ status: 'running', step: 'media', try_step: 'media', tries: 1 });
+    const s1 = await prep.advance(U, p1);
+    assert.deepEqual([s1.status, s1.step], ['running', 'identify']);
+    const a1 = db.J(products.getOwned(p1, U).attributes, {}).link_import;
+    assert.equal(a1.imported.video, null);
+    assert.equal(a1.imported.images, 1);
+    assert.match(a1.import_notes.join(' '), /영상은 빼고/);
+    // 4) 같은 단계가 두 번 끝나지 못했으면 다시 하지 않고 이유를 남기고 멈춤
+    const p2 = mkP({ status: 'running', step: 'media', try_step: 'media', tries: 2 });
+    const s2 = await prep.advance(U, p2);
+    assert.equal(s2.status, 'failed');
+    assert.match(s2.error, /원본 영상·사진 단계에서 서버가 여러 번 멈춰서 중단/);
+    assert.equal(db.J(products.getOwned(p2, U).attributes, {}).link_import.imported_at, undefined, '다시 가져오지 않음');
+    // 5) 다시 시작하면 시도 기록은 처음부터
+    const s3 = prep.start(U, p2, { force: true });
+    assert.deepEqual([s3.status, s3.step, s3.tries, s3.try_step], ['running', 'media', 0, null]);
+  } finally { mk.restore(); }
+});

@@ -5,7 +5,7 @@ const path = require('node:path');
 const db = require('../db');
 const settings = require('../settings');
 const creds = require('../credentials');
-const { request } = require('../providers/http');
+const { request, downloadToFile } = require('../providers/http');
 const { AppError } = require('../errors');
 const { logError } = require('./logs');
 const ffmpeg = require('./ffmpeg');
@@ -514,6 +514,22 @@ async function download(ownerId, url, platform) {
   const r = await request('download', url, { raw: true, ownerId, timeoutMs: 180000, headers: { 'user-agent': UA, referer: REFERER[platform] || '' }, endpointLabel: `download ${(() => { try { return new URL(url).host; } catch { return 'url'; } })()}` });
   return r.body;
 }
+/** 영상은 메모리에 올리지 않고 파일로 바로 받는다 (서버 메모리 보호) */
+const MAX_LINK_VIDEO_BYTES = 150 * 1024 * 1024;
+async function tryDownloadFile(ownerId, urls, platform, file) {
+  let last = null;
+  for (const u of urls) {
+    try {
+      const r = await downloadToFile('download', u, { file, maxBytes: MAX_LINK_VIDEO_BYTES, ownerId, timeoutMs: 180000, headers: { 'user-agent': UA, referer: REFERER[platform] || '' },
+        endpointLabel: `download ${(() => { try { return new URL(u).host; } catch { return 'url'; } })()}` });
+      if (r.bytes) return { bytes: r.bytes, url: u };
+    } catch (e) {
+      last = e;
+      if (e.code === 'ASSET_TOO_LARGE') break; // 다른 주소도 같은 영상이라 더 받지 않음
+    }
+  }
+  throw last || new AppError('IMAGE_URL_FETCH_FAILED', { message: '파일을 받지 못했어요.' });
+}
 async function tryDownload(ownerId, urls, platform) {
   let last = null;
   for (const u of urls) {
@@ -525,6 +541,7 @@ async function tryDownload(ownerId, urls, platform) {
   throw last || new AppError('IMAGE_URL_FETCH_FAILED', { message: '파일을 받지 못했어요.' });
 }
 
+const rssMb = () => Math.round(process.memoryUsage().rss / 1048576);
 /** 영상 한 장면의 밝기 (0~255): 너무 어두운 첫 장면(페이드 인)은 건너뛰기 위해 */
 async function brightness(file) {
   const px = await ffmpeg.ff(['-i', file, '-vf', 'scale=1:1:flags=area,format=gray', '-f', 'rawvideo', 'pipe:1'], { binary: true, timeoutMs: 30000 });
@@ -627,7 +644,10 @@ async function threadsVideo(file, info, dir) {
   if (!issues.length) return { file, transcoded: null };
   const out = path.join(dir, 'threads.mp4');
   const vf = [(info.width || 0) > 1920 ? 'scale=1920:-2' : null, info.fps && (info.fps < 23 || info.fps > 60) ? 'fps=30' : null, 'format=yuv420p'].filter(Boolean).join(',');
-  await ffmpeg.ff(['-i', file, '-vf', vf, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-movflags', '+faststart', out], { timeoutMs: 900000 });
+  // 메모리 512MB 서버: 기본값(스레드 = CPU 수 × 1.5)이면 1080×1920 변환 한 번에 400~800MB를 써서 서버가 죽는다.
+  // 스레드 1개·짧은 미리보기로 묶으면 약 180MB (대신 느려서 시간 제한을 넉넉히)
+  await ffmpeg.ff(['-threads', '1', '-i', file, '-filter_threads', '1', '-vf', vf, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-threads', '1',
+    '-x264-params', 'rc-lookahead=5:mbtree=0:sync-lookahead=0', '-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-movflags', '+faststart', out], { timeoutMs: 1800000 });
   return { file: out, transcoded: issues.join(', ') };
 }
 
@@ -635,7 +655,7 @@ async function threadsVideo(file, info, dir) {
  * 링크 글의 영상·이미지를 상품 소재로 저장한다 (권리 미확인, 게시 선택은 켜 둠).
  * 이미지 글 → 이미지 전부, 영상 글 → 영상 + 첫 장면 캡처 1장. 주소가 만료됐으면 글을 한 번 다시 읽는다.
  */
-async function importMedia(ownerId, productId, { refetch = false } = {}) {
+async function importMedia(ownerId, productId, { refetch = false, noVideo = false } = {}) {
   let p = products.getOwned(productId, ownerId);
   let li = linkInfo(p);
   if (!li) throw new AppError('VALIDATION', { message: '링크로 만든 상품이 아니에요.' });
@@ -654,16 +674,19 @@ async function importMedia(ownerId, productId, { refetch = false } = {}) {
     // 1) 영상
     if (li.kind === 'video' && li.allow_download === false) {
       out.notes.push('작성자가 저장을 막아 둔 영상이라 가져오지 않았어요.');
+    } else if (li.video?.urls?.length && noVideo) {
+      out.notes.push('영상을 가져오다 서버가 멈춰서 이번에는 영상은 빼고 가져왔어요. 소재 단계의 "원본 다시 가져오기"로 다시 시도할 수 있어요.');
     } else if (li.video?.urls?.length) {
       try {
-        const { buf } = await tryDownload(ownerId, li.video.urls, li.platform);
-        if (buf.length > assets.MAX_BYTES) throw new AppError('ASSET_TOO_LARGE');
         const src = path.join(dir, 'src.mp4');
-        fs.writeFileSync(src, buf);
+        const t0 = Date.now();
+        const { bytes } = await tryDownloadFile(ownerId, li.video.urls, li.platform, src);
         const info = await ffmpeg.probe(src);
+        console.log(`[link] 영상 받음 #${productId} ${(bytes / 1048576).toFixed(1)}MB ${info.codec || '?'} ${info.width || '?'}x${info.height || '?'} ${info.fps || '?'}fps ${Math.round(info.duration || 0)}초 ${info.pix_fmt || ''} (${Date.now() - t0}ms, rss ${rssMb()}MB)`);
         if (!info.width) throw new AppError('FILE_CORRUPT', { message: '영상 파일을 읽지 못했어요.' });
         const tv = await threadsVideo(src, info, dir);
-        const a = await assets.saveBuffer({ ownerId, productId, buffer: fs.readFileSync(tv.file), kind: 'original_video', sourceType: li.platform, sourceUrl: li.url, rights: 'sns_original',
+        if (tv.transcoded) console.log(`[link] 영상 변환 #${productId} ${tv.transcoded} (rss ${rssMb()}MB)`);
+        const a = await assets.saveBuffer({ ownerId, productId, filePath: tv.file, kind: 'original_video', sourceType: li.platform, sourceUrl: li.url, rights: 'sns_original',
           rightsNote: note(`원본 영상${tv.transcoded ? ` (Threads 규격 변환: ${tv.transcoded})` : ''}`), allowDuplicate: true });
         const tooLong = (info.duration || 0) > MAX_VIDEO_SECONDS + 0.5;
         db.run('UPDATE media_assets SET include_in_post = ? WHERE id = ?', tooLong ? 0 : 1, a.id);

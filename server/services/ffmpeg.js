@@ -123,7 +123,8 @@ function framingFilter(framing, w, h, fps) {
   }
 }
 
-const ENC = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p', '-an'];
+// 스레드 2개로 묶음: 기본값(CPU 수 × 1.5)은 서버에 보이는 CPU가 많으면 메모리(512MB)를 넘길 수 있다
+const ENC = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-threads', '2', '-pix_fmt', 'yuv420p', '-an'];
 
 /** 클립 정규화: 구간 자르기 + 프레이밍 + fps 통일 + 무음 */
 async function normalizeClip(input, out, { w, h, fps, start = 0, duration, framing }) {

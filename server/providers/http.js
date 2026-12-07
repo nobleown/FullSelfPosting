@@ -1,4 +1,6 @@
 'use strict';
+const fs = require('node:fs');
+const { once } = require('node:events');
 const db = require('../db');
 const { AppError, scrub } = require('../errors');
 
@@ -104,4 +106,53 @@ function logUsage(ownerId, provider, endpoint, status, ok, errorCode, ms) {
   } catch { /* 사용량 기록 실패가 본 작업을 막지 않음 */ }
 }
 
-module.exports = { request, classifyStatus, extractMessage };
+/**
+ * 큰 파일(영상) 내려받기: 메모리에 통째로 올리지 않고 바로 디스크에 쓴다 (서버 메모리 512MB 보호).
+ * 크기가 maxBytes 를 넘으면(Content-Length 또는 받는 도중) 바로 끊고 ASSET_TOO_LARGE.
+ * @returns {Promise<{status:number, bytes:number, type:string|null}>}
+ */
+async function downloadToFile(provider, url, { file, maxBytes = 0, headers = {}, timeoutMs = 180000, ownerId = null, endpointLabel } = {}) {
+  const started = Date.now();
+  const label = endpointLabel || safeEndpoint(url);
+  const fail = (code, status, extra = {}) => {
+    logUsage(ownerId, provider, label, status, false, code, Date.now() - started);
+    return new AppError(code, { provider, ...extra });
+  };
+  let res;
+  try {
+    res = await fetch(url, { headers, signal: AbortSignal.timeout(timeoutMs) });
+  } catch (e) {
+    throw fail(e.name === 'TimeoutError' ? 'PROVIDER_TIMEOUT' : 'PROVIDER_NETWORK', null, { detail: scrub(e.cause?.code || e.message) });
+  }
+  if (!res.ok) {
+    const text = await res.text().catch(() => '');
+    throw fail(classifyStatus(res.status), res.status, { detail: scrub(`HTTP ${res.status}: ${String(text).slice(0, 200)}`) });
+  }
+  const tooBig = () => fail('ASSET_TOO_LARGE', res.status, { message: `파일이 너무 커요(${Math.round(maxBytes / 1048576)}MB 초과).` });
+  const len = Number(res.headers.get('content-length')) || 0;
+  if (maxBytes && len > maxBytes) {
+    try { await res.body?.cancel(); } catch { /* 무시 */ }
+    throw tooBig();
+  }
+  let bytes = 0;
+  const out = fs.createWriteStream(file);
+  try {
+    if (res.body) {
+      for await (const chunk of res.body) {
+        bytes += chunk.length;
+        if (maxBytes && bytes > maxBytes) throw tooBig();
+        if (!out.write(chunk)) await once(out, 'drain');
+      }
+    }
+    await new Promise((resolve, reject) => out.end((e) => (e ? reject(e) : resolve())));
+  } catch (e) {
+    out.destroy();
+    fs.rmSync(file, { force: true });
+    if (e instanceof AppError) throw e;
+    throw fail(e.name === 'TimeoutError' ? 'PROVIDER_TIMEOUT' : 'PROVIDER_NETWORK', res.status, { detail: scrub(e.cause?.code || e.message) });
+  }
+  logUsage(ownerId, provider, label, res.status, true, null, Date.now() - started);
+  return { status: res.status, bytes, type: res.headers.get('content-type') };
+}
+
+module.exports = { request, downloadToFile, classifyStatus, extractMessage };

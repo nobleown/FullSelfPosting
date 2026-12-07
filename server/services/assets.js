@@ -38,18 +38,30 @@ function sniff(buf) {
 }
 
 const absPath = (key) => path.join(config.storageDir, key);
+function readHead(file, n = 64) {
+  const fd = fs.openSync(file, 'r');
+  try { const b = Buffer.alloc(n); const got = fs.readSync(fd, b, 0, n, 0); return b.subarray(0, got); } finally { fs.closeSync(fd); }
+}
+function hashFile(file) {
+  return new Promise((resolve, reject) => {
+    const h = crypto.createHash('sha256');
+    fs.createReadStream(file).on('data', (d) => h.update(d)).on('error', reject).on('end', () => resolve(h.digest('hex')));
+  });
+}
 
 /**
  * 파일 저장 + 메타데이터 기록.
  * 동일 해시 파일이 같은 상품에 이미 있으면 ASSET_DUPLICATE (allowDuplicate=true 면 기존 항목 반환)
  */
-async function saveBuffer({ ownerId, productId, buffer, kind, sourceType, sourceUrl = null, rights = 'unverified', rightsNote = null,
+async function saveBuffer({ ownerId, productId, buffer, filePath = null, kind, sourceType, sourceUrl = null, rights = 'unverified', rightsNote = null,
   aiGenerated = false, model = null, jobId = null, costKrw = 0, allowDuplicate = false, sourceMeta = null }) {
   if (!KINDS.includes(kind)) throw new AppError('VALIDATION', { message: `알 수 없는 소재 유형: ${kind}` });
-  if (buffer.length > MAX_BYTES) throw new AppError('ASSET_TOO_LARGE');
-  const t = sniff(buffer);
+  // filePath: 큰 영상은 메모리에 올리지 않고 파일에서 바로 (머리 부분만 읽어 형식 확인, 해시는 스트림으로)
+  const size = filePath ? fs.statSync(filePath).size : buffer.length;
+  if (size > MAX_BYTES) throw new AppError('ASSET_TOO_LARGE');
+  const t = sniff(filePath ? readHead(filePath) : buffer);
   if (!t) throw new AppError('ASSET_UNSUPPORTED');
-  const hash = crypto.createHash('sha256').update(buffer).digest('hex');
+  const hash = filePath ? await hashFile(filePath) : crypto.createHash('sha256').update(buffer).digest('hex');
   const dup = db.one('SELECT * FROM media_assets WHERE product_id IS ? AND file_hash = ? AND deleted_at IS NULL', productId, hash);
   if (dup) {
     if (allowDuplicate) return dup;
@@ -59,7 +71,9 @@ async function saveBuffer({ ownerId, productId, buffer, kind, sourceType, source
   const key = `products/${productId || 'none'}/${folder}/${hash.slice(0, 32)}.${t.ext}`;
   const file = absPath(key);
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  if (!fs.existsSync(file)) fs.writeFileSync(file, buffer); // 동일 해시는 파일 참조 재사용
+  if (!fs.existsSync(file)) { // 동일 해시는 파일 참조 재사용
+    if (filePath) fs.copyFileSync(filePath, file); else fs.writeFileSync(file, buffer);
+  }
 
   let info = {};
   try { info = await ffmpeg.probe(file); } catch { info = {}; }
@@ -79,7 +93,7 @@ async function saveBuffer({ ownerId, productId, buffer, kind, sourceType, source
       rights_status, rights_note, ai_generated, generation_model, width, height, fps, duration, source_width, source_height, source_fps, sort_order, cost_krw, thumb_key,
       include_in_post)
      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-    ownerId, productId, jobId, t.type, kind, sourceType, sourceUrl, key, t.mime, buffer.length, hash, dh,
+    ownerId, productId, jobId, t.type, kind, sourceType, sourceUrl, key, t.mime, size, hash, dh,
     rights, rightsNote, aiGenerated ? 1 : 0, model, info.width || null, info.height || null, info.fps || null, info.duration || null,
     sourceMeta?.width ?? info.width ?? null, sourceMeta?.height ?? info.height ?? null, sourceMeta?.fps ?? info.fps ?? null, order, costKrw, thumbKey,
     // 게시 기본 포함: 원본 이미지·AI 이미지·최종 편집 영상 (원본/AI 원시 영상은 편집본으로 게시)

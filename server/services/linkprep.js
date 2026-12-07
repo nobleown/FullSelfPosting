@@ -31,7 +31,18 @@ function start(ownerId, productId, { force = false } = {}) {
   const WV = require('./linkimport').WEB_V;
   const step = !attrs.link_import?.imported_at ? 'media' : (!attrs.extracted_at || attrs.identify_v !== V) ? 'identify' : attrs.web_find?.v !== WV ? 'web' : 'match';
   // 다시 시작(같은 링크 다시 넣기·다시 비교)이면 쿠팡도 새로 검색
-  return save(ownerId, productId, { status: 'running', step, message: null, error: null, research: !!force, started_at: db.now() });
+  return save(ownerId, productId, { status: 'running', step, message: null, error: null, research: !!force, started_at: db.now(), try_step: null, tries: 0 });
+}
+
+/**
+ * 시도 기록: 단계를 시작하기 전에 저장해 둔다. 같은 단계가 끝나지 못한 채 다시 시작되면(서버가 그 단계에서 멈춤 — 예: 메모리 부족)
+ * 횟수가 쌓인다. 두 번째 시도(원본 단계는 영상을 빼고)까지만 하고, 세 번째면 멈추고 이유를 남긴다 (재시작 무한 반복 방지).
+ */
+const MAX_TRIES = 2;
+function mark(ownerId, productId) {
+  const st = state(products.getOwned(productId, ownerId)) || {};
+  const tries = st.try_step === st.step ? (st.tries || 0) + 1 : 1;
+  return save(ownerId, productId, { try_step: st.step, tries, tried_at: db.now() });
 }
 
 /** 한 단계 진행 */
@@ -40,9 +51,18 @@ async function advance(ownerId, productId) {
   const st = state(p);
   if (st?.status !== 'running') return st;
   const link = require('./linkimport');
+  const { tries = 1 } = mark(ownerId, productId);
+  if (tries > MAX_TRIES) {
+    console.warn(`[linkprep] #${productId} ${st.step} 단계가 ${tries - 1}번 끝나지 못해 멈춤`);
+    return save(ownerId, productId, { status: 'failed', error: `${LABEL[st.step] || st.step} 단계에서 서버가 여러 번 멈춰서 중단했어요. 잠시 뒤 "영상·사진과 다시 비교"를 누르거나, 소재를 직접 올려 주세요.` });
+  }
+  if (tries > 1) console.warn(`[linkprep] #${productId} ${st.step} 단계 다시 시도 (${tries}번째, 지난번에 끝나지 못함)`);
   switch (st.step) {
     case 'media': {
-      await link.importMedia(ownerId, productId);
+      // 지난번에 이 단계에서 서버가 멈췄으면 영상은 빼고 사진만 (영상은 소재 단계에서 다시 가져올 수 있음)
+      const noVideo = tries > 1;
+      console.log(`[linkprep] #${productId} 원본 가져오기 시작${noVideo ? ' (영상 제외)' : ''} rss ${Math.round(process.memoryUsage().rss / 1048576)}MB`);
+      await link.importMedia(ownerId, productId, { noVideo });
       return save(ownerId, productId, { step: 'identify' });
     }
     case 'identify': {
@@ -78,19 +98,25 @@ async function advance(ownerId, productId) {
 
 const busy = new Set();
 const MAX_PARALLEL = 3;
+// 영상 내려받기·변환은 메모리를 많이 써서 한 번에 하나만
+const heavy = new Set();
 async function runOne(ownerId, productId) {
   try { await advance(ownerId, productId); } catch (e) {
     logError(ownerId, 'linkprep', e, { product_id: productId });
     const st = state(db.one('SELECT attributes FROM products WHERE id = ?', productId)) || {};
     save(ownerId, productId, { status: 'failed', error: `${LABEL[st.step] || st.step} 단계에서 멈췄어요: ${e.message}${e.hint ? ` (${e.hint})` : ''}` });
-  } finally { busy.delete(productId); }
+  } finally { busy.delete(productId); heavy.delete(productId); }
 }
-/** 작업 루프에서 호출: 준비 중인 링크 상품을 한 단계씩 (기다리지 않고 백그라운드, 동시에 최대 3개) */
+/** 작업 루프에서 호출: 준비 중인 링크 상품을 한 단계씩 (기다리지 않고 백그라운드, 동시에 최대 3개 · 원본 가져오기는 1개) */
 function tick() {
-  const rows = db.all("SELECT id, owner_id FROM products WHERE archived = 0 AND json_extract(attributes, '$.link_prep.status') = 'running' ORDER BY updated_at LIMIT 50");
+  const rows = db.all("SELECT id, owner_id, json_extract(attributes, '$.link_prep.step') AS step FROM products WHERE archived = 0 AND json_extract(attributes, '$.link_prep.status') = 'running' ORDER BY updated_at LIMIT 50");
   for (const r of rows) {
     if (busy.size >= MAX_PARALLEL) break;
     if (busy.has(r.id)) continue;
+    if (r.step === 'media') {
+      if (heavy.size) continue;
+      heavy.add(r.id);
+    }
     busy.add(r.id);
     runOne(r.owner_id, r.id);
   }
@@ -115,4 +141,4 @@ async function runNow(ownerId, productId) {
   } finally { busy.delete(productId); }
 }
 
-module.exports = { start, advance, tick, runNow, state, STEPS, LABEL };
+module.exports = { start, advance, tick, runNow, state, STEPS, LABEL, MAX_TRIES };

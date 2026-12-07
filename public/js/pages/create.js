@@ -1211,7 +1211,7 @@ async function stepLinkMedia(env) {
         <div class="card-head"><div><h2>${esc(src)} 원본 영상·사진</h2>
           <div class="hint">${li.username ? `@${esc(li.username)} · ` : ''}${li.url ? `<a href="${esc(li.url)}" target="_blank" rel="noopener">원문 보기 ↗</a> · ` : ''}AI 이미지·영상 제작 없이 원본을 그대로 써요. 워터마크·자막은 손대지 않아요.</div></div>
           ${linkA.length || !running() ? `<button class="btn sm" id="reimport" data-busy="가져오는 중…" ${running() ? 'disabled' : ''}>원본 다시 가져오기</button>` : ''}</div>
-        ${running() ? '<div class="alert"><span class="spin" style="width:12px;height:12px"></span> 원본 영상·사진을 가져오는 중이에요. 영상은 길이에 따라 1분 정도 걸릴 수 있어요.</div>' : ''}
+        ${running() ? '<div class="alert"><span class="spin" style="width:12px;height:12px"></span> 원본 영상·사진을 가져오는 중이에요. 영상은 길이·화질에 따라 몇 분 걸릴 수 있어요(4K는 Threads 규격으로 줄여요).</div>' : ''}
         ${busyMsg ? `<div class="alert"><span class="spin" style="width:12px;height:12px"></span> ${esc(busyMsg)}</div>` : ''}
         ${(li.import_notes || []).map((x) => `<div class="alert warn">${esc(x)}</div>`).join('')}
         ${(li.import_errors || []).length ? `<div class="alert bad"><b>일부를 가져오지 못했어요.</b> ${li.import_errors.map(esc).join(' / ')}<div class="hint">링크 주소가 만료됐을 수 있어요. "원본 다시 가져오기"를 눌러 보세요.</div></div>` : ''}

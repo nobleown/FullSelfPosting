@@ -4281,6 +4281,20 @@ test('링크 원본 가져오기 메모리 보호: 영상은 디스크로 바로
     assert.equal(a1.imported.video, null);
     assert.equal(a1.imported.images, 1);
     assert.match(a1.import_notes.join(' '), /영상은 빼고/);
+    // 사진이 없는 영상 글이면 표지라도 가져옴 (식별·비교에 쓸 사진)
+    const pc = Number(db.run("INSERT INTO products (owner_id, title, options, attributes) VALUES (?, '표지', ?, ?)", U, JSON.stringify({ source_mode: 'link' }),
+      JSON.stringify({ link_import: { platform: 'xiaohongshu', url: 'https://www.xiaohongshu.com/explore/cccccccccccccccccccccccc', kind: 'video', video: { urls: ['https://xhs.cdn/v.mp4'] }, images: [], cover: 'https://xhs.cdn/cover.jpg' },
+        link_prep: { status: 'running', step: 'media', try_step: 'media', tries: 1 } })).lastInsertRowid);
+    await prep.advance(U, pc);
+    const ac = db.J(products.getOwned(pc, U).attributes, {}).link_import;
+    assert.equal(ac.imported.video, null);
+    assert.ok(ac.imported.frame, '표지 사진');
+    assert.match(li.linkAssets(pc)[0].rights_note, /원본 영상 표지/);
+    // 배포(정상 종료)로 끊긴 단계는 시도 횟수에서 빼서 다음엔 영상 포함으로 다시
+    const pd = Number(db.run("INSERT INTO products (owner_id, title, options, attributes) VALUES (?, '배포', ?, ?)", U, JSON.stringify({ source_mode: 'link' }),
+      JSON.stringify({ link_prep: { status: 'running', step: 'media', try_step: 'media', tries: 1 } })).lastInsertRowid);
+    prep.releaseOnShutdown([pd]);
+    assert.equal(prep.state(products.getOwned(pd, U)).tries, 0);
     // 4) 같은 단계가 두 번 끝나지 못했으면 다시 하지 않고 이유를 남기고 멈춤
     const p2 = mkP({ status: 'running', step: 'media', try_step: 'media', tries: 2 });
     const s2 = await prep.advance(U, p2);

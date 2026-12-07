@@ -71,6 +71,7 @@ function bootDiagnostics() {
 }
 
 function shutdown() {
+  try { require('./services/linkprep').releaseOnShutdown(); } catch { /* 무시 */ }
   worker.stop();
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 5000).unref();

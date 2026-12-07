@@ -542,6 +542,16 @@ async function tryDownload(ownerId, urls, platform) {
 }
 
 const rssMb = () => Math.round(process.memoryUsage().rss / 1048576);
+// 영상 받기·변환은 서버 전체에서 한 번에 하나만 (준비 작업과 "원본 다시 가져오기"가 겹쳐도 메모리 512MB를 넘지 않게)
+let videoQueue = Promise.resolve();
+/** 차례가 오면 끝낼 때 부를 함수를 돌려준다 */
+async function videoTurn() {
+  const prev = videoQueue;
+  let release;
+  videoQueue = new Promise((r) => { release = r; });
+  await prev;
+  return release;
+}
 /** 영상 한 장면의 밝기 (0~255): 너무 어두운 첫 장면(페이드 인)은 건너뛰기 위해 */
 async function brightness(file) {
   const px = await ffmpeg.ff(['-i', file, '-vf', 'scale=1:1:flags=area,format=gray', '-f', 'rawvideo', 'pipe:1'], { binary: true, timeoutMs: 30000 });
@@ -678,8 +688,20 @@ async function importMedia(ownerId, productId, { refetch = false, noVideo = fals
     if (li.kind === 'video' && li.allow_download === false) {
       out.notes.push('작성자가 저장을 막아 둔 영상이라 가져오지 않았어요.');
     } else if (li.video?.urls?.length && noVideo) {
-      out.notes.push('영상을 가져오다 서버가 멈춰서 이번에는 영상은 빼고 가져왔어요. 소재 단계의 "원본 다시 가져오기"로 다시 시도할 수 있어요.');
+      out.notes.push('지난번에 영상을 가져오다 서버 메모리가 부족해 멈춰서, 이번에는 영상은 빼고 표지 사진만 가져왔어요. 오른쪽 위 "원본 다시 가져오기"를 누르면 영상을 다시 받아요.');
+      // 영상 글은 사진 목록이 비어 있으니 표지라도 (상품 식별·비교에 쓸 사진)
+      if (!(li.images || []).length && li.cover) {
+        try {
+          const urls = li.platform === 'xiaohongshu' ? xhsJpegUrls(li.cover) : [li.cover];
+          const img = await importImage(ownerId, urls.length ? urls : [li.cover], li.platform, dir, 'cover');
+          const f = await assets.saveBuffer({ ownerId, productId, buffer: img.buf, kind: 'original_image', sourceType: li.platform, sourceUrl: li.url, rights: 'sns_original',
+            rightsNote: note('원본 영상 표지'), allowDuplicate: true });
+          out.frame = f.id;
+          saved.push(f.id);
+        } catch (e) { out.errors.push(`표지: ${e.message}`); }
+      }
     } else if (li.video?.urls?.length) {
+      const videoDone = await videoTurn();
       try {
         const src = path.join(dir, 'src.mp4');
         const t0 = Date.now();
@@ -708,7 +730,7 @@ async function importMedia(ownerId, productId, { refetch = false, noVideo = fals
       } catch (e) {
         out.errors.push(`영상: ${e.message}`);
         logError(ownerId, 'linkimport', e, { product_id: productId, step: 'video' });
-      }
+      } finally { videoDone(); }
     } else if (li.kind === 'video') {
       out.errors.push(`영상: ${li.video_error || '영상 주소를 받지 못했어요'}`);
     }

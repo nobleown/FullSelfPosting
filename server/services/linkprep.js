@@ -141,4 +141,18 @@ async function runNow(ownerId, productId) {
   } finally { busy.delete(productId); }
 }
 
-module.exports = { start, advance, tick, runNow, state, STEPS, LABEL, MAX_TRIES };
+/**
+ * 정상 종료(배포·재시작 신호 SIGTERM) 때 진행 중이던 단계의 시도 기록을 되돌린다:
+ * 배포로 끊긴 건 서버가 멈춘 게 아니니 다음 시작 때 같은 방식(영상 포함)으로 다시. 메모리 부족 강제 종료(SIGKILL)는 여기까지 오지 못해 기록이 남는다.
+ */
+function releaseOnShutdown(ids = busy) {
+  for (const id of ids) {
+    try {
+      const p = db.one('SELECT owner_id, attributes FROM products WHERE id = ?', id);
+      const st = state(p);
+      if (st?.status === 'running' && st.try_step === st.step && st.tries > 0) save(p.owner_id, id, { tries: st.tries - 1 });
+    } catch { /* 종료 중 기록 실패는 무시 */ }
+  }
+}
+
+module.exports = { start, advance, tick, runNow, state, releaseOnShutdown, STEPS, LABEL, MAX_TRIES };

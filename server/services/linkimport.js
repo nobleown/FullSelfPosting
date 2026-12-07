@@ -639,11 +639,14 @@ async function threadsVideo(file, info, dir) {
   if (!['h264', 'hevc'].includes(info.codec)) issues.push(`코덱 ${info.codec || '?'}`);
   if (info.pix_fmt && !['yuv420p', 'yuvj420p'].includes(info.pix_fmt)) issues.push(`픽셀 ${info.pix_fmt}`);
   if (info.fps && (info.fps < 23 || info.fps > 60)) issues.push(`${info.fps}fps`);
-  if ((info.width || 0) > 1920) issues.push(`폭 ${info.width}`);
+  // Threads 는 폭 1920 이하. 세로 4K(2160×3840)를 폭만 맞추면 1920×3413이 돼 변환 메모리가 1GB 가까이 → 긴 변을 1920으로
+  if (Math.max(info.width || 0, info.height || 0) > 1920) issues.push(`크기 ${info.width}x${info.height}`);
   if (info.has_audio && info.audio_codec && info.audio_codec !== 'aac') issues.push(`음성 ${info.audio_codec}`);
   if (!issues.length) return { file, transcoded: null };
   const out = path.join(dir, 'threads.mp4');
-  const vf = [(info.width || 0) > 1920 ? 'scale=1920:-2' : null, info.fps && (info.fps < 23 || info.fps > 60) ? 'fps=30' : null, 'format=yuv420p'].filter(Boolean).join(',');
+  const big = Math.max(info.width || 0, info.height || 0) > 1920;
+  // 회전 정보가 있는 영상도 맞게: 자동 회전된 화면 기준으로 긴 변을 1920
+  const vf = [big ? "scale='if(gte(iw,ih),min(1920,iw),-2)':'if(gte(iw,ih),-2,min(1920,ih))'" : null, info.fps && (info.fps < 23 || info.fps > 60) ? 'fps=30' : null, 'format=yuv420p'].filter(Boolean).join(',');
   // 메모리 512MB 서버: 기본값(스레드 = CPU 수 × 1.5)이면 1080×1920 변환 한 번에 400~800MB를 써서 서버가 죽는다.
   // 스레드 1개·짧은 미리보기로 묶으면 약 180MB (대신 느려서 시간 제한을 넉넉히)
   await ffmpeg.ff(['-threads', '1', '-i', file, '-filter_threads', '1', '-vf', vf, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-threads', '1',

@@ -4263,6 +4263,13 @@ test('링크 원본 가져오기 메모리 보호: 영상은 디스크로 바로
     const tv = await li.threadsVideo(src, await ffmpeg.probe(src), vdir);
     assert.match(tv.transcoded, /픽셀 yuv444p/);
     assert.equal((await ffmpeg.probe(tv.file)).pix_fmt, 'yuv420p');
+    // 세로로 긴 영상(예: 세로 4K)은 폭이 아니라 긴 변을 1920으로 (폭만 맞추면 1920×3413 → 메모리 부족)
+    const tall = path.join(dir, 'oom-tall.mp4');
+    execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=size=540x2160:rate=30:duration=1', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', tall]);
+    const tv2 = await li.threadsVideo(tall, await ffmpeg.probe(tall), fs.mkdtempSync(path.join(dir, 'tv-')));
+    assert.match(tv2.transcoded, /크기 540x2160/);
+    const o2 = await ffmpeg.probe(tv2.file);
+    assert.deepEqual([o2.width, o2.height], [480, 1920]);
 
     // 3) 원본 단계에서 서버가 멈춘 뒤(시도 기록만 남음) → 두 번째는 영상 빼고 사진만, 다음 단계로
     const mkP = (prepState) => Number(db.run("INSERT INTO products (owner_id, title, options, attributes) VALUES (?, '쓰레기통', ?, ?)", U, JSON.stringify({ source_mode: 'link' }),

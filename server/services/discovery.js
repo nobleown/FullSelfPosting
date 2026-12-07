@@ -485,6 +485,9 @@ function coupangBudget(ownerId, cfg) {
   const hourAgo = iso(Date.now() - 3600000);
   const mine = (kvGet(`discovery_cp:${ownerId}`, []) || []).filter((t) => t > hourAgo);
   const total = db.one("SELECT COUNT(*) AS c FROM api_usage WHERE owner_id = ? AND provider = 'coupang' AND endpoint LIKE '%products/search%' AND created_at >= ?", ownerId, hourAgo).c;
+  // 사용자가 맡긴 링크 상품 매칭(진행 중·한도 대기 중)이 있으면 발굴은 쿠팡 검색을 쉬고 몫을 넘긴다
+  const linkBusy = db.one("SELECT COUNT(*) AS c FROM products WHERE owner_id = ? AND archived = 0 AND json_extract(attributes, '$.link_prep.status') = 'running'", ownerId).c;
+  if (linkBusy) return { left: 0, mine, yielded: true };
   return { left: Math.max(0, Math.min(cfg.coupang_per_hour - mine.length, 8 - total)), mine };
 }
 function noteCoupangCall(ownerId, mine) { kvSet(`discovery_cp:${ownerId}`, [...mine, db.now()].slice(-20)); }

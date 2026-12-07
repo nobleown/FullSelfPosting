@@ -34,6 +34,17 @@ function searchesLastHour(ownerId) {
   const hourAgo = new Date(Date.now() - 3600000).toISOString();
   return db.one("SELECT COUNT(*) AS c FROM api_usage WHERE owner_id = ? AND provider = 'coupang' AND endpoint LIKE '%products/search%' AND created_at >= ?", ownerId, hourAgo).c;
 }
+/**
+ * 쿠팡 검색 시간당 한도가 need 번 비는 시각 (최근 1시간 호출 중 오래된 것부터 1시간이 지나는 때) + 2분 여유.
+ * 실제 쿠팡이 429 를 준 경우처럼 기록으로 알 수 없으면 15분 뒤.
+ */
+function quotaFreeAt(ownerId, need = 3) {
+  const hourAgo = new Date(Date.now() - 3600000).toISOString();
+  const rows = db.all("SELECT created_at FROM api_usage WHERE owner_id = ? AND provider = 'coupang' AND endpoint LIKE '%products/search%' AND created_at >= ? ORDER BY created_at", ownerId, hourAgo);
+  const k = rows.length - cfg().partners_search_hourly_max + need - 1;
+  const at = k >= 0 && rows[Math.min(k, rows.length - 1)] ? Date.parse(rows[Math.min(k, rows.length - 1)].created_at) + 3600000 : Date.now() + 15 * 60000;
+  return new Date(Math.max(at, Date.now()) + 2 * 60000).toISOString();
+}
 const cacheKey = (kw) => String(kw || '').replace(/\s+/g, ' ').trim().toLowerCase();
 
 /**
@@ -272,4 +283,4 @@ function summarize(cands, run) {
   return { status, result, failed: failed.map(([k, v]) => `${k}=${v}`), counts: { exact: exact.length, uncertain: uncertain.length, similar: similar.length, rejected: by('REJECTED').length, compared } };
 }
 
-module.exports = { newRun, mark, statusOf, search, searchesLastHour, reverseFind, resolveDiscovered, cleanTitle, itemOf, addFound, classify, classOf, levelOf, summarize, WEIGHTS, DIM_LABEL, REVERSE_V };
+module.exports = { newRun, mark, statusOf, search, searchesLastHour, quotaFreeAt, reverseFind, resolveDiscovered, cleanTitle, itemOf, addFound, classify, classOf, levelOf, summarize, WEIGHTS, DIM_LABEL, REVERSE_V };

@@ -130,12 +130,16 @@ function prepBadge(d) {
   const attrs = typeof d.attributes === 'string' ? (() => { try { return JSON.parse(d.attributes); } catch { return {}; } })() : d.attributes || {};
   const st = attrs.link_prep;
   if (!st) return '';
+  if (st.status === 'running' && st.resume_at && Date.parse(st.resume_at) > Date.now()) return '<span class="badge warn">⏸ 쿠팡 검색 대기</span>';
   if (st.status === 'running') return '<span class="badge">⏳ 준비 중</span>';
   if (st.status === 'failed') return '<span class="badge bad">⚠️ 준비 멈춤</span>';
   if (st.status === 'done' && !d.matched_candidate_id) return '<span class="badge warn">✋ 쿠팡 상품 고르기</span>';
   return '';
 }
 // ================= 링크 상품 준비 진행 (원본 소재 → 상품 식별 → 쿠팡 후보 비교) =================
+/** 쿠팡 검색 시간당 한도로 잠시 멈춘 상태 (지금까지 찾은 후보는 보여줌) */
+const prepWaiting = (st) => !!(st?.status === 'running' && st.resume_at && Date.parse(st.resume_at) > Date.now());
+const hhmm = (iso) => { try { return new Date(iso).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false }); } catch { return ''; } };
 const PREP_STEPS = [['media', '원본 확보'], ['identify', '상품 사진 추출·분석'], ['web', '이미지 역검색·웹 검색'], ['match', '쿠팡 후보 검증·파트너스 검색']];
 function mountPrep(el, env, step) {
   if (!el || !env.link) return null;
@@ -144,6 +148,11 @@ function mountPrep(el, env, step) {
   const draw = () => {
     const st = env.p().attributes?.link_prep;
     if (!st || st.status === 'done') { el.innerHTML = ''; return; }
+    if (prepWaiting(st)) {
+      el.innerHTML = `<div class="ap-banner warn"><b>⏸ 쿠팡 검색 한도로 잠시 멈췄어요</b>
+        <div class="hint" style="margin-top:6px">쿠팡파트너스 검색은 시간당 약 10번까지만 쓸 수 있어요. ${esc(hhmm(st.resume_at))}쯤 자동으로 이어서 찾아요. 지금까지 찾은 후보는 아래에서 바로 볼 수 있고, 같은 상품이 있으면 먼저 골라도 돼요.</div></div>`;
+      return;
+    }
     const i = PREP_STEPS.findIndex(([k]) => k === st.step);
     const run = st.status === 'running';
     el.innerHTML = `<div class="ap-banner ${run ? '' : 'warn'}">
@@ -161,6 +170,7 @@ function mountPrep(el, env, step) {
   const poll = () => {
     clearTimeout(timer);
     if (env.p().attributes?.link_prep?.status !== 'running') return;
+    const slow = prepWaiting(env.p().attributes?.link_prep); // 한도 대기 중에는 천천히 확인
     timer = setTimeout(async () => {
       if (!el.isConnected) return;
       try { await env.reload(); } catch { /* 다음에 다시 */ }
@@ -171,9 +181,9 @@ function mountPrep(el, env, step) {
         return;
       }
       // 단계가 바뀌면 화면을 새로 그려 가져온 영상·사진을 바로 보여준다
-      if (last && (st.step !== last.step || st.status !== last.status)) { last = st; window.dispatchEvent(new HashChangeEvent('hashchange')); return; }
+      if (last && (st.step !== last.step || st.status !== last.status || prepWaiting(st) !== prepWaiting(last))) { last = st; window.dispatchEvent(new HashChangeEvent('hashchange')); return; }
       last = st; draw(); poll();
-    }, 3000);
+    }, slow ? 30000 : 3000);
   };
   env.redrawBanner = draw;
   draw(); poll();
@@ -330,7 +340,7 @@ async function stepMatch(env) {
     if (!linkErr) toast(p().affiliate?.via === 'search' ? '쿠팡이 이 상품은 단축 링크를 안 만들어 줘서, 쿠팡 검색 API가 준 공식 파트너스 링크로 연결했어요.' : '쿠팡파트너스 링크를 만들었어요.');
   };
   const prep = () => (env.link ? p().attributes?.link_prep || null : null);
-  const preparing = () => prep()?.status === 'running';
+  const preparing = () => prep()?.status === 'running' && !prepWaiting(prep());
   const isLinkAsset = (x) => x.source_type === 'douyin' || x.source_type === 'xiaohongshu';
   const draw = (searchErr) => {
     const a = p().attributes || {};
@@ -461,7 +471,8 @@ function matchSourceCard(pid, a) {
 /** 매칭 결과 요약: 결과·작업 상태·공급자 상태 */
 function matchResultBanner(a, msg) {
   const r = a.link_rank || {};
-  const [rc, rl] = RESULT_LABEL[r.result] || ['', r.result || ''];
+  // 후보를 비교했지만 검색을 다 못 한 경우는 '판단 못 함' 대신 '검색 미완료'
+  const [rc, rl] = r.result === 'NOT_DETERMINED' && r.counts?.compared ? ['warn', '검색 미완료 · 같은 상품 못 찾음'] : RESULT_LABEL[r.result] || ['', r.result || ''];
   const prov = Object.entries(r.providers || {});
   const notConfigured = prov.some(([k, v]) => k.startsWith('reverse_') && v === 'NOT_CONFIGURED') && !prov.some(([k, v]) => k.startsWith('reverse_') && v !== 'NOT_CONFIGURED');
   const cn = r.counts || {};

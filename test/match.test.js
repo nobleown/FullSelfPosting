@@ -312,3 +312,73 @@ test('상품 프로필: 원본 사진·영상 장면에 출처 표시, 추정 �
   assert.equal(a.match_images[0].label, '원본 사진 1');
   assert.equal(mf.filePath(p.id, '../../etc/passwd'), null, '이름 형식이 다르면 열지 않음');
 });
+
+test('장면 선명도: 실제 윤곽선 평균으로 재고(예전엔 모두 0 → 영상 장면 전부 빠짐), 흔들린 장면만 빼고, 전부 걸러져도 가장 선명한 장면은 남김', async () => {
+  const path = require('node:path');
+  const { execFileSync } = require('node:child_process');
+  const sharp = path.join(dir, 'sharp.jpg');
+  const blur = path.join(dir, 'blur.jpg');
+  execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=720x1280', '-frames:v', '1', sharp]);
+  execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-i', sharp, '-vf', 'gblur=sigma=12', blur]);
+  const a = await mf.stats(sharp);
+  const b = await mf.stats(blur);
+  assert.ok(a.edge > 3, `선명한 사진 윤곽선 ${a.edge}`);
+  assert.ok(b.edge < a.edge * 0.35, `흐린 사진 윤곽선 ${b.edge} < ${a.edge}`);
+  assert.ok(a.bright > 25 && a.bright < 235);
+  const fr = (t, edge, hash) => ({ t, edge, bright: 120, hash });
+  const picked = mf.pickFrames([fr(0, 8, '0000000000000000'), fr(1, 1.0, 'ffffffffffffffff'), fr(2, 9, '00000000ffffffff'), fr(3, 2.0, 'ffffffff00000000'), fr(4, 8.5, '0f0f0f0f0f0f0f0f')], 12);
+  assert.deepEqual(picked.map((f) => f.t), [0, 2, 4], '같은 영상에서 유독 흐린 장면(중앙값의 35% 미만)만 빠짐');
+  assert.equal(mf.pickFrames([fr(0, 0.5, '0000000000000000'), fr(1, 0.8, 'ffffffffffffffff')], 12).length, 2, '전부 흐려도 가장 선명한 장면은 남김');
+  assert.equal(mf.pickFrames([fr(0, null, '0000000000000000')], 12).length, 1, '측정 실패는 거르지 않음');
+});
+
+test('쿠팡 검색 시간당 한도: 지금까지 후보는 남기고 한도가 비는 시각에 이어서 찾기 · 그동안 상품 발굴은 쿠팡 검색을 쉼', async () => {
+  const prep = require('../server/services/linkprep');
+  const settings = require('../server/settings');
+  const pid = await linkProduct('외출 알림기', { search_queries: ['외출 알림기', '현관 외출 알리미', '도어 센서 음성 알림'] });
+  products.patch(U, pid, { attributes: { link_prep: { status: 'running', step: 'match', started_at: db.now() }, web_find: { v: li.WEB_V, status: 'OK', pages: [], coupang_ids: [], titles: [] }, reverse_find: { v: cm.REVERSE_V, statuses: { google_vision: 'NOT_CONFIGURED' }, coupang: [] } } });
+  const hourly = settings.getSection('match').partners_search_hourly_max;
+  // 최근 1시간에 다른 기능(상품 발굴 등)이 한도 - 1 번 씀 → 이번 매칭은 1번만 검색 가능
+  db.run('DELETE FROM api_usage');
+  const old = new Date(Date.now() - 50 * 60000).toISOString();
+  for (let i = 0; i < hourly - 1; i++) db.run("INSERT INTO api_usage (owner_id, provider, endpoint, ok, created_at) VALUES (?, 'coupang', 'api-gateway.coupang.com/v2/providers/affiliate_open_api/apis/openapi/products/search', 1, ?)", U, old);
+  // 상품 발굴: 링크 매칭이 진행 중이면 쿠팡 검색을 쉼
+  assert.equal(require('../server/services/discovery').coupangBudget(U, { coupang_per_hour: 4 }).left, 0);
+  let searches = 0;
+  const routes = [
+    [/products\/search/, () => { searches++; return searchReply([cpItem(5001 + searches * 10, `무선 센서벨 ${searches}`)]); }],
+    [/generativelanguage/, (u, o) => {
+      const t = JSON.parse(o.body).contents[0].parts.map((x) => x.text || '').join('\n');
+      if (t.includes('후보마다 SNS 속 상품과 얼마나 같은지')) return judgeReply(t, () => ({ level: 'different', look: 0.2, structure: 0.2, function: 0.3, different: ['초인종'] }));
+      return geminiReply({ items: [{ n: 1, view: 'visible' }] });
+    }],
+    [/img\.cp/, () => bin(BLUE, 'image/jpeg')],
+  ];
+  let mk = mockFetch(routes);
+  let st;
+  try { st = await prep.advance(U, pid); } finally { mk.restore(); }
+  assert.equal(searches, 1, '한도까지만 검색');
+  assert.equal(st.status, 'running', '끝내지 않고 대기');
+  assert.ok(st.resume_at && Date.parse(st.resume_at) > Date.now() + 5 * 60000, '한도가 비는 시각(가장 오래된 호출 + 1시간)에 이어서');
+  assert.equal(st.waits, 1);
+  const lr = db.J(products.getOwned(pid, U).attributes, {}).link_rank;
+  assert.deepEqual([lr.status, lr.result, lr.providers.coupang_search], ['PARTIAL', 'NOT_DETERMINED', 'RATE_LIMITED'], '검색을 다 못 했으니 쿠팡에 없다고 단정하지 않음');
+  assert.match(lr.message, /비교한 후보 1개 중에는/);
+  assert.match(lr.message, /시간당 한도.*자동으로 이어서/);
+  assert.equal(matching.listCandidates(pid).length, 1, '지금까지 찾은 후보는 그대로');
+  // 대기 중에는 작업 루프가 건너뜀
+  mk = mockFetch(routes);
+  try { assert.equal((await prep.advance(U, pid)).resume_at, st.resume_at); } finally { mk.restore(); }
+  assert.equal(searches, 1);
+  // 한도가 비면 이어서: 남은 특징 검색만 하고 끝
+  db.run('DELETE FROM api_usage');
+  products.patch(U, pid, { attributes: { link_prep: { ...st, resume_at: new Date(Date.now() - 1000).toISOString() } } });
+  mk = mockFetch(routes);
+  try { st = await prep.advance(U, pid); } finally { mk.restore(); }
+  assert.deepEqual([st.status, st.step], ['done', 'done']);
+  assert.equal(searches, 3, '처음 1번 + 이어서 남은 2번 (특징 검색 전체 3번)');
+  const lr2 = db.J(products.getOwned(pid, U).attributes, {}).link_rank;
+  assert.deepEqual([lr2.status, lr2.result], ['COMPLETED', 'NO_VERIFIED_MATCH']);
+  assert.equal(matching.listCandidates(pid).length, 3, '앞서 찾은 후보 + 새 후보');
+  assert.ok(require('../server/services/discovery').coupangBudget(U, { coupang_per_hour: 4 }).left > 0, '매칭이 끝나면 발굴도 다시 검색');
+});

@@ -861,7 +861,7 @@ const PHOTO_SAME = 5; // 64비트 중 다른 비트 5개 이하면 같은 사진
  *   - 자동 선택은 100%에 가까운 같은 상품일 때만 (autoPick). 아니면 쿠팡 매칭 화면에서 사용자가 고른다.
  * 돌려줌: { ranked, best, picked, message }
  */
-async function rankCandidates(ownerId, productId, { broaden = true, autoPick = false, research = false, reidentify = false, only = null, run = null } = {}) {
+async function rankCandidates(ownerId, productId, { broaden = true, autoPick = false, research = false, reidentify = false, only = null, run = null, autoResume = false } = {}) {
   const matching = require('./matching');
   const cm = require('./coupangmatch');
   const mcfg = settings.getSection('match');
@@ -1053,7 +1053,8 @@ async function rankCandidates(ownerId, productId, { broaden = true, autoPick = f
       ? [bmQ, ...(a.search_queries || []), lookQ, featQ, ...(a.alt_names || []), ...queries, snsText, [a.shape, a.category].filter(Boolean).join(' '), a.category]
       : [...(a.search_queries || []), lookQ, ...(a.alt_names || []), ...queries, snsText, [a.shape, a.category].filter(Boolean).join(' '), a.category];
     const qs = matching.cleanQueries(pool0, 12).filter((q) => !used.has(q.replace(/\s/g, '')));
-    const max = newFlow ? Math.max(0, Math.min(mcfg.partners_feature_queries_max, mcfg.partners_search_per_run_max - run.searches)) : 2;
+    // 특징 검색은 이번 매칭 전체에서 partners_feature_queries_max 번까지 (한도 대기 후 이어서 찾을 때는 남은 횟수만)
+    const max = newFlow ? Math.max(0, Math.min(mcfg.partners_feature_queries_max - (a.searched_queries || []).length, mcfg.partners_search_per_run_max - run.searches)) : 2;
     if (newFlow) setPhase(ownerId, productId, '쿠팡파트너스 특징 검색·비교');
     const added = qs.length && max ? await matching.searchMore(ownerId, productId, qs, newFlow ? { max, run } : { max: 2 }) : [];
     const more = order(unranked(matching.listCandidates(productId).filter((c) => added.includes(c.id)))).slice(0, newFlow ? mcfg.judge_max : 20);
@@ -1083,21 +1084,27 @@ async function rankCandidates(ownerId, productId, { broaden = true, autoPick = f
     const providers = { ...(aEnd.reverse_find?.statuses ? Object.fromEntries(Object.entries(aEnd.reverse_find.statuses).map(([k, v]) => [`reverse_${k}`, v])) : {}), ...(aEnd.web_find?.status ? { web_search: aEnd.web_find.status } : {}), ...run.statuses };
     const sum = cm.summarize(ranked, { ...run, statuses: providers });
     const c0 = sum.counts;
-    const failNote = sum.failed.length ? ' 일부 검색이 실패해 결과가 완전하지 않을 수 있어요.' : '';
+    // 쿠팡 검색 시간당 한도에 걸려 검색을 다 못 했고 같은 상품도 못 찾았으면: 지금까지 결과를 보여주고, 한도가 비면 이어서 찾는다
+    const limited = run.statuses.coupang_search === 'RATE_LIMITED' && sum.result !== 'EXACT_MATCH';
+    const retryAt = limited ? cm.quotaFreeAt(ownerId) : null;
+    const hm = retryAt ? new Date(retryAt).toLocaleTimeString('ko-KR', { timeZone: 'Asia/Seoul', hour: '2-digit', minute: '2-digit', hour12: false }) : '';
+    const failNote = limited ? ` 쿠팡 검색 시간당 한도(약 ${mcfg.partners_search_hourly_max}번, 상품 발굴과 함께 씀)에 걸려 검색을 다 하지 못했어요.${autoResume ? ` ${hm}쯤 자동으로 이어서 찾아요.` : ''}`
+      : sum.failed.length ? ' 일부 검색이 실패해 결과가 완전하지 않을 수 있어요.' : '';
     const message = releasedMsg + ({
       EXACT_MATCH: picked ? `쿠팡에서 같은 상품을 확인해 골라 뒀어요 (일치도 ${db.J(picked.match_detail, {}).observed ?? picked.sim_score}%). 다르면 아래 후보에서 바꾸세요.` : `같은 상품으로 확인된 후보가 ${c0.exact}개 있어요. 확인하고 골라 주세요.`,
       EXACT_UNCERTAIN: `같은 상품일 가능성이 높은 후보가 ${c0.uncertain}개 있지만, 모델명·규격 등 확인할 수 없는 부분이 있어요. 직접 확인하고 골라 주세요.`,
       SIMILAR_ONLY: `쿠팡에서 같은 상품은 확인하지 못했어요. 품목·기능이 비슷한 상품 ${Math.min(c0.similar, mcfg.similar_max)}개를 원본과 가장 비슷한 순서로 보여드려요. 골라 주시거나 검색어로 직접 찾아 주세요.`,
       NO_VERIFIED_MATCH: '쿠팡 후보 중 원본과 같은 상품이나 비슷한 상품을 확인하지 못했어요. 검색어로 직접 찾아 주세요.',
-      NOT_DETERMINED: ranked.length ? '후보를 충분히 비교하지 못해 판단하지 못했어요. 잠시 뒤 다시 찾거나 검색어로 직접 찾아 주세요.' : '쿠팡에서 후보를 찾지 못했어요. 검색어로 직접 찾아 주세요.',
+      NOT_DETERMINED: c0.compared ? `비교한 후보 ${c0.compared}개 중에는 원본과 같은 상품이나 비슷한 상품이 없었어요. 다만 검색을 다 하지 못해서 쿠팡에 없다고 판단하지는 않았어요.`
+        : ranked.length ? '후보를 영상·사진과 비교하지 못해 판단하지 못했어요. 잠시 뒤 다시 찾거나 검색어로 직접 찾아 주세요.' : '쿠팡에서 후보를 찾지 못했어요. 검색어로 직접 찾아 주세요.',
     }[sum.result]) + failNote;
     products.patch(ownerId, productId, { attributes: { link_rank: {
       v: 2, at: db.now(), status: sum.status, result: sum.result, providers, failed: sum.failed, counts: c0, paths: run.paths, notes: run.notes.slice(0, 8),
-      searches: run.searches, cached: run.cached, best: best ? { id: best.id, level: best.sim_level, cls: best.match_class, score: best.sim_score } : null,
+      searches: run.searches, cached: run.cached, retry_at: autoResume ? retryAt : null, best: best ? { id: best.id, level: best.sim_level, cls: best.match_class, score: best.sim_score } : null,
       picked: picked?.id || null, released: released ? released.name : null, queries: aEnd.searched_queries || [], compared: c0.compared, message,
     } } });
     console.log(`[match] 매칭 결과 #${productId}: ${sum.status} · ${sum.result} · 같은 ${c0.exact} · 확인 필요 ${c0.uncertain} · 비슷 ${c0.similar} · 제외 ${c0.rejected} · 공급자 ${Object.entries(providers).map(([k, v]) => `${k}=${v}`).join(' ') || '-'}`);
-    return { ranked, best, picked, message, status: sum.status, result: sum.result };
+    return { ranked, best, picked, message, status: sum.status, result: sum.result, retryAt: autoResume ? retryAt : null };
   }
   const message = releasedMsg + (picked ? `쿠팡에서 같은 상품을 찾아 골라 뒀어요 (${picked.sim_score}%). 다르면 아래 후보에서 바꾸세요.`
     : best?.sim_level === 'identical' ? '같은 상품으로 보이는 후보가 있어요. 확인하고 골라 주세요.'

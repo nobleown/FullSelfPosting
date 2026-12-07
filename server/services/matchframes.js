@@ -17,18 +17,34 @@ const settings = require('../settings');
  * 고른 사진은 소재 목록(media_assets)과 섞이지 않게 storage/products/{id}/match/ 에 따로 둔다.
  */
 const cfg = () => settings.getSection('match');
-const EDGE_MIN = 6;          // 윤곽선 평균(0~255)이 이보다 낮으면 흐리거나 빈 화면
+const EDGE_MIN = 1.5;        // 윤곽선 평균(0~255, 256px 기준)이 이보다 낮으면 빈 화면·심하게 흐림 (실측: 선명 5~14, 약간 흐림 2~5, 심하게 흐림 1 이하)
+const EDGE_REL = 0.35;       // 같은 영상 장면들의 선명도 중앙값의 35% 미만이면 흔들려 흐린 장면
 const DUP_BITS = 6;          // 사진 지문 64비트 중 다른 비트가 이 이하면 같은 장면
 
 function tmpDir() { return fs.mkdtempSync(path.join(os.tmpdir(), 'ta-mf-')); }
 
-/** 사진 한 장의 밝기·선명도(윤곽선 평균)·지문 */
+/**
+ * 사진 한 장의 밝기·선명도(윤곽선 평균)·지문.
+ * 256px 폭으로 줄인 흑백 사진과 윤곽선 사진을 나란히 받아 JS 에서 평균을 낸다.
+ * (예전 방식: 1×1 로 줄여 평균 → 가는 윤곽선이 사라져 모든 사진이 0 으로 나와 영상 장면이 전부 빠졌음)
+ */
 async function stats(file) {
   let bright = 128;
-  let edge = 255;
+  let edge = null; // 측정 실패 → 선명도로 거르지 않음
   try {
-    const px = await ffmpeg.ff(['-i', file, '-filter_complex', 'format=gray,split[a][b];[a]scale=1:1:flags=area[x];[b]edgedetect=low=0.08:high=0.2,scale=1:1:flags=area[y];[x][y]hstack', '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'gray', 'pipe:1'], { binary: true, timeoutMs: 30000 });
-    if (px?.length >= 2) { bright = px[0]; edge = px[1]; }
+    const px = await ffmpeg.ff(['-i', file, '-filter_complex', 'scale=256:-2:flags=area,format=gray,split[a][b];[b]edgedetect=low=0.08:high=0.2[e];[a][e]hstack', '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'gray', 'pipe:1'], { binary: true, timeoutMs: 30000 });
+    const W = 512;
+    const rows = Math.floor((px?.length || 0) / W);
+    if (rows > 0) {
+      let g = 0;
+      let e = 0;
+      for (let r = 0; r < rows; r++) {
+        const o = r * W;
+        for (let c = 0; c < 256; c++) { g += px[o + c]; e += px[o + 256 + c]; }
+      }
+      bright = Math.round(g / (rows * 256));
+      edge = Math.round((e / (rows * 256)) * 10) / 10;
+    }
   } catch { /* 측정 실패 → 통과 */ }
   let hash = null;
   try { hash = await ffmpeg.dhash(file); } catch { hash = null; }
@@ -36,25 +52,32 @@ async function stats(file) {
 }
 
 /**
- * 영상에서 후보 장면 뽑기: 1초 간격(긴 영상은 최대 30장이 되게 간격을 늘림) + 장면 전환(scene > 0.3)
+ * 영상에서 후보 장면 뽑기: 1초 간격(긴 영상은 최대 30장이 되게 간격을 늘림) + 장면 전환(scene > 0.3, 간격의 절반 이상 떨어진 것만), 최대 60장
  * 메모리 보호: 디코딩 스레드 2개, 720px 로 줄여 저장.
  * @returns {Promise<Array<{file:string, t:number}>>}
  */
 async function sampleVideo(videoFile, duration, dir) {
   const step = Math.max(1, Math.round(((duration || 0) / 30) * 10) / 10);
+  // 장면 전환 장면도 간격의 절반 이상 떨어져야 뽑음 (컷이 잦은 긴 영상에서 앞부분만 뽑히고 끝나는 것 방지)
+  const gap = Math.max(0.5, Math.round((step / 2) * 10) / 10);
   const times = path.join(dir, 'times.txt');
   await ffmpeg.ff(['-threads', '2', '-i', videoFile, '-vf',
-    `select='isnan(prev_selected_t)+gte(t-prev_selected_t\\,${step})+gt(scene\\,0.3)',metadata=print:file=${times.replace(/\\/g, '/').replace(/:/g, '\\:')},scale='min(720,iw)':-2`,
-    '-fps_mode', 'vfr', '-frames:v', '45', '-q:v', '3', path.join(dir, 'v_%03d.jpg')], { timeoutMs: 600000 });
+    `select='isnan(prev_selected_t)+gte(t-prev_selected_t\\,${step})+gt(scene\\,0.3)*gte(t-prev_selected_t\\,${gap})',metadata=print:file=${times.replace(/\\/g, '/').replace(/:/g, '\\:')},scale='min(720,iw)':-2`,
+    '-fps_mode', 'vfr', '-frames:v', '60', '-q:v', '3', path.join(dir, 'v_%03d.jpg')], { timeoutMs: 600000 });
   const ts = fs.existsSync(times) ? [...fs.readFileSync(times, 'utf8').matchAll(/pts_time:([\d.]+)/g)].map((m) => Number(m[1])) : [];
   return fs.readdirSync(dir).filter((f) => /^v_\d+\.jpg$/.test(f)).sort().map((f, i) => ({ file: path.join(dir, f), t: Number((ts[i] ?? i * step).toFixed(1)) }));
 }
 
 /** 거의 같은 장면은 더 선명한 것 하나만, 흐리거나 너무 어둡거나 밝은 장면은 빼고, 시간 순으로 고르게 max 장 */
 function pickFrames(frames, max) {
-  const ok = frames.filter((f) => f.bright >= 25 && f.bright <= 235 && f.edge >= EDGE_MIN);
+  const edges = frames.map((f) => f.edge).filter((e) => e != null).sort((a, b) => a - b);
+  const median = edges.length ? edges[Math.floor(edges.length / 2)] : 0;
+  const minEdge = Math.max(EDGE_MIN, median * EDGE_REL);
+  let ok = frames.filter((f) => f.bright >= 25 && f.bright <= 235 && (f.edge == null || f.edge >= minEdge));
+  // 전부 걸러지면(어두운 영상·단색 배경 등) 가장 선명한 장면이라도 쓴다
+  if (!ok.length && frames.length) ok = [...frames].sort((a, b) => (b.edge ?? 0) - (a.edge ?? 0)).slice(0, Math.min(max, 3));
   const kept = [];
-  for (const f of [...ok].sort((a, b) => b.edge - a.edge)) {
+  for (const f of [...ok].sort((a, b) => (b.edge ?? 0) - (a.edge ?? 0))) {
     const dup = kept.find((k) => f.hash && k.hash && ffmpeg.hamming(f.hash, k.hash) <= DUP_BITS);
     if (!dup) kept.push(f);
   }

@@ -198,7 +198,7 @@ async function applyProfile(productId, attrs, src) {
   attrs.evidence_list = (Array.isArray(attrs.evidence_list) ? attrs.evidence_list : []).slice(0, 10).map((e) => ({ feature: String(e?.feature || '').slice(0, 80), source: String(e?.source || '').slice(0, 30) })).filter((e) => e.feature);
   let picks = (Array.isArray(attrs.best_images) ? attrs.best_images : []).filter((b) => Number(b?.n) >= 1 && Number(b.n) <= src.items.length);
   // 고른 사진이 없으면 선명한 순서로 (원본 사진 먼저)
-  if (!picks.length) picks = src.items.map((it, i) => ({ n: i + 1, e: it.edge + (it.src === 'post_image' ? 50 : 0) })).sort((a, b) => b.e - a.e).slice(0, 3);
+  if (!picks.length) picks = src.items.map((it, i) => ({ n: i + 1, e: (it.edge ?? 0) + (it.src === 'post_image' ? 50 : 0) })).sort((a, b) => b.e - a.e).slice(0, 3);
   delete attrs.best_images;
   attrs.match_images = await require('./matchframes').saveSelected(productId, src.items, picks);
   attrs.match_sources = { sent: src.items.length, video_sampled: src.sampled, dropped: src.dropped, post_images: src.items.filter((x) => x.src !== 'video_frame').length };

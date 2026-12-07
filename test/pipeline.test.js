@@ -4309,3 +4309,34 @@ test('링크 원본 가져오기 메모리 보호: 영상은 디스크로 바로
     assert.deepEqual([s3.status, s3.step, s3.tries, s3.try_step], ['running', 'media', 0, null]);
   } finally { mk.restore(); }
 });
+
+test('원본 영상 구간 자르기: 고른 구간만 새 영상(정확한 시작 장면) → 게시에 켜고 원래 영상은 게시에서 뺌 · 짧은 구간·다른 소재는 거절', async () => {
+  const li = require('../server/services/linkimport');
+  const path = require('node:path');
+  const pid = Number(db.run("INSERT INTO products (owner_id, title, options) VALUES (?, '구간 자르기', ?)", OWNER, JSON.stringify({ source_mode: 'link' })).lastInsertRowid);
+  makeVideo(dir, 'clipsrc.mp4', { size: '360x640', seconds: 12, fps: 30 });
+  const v = await assets.saveBuffer({ ownerId: OWNER, productId: pid, filePath: path.join(dir, 'clipsrc.mp4'), kind: 'original_video', sourceType: 'xiaohongshu', sourceUrl: 'https://www.xiaohongshu.com/explore/clip', rights: 'sns_original', rightsNote: '샤오홍슈 원본 영상 · 워터마크·자막 손대지 않음' });
+  db.run('UPDATE media_assets SET include_in_post = 1, sort_order = -100 WHERE id = ?', v.id);
+  const img = await assets.saveBuffer({ ownerId: OWNER, productId: pid, buffer: makeImage(dir, 'clipimg.jpg', 'teal'), kind: 'original_image', sourceType: 'xiaohongshu', rights: 'sns_original' });
+  const r = await li.clipVideo(OWNER, pid, v.id, { start: 4.04, end: 9.04 });
+  assert.deepEqual([r.start, r.end, r.from], [4, 9, v.id], '0.1초 단위');
+  const c = db.one('SELECT * FROM media_assets WHERE id = ?', r.asset.id);
+  assert.ok(Math.abs(c.duration - 5) < 0.2, `길이 ${c.duration}`);
+  assert.deepEqual([c.include_in_post, c.asset_type, c.source_type, c.rights_status], [1, 'video', 'xiaohongshu', 'sns_original'], '게시에 켜고 원본 출처·권리 그대로');
+  assert.equal(db.one('SELECT include_in_post FROM media_assets WHERE id = ?', v.id).include_in_post, 0, '원래 영상은 게시에서 뺌 (지우지 않음)');
+  assert.ok(c.sort_order < v.sort_order, '원래 영상 앞에');
+  assert.deepEqual(r.asset.clip_range, { start: 4, end: 9, from: v.id });
+  assert.match(c.rights_note, /워터마크·자막 손대지 않음 · 구간 4\.0~9\.0초/);
+  // 시작 장면이 정확한지: 잘라낸 영상 첫 장면 = 원래 영상 4초 장면 (0초 장면과는 다름)
+  const frame = async (file, t, name) => { const out = path.join(dir, name); await ffmpeg.ff(['-ss', String(t), '-i', file, '-frames:v', '1', out]); return ffmpeg.dhash(out); };
+  const ham = ffmpeg.hamming;
+  const [c0, s4, s0] = [await frame(assets.absPath(c.storage_key), 0, 'c0.jpg'), await frame(assets.absPath(v.storage_key), 4, 's4.jpg'), await frame(assets.absPath(v.storage_key), 0, 's0.jpg')];
+  assert.ok(ham(c0, s4) < ham(c0, s0), `첫 장면이 4초 장면과 더 비슷 (${ham(c0, s4)} < ${ham(c0, s0)})`);
+  // 끝이 영상 길이를 넘으면 끝까지만
+  const r2 = await li.clipVideo(OWNER, pid, v.id, { start: 10, end: 30 });
+  assert.equal(r2.end, 12);
+  // 거절: 1초 미만 · 사진 · 다른 사람 소재
+  await assert.rejects(li.clipVideo(OWNER, pid, v.id, { start: 3, end: 3.5 }), (e) => e.code === 'VALIDATION' && /1초 이상/.test(e.message));
+  await assert.rejects(li.clipVideo(OWNER, pid, img.id, { start: 0, end: 3 }), (e) => e.code === 'VALIDATION');
+  await assert.rejects(li.clipVideo(OWNER + 99, pid, v.id, { start: 0, end: 3 }), (e) => e.code === 'NOT_FOUND');
+});

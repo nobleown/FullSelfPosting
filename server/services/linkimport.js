@@ -758,6 +758,47 @@ async function importMedia(ownerId, productId, { refetch = false, noVideo = fals
   products.patch(ownerId, productId, { attributes: { link_import: { ...li, imported_at: db.now(), imported: { video: out.video, images: out.images, frame: out.frame }, import_notes: out.notes, import_errors: out.errors } } });
   return out;
 }
+/**
+ * 원본 영상에서 필요한 구간만 잘라 새 영상 소재로 저장 → 게시에 켜고, 잘라낸 원래 영상은 게시에서 뺀다 (지우지 않음).
+ * 시작 장면이 정확하도록 다시 인코딩 (스트림 복사는 앞쪽 키프레임부터 시작해 앞부분이 멈춰 보임).
+ * 메모리 512MB 서버: 영상 작업은 한 번에 하나, 스레드 1개 (1080×1920 약 180MB). 워터마크·자막은 손대지 않는다.
+ */
+const MIN_CLIP_SECONDS = 1;
+async function clipVideo(ownerId, productId, assetId, { start, end } = {}) {
+  products.getOwned(productId, ownerId);
+  const a = assets.getOwned(assetId, ownerId);
+  if (a.product_id !== productId || a.asset_type !== 'video') throw new AppError('VALIDATION', { message: '이 상품의 영상이 아니에요.' });
+  const dur = Number(a.duration) || 0;
+  const r1 = (x) => Math.round(Number(x) * 10) / 10;
+  let s = r1(start);
+  let e = r1(end);
+  if (!Number.isFinite(s) || !Number.isFinite(e)) throw new AppError('VALIDATION', { message: '시작·끝 시간을 확인해 주세요.' });
+  s = Math.max(0, s);
+  if (dur) e = Math.min(e, r1(dur));
+  if (e - s < MIN_CLIP_SECONDS) throw new AppError('VALIDATION', { message: `구간은 ${MIN_CLIP_SECONDS}초 이상이어야 해요.`, hint: '시작과 끝을 다시 골라 주세요.' });
+  if (e - s > MAX_VIDEO_SECONDS) throw new AppError('VALIDATION', { message: 'Threads 영상은 5분까지예요. 구간을 줄여 주세요.' });
+  const done = await videoTurn();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ta-clip-'));
+  try {
+    const out = path.join(dir, 'clip.mp4');
+    const t0 = Date.now();
+    await ffmpeg.ff(['-threads', '1', '-ss', s.toFixed(2), '-i', assets.absPath(a.storage_key), '-t', (e - s).toFixed(2), '-map', '0:v:0', '-map', '0:a:0?',
+      '-filter_threads', '1', '-vf', 'format=yuv420p', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-threads', '1',
+      '-x264-params', 'rc-lookahead=5:mbtree=0:sync-lookahead=0', '-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-movflags', '+faststart', out], { timeoutMs: 900000 });
+    const base = String(a.rights_note || '').replace(/ · 구간 [\d.]+~[\d.]+초 \(영상 #\d+에서 자름\)$/, '');
+    const c = await assets.saveBuffer({ ownerId, productId, filePath: out, kind: a.kind || 'original_video', sourceType: a.source_type, sourceUrl: a.source_url, rights: a.rights_status,
+      rightsNote: `${base} · 구간 ${s.toFixed(1)}~${e.toFixed(1)}초 (영상 #${a.id}에서 자름)`, allowDuplicate: true });
+    // 잘라낸 영상을 원래 영상 바로 앞에 두고 게시에 켬, 원래 영상은 게시에서 뺌 (언제든 다시 켤 수 있게 남겨 둠)
+    db.run('UPDATE media_assets SET include_in_post = 1, sort_order = ? WHERE id = ?', a.sort_order - 1, c.id);
+    db.run('UPDATE media_assets SET include_in_post = 0 WHERE id = ?', a.id);
+    console.log(`[link] 영상 구간 자르기 #${productId}: 영상 #${a.id} ${s.toFixed(1)}~${e.toFixed(1)}초 → 소재 #${c.id} (${Math.round(c.duration || 0)}초, ${Date.now() - t0}ms, rss ${rssMb()}MB)`);
+    return { asset: assets.decorate(db.one('SELECT * FROM media_assets WHERE id = ?', c.id)), start: s, end: e, from: a.id };
+  } finally {
+    done();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 /** 링크 소재가 있으면 쿠팡 상품 이미지는 게시에서 뺀다 (대신 쓸 수 있게 남겨 둠) */
 function preferLinkMedia(productId) {
   const has = db.one("SELECT id FROM media_assets WHERE product_id = ? AND source_type IN ('douyin','xiaohongshu') AND include_in_post = 1 AND deleted_at IS NULL LIMIT 1", productId);
@@ -1274,4 +1315,4 @@ async function afterConfirm(ownerId, productId, { by = 'user' } = {}) {
 }
 const norm = (s) => String(s || '').toLowerCase().replace(/[\s\-_/·.,()[\]{}]+/g, '');
 
-module.exports = { parseLink, isLinkUrl, start, fetchPost, normalizeAweme, normalizeXhs, findXhsNote, xhsVideoUrls, importMedia, preferLinkMedia, linkAssets, useCoupangImages, rankCandidates, afterConfirm, pickedBy, webFind, addByIds, addCoupangUrl, shortTitle, WEB_V, isLink, linkInfo, firstFrame, threadsVideo, threadsImage, importImage, xhsJpegUrls, xhsImageUrl, imageKind, webNoteToApp, PLATFORM_LABEL };
+module.exports = { parseLink, isLinkUrl, start, fetchPost, normalizeAweme, normalizeXhs, findXhsNote, xhsVideoUrls, importMedia, preferLinkMedia, linkAssets, useCoupangImages, rankCandidates, afterConfirm, pickedBy, webFind, addByIds, clipVideo, addCoupangUrl, shortTitle, WEB_V, isLink, linkInfo, firstFrame, threadsVideo, threadsImage, importImage, xhsJpegUrls, xhsImageUrl, imageKind, webNoteToApp, PLATFORM_LABEL };

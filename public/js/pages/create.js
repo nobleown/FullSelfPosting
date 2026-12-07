@@ -1266,8 +1266,9 @@ async function stepLinkMedia(env) {
       <div class="frame" data-view="${a.id}" data-type="${a.asset_type}">${a.thumb_url ? `<img src="${a.thumb_url}" alt="" loading="lazy">` : ''}${a.asset_type === 'video' ? '<div class="play"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z" fill="currentColor"/></svg></div>' : ''}</div>
       <div class="meta"><div class="row"><span class="badge">${esc(label)}</span></div>
         <span class="faint">${a.width || '?'}×${a.height || '?'}${a.asset_type === 'video' && a.duration ? ` · ${Math.round(a.duration)}초` : ''}</span></div>
-      <div class="acts"><button data-include="${a.id}" data-on="${a.include_in_post ? 1 : 0}">${a.include_in_post ? '✓ 게시' : '게시 안 함'}</button></div></div>`;
-  const labelOf = (a) => (a.asset_type === 'video' ? '원본 영상' : /첫 장면 캡처/.test(a.rights_note || '') ? '영상 첫 장면' : a.source_type === 'coupang' ? '쿠팡 상품 이미지' : a.source_type === 'upload' ? '직접 올림' : '원본 사진');
+      <div class="acts"><button data-include="${a.id}" data-on="${a.include_in_post ? 1 : 0}">${a.include_in_post ? '✓ 게시' : '게시 안 함'}</button>${a.asset_type === 'video' && !a.clip_range && a.duration > 1.5 ? `<button data-clip="${a.id}" title="필요한 구간만 잘라 게시용 영상으로">✂ 자르기</button>` : ''}${a.clip_range ? `<button data-delclip="${a.id}" title="잘라낸 영상 지우기 (원래 영상은 그대로)">삭제</button>` : ''}</div></div>`;
+  const fmtS = (x) => `${Number(x).toFixed(1)}초`;
+  const labelOf = (a) => (a.clip_range ? `구간 ${Number(a.clip_range.start).toFixed(1)}~${fmtS(a.clip_range.end)}` : a.asset_type === 'video' ? '원본 영상' : /첫 장면 캡처/.test(a.rights_note || '') ? '영상 첫 장면' : a.source_type === 'coupang' ? '쿠팡 상품 이미지' : a.source_type === 'upload' ? '직접 올림' : '원본 사진');
 
   function draw(err) {
     const li = p().attributes?.link_import || {};
@@ -1300,6 +1301,13 @@ async function stepLinkMedia(env) {
     body.querySelectorAll('[data-include]').forEach((b) => {
       b.onclick = () => busy(b, async () => { try { await api.patch(`/assets/${b.dataset.include}`, { include_in_post: b.dataset.on !== '1' }); await refresh(); } catch (x) { toast(x.message, 'bad'); } });
     });
+    body.querySelectorAll('[data-clip]').forEach((b) => { b.onclick = () => openClipper(env.assets.find((x) => String(x.id) === b.dataset.clip)); });
+    body.querySelectorAll('[data-delclip]').forEach((b) => {
+      b.onclick = async () => {
+        if (!(await confirmBox('잘라낸 영상을 지울까요? 원래 영상은 그대로 남아 있어요.', { ok: '지우기', danger: true }))) return;
+        try { await api.del(`/assets/${b.dataset.delclip}`); toast('잘라낸 영상을 지웠어요. 원래 영상을 쓰려면 "게시"를 켜 주세요.'); await refresh(); } catch (x) { toast(x.message, 'bad'); }
+      };
+    });
     body.querySelector('#useCp')?.addEventListener('click', (e) => busy(e.currentTarget, async () => {
       try { const r = await api.post(`/products/${id}/link/use-coupang`); toast(`쿠팡 상품 이미지 ${r.included}장으로 바꿨어요. 원본 영상·사진은 게시하지 않아요.`); await refresh(); } catch (x) { toast(x.message, 'bad'); }
     }));
@@ -1313,6 +1321,73 @@ async function stepLinkMedia(env) {
       if (errs.length) toast(errs.join(' / '), 'bad'); else toast('올렸어요.');
       await refresh();
     }));
+  }
+  /** 영상 구간 자르기: 보면서 시작·끝을 고르고, 구간만 미리 재생한 뒤 자르기 */
+  function openClipper(a) {
+    if (!a) return;
+    const total = Number(a.duration) || 0;
+    const m = modal(`<h3 style="margin:0 0 6px">영상 구간 자르기</h3>
+      <div class="hint" style="margin-bottom:8px">영상을 보다가 원하는 장면에서 <b>시작으로</b>·<b>끝으로</b>를 누르거나 막대를 움직이세요. 잘라낸 영상은 새로 추가되고, 원래 영상은 지우지 않고 게시에서만 빼요.</div>
+      <video id="cv" src="/api/assets/${a.id}/file" controls playsinline preload="auto" style="width:100%;max-height:40vh;background:#000;border-radius:10px;display:block"></video>
+      <div class="row" style="gap:6px;margin-top:8px;flex-wrap:wrap">
+        <button type="button" class="btn sm" id="cvS">지금 장면을 시작으로</button>
+        <button type="button" class="btn sm" id="cvE">지금 장면을 끝으로</button>
+        <span class="faint" style="font-size:12px">길이 빠르게:</span>${[3, 5, 10, 15].map((n) => `<button type="button" class="btn sm" data-len="${n}">${n}초</button>`).join('')}
+      </div>
+      <div class="stack" style="gap:6px;margin-top:10px">
+        <label class="row" style="gap:8px;align-items:center"><span style="flex:none;min-width:2.4em;white-space:nowrap">시작</span><input type="range" id="rS" min="0" max="${total}" step="0.1" style="flex:1"><input class="input" id="nS" type="number" min="0" max="${total}" step="0.1" style="width:76px;flex:none"><span class="faint">초</span></label>
+        <label class="row" style="gap:8px;align-items:center"><span style="flex:none;min-width:2.4em;white-space:nowrap">끝</span><input type="range" id="rE" min="0" max="${total}" step="0.1" style="flex:1"><input class="input" id="nE" type="number" min="0" max="${total}" step="0.1" style="width:76px;flex:none"><span class="faint">초</span></label>
+      </div>
+      <div id="cvInfo" class="hint" style="margin-top:6px"></div>
+      <div class="row" style="justify-content:flex-end;gap:8px;margin-top:12px;flex-wrap:wrap">
+        <button type="button" class="btn" id="cvPlay">▶ 구간 미리보기</button>
+        <button type="button" class="btn" data-close>취소</button>
+        <button type="button" class="btn primary" id="cvOk" data-busy="자르는 중…">이 구간으로 자르기</button>
+      </div>`);
+    const $ = (s) => m.el.querySelector(s);
+    const v = $('#cv');
+    let dur = total;
+    const r1 = (x) => Math.round(x * 10) / 10;
+    const st = { s: 0, e: r1(Math.min(dur || 5, 5)) };
+    let stopAt = null;
+    const paint = () => {
+      $('#rS').value = st.s; $('#nS').value = st.s.toFixed(1); $('#rE').value = st.e; $('#nE').value = st.e.toFixed(1);
+      const len = st.e - st.s;
+      const bad = len < 1;
+      $('#cvInfo').innerHTML = bad ? '<span style="color:var(--bad)">끝이 시작보다 1초 이상 뒤여야 해요.</span>' : `잘라낼 구간: <b>${st.s.toFixed(1)}초 ~ ${st.e.toFixed(1)}초</b> · 길이 <b>${len.toFixed(1)}초</b>`;
+      $('#cvOk').disabled = bad;
+    };
+    const set = (k, x, seek = true) => {
+      st[k] = Math.max(0, Math.min(dur, r1(Number(x) || 0)));
+      if (seek) { stopAt = null; v.pause(); try { v.currentTime = st[k]; } catch { /* 아직 불러오는 중 */ } }
+      paint();
+    };
+    v.addEventListener('loadedmetadata', () => {
+      if (Number.isFinite(v.duration) && v.duration > 0) {
+        dur = r1(v.duration);
+        for (const k of ['#rS', '#rE', '#nS', '#nE']) $(k).max = dur;
+        if (st.e > dur || !total) st.e = r1(Math.min(dur, 5));
+        paint();
+      }
+    });
+    v.addEventListener('timeupdate', () => { if (stopAt != null && v.currentTime >= stopAt) { v.pause(); stopAt = null; } });
+    $('#rS').oninput = (e) => set('s', e.target.value);
+    $('#rE').oninput = (e) => set('e', e.target.value);
+    $('#nS').onchange = (e) => set('s', e.target.value);
+    $('#nE').onchange = (e) => set('e', e.target.value);
+    $('#cvS').onclick = () => { st.s = r1(v.currentTime || 0); if (st.e - st.s < 1) st.e = r1(Math.min(dur, st.s + 5)); paint(); };
+    $('#cvE').onclick = () => { st.e = r1(v.currentTime || 0); paint(); };
+    m.el.querySelectorAll('[data-len]').forEach((b) => { b.onclick = () => { st.e = r1(Math.min(dur, st.s + Number(b.dataset.len))); paint(); }; });
+    $('#cvPlay').onclick = () => { stopAt = st.e; v.currentTime = st.s; v.play().catch(() => {}); };
+    $('#cvOk').onclick = (e) => busy(e.currentTarget, async () => {
+      try {
+        const r = await api.run(`/products/${id}/assets/${a.id}/clip`, { start: st.s, end: st.e });
+        m.close();
+        toast(`${r.start.toFixed(1)}~${r.end.toFixed(1)}초 구간 영상을 만들어 게시에 넣었어요. 원래 영상은 게시에서 뺐어요.`);
+        await refresh();
+      } catch (x) { toast(x.message, 'bad'); }
+    });
+    paint();
   }
   draw();
   return undefined;

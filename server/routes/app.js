@@ -304,6 +304,11 @@ r.post('/products/:id/link/reimport', heavy('link_reimport', (req) => req.params
   products.getOwned(pid, uid(req));
   return linkimport.importMedia(uid(req), pid, { refetch: true });
 }));
+// 원본 영상에서 필요한 구간만 잘라 게시용 영상으로 (다시 인코딩이라 몇십 초 걸림 → 백그라운드 작업)
+r.post('/products/:id/assets/:assetId/clip', heavy('video_clip', (req) => req.params.id, async (req) => {
+  const pid = int(req.params.id);
+  return linkimport.clipVideo(uid(req), pid, int(req.params.assetId), { start: req.body?.start, end: req.body?.end });
+}));
 r.post('/products/:id/affiliate', a(async (req, res) => res.json({ product: await matching.createAffiliateLink(uid(req), int(req.params.id)) })));
 
 // ---------------- 소재 ----------------

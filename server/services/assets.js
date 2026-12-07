@@ -140,12 +140,19 @@ function listForProduct(productId, ownerId) {
   return rows.map((a) => decorate(a, latest.get(a.id)));
 }
 
+/** '구간 12.0~17.0초 (영상 #5에서 자름)' → { start, end, from } */
+function clipRange(note) {
+  const m = String(note || '').match(/구간 (\d+(?:\.\d+)?)~(\d+(?:\.\d+)?)초 \(영상 #(\d+)에서 자름\)/);
+  return m ? { start: Number(m[1]), end: Number(m[2]), from: Number(m[3]) } : null;
+}
+
 function decorate(a, review) {
   return {
     ...a,
     rights_label: RIGHTS[a.rights_status] || a.rights_status,
     usable: POSTABLE_RIGHTS.includes(a.rights_status),
     clip_start: String(a.rights_note || '').startsWith('시연 영상 시작 장면'), // 시연 영상 재료(게시 안 함)
+    clip_range: clipRange(a.rights_note), // 원본 영상에서 잘라낸 구간 {start, end, from}
     url: `/api/assets/${a.id}/file`,
     thumb_url: a.thumb_key ? `/api/assets/${a.id}/thumb` : (a.asset_type === 'image' ? `/api/assets/${a.id}/file` : null),
     review: review ? { ...review, failure_reasons: db.J(review.failure_reasons, []), uncertain_items: db.J(review.uncertain_items, []), technical: db.J(review.technical, {}) } : null,
@@ -162,4 +169,4 @@ function readFile(a) {
   return fs.readFileSync(absPath(a.storage_key));
 }
 
-module.exports = { sniff, saveBuffer, importFromUrl, nearDuplicates, listForProduct, decorate, getOwned, readFile, absPath, RIGHTS, USABLE_RIGHTS, POSTABLE_RIGHTS, KINDS, MAX_BYTES };
+module.exports = { sniff, saveBuffer, importFromUrl, nearDuplicates, listForProduct, decorate, clipRange, getOwned, readFile, absPath, RIGHTS, USABLE_RIGHTS, POSTABLE_RIGHTS, KINDS, MAX_BYTES };

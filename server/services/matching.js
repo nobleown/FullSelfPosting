@@ -92,7 +92,7 @@ function scoreCandidate(attrs, cand) {
  * - 상품 제목이 본문 첫 줄 그대로면 추출한 상품명으로 바꾼다
  */
 /** 상품 식별 방식 버전: 올라가면 링크 상품을 다시 식별하고 새 검색어로 다시 찾는다 */
-const IDENTIFY_V = 3; // 3: 영상 장면 여러 장 + 상품 프로필(필수 일치 특징·확인/추정 구분·중국어 검색어) + 검색용 사진 선택
+const IDENTIFY_V = 4; // 3: 영상 장면 여러 장 + 상품 프로필(필수 일치 특징·확인/추정 구분·중국어 검색어) + 검색용 사진 선택 · 4: 장면 선명도 측정 수정(3 에서는 영상 장면이 전부 빠졌음) → 다시 식별
 
 async function extractAttributes(ownerId, productId) {
   const p = products.getOwned(productId, ownerId);

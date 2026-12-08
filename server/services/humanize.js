@@ -50,6 +50,23 @@ function copiedFrom(text, refs = [], n = 12) {
 /**
  * @returns {{ ok:boolean, issues:{code:string,message:string}[] }}
  */
+/** 자주 굳어지는 첫 줄 틀. 쓰지 말라는 목록이 아니라 최근 글과 같은 틀이 반복되는지 보는 용도 */
+const HOOK_FRAMES = [
+  { id: 'feature', label: '~ 특징', re: /(특징|국룰|공감|유형)$/ },
+  { id: 'maker', label: '이거 만든 사람 ~', re: /^(아니\s*)?이거?\s*만든\s*(사람|분)/ },
+  { id: 'still', label: '아직도 ~', re: /^아직도/ },
+  { id: 'found', label: '이런 게 있었어 / 나만 몰랐어', re: /(이런\s*게\s*있었|나만\s*몰랐)/ },
+  { id: 'reason', label: '~ 이유가 있었네', re: /이유가?\s*(따로\s*)?있었/ },
+  { id: 'onlyme', label: '나만 ~?', re: /^나만\s/ },
+];
+function hookFrame(line) {
+  const s = String(line || '').split('\n').map((l) => l.trim()).find(Boolean) || '';
+  const t = s.replace(/\p{Extended_Pictographic}/gu, '').replace(/[ㅋㅎㅠㅜ]+/g, '').replace(/[\s?!.,~…·"'”“]+$/u, '').trim();
+  if (!t) return null;
+  const f = HOOK_FRAMES.find((x) => x.re.test(t) || x.re.test(t.replace(/\s+/g, '')));
+  return f ? { id: f.id, label: f.label } : null;
+}
+
 function detect(text, { tone = '', refs = [], remove = [], recentFirst = [] } = {}) {
   const t = strip(text, { remove });
   const issues = [];
@@ -78,6 +95,11 @@ function detect(text, { tone = '', refs = [], remove = [], recentFirst = [] } = 
   const first = (t.split('\n').map((l) => l.trim()).find(Boolean) || '').replace(/\s+/g, '');
   if (first && recentFirst.some((r) => { const x = String(r).replace(/\s+/g, ''); return x.slice(0, 6) === first.slice(0, 6) || copiedFrom(first, [x], 8).length; })) {
     issues.push({ code: 'AI_REPEAT', message: '최근 글과 비슷하게 시작해요. 첫 줄을 다른 방식으로 바꾸세요.' });
+  }
+  // 시작 단어가 달라도 같은 틀("…한 집 특징", "이거 만든 사람…")을 연달아 쓰면 계정 글이 다 똑같아 보임
+  const frame = hookFrame(t);
+  if (frame && recentFirst.some((r) => hookFrame(r)?.id === frame.id)) {
+    issues.push({ code: 'AI_REPEAT_FRAME', message: `최근 글에서 이미 쓴 첫 줄 틀("${frame.label}")이에요. 이 상품에 맞는 다른 방식으로 시작하세요.` });
   }
   const hs = hearsay(t);
   if (hs) issues.push({ code: 'AI_HEARSAY', message: `전해 들은 말투("${hs}")는 직접 보지도 않은 사람처럼 들려요. 확인된 특징은 "~나와"·"~돼"·"~있어"처럼 직접 말하듯 단정하고, 영상·사진을 본 반응은 "보니까"·"~더라"로 쓰세요.` });
@@ -265,4 +287,4 @@ function rulesFor(tone) {
     : r));
 }
 
-module.exports = { hearsay, HEARSAY, detect, cleanup, copiedFrom, RULES, BANNED, TONES, toneOf, endingOf, toneIssues, tonePrompt, rulesFor, endingExamples, commentBait, stripCommentBait, COMMENT_BAIT };
+module.exports = { hearsay, HEARSAY, HOOK_FRAMES, hookFrame, detect, cleanup, copiedFrom, RULES, BANNED, TONES, toneOf, endingOf, toneIssues, tonePrompt, rulesFor, endingExamples, commentBait, stripCommentBait, COMMENT_BAIT };

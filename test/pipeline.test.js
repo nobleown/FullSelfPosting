@@ -940,6 +940,13 @@ test('후킹 콘셉트: 상품별 콘셉트 선택(최근 콘셉트 회피) → 
   const rep = humanize.detect('현관 신발 정리 끝났어\n이거 하나로', { recentFirst: ['현관 신발 정리 이제 안 해도 됨'] });
   assert.ok(rep.issues.some((i) => i.code === 'AI_REPEAT'));
   assert.ok(humanize.detect('냉장고 틈새가 이렇게 쓸모 있을 줄\n몰랐지', { recentFirst: ['현관 신발 정리 이제 안 해도 됨'] }).ok);
+  // 시작 단어가 달라도 같은 첫 줄 틀("…집 특징")이 반복되면 감지
+  assert.equal(humanize.hookFrame('설거지 끝나면 수세미가 늘 흥건한 집 특징')?.id, 'feature');
+  assert.equal(humanize.hookFrame('이거 만든 사람 진짜 살림 좀 해본 듯 ㅋㅋ')?.id, 'maker');
+  assert.equal(humanize.hookFrame('설거지는 끝났는데 수세미는 아직도 물놀이 중 ㅋㅋ'), null);
+  const fr = humanize.detect('고양이 키우는 집 특징\n소파가 늘 털 범벅', { recentFirst: ['설거지 끝나면 수세미가 늘 흥건한 집 특징'] });
+  assert.ok(fr.issues.some((i) => i.code === 'AI_REPEAT_FRAME'));
+  assert.ok(!humanize.detect('소파에 털이 이렇게 많았나\n이건 굴리기만 하면 됨', { recentFirst: ['설거지 끝나면 수세미가 늘 흥건한 집 특징'] }).issues.some((i) => i.code === 'AI_REPEAT_FRAME'));
 });
 
 test('이미지 역할: 1장 후킹 장면 / 2장 실사용 느낌 지시, 작업별 모델 선택', () => {

@@ -555,7 +555,7 @@ const RETRY_CANDIDATES = 5; // 기준 점수 미달 시 2차 후보 수
 const PASS_SCORE = 90;
 const RUBRIC = { hook: 30, natural: 25, relevance: 15, click: 15, fresh: 10, trend: 5 };
 // 후보를 바로 빼는 문제 (점수와 상관없이)
-const FATAL = new Set(['POST_SHAPE_LINES', 'POST_SHAPE_LENGTH', 'AI_HEARSAY', 'COMMENT_BAIT', 'AI_COPY', 'AI_PHRASE', 'AI_TONE', 'FAKE_REVIEW_RISK', 'DUP_OWN', 'DUP_CANDIDATE']);
+const FATAL = new Set(['POST_SHAPE_LINES', 'POST_SHAPE_LENGTH', 'AI_HEARSAY', 'COMMENT_BAIT', 'AI_COPY', 'AI_PHRASE', 'AI_TONE', 'FAKE_REVIEW_RISK', 'DUP_OWN', 'DUP_CANDIDATE', 'AI_REPEAT_FRAME']);
 
 function writerSchema(kind) {
   const obj = (fields) => (kind === 'claude'
@@ -606,13 +606,14 @@ function rawCommentHooks(j) {
 
 /**
  * 본문 후보 1개 검사 (서버가 직접): 기계적 정리 → 모양 맞춤 → 바로 빼는 문제(fatal)와 참고할 문제(soft)로 나눔
- * ctx: { shape, tone, actuallyUsed, copyRefs, recentFirst, ownBodies }
+ * ctx: { shape, tone, actuallyUsed, copyRefs, recentFirst, ownBodies, forced }
  */
 function screenCandidate(text, ctx) {
   let t = humanize.stripCommentBait(humanize.cleanup(text));
   let shaped = null;
   if (shapeIssues(t, ctx.shape).length) { t = fitShape(t, ctx.shape); shaped = 'server'; }
-  const issues = [...shapeIssues(t, ctx.shape), ...humanize.detect(t, { tone: ctx.tone, refs: ctx.copyRefs, recentFirst: ctx.recentFirst }).issues];
+  const issues = [...shapeIssues(t, ctx.shape), ...humanize.detect(t, { tone: ctx.tone, refs: ctx.copyRefs, recentFirst: ctx.recentFirst }).issues]
+    .filter((i) => !(ctx.forced && i.code === 'AI_REPEAT_FRAME')); // 사용자가 포맷을 직접 고른 경우엔 같은 틀이 의도
   if (!ctx.actuallyUsed) {
     const hits = findFakeReview(t);
     if (hits.length) issues.push({ code: 'FAKE_REVIEW_RISK', message: `써 보지 않은 사용 경험처럼 보여요: ${hits.join(', ')}` });
@@ -781,6 +782,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   // 링크로 만들기는 AI 이미지가 없으니 이미지용 후킹 콘셉트를 만들지 않는다 (원본 영상·사진에 맞춰 씀)
   if (!linkMode) { try { creative = await creativeSvc.ensure(ownerId, productId); } catch { creative = null; } }
   const recentFirst = creativeSvc.recentFirstLines(ownerId, productId, 10);
+  const usedFrames = [...new Set(recentFirst.map((x) => humanize.hookFrame(x)?.label).filter(Boolean))];
   const recentLast = creativeSvc.recentLastLines(ownerId, productId, 8);
   const ownBodies = recentBodies(ownerId, productId, 100);
   const hookProof = hooks.proofFacts(p);
@@ -844,6 +846,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
     ...humanize.rulesFor(per.tone).map((x) => `- ${x}`),
     '',
     ...(recentFirst.length ? ['[이 계정 최근 글의 첫 줄 — 시작 방식·단어·리듬이 겹치지 않게]', ...recentFirst.map((x) => `- ${x}`), ''] : []),
+    ...(usedFrames.length && !forced ? [`[최근 글에서 이미 쓴 첫 줄 틀 — 이번 글에서는 쓰지 않기: ${usedFrames.map((x) => `"${x}"`).join(', ')}] 같은 틀을 연달아 쓰면 계정 글이 다 똑같아 보여요. 이 상품의 상황에서 나온 새 첫 줄을 쓰세요.`, ''] : []),
     ...(recentLast.length ? ['[이 계정 최근 글의 마무리 — 같은 마무리를 반복하지 않게]', ...recentLast.map((x) => `- ${x}`), ''] : []),
     ...(perf ? [
       `[내 계정 성과 — 게시한 글 ${perf.posts}개의 실제 반응${perf.clicks_tracked ? '(쿠팡 클릭·주문 포함)' : ''}. 잘된 글의 원리를 살리고 덜 된 글의 방식은 피하기]`,
@@ -886,7 +889,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   const remaining = () => budget.productSpent(productId).remaining - spent();
   // 남은 금액이 Claude 1회 비용(약 40원)보다 적으면 저가 모델(Gemini)로 작성
   const writerProvider = left < 40 ? 'gemini' : pickWriter(ownerId);
-  const ctx = { shape, tone: per.tone, actuallyUsed: actually_used, copyRefs, recentFirst, ownBodies };
+  const ctx = { shape, tone: per.tone, actuallyUsed: actually_used, copyRefs, recentFirst, ownBodies, forced };
   const r1 = await callWriter(ownerId, writerProvider, { system, prompt });
   costs.push({ ...r1, note: '후보 작성' });
   const first = rawCandidates(r1.json);

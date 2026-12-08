@@ -1473,8 +1473,7 @@ const riskBadge = (r) => ({ low: '<span class="badge ok">낮음</span>', medium:
 // ================= 4. 글 작성 =================
 async function stepWrite(env) {
   const { id, p, body, gate, abInfo, preview } = env;
-  const [{ persona, comment_templates: tpls, account_persona: hasAccPersona, formats = [], formats_on: formatsOn = [] }, refsRes] = await Promise.all([api.get(`/persona${preview.account_id ? `?account_id=${preview.account_id}` : ''}`), api.get(`/products/${id}/references`).catch(() => ({ items: [] }))]);
-  const fmtLabel = (fid) => { const f = formats.find((x) => x.id === fid); return f ? `${f.no}. ${f.label}` : fid; };
+  const [{ persona, comment_templates: tpls, account_persona: hasAccPersona, formats = [] }, refsRes] = await Promise.all([api.get(`/persona${preview.account_id ? `?account_id=${preview.account_id}` : ''}`), api.get(`/products/${id}/references`).catch(() => ({ items: [] }))]);
   const accLabel = (() => { const a = env.accounts.find((x) => x.id === preview.account_id); return a ? (a.label || `@${a.username}`) : null; })();
   const refs = refsRes.items || [];
   const d = p().draft || {};
@@ -1482,8 +1481,6 @@ async function stepWrite(env) {
   const refChecked = new Set(prevRefIds.length ? prevRefIds.filter((x) => refs.some((r) => r.id === x)) : refs.slice(0, 3).map((r) => r.id));
   const st = { style: d.style || persona.style, tpl: d.comment_template || persona.comment_template, used: !!d.actually_used };
   let validation = d.validation || null;
-  // 첫 줄 후킹: 고른 유형과 바꿔 볼 수 있는 다른 첫 줄 후보
-  const hk = { type: d.hook_type || null, label: d.hook_label || null, options: (d.hook_options || []).map((o) => ({ ...o })), dirty: false };
   gate.ok = () => validation?.ok;
   gate.msg = '본문을 만들고 검사를 통과해야 발행으로 넘어갈 수 있어요.';
   const chips = (name, opts, cur) => opts.map((v) => `<button type="button" class="pchip ${cur === v ? 'on' : ''}" data-p="${name}" data-v="${esc(v)}">${cur === v ? '✓ ' : ''}${esc(v)}</button>`).join('');
@@ -1496,39 +1493,43 @@ async function stepWrite(env) {
         <div><div class="hint">직업</div><div class="chips">${chips('job', ['직장인', '자영업', '사업', '주부', '학생', '무관'], persona.job)}</div></div>
         <div><div class="hint">말투</div><div class="chips">${chips('tone', ['친근한 반말', '다정한 존댓말', '담백한 정보체', '유머러스'], persona.tone)}</div></div>
       </div></div>
-    <div class="card"><div class="card-head"><div><h2>벤치마킹할 인기 글</h2><div class="hint">실제로 반응이 좋았던 쇼핑 글이에요. 체크한 글의 훅·구조·말투를 분석해 이 상품에 맞게 새로 써요. (최대 5개)</div></div></div>
+    <div class="card"><div class="card-head"><div><h2>참고할 최신 인기 글</h2><div class="hint">최근 수집한 쇼핑 스레드 중 반응(댓글·리포스트·좋아요)·최신성·이 상품과의 관련성이 높은 글이에요${refs.find((r) => r.window)?.window ? ` (${esc(refs.find((r) => r.window).window)})` : ''}. 체크한 글은 왜 반응이 좋았는지 원리만 참고하고, 문장은 옮기지 않아요. (최대 5개)</div></div></div>
       ${refs.length ? `<div class="stack" id="refs" style="gap:8px">${refs.map((r) => `<label class="ref-item ${refChecked.has(r.id) ? 'on' : ''}" style="display:flex;gap:10px;align-items:flex-start;border:1px solid var(--border);border-radius:12px;padding:10px;cursor:pointer">
         <input type="checkbox" data-ref="${r.id}" ${refChecked.has(r.id) ? 'checked' : ''} style="margin-top:3px">
-        <div style="min-width:0;flex:1"><div class="row" style="gap:6px;font-size:12.5px"><b>@${esc(r.username || '알 수 없음')}</b>${r.source ? '<span class="badge brand">이 상품을 찾은 원본 글</span>' : ''}<span class="faint">♥ ${n(r.like_count)} · 💬 ${n(r.reply_count)}</span>${r.url ? `<a href="${esc(r.url)}" target="_blank" rel="noopener" class="faint" onclick="event.stopPropagation()">원본</a>` : ''}</div>
+        <div style="min-width:0;flex:1"><div class="row" style="gap:6px;font-size:12.5px"><b>@${esc(r.username || '알 수 없음')}</b>${r.source ? '<span class="badge brand">이 상품을 찾은 원본 글</span>' : ''}${r.relevance > 0 ? '<span class="badge ok">이 상품과 가까움</span>' : ''}<span class="faint">💬 ${n(r.reply_count)} · 🔁 ${n((r.repost_count || 0) + (r.quote_count || 0))} · ♥ ${n(r.like_count)}</span>${r.url ? `<a href="${esc(r.url)}" target="_blank" rel="noopener" class="faint" onclick="event.stopPropagation()">원본</a>` : ''}</div>
           <div style="white-space:pre-line;font-size:13px;margin-top:4px;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden">${esc(r.text)}</div></div></label>`).join('')}</div>`
-    : '<div class="hint">아직 수집된 인기 쇼핑 글이 없어요. 인기 쇼핑 스레드에서 "지금 수집"을 하면 여기 예시로 나와요. (예시 없이도 AI 느낌 방지 규칙은 항상 적용돼요)</div>'}
+    : '<div class="hint">최근 수집된 인기 쇼핑 글이 없어요. 인기 쇼핑 스레드에서 "지금 수집"을 하면 여기 나와요. (없어도 사용자 예시 기준과 AI 느낌 방지 규칙으로 써요)</div>'}
     </div>
     ${p().attributes?.creative ? `<div class="concept-card" style="margin-bottom:14px"><b>🎯 이번 콘셉트 · ${esc(p().attributes.creative.label)}</b><div class="hint" style="margin-top:4px">이미지 장면(${esc(p().attributes.creative.scene_ko || '')})과 어울리게 본문을 써요. 최근 글과 다른 방식으로 시작해요.</div></div>` : ''}
-    <div class="card"><div class="card-head"><div><h2>본문 포맷</h2><div class="hint">켜 둔 포맷 중에서 이 상품에 가장 잘 맞는 포맷을 골라 써요(순서대로 돌리지 않아요). 첫 줄은 상품에 맞게 조금씩 바꿔요.</div></div></div>
-      <details style="margin-top:4px"><summary>포맷 켜고 끄기 · <span id="fmtCount">${formats.filter((f) => formatsOn.includes(f.id)).length}개 켜짐</span> (예시 보기)</summary>
-      <div class="gen-grid" id="fmts" style="margin-top:10px">${formats.map((f) => `<label class="gen ${formatsOn.includes(f.id) ? 'on' : ''}" style="cursor:pointer"><span class="row" style="gap:6px"><input type="checkbox" data-fmt="${f.id}" ${formatsOn.includes(f.id) ? 'checked' : ''}><b>${f.no}. ${esc(f.label)}</b></span><small style="white-space:pre-line">${esc(f.ex.replace(/⏎/g, '\n'))}</small></label>`).join('')}</div></details>
-      <div class="row" style="margin-top:10px;gap:8px"><span class="hint">이번 글 포맷</span><select class="input" id="fmtPick" style="flex:none;width:auto"><option value="">자동 (상품에 맞게)</option>${formats.map((f) => `<option value="${f.id}" ${d.format_forced && d.pattern === f.id ? 'selected' : ''}>${f.no}. ${esc(f.label)}</option>`).join('')}</select></div>
-      <label class="row hint" style="margin-top:10px"><input type="checkbox" id="used" ${st.used ? 'checked' : ''}> 이 상품을 실제로 사용해 봤어요 (체크하면 실사용 후기처럼 써요. 써 본 경험을 아래 추가 요청에 한 줄 적어 주면 살려 써요. 체크하지 않으면 직접 본 사람 말투로 쓰고, 써 본 경험은 지어내지 않아요)</label>
+    <div class="card"><div class="card-head"><div><h2>본문 만들기</h2><div class="hint">최신 인기 쇼핑 글의 원리를 이 상품에 맞게 응용해 후보 10개를 쓰고, 100점 기준(후킹 30·자연스러움 25·상품 연관성 15·클릭 유도 15·차별성 10·트렌드 5)으로 심사해 가장 좋은 글을 골라요. 90점에 못 미치면 한 번 더 써요.</div></div></div>
+      <div class="row" style="gap:8px"><span class="hint">글 방향</span><select class="input" id="fmtPick" style="flex:1;min-width:0;width:auto"><option value="">자동 (최신 트렌드로 새로 쓰기)</option>${formats.map((f) => `<option value="${f.id}" ${d.format_forced && d.pattern === f.id ? 'selected' : ''}>포맷 지정 · ${f.no}. ${esc(f.label)}</option>`).join('')}</select></div>
+      <label class="row hint" style="margin-top:10px"><input type="checkbox" id="used" ${st.used ? 'checked' : ''}> 이 상품을 실제로 사용해 봤어요 (체크하면 실사용 후기처럼 써요. 써 본 경험을 아래 추가 요청에 한 줄 적어 주면 살려 써요. 체크하지 않으면 써 본 경험은 지어내지 않아요)</label>
       <div class="row" style="margin-top:10px"><input class="input" id="extra" placeholder="AI 주제·추가 요청 (선택) 예: 자취방 좁은 공간 강조" style="flex:1;min-width:200px">
-        <button class="btn primary" id="gen" data-busy="작성 중…">${icon('spark')}${d.post_text ? '다시 만들기' : 'AI로 만들기'}</button></div>
+        <button class="btn primary" id="gen" data-busy="후보 쓰고 심사하는 중…">${icon('spark')}${d.post_text ? '다시 만들기' : 'AI로 만들기'}</button></div>
       <div id="genOut"></div></div>
     <div class="card"><div class="card-head"><h2>Threads 본문</h2><span class="counter" id="cnt"></span></div>
       <textarea class="input" id="post" style="min-height:200px" placeholder="AI로 만들거나 직접 작성하세요">${esc(d.post_text || '')}</textarea></div>
-    <div class="card"><div class="card-head"><div><h2>본문 발행 후 등록할 첫 댓글</h2><div class="hint">[광고] 표시·파트너스 링크 3줄·공정위 문구가 자동으로 들어가요. 본문 사진 1장을 댓글 아래에 함께 붙여서 링크 미리보기 카드는 생기지 않아요.${d.comment_format_label ? ` 첫 줄 포맷: <b>${esc(d.comment_format_label)}</b>` : ''}</div></div></div>
+    <div class="card"><div class="card-head"><div><h2>본문 발행 후 등록할 첫 댓글</h2><div class="hint">[광고] 표시·파트너스 링크 3줄·공정위 문구가 자동으로 들어가요. 본문 사진 1장을 댓글 아래에 함께 붙여서 링크 미리보기 카드는 생기지 않아요.</div></div></div>
       <div class="chips" id="tpls">${tpls.map((t) => `<button type="button" class="pchip ${Number(st.tpl) === t.id ? 'on' : ''}" data-tpl="${t.id}">${Number(st.tpl) === t.id ? '✓ ' : ''}${esc(t.label)}</button>`).join('')}</div>
+      <div id="cmtHooks"></div>
       <textarea class="input" id="cmt" style="min-height:120px;margin-top:10px">${esc(d.comment_text || '')}</textarea>
       <div id="val" style="margin-top:10px"></div></div>`;
   const post = body.querySelector('#post'); const cmt = body.querySelector('#cmt'); const used = body.querySelector('#used');
   const personaVal = () => Object.fromEntries([...body.querySelectorAll('#persona .pchip.on')].map((b) => [b.dataset.p, b.dataset.v]));
-  // 본문 기준: 빈 줄 없이 3줄 · 공백 포함 100자 이내(줄바꿈 제외)
-  const shape = { lines: d.shape?.lines || 3, max: d.shape?.max || 100 };
+  // 본문 기준: 2~6줄 · 첫 줄 다음 빈 줄 1개까지 · 공백 포함 100자 이내(줄바꿈 제외, 광고 고지 줄 제외)
+  const shape = { min: d.shape?.minLines || 2, max: d.shape?.maxLines || 6, chars: d.shape?.max || 100 };
+  const disc = (t) => /파트너스 활동|수수료를 제공|^#광고$|AI로 연출|^https?:\/\//.test(t);
   const sync = () => {
     preview.text = post.value; preview.comment = cmt.value; env.drawPreview();
-    const lines = post.value.split('\n').map((l) => l.trim()).filter(Boolean);
+    const raw = post.value.trim().split('\n');
+    const lines = raw.map((l) => l.trim()).filter((l) => l && !disc(l));
     const n = [...lines.join('')].length;
-    const off = lines.length !== shape.lines || n > shape.max || /\n[ \t]*\n/.test(post.value.trim());
+    const bodyRaw = raw.slice(0, raw.findIndex((l) => disc(l.trim())) >= 0 ? raw.findIndex((l) => disc(l.trim())) : raw.length).join('\n').trim().split('\n');
+    const blanks = bodyRaw.map((l, i) => (l.trim() ? -1 : i)).filter((i) => i >= 0);
+    const badBlank = blanks.length > 1 || (blanks.length === 1 && blanks[0] !== 1);
+    const off = lines.length < shape.min || lines.length > shape.max || n > shape.chars || badBlank;
     const c = body.querySelector('#cnt');
-    c.textContent = `${n}자 · ${lines.length}줄 (기준 ${shape.lines}줄 · ${shape.max}자)`;
+    c.textContent = `${n}자 · ${lines.length}줄 (기준 ${shape.min}~${shape.max}줄 · ${shape.chars}자)`;
     c.style.color = off ? 'var(--warn)' : '';
   };
   const drawVal = () => {
@@ -1538,10 +1539,9 @@ async function stepWrite(env) {
     abInfo.textContent = v?.ok ? '✓ 검사 통과' : '검사 필요';
   };
   const validate = debounce(async () => {
-    const hookPick = hk.dirty ? { type: hk.type, options: hk.options } : undefined;
     try {
-      const r = await api.post(`/products/${id}/draft/validate`, { post_text: post.value, comment_text: cmt.value, actually_used: used.checked, media_asset_ids: preview.media.map((a) => a.id), hook: hookPick });
-      validation = r.validation; if (hookPick) hk.dirty = false;
+      const r = await api.post(`/products/${id}/draft/validate`, { post_text: post.value, comment_text: cmt.value, actually_used: used.checked, media_asset_ids: preview.media.map((a) => a.id) });
+      validation = r.validation;
       if (typeof r.comment_text === 'string' && r.comment_text !== cmt.value) { cmt.value = r.comment_text; sync(); } // 서버가 뺀 예전 안내 줄 반영
     } catch { validation = null; }
     drawVal();
@@ -1549,7 +1549,6 @@ async function stepWrite(env) {
   post.oninput = () => { sync(); validate(); }; cmt.oninput = () => { sync(); validate(); }; used.onchange = validate;
   body.querySelectorAll('#persona .pchip').forEach((b) => { b.onclick = () => { body.querySelectorAll(`#persona .pchip[data-p="${b.dataset.p}"]`).forEach((x) => { x.classList.toggle('on', x === b); x.textContent = `${x === b ? '✓ ' : ''}${x.dataset.v}`; }); }; });
   body.querySelector('#savePersona').onclick = async () => { await api.put('/persona', { ...personaVal(), style: st.style, comment_template: st.tpl, account_id: preview.account_id || undefined }); toast(accLabel ? `${accLabel} 계정의 말투로 저장했어요.` : '페르소나를 저장했어요. 다음 글부터 적용돼요.'); };
-  body.querySelectorAll('[data-style]').forEach((b) => { b.onclick = () => { st.style = b.dataset.style; body.querySelectorAll('[data-style]').forEach((x) => { x.classList.toggle('on', x === b); x.querySelector('.badge')?.remove(); }); b.insertAdjacentHTML('beforeend', '<span class="badge brand">선택됨</span>'); }; });
   body.querySelectorAll('[data-tpl]').forEach((b) => {
     b.onclick = async () => {
       st.tpl = Number(b.dataset.tpl);
@@ -1560,65 +1559,53 @@ async function stepWrite(env) {
   body.querySelectorAll('[data-ref]').forEach((cb) => {
     cb.onchange = () => {
       const on = body.querySelectorAll('[data-ref]:checked');
-      if (on.length > 5) { cb.checked = false; toast('벤치마킹 글은 최대 5개까지 고를 수 있어요.', 'bad'); }
+      if (on.length > 5) { cb.checked = false; toast('참고 글은 최대 5개까지 고를 수 있어요.', 'bad'); }
       cb.closest('.ref-item').classList.toggle('on', cb.checked);
     };
   });
-  // 본문 첫 줄을 다른 후보로 바꾸고, 원래 첫 줄은 후보 자리로 돌려 다시 고를 수 있게
-  const swapHook = (i) => {
-    const o = hk.options[i];
-    if (!o) return;
-    const lines = post.value.split('\n');
-    let at = lines.findIndex((l) => l.trim());
-    if (at < 0) { lines.unshift(''); at = 0; }
-    const old = lines[at].trim();
-    lines[at] = o.text;
-    post.value = lines.join('\n');
-    hk.options[i] = { type: hk.type, label: hk.label, text: old };
-    if (!old) hk.options.splice(i, 1);
-    Object.assign(hk, { type: o.type, label: o.label, dirty: true });
-    drawHook(); sync(); validate();
-  };
-  const drawHook = () => {
-    const box = body.querySelector('#hookBox');
-    if (!box) return;
-    box.innerHTML = !hk.label && !hk.options.length ? '' : `<div class="hook-box">
-      <div class="row" style="gap:6px"><b>🪝 첫 줄 후킹</b>${hk.label ? `<span class="badge brand">${esc(hk.label)}</span>` : '<span class="faint">직접 쓴 첫 줄</span>'}</div>
-      ${hk.options.length ? `<div class="hint" style="margin-top:6px">다른 첫 줄로 바꿔 보기 (누르면 본문 첫 줄이 바뀌고, 지금 첫 줄은 후보로 남아요)</div>
-        <div class="stack" style="gap:6px;margin-top:6px">${hk.options.map((o, i) => `<button type="button" class="hook-opt" data-hook="${i}">${o.label ? `<small>${esc(o.label)}</small>` : ''}<span>${esc(o.text)}</span></button>`).join('')}</div>` : ''}</div>`;
-    box.querySelectorAll('[data-hook]').forEach((b) => { b.onclick = () => swapHook(Number(b.dataset.hook)); });
+  const scoreBadge = (s, ok = true) => (s == null ? '' : `<span class="badge ${ok && s >= 90 ? 'ok' : ok && s >= 75 ? 'brand' : 'warn'}">${s}점</span>`);
+  const ago = (iso) => { const m = Math.round((Date.now() - new Date(iso).getTime()) / 60000); return m < 60 ? `${Math.max(1, m)}분 전` : m < 1440 ? `${Math.round(m / 60)}시간 전` : `${Math.round(m / 1440)}일 전`; };
+  // 첫 댓글 첫 줄 후보 (누르면 첫 댓글이 그 문장으로 바뀜)
+  const drawCmtHooks = (dr) => {
+    const box = body.querySelector('#cmtHooks');
+    const list = dr.comment_hook_options || [];
+    const cur = dr.comment_parts?.hook || '';
+    box.innerHTML = list.length ? `<div class="hook-box" style="margin-top:10px"><b style="font-size:13px">첫 댓글 첫 줄 후보</b><span class="faint" style="font-size:12px"> · 누르면 바꿔요</span>
+      <div class="stack" style="gap:6px;margin-top:6px">${list.map((h, i) => `<button type="button" class="hook-opt" data-ch="${i}" ${h.text === cur ? 'disabled style="border-style:solid;border-color:#e2602b"' : ''}><small>${h.text === cur ? '✓ 지금 쓰는 문장 · ' : ''}${esc(h.angle || '')}${h.score != null ? ` · ${h.score}점` : ''}${h.ok ? '' : ' · 검사 경고'}</small><span>${esc(h.text)}</span></button>`).join('')}</div></div>` : '';
+    box.querySelectorAll('[data-ch]').forEach((b) => {
+      b.onclick = () => busy(b, async () => {
+        try { const r = await api.post(`/products/${id}/draft/comment-hook`, { index: Number(b.dataset.ch) }); cmt.value = r.draft.comment_text; validation = r.draft.validation; sync(); drawVal(); drawCmtHooks(r.draft); } catch (x) { toast(x.message || '바꾸지 못했어요.', 'bad'); }
+      });
+    });
   };
   const showGen = (dr) => {
-    const bm = dr.benchmark;
-    const hc = dr.human_check;
-    const hi = dr.hook_insight;
-    Object.assign(hk, { type: dr.hook_type || null, label: dr.hook_label || null, options: (dr.hook_options || []).map((o) => ({ ...o })), dirty: false });
+    const bm = dr.benchmark; const hc = dr.human_check; const q = dr.quality; const tr = dr.trend; const an = dr.analysis;
+    const cands = dr.candidates || [];
+    const ci = Number(dr.chosen_index) || 0;
     body.querySelector('#genOut').innerHTML = `
-      <div id="hookBox" style="margin-top:10px"></div>
-      ${dr.hook_proof?.length ? `<div class="hint" style="margin-top:6px">화제성 근거(확인된 사실만 사용): ${dr.hook_proof.map(esc).join(' · ')}</div>` : ''}
-      ${hi ? `<details class="hook-insight" style="margin-top:8px"><summary>요즘 반응 좋은 후킹 분석 (인기 쇼핑 글 ${n(hi.sample)}개)</summary>
-        ${hi.summary ? `<div style="margin-top:6px">${esc(hi.summary)}</div>` : ''}
-        ${hi.types?.length ? `<ul style="margin:6px 0 0">${hi.types.map((t) => `<li><b>${esc(t.label)}</b> · 인기 글의 ${t.share}%${t.lift ? ` · 평균 반응의 ${t.lift}배` : ''}${t.examples?.[0] ? `<div class="faint">예) ${esc(t.examples[0])}</div>` : ''}</li>`).join('')}</ul>` : ''}
-        ${hi.tricks?.length ? `<div class="hint" style="margin-top:6px">본문 기법: ${hi.tricks.map(esc).join(' · ')}</div>` : ''}
-        <div class="faint" style="margin-top:4px">좋아요·댓글·리포스트·인용·공유를 반영해 하루 한 번 새로 분석해요.</div></details>` : ''}`
-      + `
-      ${bm ? `<div class="alert info" style="margin-top:10px"><b>벤치마킹 포인트${dr.reference_posts ? ` (인기 글 ${dr.reference_posts}개 분석)` : ''}</b><ul style="margin:6px 0 0">
-        <li>훅: ${esc(bm.hook)}</li><li>구조: ${esc(bm.structure)}</li><li>말투: ${esc(bm.tone)}</li><li>마무리: ${esc(bm.ending)}</li></ul></div>` : ''}
-      ${hc ? `<div class="hint" style="margin-top:8px">${hc.ok ? '✓ AI 느낌 검사 통과' : '⚠ AI 느낌 검사: 아래 경고를 확인하세요'}${hc.revised ? ' · AI 티 나는 표현을 자동으로 고쳐 다시 썼어요' : ''}</div>` : ''}
-      ${dr.pattern_label && dr.format_fit?.length > 1 ? `<details class="hint" style="margin-top:8px"><summary>이 포맷을 고른 이유 · <b>${esc(dr.pattern_label)}</b>${dr.format_reason ? ` — ${esc(dr.format_reason)}` : ''}</summary>
-        <ul style="margin:6px 0 0">${dr.format_fit.map((x) => `<li>${esc(fmtLabel(x.id))} <b>${x.score}점</b>${x.why ? ` · ${esc(x.why)}` : ''}</li>`).join('')}</ul></details>` : ''}
-      <div class="hint" style="margin-top:4px">${dr.pattern_label ? `글 패턴 ${esc(dr.pattern_label)} · ` : ''}작성 모델 ${esc(dr.generated_by || '')}${dr.cost_krw != null ? ` · 비용 약 ${dr.cost_krw}원` : ''}</div>`;
-    drawHook();
+      ${tr ? `<div class="hint" style="margin-top:10px">📈 ${tr.status === 'none' ? esc(tr.note || '최신 분석 없음') : `최신 분석: ${esc(tr.label || '')} 수집 ${n(tr.collected)}개 중 반응 상위 ${n(tr.sample)}개${tr.analyzed_at ? ` · ${ago(tr.analyzed_at)} 분석` : ''}${tr.note ? ` · ${esc(tr.note)}` : ''}`}</div>` : ''}
+      ${q ? `<div class="row" style="gap:6px;margin-top:8px;align-items:center"><b>품질 점수</b>${q.score != null ? scoreBadge(q.score, q.passed !== false) : '<span class="badge">심사 없음</span>'}<span class="faint" style="font-size:12.5px">기준 ${q.threshold}점 · ${q.passed ? '통과' : q.passed === false ? '기준 미달 (직접 다듬거나 다른 후보를 골라 보세요)' : '서버 검사만'} · 후보 ${q.written}개 중 검사 탈락 ${q.screened_out}개${q.rounds > 1 ? ' · 90점 미달로 한 번 더 씀' : ''}</span></div>
+        ${q.note ? `<div class="hint" style="margin-top:4px">${esc(q.note)}</div>` : ''}` : ''}
+      ${an ? `<details class="hook-insight" style="margin-top:8px"><summary>상품 분석 · 작성 전략</summary><ul style="margin:6px 0 0">
+        ${an.problem ? `<li>해결하는 불편: ${esc(an.problem)}</li>` : ''}${an.target ? `<li>공감할 사람: ${esc(an.target)}</li>` : ''}${an.moment ? `<li>불편한 순간: ${esc(an.moment)}</li>` : ''}${an.selling ? `<li>셀링포인트: ${esc(an.selling)}</li>` : ''}${an.emotion ? `<li>건드릴 감정: ${esc(an.emotion)}</li>` : ''}</ul>
+        ${dr.strategy ? `<div style="margin-top:6px">${esc(dr.strategy)}</div>` : ''}</details>` : ''}
+      ${cands.length ? `<details class="hook-insight" style="margin-top:8px" ${cands.length > 1 ? 'open' : ''}><summary>후보 ${cands.length}개 · 점수 높은 순 (누르면 본문이 바뀌어요)</summary>
+        <div class="stack" style="gap:8px;margin-top:8px">${cands.map((c, i) => `<div class="cand ${i === ci ? 'on' : ''} ${c.ok ? '' : 'off'}">
+          <div class="cand-head">${scoreBadge(c.score, c.ok)}${c.angle ? `<b>${esc(c.angle)}</b>` : ''}${c.round > 1 ? '<span class="faint">2차</span>' : ''}<span class="sp"></span>${i === ci ? '<span class="badge brand">지금 본문</span>' : `<button type="button" class="btn sm" data-cand="${i}">이걸로</button>`}</div>
+          <div class="cand-text">${esc(c.text)}</div>
+          ${c.fail ? `<div class="hint" style="color:var(--bad)">탈락: ${esc(c.fail)}</div>` : ''}${c.issues?.length ? `<div class="faint" style="font-size:12px">${c.issues.map(esc).join(' · ')}</div>` : ''}${c.note && !c.fail ? `<div class="faint" style="font-size:12px">아쉬운 점: ${esc(c.note)}</div>` : ''}</div>`).join('')}</div></details>` : ''}
+      ${bm ? `<div class="alert info" style="margin-top:10px"><b>가져온 원리${dr.reference_posts ? ` (참고 글 ${dr.reference_posts}개)` : ''}</b><ul style="margin:6px 0 0">
+        <li>첫 문장: ${esc(bm.hook)}</li><li>전개: ${esc(bm.structure)}</li><li>말투: ${esc(bm.tone)}</li><li>마무리: ${esc(bm.ending)}</li></ul></div>` : ''}
+      ${hc ? `<div class="hint" style="margin-top:8px">${hc.ok ? '✓ AI 느낌 검사 통과' : '⚠ AI 느낌 검사: 아래 경고를 확인하세요'}</div>` : ''}
+      <div class="hint" style="margin-top:4px">${dr.pattern_label ? `포맷 지정 ${esc(dr.pattern_label)} · ` : ''}작성 ${esc(dr.generated_by || '')}${q?.judge ? ` · 심사 ${esc(q.judge)}` : ''}${dr.cost_krw != null ? ` · 비용 약 ${dr.cost_krw}원` : ''}</div>`;
+    body.querySelectorAll('[data-cand]').forEach((b) => {
+      b.onclick = () => busy(b, async () => {
+        try { const r = await api.post(`/products/${id}/draft/pick`, { index: Number(b.dataset.cand) }); post.value = r.draft.post_text; validation = r.draft.validation; sync(); drawVal(); showGen(r.draft); } catch (x) { toast(x.message || '바꾸지 못했어요.', 'bad'); }
+      });
+    });
+    drawCmtHooks(dr);
   };
-  if (d.post_text && (d.benchmark || d.human_check || d.hook_label)) showGen(d);
-  // 본문 포맷 켜고 끄기 (회원 기본에 바로 저장, 최소 1개)
-  body.querySelectorAll('[data-fmt]').forEach((cb) => {
-    cb.onchange = async () => {
-      const on = [...body.querySelectorAll('[data-fmt]:checked')].map((x) => x.dataset.fmt);
-      if (!on.length) { cb.checked = true; toast('본문 포맷은 하나 이상 켜 두어야 해요.', 'bad'); return; }
-      try { await api.put('/persona/formats', { formats: on }); cb.closest('.gen').classList.toggle('on', cb.checked); toast(`쓸 수 있는 포맷 ${on.length}개로 저장했어요.`); const fc = body.querySelector('#fmtCount'); if (fc) fc.textContent = `${on.length}개 켜짐`; } catch (x) { cb.checked = !cb.checked; toast(x.message || '저장하지 못했어요.', 'bad'); }
-    };
-  });
+  if (d.post_text && (d.candidates || d.benchmark || d.human_check)) showGen(d);
   body.querySelector('#gen').onclick = (e) => busy(e.currentTarget, async () => {
     try {
       const r = await api.run(`/products/${id}/write`, { style: st.style, format: body.querySelector('#fmtPick')?.value || undefined, comment_template: st.tpl, persona: personaVal(), actually_used: used.checked, extra: body.querySelector('#extra').value, reference_ids: [...body.querySelectorAll('[data-ref]:checked')].map((x) => Number(x.dataset.ref)) });

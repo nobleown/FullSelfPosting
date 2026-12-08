@@ -14,6 +14,7 @@ const analysisSvc = require('../services/analysis');
 const production = require('../services/production');
 const templates = require('../services/templates');
 const writer = require('../services/writer');
+const feedbackSvc = require('../services/feedback');
 const publisher = require('../services/publisher');
 const ffmpeg = require('../services/ffmpeg');
 const tikhub = require('../providers/tikhub');
@@ -625,11 +626,17 @@ r.post('/products/:id/draft/validate', (req, res) => {
   const comment = writer.stripLegacyCommentLines(req.body.comment_text); // 예전 양식 안내 줄(👇👇 …)은 저장하지 않음
   const v = writer.validateDraft({ post_text: req.body.post_text, comment_text: comment, actually_used: !!req.body.actually_used, link_url: aff.shorten_url, hasAiMedia: hasAi });
   const prevDraft = typeof p.draft === 'string' ? db.J(p.draft, {}) : (p.draft || {});
-  // 화면에서 첫 줄 후보로 바꾼 경우: 고른 후킹 유형·남은 후보를 같이 저장 (계정별 후킹 성과 집계에 씀)
-  const hook = req.body.hook && typeof req.body.hook === 'object' ? writer.hookChoice(prevDraft, req.body.hook) : null;
-  products.patch(uid(req), p.id, { draft: { ...prevDraft, post_text: req.body.post_text, comment_text: comment, actually_used: !!req.body.actually_used, validation: v, ...(hook || {}) } });
+  // 학습: AI가 쓴 본문을 사용자가 고쳤으면 (고치기 전 → 후) 기록. 한 글감은 마지막 수정만 남김
+  if (prevDraft.generated_text) {
+    const after = writer.bodyOnly(req.body.post_text);
+    if (after && after.replace(/\s+/g, '') !== String(prevDraft.generated_text).replace(/\s+/g, '')) feedbackSvc.record(uid(req), p.id, 'edit', { before: prevDraft.generated_text, after });
+  }
+  products.patch(uid(req), p.id, { draft: { ...prevDraft, post_text: req.body.post_text, comment_text: comment, actually_used: !!req.body.actually_used, validation: v } });
   res.json({ validation: v, ...(comment !== req.body.comment_text ? { comment_text: comment } : {}) });
 });
+// 후보 중 다른 글 고르기 · 첫 댓글 첫 줄 바꾸기 (사용자 선택은 다음 글 작성에 반영)
+r.post('/products/:id/draft/pick', (req, res) => res.json({ draft: writer.pickCandidate(uid(req), int(req.params.id), int(req.body?.index)) }));
+r.post('/products/:id/draft/comment-hook', (req, res) => res.json({ draft: writer.pickCommentHook(uid(req), int(req.params.id), int(req.body?.index)) }));
 r.post('/products/:id/draft/assemble', (req, res) => {
   const p = products.getOwned(int(req.params.id), uid(req));
   const aff = db.J(p.affiliate, {});

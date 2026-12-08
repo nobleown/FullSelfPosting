@@ -175,7 +175,7 @@ const DEFAULTS = {
     body_disclosure: 'none',    // none = 본문에 넣지 않음(첫 댓글에만) | short = 본문 끝에 "#광고" | full = 본문 끝에 전체 문구
     ai_label: 'none',           // none = 본문에 AI 표시 문구를 넣지 않음 | body = 본문 끝에 ai_label_text
     ai_label_text: 'AI로 연출한 이미지가 포함되어 있어요.',
-    post_lines: 3,              // 쇼핑글 본문 줄 수 (빈 줄 없이)
+    post_lines: 3,              // 쇼핑글 본문 권장 줄 수 (실제 2~6줄 자유 · 첫 줄 다음 빈 줄 1개 허용, 서버가 다듬을 때 기준)
     post_max_chars: 100,        // 쇼핑글 본문 글자 수 상한 (공백 포함, 줄바꿈 제외)
     auto_publish_requires_pass: true,
   },

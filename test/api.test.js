@@ -167,3 +167,34 @@ test('오래 걸리는 요청은 백그라운드 작업으로: x-async 요청 �
   assert.equal(r.body.task.status, 'error');
   assert.equal(r.body.task.error.code, 'NOT_FOUND');
 });
+
+test('글 후보 고르기·첫 댓글 첫 줄 바꾸기·직접 고친 글 학습 (다른 회원은 404)', async () => {
+  const a = client();
+  await a.call('POST', '/api/auth/signup', { email: 'pick-a@x.co', name: 'A', password: PW });
+  const b = client();
+  await b.call('POST', '/api/auth/signup', { email: 'pick-b@x.co', name: 'B', password: PW });
+  const pid = (await b.call('POST', '/api/products', { title: '수세미 거치대' })).body.product.id;
+  const link = 'https://link.coupang.com/a/PICK1';
+  const draft = { post_text: '첫 후보 첫 줄\n\n둘째 줄', generated_text: '첫 후보 첫 줄\n\n둘째 줄', comment_text: `[광고]\n첫 댓글\n\n${link}`, comment_template: 1, comment_parts: { hook: '첫 댓글', uses: [] },
+    candidates: [{ text: '첫 후보 첫 줄\n\n둘째 줄', score: 92, ok: true }, { text: '두 번째 후보 첫 줄\n\n둘째 줄이에요', score: 88, ok: true }],
+    comment_hook_options: [{ text: '첫 댓글', ok: true }, { text: '수세미 둘 곳 없던 집이면 여기', ok: true }], quality: { score: 92, passed: true, threshold: 90 } };
+  db.run('UPDATE products SET affiliate = ?, draft = ? WHERE id = ?', JSON.stringify({ shorten_url: link }), JSON.stringify(draft), pid);
+  assert.equal((await a.call('POST', `/api/products/${pid}/draft/pick`, { index: 1 })).status, 404, '다른 회원 상품');
+  const r = await b.call('POST', `/api/products/${pid}/draft/pick`, { index: 1 });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.ok(r.body.draft.post_text.startsWith('두 번째 후보 첫 줄'));
+  assert.deepEqual([r.body.draft.quality.score, r.body.draft.quality.passed], [88, false], '고른 후보 점수로');
+  assert.equal((await b.call('POST', `/api/products/${pid}/draft/pick`, { index: 7 })).status, 400);
+  const c = await b.call('POST', `/api/products/${pid}/draft/comment-hook`, { index: 1 });
+  assert.ok(c.body.draft.comment_text.startsWith('[광고]\n수세미 둘 곳 없던 집이면 여기\n\n'), c.body.draft.comment_text);
+  // 화면에서 직접 고치면 (AI 글 → 고친 글) 기록, 같은 글감은 마지막 수정만
+  const uid = db.one("SELECT id FROM users WHERE email = 'pick-b@x.co'").id;
+  for (const t of ['두 번째 후보 첫 줄 고침\n\n둘째 줄이에요', '두 번째 후보 첫 줄 또 고침\n\n둘째 줄이에요']) {
+    assert.equal((await b.call('POST', `/api/products/${pid}/draft/validate`, { post_text: t, comment_text: c.body.draft.comment_text })).status, 200);
+  }
+  const rows = db.all('SELECT kind, before_text, after_text FROM writer_feedback WHERE owner_id = ? ORDER BY id', uid);
+  assert.deepEqual(rows.map((x) => x.kind), ['pick', 'comment_pick', 'edit']);
+  assert.deepEqual([rows[2].before_text, rows[2].after_text], ['두 번째 후보 첫 줄\n\n둘째 줄이에요', '두 번째 후보 첫 줄 또 고침\n\n둘째 줄이에요']);
+  await b.call('POST', `/api/products/${pid}/draft/validate`, { post_text: '두 번째 후보 첫 줄\n\n둘째 줄이에요', comment_text: c.body.draft.comment_text });
+  assert.equal(db.all("SELECT * FROM writer_feedback WHERE owner_id = ? AND kind = 'edit'", uid).length, 1, '원래대로 되돌리면 새로 기록하지 않음 (예전 기록만 남음)');
+});

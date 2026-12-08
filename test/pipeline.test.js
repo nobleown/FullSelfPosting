@@ -560,7 +560,13 @@ test('AI 느낌 검사: 상투어·이모지·느낌표·대시·말투·베끼�
   assert.equal((c.match(/\p{Extended_Pictographic}/gu) || []).length, 2);
   assert.ok(c.startsWith('좋아!! 진짜!!\n'), `강조 "!!"는 두 군데까지 살림: ${c}`);
   assert.equal((c.match(/!/g) || []).length, 4, '세 번째 느낌표는 마침표로');
-  assert.ok(humanize.detect('와!! 이게 접힌다고?\n반으로 접히는 인덕션이래\n수납장에 쏙 들어가겠다!!', { tone: '친근한 반말' }).ok, '첫 줄 반응 "와!!" 정도는 자연스러움');
+  assert.ok(humanize.detect('와!! 이게 접힌다고?\n반으로 접히는 인덕션이네\n수납장에 쏙 들어가겠다!!', { tone: '친근한 반말' }).ok, '첫 줄 반응 "와!!" 정도는 자연스러움');
+  // 사용자 요청: "~나온다더라" 같은 전해 들은 말투는 직접 경험하지 않은 것처럼 들려서 금지 (본 것에 대한 "~더라"·의지 "~래"·예상 "~라고 할 듯"은 괜찮음)
+  for (const t of ['음악이랑 불빛까지 나온다더라', '반으로 접히는 인덕션이래', '이거 진짜 편하대요', '소리가 거의 안 난대', '세탁기에 돌려도 된다던데', '접힌다고 하더라'])
+    assert.ok(humanize.detect(t).issues.some((i) => i.code === 'AI_HEARSAY'), t);
+  for (const t of ['음악이랑 불빛까지 나오더라', '누가 이렇게 만들래', '보는 순간 사달라고 할 듯', '애들 금방 자라더라', '침대 옆 거치대', '출근 시간대'])
+    assert.ok(!humanize.detect(t).issues.some((i) => i.code === 'AI_HEARSAY'), t);
+  assert.ok(humanize.RULES.some((r) => r.includes('전해 들은 말투')) && !Object.values(humanize.TONES).some((x) => /(이래|대)\n|이래$/.test(x.example)), '규칙에 전언 금지, 말투 예시에도 전언 없음');
   assert.ok(!/—/.test(c) && !c.includes('#b'));
   assert.ok(humanize.detect('아침마다 현관 신발 정리하느라 5분씩 썼거든\n이거 붙이고 나서 그냥 쓱 넣어\n너네 현관은 어때?', { tone: '친근한 반말' }).ok, '자연스러운 글은 통과');
 });
@@ -3520,6 +3526,9 @@ test('본문: 3줄·100자 이내 + 클릭 유도 패턴 — 지시문, 기준 �
   assert.deepEqual(writer.COMMENT_FORMAT_IDS, ['both_sides', 'target', 'design', 'gift', 'moment', 'checklist', 'gift_scene', 'grownup']);
   for (const x of Object.values(writer.COMMENT_FORMATS)) assert.ok(p1.includes(x.label) && p1.includes(x.ex), `댓글 포맷 ${x.label} 안내·예시`);
   assert.ok(p1.includes('예시 문장을 그대로 쓰지 마세요') && p1.includes('선물로 주고받기 자연스러운 상품일 때'), '틀만 살리고, 상품에 맞는 포맷만');
+  // 써 보지 않은 상품: 직접 본 사람의 1인칭으로 자신 있게, 사용 경험은 지어내지 않음 · 전해 들은 말투 금지
+  assert.ok(p1.includes('[직접 본 사람의 1인칭') && p1.includes('사용하지 않은 상품의 사용 경험 표시 금지') && !p1.includes('[실사용 후기'), '미사용: 본 사람 말투');
+  assert.ok(p1.includes('전해 들은 말투("~다더라"'), '전언 금지');
   assert.deepEqual(bodies[0].output_config.format.schema.properties.comment_format.enum, writer.COMMENT_FORMAT_IDS);
   assert.ok(bodies[0].output_config.format.schema.required.includes('comment_format'));
   assert.equal(d.comment_format, 'target');
@@ -3555,11 +3564,13 @@ test('본문: 3줄·100자 이내 + 클릭 유도 패턴 — 지시문, 기준 �
   assert.equal(d.shape.fixed_by, 'model');
   assert.equal(d.post_text.split('\n')[0], '책상 위에 흩어진 지우개 가루.');
   // 3) 다듬기도 실패하면 서버가 자연스러운 자리에서 맞춤
+  const b3 = [];
   mk = mockFetch([
-    [/api\.anthropic\.com\/v1\/messages/, () => reply({ ...base, pattern: 'foul_play', post_text: long })],
+    [/api\.anthropic\.com\/v1\/messages/, (u, o) => { b3.push(JSON.parse(o.body)); return reply({ ...base, pattern: 'foul_play', post_text: long }); }],
     [/generativelanguage\.googleapis\.com/, () => json(500, { error: { message: 'down' } })],
   ]);
-  d = await writer.generate(OWNER, pid2, { persona: { tone: '친근한 반말' } });
+  d = await writer.generate(OWNER, pid2, { persona: { tone: '친근한 반말' }, actually_used: true });
+  assert.ok(b3[0].messages[0].content.includes('[실사용 후기') && !b3[0].messages[0].content.includes('[직접 본 사람의 1인칭'), '실제로 써 봤다고 체크하면 실사용 후기처럼');
   mk.restore();
   creds.remove(OWNER, 'anthropic');
   assert.equal(d.shape.fixed_by, 'server');

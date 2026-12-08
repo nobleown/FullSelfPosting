@@ -17,7 +17,8 @@ const { AppError } = require('../errors');
  * - 실제 사용하지 않았으면 실사용 후기처럼 단정하지 않는다.
  * - 경제적 이해관계(쿠팡파트너스) 고지를 본문에 반드시 포함한다.
  */
-const FAKE_REVIEW_PATTERNS = ['내돈내산', '직접 써', '직접 사용', '써보니', '써 보니', '사용해보니', '사용해 보니', '써봤', '써 봤', '실사용', '제가 쓰', '저는 매일 쓰', '한 달 써', '일주일 써', '구매해서 써', '사서 써'];
+const FAKE_REVIEW_PATTERNS = ['내돈내산', '직접 써', '직접 사용', '써보니', '써 보니', '사용해보니', '사용해 보니', '써봤', '써 봤', '실사용', '제가 쓰', '저는 매일 쓰', '한 달 써', '일주일 써', '구매해서 써', '사서 써',
+  '타보더니', '타 보더니', '써보더니', '써 보더니', '사줬더니', '사 줬더니', '사봤', '사 봤', '샀는데', '구매했는데'];
 const MAX_POST = 500;
 
 /** 글 스타일 (AI 생성기) */
@@ -595,7 +596,10 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
         `사양: ${info.specs.map((s) => `${s.name} ${s.value}`).join(' / ')}`, `추천 대상: ${info.target_users.join(' / ')}`] : []),
       `확인되지 않은 특징(단정 금지): ${(a?.unverified_features || []).join(' / ')}`,
       a?.usage_environment ? `사용 환경: ${a.usage_environment}` : '',
-      actually_used ? '작성자는 실제로 사용해 봤습니다.' : '작성자는 이 상품을 직접 사용하지 않았습니다. "써보니", "내돈내산", "직접 사용" 등 실사용 후기 표현을 절대 쓰지 마세요.',
+      actually_used
+        ? '[실사용 후기 — 작성자가 이 상품을 실제로 써 봤어요] 써 본 사람의 1인칭 후기처럼 쓰세요: 쓰는 장면·써 보니 좋았던 점을 직접 겪은 말투로("써 보니 ~더라", "~하니까 확실히 편함"). 구체적인 경험은 "추가 요청"에 적힌 내용이 있으면 그걸 살리고, 없으면 확인된 특징을 쓰는 장면 수준으로만(기간·횟수·아이 반응 같은 구체적 경험담은 지어내지 않기).'
+        : '[직접 본 사람의 1인칭 — 작성자는 이 상품을 써 보지는 않았어요] 영상·사진·상세 정보를 직접 보고 확인한 사람처럼 자신 있게 쓰세요: 확인된 특징은 "~나와"·"~돼"·"~있어"처럼 단정하고, 본 것에 대한 반응은 "보니까"·"보자마자"·"~더라"로. 다만 "써보니"·"내돈내산"·"우리 애가 타 보더니"·"한 달 써 보니"처럼 써 본 경험은 지어내지 마세요(공정위 추천·보증 심사지침: 사용하지 않은 상품의 사용 경험 표시 금지).',
+      '전해 들은 말투("~다더라"·"~래"·"~대"·"~다고 하더라"·"~라던데")는 쓰지 마세요. 남한테 들은 얘기처럼 들려요.',
       '과장·허위 효능·최상급 단정·가격 단정 금지. 해시태그는 1개 이하. 링크와 광고 고지는 넣지 마세요(서버가 삽입).',
       `[본문 길이 — 반드시 지키기] 빈 줄 없이 딱 ${shape.lines}줄, 공백 포함 ${shape.max}자 이내(줄바꿈 제외). 한 줄은 한 호흡(약 ${Math.round(shape.max / shape.lines * 0.7)}~${Math.min(40, Math.round(shape.max / shape.lines) + 3)}자)으로, 문장이나 구절이 끝나는 자연스러운 곳에서만 줄을 바꾸세요(단어·구절 중간에서 끊지 않기).`,
       '⏎ 는 줄바꿈 표시예요.',
@@ -670,7 +674,9 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   // AI 느낌 검사 → 문제가 있으면 고칠 점을 알려 주고 1회 재작성
   const humanOpts = { tone: per.tone, refs: refTexts, recentFirst };
   // 첫 댓글 소개 문장도 본문과 같은 말투인지 함께 확인
-  const hookTone = (j) => humanize.toneIssues(j?.comment_hook || '', per.tone).map((i) => ({ ...i, message: `첫 댓글 소개 문장(comment_hook): ${i.message}` }));
+  const hookTone = (j) => [...humanize.toneIssues(j?.comment_hook || '', per.tone),
+    ...(humanize.hearsay(j?.comment_hook) ? [{ code: 'AI_HEARSAY', message: `전해 들은 말투("${humanize.hearsay(j.comment_hook)}")는 쓰지 마세요.` }] : [])]
+    .map((i) => ({ ...i, message: `첫 댓글 소개 문장(comment_hook): ${i.message}` }));
   let check = humanize.detect(r.json.post_text, humanOpts);
   const hookIssues = [...hookTone(r.json), ...shapeIssues(r.json.post_text, shape)];
   if (hookIssues.length) check = { ok: false, issues: [...check.issues, ...hookIssues] };

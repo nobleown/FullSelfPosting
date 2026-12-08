@@ -79,6 +79,8 @@ function detect(text, { tone = '', refs = [], remove = [], recentFirst = [] } = 
   if (first && recentFirst.some((r) => { const x = String(r).replace(/\s+/g, ''); return x.slice(0, 6) === first.slice(0, 6) || copiedFrom(first, [x], 8).length; })) {
     issues.push({ code: 'AI_REPEAT', message: '최근 글과 비슷하게 시작해요. 첫 줄을 다른 방식으로 바꾸세요.' });
   }
+  const hs = hearsay(t);
+  if (hs) issues.push({ code: 'AI_HEARSAY', message: `전해 들은 말투("${hs}")는 직접 보지도 않은 사람처럼 들려요. 확인된 특징은 "~나와"·"~돼"·"~있어"처럼 직접 말하듯 단정하고, 영상·사진을 본 반응은 "보니까"·"~더라"로 쓰세요.` });
   const bait = commentBait(t);
   if (bait) issues.push({ code: 'COMMENT_BAIT', message: `본문에 댓글을 보거나 달게 하는 말("${bait}")이 있어요. 링크·정보는 첫 댓글에 자동으로 달리니 본문에서는 댓글 얘기를 빼고 포맷의 한마디로 맺으세요.` });
   const copied = copiedFrom(t, refs);
@@ -99,14 +101,14 @@ const TONES = {
       '어미를 골고루 섞으세요: ~더라, ~거든, ~잖아, ~던데, ~네, ~지?, ~ㄹ걸, 가끔 ~임·~함 같은 짧은 끝맺음.',
       '설명하지 말고 말하듯이. 주어·조사를 조금 빼도 괜찮아요.',
     ],
-    example: '방학 되니까 애들 놀 거리 찾는 게 일이더라\n양면 보드라는 게 있던데\n한쪽은 마커, 한쪽은 자석 붙이는 판이래\n이 정도면 한 시간은 조용하지 않을까',
+    example: '방학 되니까 애들 놀 거리 찾는 게 일이더라\n양면 보드라는 게 있던데\n한쪽은 마커, 한쪽은 자석 붙이는 판이야\n이 정도면 한 시간은 조용하지 않을까',
   },
   '다정한 존댓말': {
     register: 'haeyo',
     guide: [
       '동네 언니나 친한 이웃이 다정하게 알려주는 해요체예요. 첫 줄부터 마지막 줄까지 전부 해요체로(반말 ~야·~잖아·~더라·~지를 한 번도 섞지 않기, 딱딱한 ~습니다도 쓰지 않기).',
       '존댓말은 끝에 "요"만 붙이는 게 아니에요. 서술어를 갖춘 문장으로 끝내세요: ~더라고요, ~거든요, ~잖아요, ~던데요, ~네요, ~죠, ~ㄹ까요?, ~해도 좋아요.',
-      '명사·조사 뒤에 "요"만 붙인 끝맺음(~식으로요, ~까지요, ~정도요, ~거요)은 쓰지 마세요. 전해 들은 말투(~다고 해요, ~대요)는 한 번 이하.',
+      '명사·조사 뒤에 "요"만 붙인 끝맺음(~식으로요, ~까지요, ~정도요, ~거요)은 쓰지 마세요. 전해 들은 말투(~다고 해요, ~대요, ~다더라고요)는 쓰지 마세요.',
       '독자에게는 호칭 없이 부드럽게 공감하세요(예: ~하시죠, ~하신 분들 많으시잖아요). 높임 "-시-"는 독자의 행동에만.',
     ],
     example: '방학이면 아이랑 집에서 뭐 하고 놀지 매일 고민되시죠\n양면 보드라는 게 있더라고요\n한쪽엔 마커로 그리고, 다른 쪽엔 자석을 붙이는 거예요\n원목이라 방에 세워 둬도 깔끔해 보이네요\n아이가 제일 먼저 뭘 그릴지 궁금해지더라고요',
@@ -126,7 +128,7 @@ const TONES = {
       '생활 속 웃픈 상황을 살짝 과장한 혼잣말·관찰로 웃기는 반말이에요. 첫 줄부터 마지막 줄까지 반말로 통일.',
       '억지 밈·유행어를 늘어놓지 말고 상황 자체로 웃기세요. ㅋㅋ는 한 번 이하. 상품 장점은 과장 없이 사실대로.',
     ],
-    example: '방학 3일 차, 벽지가 도화지가 되는 중\n그래서 찾아봤지 합법적인 낙서판\n양면이라 한쪽은 마커, 한쪽은 자석이래\n이제 우리 집 벽도 좀 쉬어도 될 듯',
+    example: '방학 3일 차, 벽지가 도화지가 되는 중\n그래서 찾아봤지 합법적인 낙서판\n양면이라 한쪽은 마커, 한쪽은 자석이네\n이제 우리 집 벽도 좀 쉬어도 될 듯',
   },
 };
 /** 예전·직접 입력 말투도 가장 가까운 기준으로 */
@@ -151,7 +153,20 @@ function endingOf(sentence) {
 }
 /** 명사·조사 뒤에 "요"만 붙인 어색한 존댓말 (식으로요, 까지요, 정도요, 거요) */
 const NOUN_YO = /(으로|로|까지|정도|식|거|것|만|도|에서|이랑|하고|부터|처럼|보다|이요)요$/;
-const HEARSAY = /(다고\s?(해요|하네요|하더라고요|하죠)|대요|래요)$/;
+/**
+ * 전해 들은 말투 ("나온다더라"·"자석판이래"·"좋대"·"된다고 하더라"·"있다던데"): 직접 보거나 써 보지 않은 사람처럼 들려서 쓰지 않는다.
+ * "나오더라"(본 것)·"만들래"(의지)·"사달라고 할 듯"(예상)·"자라더라"는 전언이 아님.
+ */
+const END = '(?=$|[\\s.,!?~…ㅋㅎ])';
+// 받침 ㄴ 글자 + "대" = "~ㄴ대"(나온대·난대·된대). 명사로 자주 끝나는 반대·군대·연대·현대·환대·시간대는 뺌
+const NIEUN = `(?<!시)[${Array.from({ length: 399 }, (_, i) => String.fromCharCode(0xAC00 + i * 28 + 4)).filter((c) => !'반군연현환'.includes(c)).join('')}]`;
+const HEARSAY = new RegExp([
+  '다(?:더라|던데|던가|더군)', '(?<!자)라(?:더라|던데|던가|더군)',
+  `(?:다|라)고\\s?(?:하더라|하던데|하네|하네요|해요|하더라고요|하던가|하죠|함|한다|들\\s?하)${END}`,
+  `(?:다|라)네${END}`, `이래(?:요)?${END}`,
+  `(?:${NIEUN}|있|없|좋|하|됐|했|싸|크|작)대(?:요)?${END}`,
+].join('|'), 'u');
+const hearsay = (text) => String(text || '').match(HEARSAY)?.[0] || null;
 
 function toneIssues(text, tone) {
   const tn = toneOf(tone);
@@ -167,8 +182,6 @@ function toneIssues(text, tone) {
     if (formal.length) issues.push({ code: 'AI_TONE', message: `"~습니다"는 딱딱해요: ${q(formal)}. 다정한 해요체로 바꾸세요.` });
     const nounYo = kinds.filter((x) => NOUN_YO.test(x.bare)).map((x) => x.u);
     if (nounYo.length) issues.push({ code: 'AI_TONE', message: `명사·조사 뒤에 "요"만 붙인 어색한 존댓말이 있어요: ${q(nounYo)}. 서술어를 갖춘 문장으로 끝내세요(예: ~하는 거예요, ~할 수 있어요).` });
-    const hs = kinds.filter((x) => HEARSAY.test(x.bare)).map((x) => x.u);
-    if (hs.length > 1) issues.push({ code: 'AI_TONE', message: `"~다고 해요" 같은 전해 들은 말투가 ${hs.length}번 반복돼요. 사진·정보로 확인된 내용은 직접 말하듯 쓰세요.` });
   } else if (tn.register === 'banmal') {
     const yo = [...pick('haeyo'), ...pick('formal')];
     if (yo.length) issues.push({ code: 'AI_TONE', message: `${tn.label_base || tn.label} 말투인데 존댓말 문장이 섞여 있어요: ${q(yo)}. 모든 문장을 반말로 맞추세요.` });
@@ -228,6 +241,7 @@ function cleanup(text) {
   return t.replace(/[ \t]{2,}/g, ' ').replace(/ +\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
+const HEARSAY_RULE = '전해 들은 말투("~다더라"·"~래"·"~대"·"~다고 하더라"·"~라던데") 금지. 직접 보고 말하는 사람처럼: 확인된 특징은 "~나와"·"~돼"·"~있어"처럼 단정하고, 영상·사진을 본 반응은 "보니까"·"보자마자"·"~더라"로.';
 const BAIT_RULE = '"댓글 봐"·"댓글 확인"·"정보는 댓글에"·"댓글에 남겨둠"·"댓글로 알려줘"처럼 댓글을 보거나 달게 하는 문장, "아래 링크"·"👇" 같은 안내, "구매하세요"·"링크 클릭" 같은 판매 문구는 본문 어디에도 쓰지 마세요(링크·정보는 첫 댓글에 자동으로 달려요). 매번 같은 마무리 금지.';
 /** 프롬프트에 넣는 필수 규칙 (모든 글 공통) */
 const RULES = [
@@ -237,6 +251,7 @@ const RULES = [
   `이모지 ${MAX_EMOJI}개 이하, 느낌표는 첫 줄 반응처럼 강조할 곳 ${MAX_EXCLAIM}군데까지("!!"까지), 해시태그 1개 이하. 긴 대시(—)·번호 목록·글머리표 금지.`,
   `한 줄은 ${MAX_LINE}자 이내로 짧게 끊고, 문장 길이와 어미를 섞어 리듬을 주세요(모든 줄을 같은 어미로 끝내지 않기).`,
   '매끄러운 요약문보다 약간 투박해도 실제 사람 말투가 좋아요. 확인된 사실 안에서 구체적인 상황·숫자 하나를 넣으세요.',
+  HEARSAY_RULE,
   `마지막 줄은 포맷의 반전이나 짧은 감상 한마디로 맺기(예: ${endingExamples()} 같은 결). ${BAIT_RULE}`,
 ];
 /** 말투에 맞춘 필수 규칙 (마무리 예시를 그 말투로) */
@@ -247,4 +262,4 @@ function rulesFor(tone) {
     : r));
 }
 
-module.exports = { detect, cleanup, copiedFrom, RULES, BANNED, TONES, toneOf, endingOf, toneIssues, tonePrompt, rulesFor, endingExamples, commentBait, stripCommentBait, COMMENT_BAIT };
+module.exports = { hearsay, HEARSAY, detect, cleanup, copiedFrom, RULES, BANNED, TONES, toneOf, endingOf, toneIssues, tonePrompt, rulesFor, endingExamples, commentBait, stripCommentBait, COMMENT_BAIT };

@@ -1477,7 +1477,7 @@ async function stepWrite(env) {
       <details style="margin-top:4px"><summary>포맷 켜고 끄기 · <span id="fmtCount">${formats.filter((f) => formatsOn.includes(f.id)).length}개 켜짐</span> (예시 보기)</summary>
       <div class="gen-grid" id="fmts" style="margin-top:10px">${formats.map((f) => `<label class="gen ${formatsOn.includes(f.id) ? 'on' : ''}" style="cursor:pointer"><span class="row" style="gap:6px"><input type="checkbox" data-fmt="${f.id}" ${formatsOn.includes(f.id) ? 'checked' : ''}><b>${f.no}. ${esc(f.label)}</b></span><small style="white-space:pre-line">${esc(f.ex.replace(/⏎/g, '\n'))}</small></label>`).join('')}</div></details>
       <div class="row" style="margin-top:10px;gap:8px"><span class="hint">이번 글 포맷</span><select class="input" id="fmtPick" style="flex:none;width:auto"><option value="">자동 (돌아가며)</option>${formats.map((f) => `<option value="${f.id}" ${d.format_forced && d.pattern === f.id ? 'selected' : ''}>${f.no}. ${esc(f.label)}</option>`).join('')}</select></div>
-      <label class="row hint" style="margin-top:10px"><input type="checkbox" id="used" ${st.used ? 'checked' : ''}> 이 상품을 실제로 사용해 봤어요 (체크하지 않으면 후기처럼 보이는 표현을 막아요)</label>
+      <label class="row hint" style="margin-top:10px"><input type="checkbox" id="used" ${st.used ? 'checked' : ''}> 이 상품을 실제로 사용해 봤어요 (체크하면 실사용 후기처럼 써요. 써 본 경험을 아래 추가 요청에 한 줄 적어 주면 살려 써요. 체크하지 않으면 직접 본 사람 말투로 쓰고, 써 본 경험은 지어내지 않아요)</label>
       <div class="row" style="margin-top:10px"><input class="input" id="extra" placeholder="AI 주제·추가 요청 (선택) 예: 자취방 좁은 공간 강조" style="flex:1;min-width:200px">
         <button class="btn primary" id="gen" data-busy="작성 중…">${icon('spark')}${d.post_text ? '다시 만들기' : 'AI로 만들기'}</button></div>
       <div id="genOut"></div></div>

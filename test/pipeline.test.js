@@ -4279,7 +4279,9 @@ test('도우인 링크로 만들기: 글 읽기 → 원본 영상·첫 장면 �
   assert.ok(!wp.includes('[이번 글의 후킹 콘셉트'), '링크 모드는 AI 이미지 콘셉트 없음');
   assert.ok(!wp.includes('[참고 글 1]') || !wp.includes('这个折叠'), '중국어 원문은 벤치마킹 글이 아님');
   assert.equal(writer.references(U, pid).filter((x) => x.source).length, 0);
-  assert.match(draft.comment_text, /영상 속 제품과 비슷한 상품/, '댓글에도 비슷한 상품이라고 밝힘');
+  assert.ok(!/비슷한 상품|👇|속 제품 정보/.test(draft.comment_text), `댓글에는 "비슷한 상품" 안내 줄을 넣지 않음 (사용자 요청): ${draft.comment_text}`);
+  assert.ok(draft.comment_text.startsWith('[광고]\n접어서 들고 다니는 미니 선풍기\n\n'), draft.comment_text);
+  assert.ok(!/댓글/.test(draft.post_text), `본문의 "댓글에 둘게"는 빠짐: ${draft.post_text}`);
   assert.ok(draft.comment_text.includes('https://link.coupang.com/a/LNK1'));
 
   // 6) 원본 영상·사진을 권리 선택 없이 그대로 예약할 수 있고(영상이 맨 앞), 원하면 쿠팡 이미지로 바꿀 수 있음

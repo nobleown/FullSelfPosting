@@ -230,10 +230,10 @@ function fitShape(text, shape = postShape()) {
  * 첫 댓글 양식 (첫 댓글에는 본문 사진 1장이 글 아래에 함께 붙는다 · publisher.commentImage)
  * {ad_disclosure} = "[광고] " + 공정위 문구, {disclosure} = 공정위 문구, {link} {links} (링크 3줄) {product} {price}
  * {hook} = 댓글 후킹 한 줄(AI), {uses} = "이럴 때 좋아" 상황 2줄(AI), {media} = 영상/사진
- * {similar} = 링크 글에서 '비슷한 상품'을 골랐을 때만 "※ 영상 속 제품과 비슷한 상품이에요" (아니면 빈 줄)
+ * 비슷한 상품을 골랐어도 댓글에 "영상 속 제품과 비슷한 상품" 같은 안내 줄은 넣지 않는다(사용자 요청). 같은 제품이라고 단정하지 않는 건 글 작성 지시(linkPrompt)로 지킨다.
  */
 const COMMENT_TEMPLATES = [
-  { label: '양식 1 · 기본 ([광고]+후킹+링크 3줄+공정위)', body: '[광고]\n{hook}\n{similar}\n\n{links}\n\n{disclosure}' },
+  { label: '양식 1 · 기본 ([광고]+후킹+링크 3줄+공정위)', body: '[광고]\n{hook}\n\n{links}\n\n{disclosure}' },
   { label: '양식 2 · 링크만', body: '{disclosure}\n\n🔗 {product}\n{link}' },
   { label: '양식 3 · 상품정보', body: '{disclosure}\n━━━━━━━━━━\n✅ 상품 정보 ✅\n{product}\n{price}\n\n👉 {link}' },
   { label: '양식 4 · 짧게', body: '정보는 여기 👉 {link}\n\n{disclosure}' },
@@ -347,7 +347,6 @@ function buildComment(p, templateId, parts) {
     ad_disclosure: /^\[광고\]/.test(disc) ? disc : `[광고] ${disc}`,
     // 양식이 맨 위에 [광고]를 따로 두면 공정위 문구 앞의 [광고]는 빼서 두 번 나오지 않게
     disclosure: /^\[광고\]/.test(t.body) ? disc.replace(/^\[광고\]\s*/, '') : disc,
-    similar: similarMatch(p) ? `※ ${media} 속 제품과 비슷한 상품이에요` : '',
     links: Array(LINK_REPEAT).fill(link).join('\n'),
     link,
     product: f.name,
@@ -357,11 +356,6 @@ function buildComment(p, templateId, parts) {
     media,
   };
   let out = t.body.replace(/\{(\w+)\}/g, (m, k) => (k in vars ? vars[k] : m));
-  // 링크로 만든 글에서 쿠팡 상품이 영상·사진 속 상품과 '비슷한 상품'이면 같은 제품처럼 보이지 않게 밝힌다
-  if (similarMatch(p) && !t.body.includes('{similar}')) {
-    const said = `${vars.media} 속 제품 정보`;
-    out = out.includes(said) ? out.replace(said, `${vars.media} 속 제품과 비슷한 상품`) : `${out}\n\n※ ${vars.media} 속 제품과 비슷한 상품이에요`;
-  }
   // 상황 목록 제목도 본문 말투로 (존댓말 글에 "이럴 때 좋아"만 반말이면 어색함)
   if (cp.register === 'haeyo') out = out.replace('✅ 이럴 때 좋아\n', '✅ 이럴 때 좋아요\n');
   else if (cp.register === 'plain') out = out.replace('✅ 이럴 때 좋아\n', '✅ 이럴 때 유용\n');
@@ -386,7 +380,7 @@ function linkPrompt(p) {
     '[게시 소재 — 다른 SNS의 원본 영상·사진]',
     `이 글에는 AI 이미지가 아니라 ${label} 글의 원본 ${hasVid ? '영상(맨 앞)과 첫 장면 사진' : '사진'}이 붙어요. 본문 첫 줄은 그 ${hasVid ? '영상' : '사진'} 속 장면과 자연스럽게 이어지게 쓰세요.`,
     src?.text ? `원문 내용(중국어일 수 있음 · 상품이 어떻게 쓰이는지 이해하는 데만 참고하고, 번역해서 옮기거나 원문의 효능 주장을 사실처럼 쓰지 마세요): ${String(src.text).replace(/\s+/g, ' ').slice(0, 400)}` : '',
-    similarMatch(p) ? '중요: 댓글 링크의 쿠팡 상품은 영상·사진 속 상품과 같은 기능의 "비슷한 상품"이에요(같은 제품으로 확인되지 않음). "영상 속 이 제품"처럼 같은 제품이라고 단정하지 마세요.' : '',
+    similarMatch(p) ? '중요: 댓글 링크의 쿠팡 상품은 영상·사진 속 상품과 같은 기능의 "비슷한 상품"이에요(같은 제품으로 확인되지 않음). 본문과 comment_hook 모두 "영상 속 이 제품"처럼 같은 제품이라고 단정하지 말고, 이 상품이 뭘 해 주는지로만 쓰세요.' : '',
   ].filter(Boolean).concat('');
 }
 

@@ -453,8 +453,11 @@ function unmatch(ownerId, productId) {
   products.patch(ownerId, productId, { attributes: { link_match: null } });
 }
 
-/** 쿠팡 리포트에서 이 글(상품)의 클릭·주문을 구분하는 태그 (영문+숫자) */
-const subIdFor = (productId) => `ta${productId}`;
+/**
+ * 파트너스 링크의 채널 아이디(subId): 사용자가 쿠팡파트너스 사이트에 등록하고 연결 화면에 넣은 값만 쓴다.
+ * (예전에는 글마다 ta{상품번호}를 넣었지만, 등록하지 않은 채널 아이디는 리포트에 잡히지 않고 정산에서 빠질 수 있어 쓰지 않는다)
+ */
+const subIdFor = (ownerId) => coupang.channelId(ownerId);
 
 /** 쿠팡이 이 상품 주소의 링크 변환 자체를 거부한 경우 (HTTP 200 + rCode 400 "url convert failed") */
 const convertRefused = (e) => e?.code === 'PROVIDER_BAD_REQUEST' && /url convert failed/i.test(String(e.detail || ''));
@@ -478,11 +481,12 @@ function searchPartnerUrl(c) {
 async function partnerLink(ownerId, productId, c) {
   const productUrl = `https://www.coupang.com/vp/products/${c.coupang_product_id}`;
   try {
-    const d = (await coupang.deeplink(ownerId, [productUrl], { subId: subIdFor(productId) }))[0];
+    const sub = subIdFor(ownerId);
+    const d = (await coupang.deeplink(ownerId, [productUrl], { subId: sub }))[0];
     if (!d?.shortenUrl) throw new AppError('PROVIDER_BAD_RESPONSE', { provider: 'coupang', detail: 'shortenUrl 없음' });
     const checks = verifyAffiliate(d, c.coupang_product_id);
     if (!checks.ok) throw new AppError('AFFILIATE_LINK_MISMATCH', { detail: checks.issues.join(', ') });
-    return { sub_id: subIdFor(productId), shorten_url: d.shortenUrl, landing_url: d.landingUrl || null, original_url: d.originalUrl || productUrl, via: 'deeplink', checks: checks.passed };
+    return { sub_id: sub, shorten_url: d.shortenUrl, landing_url: d.landingUrl || null, original_url: d.originalUrl || productUrl, via: 'deeplink', checks: checks.passed };
   } catch (e) {
     if (!convertRefused(e)) { logError(ownerId, 'coupang_link', e, { product_id: productId, coupang_product_id: c.coupang_product_id }); throw e; }
     logError(ownerId, 'coupang_link', e, { product_id: productId, coupang_product_id: c.coupang_product_id, fallback: 'search_url' });

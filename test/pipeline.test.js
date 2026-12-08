@@ -1746,18 +1746,43 @@ test('성과 측정: Threads 인사이트(조회·반응) + 쿠팡 subId 클릭�
   creds.remove(U, 'coupang');
 });
 
-test('쿠팡 파트너스 링크에 글(상품)별 subId 를 넣어 클릭·주문을 구분', async () => {
+test('쿠팡 채널 아이디: 연결 화면에 넣은 값만 딥링크·검색의 subId 로 보냄 (없으면 보내지 않음, 등록 안 된 글별 태그 안 씀)', async () => {
   const pid = Number(db.run("INSERT INTO products (owner_id, title, matched_candidate_id) VALUES (?, 'subId 상품', NULL)", OWNER).lastInsertRowid);
   const cid = Number(db.run("INSERT INTO coupang_candidates (product_id, coupang_product_id, name, verdict, score, image_view) VALUES (?, '555', '후보', 'same', 90, 'visible')", pid).lastInsertRowid);
   db.run('UPDATE products SET matched_candidate_id = ? WHERE id = ?', cid, pid);
   let sentBody = null;
+  let searchUrl = null;
+  const routes = [
+    [/deeplink/, (u, o) => { sentBody = JSON.parse(o.body); return json(200, { rCode: '0', data: [{ originalUrl: 'https://www.coupang.com/vp/products/555', shortenUrl: 'https://link.coupang.com/a/S555', landingUrl: 'https://link.coupang.com/re/AFFSDP?lptag=AF1&pageKey=555' }] }); }],
+    [/products\/search/, (u) => { searchUrl = u; return json(200, { rCode: '0', data: { productData: [] } }); }],
+  ];
+  // 채널 아이디 없음 → subId 를 보내지 않음
   creds.save(OWNER, 'coupang', { access_key: 'ak-test', secret_key: 'sk-test' });
-  const mk = mockFetch([[/deeplink/, (u, o) => { sentBody = JSON.parse(o.body); return json(200, { rCode: '0', data: [{ originalUrl: 'https://www.coupang.com/vp/products/555', shortenUrl: 'https://link.coupang.com/a/S555', landingUrl: 'https://link.coupang.com/re/AFFSDP?lptag=AF1&pageKey=555' }] }); }]]);
-  const p = await matching.createAffiliateLink(OWNER, pid);
+  let mk = mockFetch(routes);
+  let p = await matching.createAffiliateLink(OWNER, pid);
+  await require('../server/providers/coupang').search(OWNER, '보온컵', 10);
   mk.restore();
-  assert.equal(sentBody.subId, `ta${pid}`);
-  assert.equal(p.affiliate.sub_id, `ta${pid}`);
+  assert.equal('subId' in sentBody, false);
+  assert.equal(p.affiliate.sub_id, null);
+  assert.equal(new URL(searchUrl).searchParams.get('subId'), null);
+  // 채널 아이디 저장 → 딥링크·검색 모두 그 값 (목록에는 가리지 않고 보여 줌)
+  creds.save(OWNER, 'coupang', { channel_id: ' threads01 ' });
+  assert.equal(creds.resolve(OWNER, 'coupang').access_key, 'ak-test', '키는 그대로 두고 채널 아이디만 저장');
+  assert.equal(creds.list(OWNER).find((x) => x.provider === 'coupang').masked.channel_id, 'threads01');
+  db.run("UPDATE products SET affiliate = '{}' WHERE id = ?", pid);
+  mk = mockFetch(routes);
+  p = await matching.createAffiliateLink(OWNER, pid);
+  await require('../server/providers/coupang').search(OWNER, '보온컵 채널', 10);
+  mk.restore();
+  assert.equal(sentBody.subId, 'threads01');
+  assert.equal(p.affiliate.sub_id, 'threads01');
+  assert.equal(new URL(searchUrl).searchParams.get('subId'), 'threads01');
+  assert.throws(() => creds.save(OWNER, 'coupang', { channel_id: 'thr eads' }), (e) => e.code === 'VALIDATION' && e.message.includes('채널 아이디'));
+  // 비우고 저장하면 뺌
+  creds.save(OWNER, 'coupang', { access_key: 'ak-test' });
+  assert.equal(creds.resolve(OWNER, 'coupang').channel_id, undefined);
 });
+
 
 test('쿠팡이 상품 링크 변환을 거부하면(url convert failed) 검색 API 의 공식 파트너스 링크로 대신하고, 그것도 없으면 이유를 알려줌', async () => {
   const searchUrl = 'https://link.coupang.com/re/AFFSDP?lptag=AF7&pageKey=9405&itemId=279&vendorItemId=949&traceid=V0&requestid=20261202&token=31850C%7CGM';
@@ -4339,4 +4364,77 @@ test('원본 영상 구간 자르기: 고른 구간만 새 영상(정확한 시�
   await assert.rejects(li.clipVideo(OWNER, pid, v.id, { start: 3, end: 3.5 }), (e) => e.code === 'VALIDATION' && /1초 이상/.test(e.message));
   await assert.rejects(li.clipVideo(OWNER, pid, img.id, { start: 0, end: 3 }), (e) => e.code === 'VALIDATION');
   await assert.rejects(li.clipVideo(OWNER + 99, pid, v.id, { start: 0, end: 3 }), (e) => e.code === 'NOT_FOUND');
+});
+
+test('직접 넣은 쿠팡파트너스 링크로 매칭 완료: 링크 그대로 사용·쿠팡 검색 안 씀 · 상품 주소는 채널 아이디로 딥링크 · 다른 계정 태그 경고 · 잘못된 링크 거절', async () => {
+  const linkimport = require('../server/services/linkimport');
+  const KEYS = { access_key: 'ak-123456789', secret_key: 'sk-123456789' };
+  const OWN = 4471; // 다른 테스트의 쿠팡 주소(파트너스 태그)와 섞이지 않게 따로
+  db.run("INSERT OR IGNORE INTO users (id, email, name, password_hash, role) VALUES (?, 'own@x.co', 'o', 'x', 'member')", OWN);
+  creds.save(OWN, 'coupang', KEYS);
+  const pid = Number(db.run("INSERT INTO products (owner_id, title, options, attributes, stage) VALUES (?, '아동용 붕붕카', ?, ?, 'match')", OWN, JSON.stringify({ source_mode: 'link' }), JSON.stringify({ product_name: '유아 붕붕카' })).lastInsertRowid);
+  // 이 계정의 파트너스 태그 기준 (검색 API 가 준 주소)
+  const other = Number(db.run("INSERT INTO products (owner_id, title) VALUES (?, '태그 기준')", OWN).lastInsertRowid);
+  db.run("INSERT INTO coupang_candidates (product_id, coupang_product_id, name, url, verdict, score) VALUES (?, '1', 'x', 'https://link.coupang.com/re/AFFSDP?lptag=AF5550001&pageKey=1', 'review', 10)", other);
+  assert.equal(linkimport.myLptag(OWN), 'AF5550001');
+  const noSearch = [/products\/search|deeplink/, (u) => { throw new Error(`호출하면 안 됨 ${u}`); }];
+
+  // 1) 파트너스 단축 링크: 이동 주소에서 상품 번호·태그·채널 확인, 쿠팡 페이지는 막혀도(403) 입력한 상품명으로
+  const loc = 'https://www.coupang.com/vp/products/8801?itemId=11&vendorItemId=22&src=1139000&lptag=AF5550001&subid=threads&traceid=V0';
+  let mk = mockFetch([
+    [/link\.coupang\.com\/a\/OWN1/, () => new Response(null, { status: 302, headers: { location: loc } })],
+    [/www\.coupang\.com\/vp\/products/, () => new Response('blocked', { status: 403 })],
+    noSearch,
+  ]);
+  const r = await linkimport.useOwnLink(OWN, pid, { url: '여기 링크 https://link.coupang.com/a/OWN1 입니다', name: '딩동카 붕붕카 유아 승용완구', kind: 'similar' });
+  mk.restore();
+  assert.ok(!mk.calls.some((c) => /products\/search|deeplink/.test(c.url)), '쿠팡 검색·딥링크를 쓰지 않음');
+  assert.equal(r.product.affiliate.via, 'user_link');
+  assert.equal(r.product.affiliate.shorten_url, 'https://link.coupang.com/a/OWN1', '넣은 링크를 그대로');
+  assert.equal(r.product.affiliate.coupang_product_id, '8801');
+  assert.equal(r.product.affiliate.sub_id, 'threads');
+  assert.equal(r.product.stage, 'assets', '매칭 단계 완료');
+  assert.equal(r.product.match_status, 'matched_manual');
+  assert.equal(r.candidate.name, '딩동카 붕붕카 유아 승용완구');
+  assert.equal(r.name_from, 'typed');
+  assert.equal(r.candidate.item_id, '11');
+  assert.deepEqual(r.warnings, []);
+  let lm = db.J(products.getOwned(pid, OWN).attributes, {}).link_match;
+  assert.deepEqual([lm.by, lm.kind], ['user_link', 'similar'], '댓글에 "비슷한 상품"으로 밝힘');
+
+  // 2) 쿠팡 상품 주소 + 채널 아이디: 딥링크로 바꿈, 이미 찾은 후보의 쿠팡 상품명을 씀, 다른 상품으로 바꾸면 앞의 선택은 풀림
+  creds.save(OWN, 'coupang', { ...KEYS, channel_id: 'threads01' });
+  db.run("INSERT INTO coupang_candidates (product_id, coupang_product_id, name, verdict, score) VALUES (?, '9902', '쿠팡 진짜 상품명', 'review', 50)", pid);
+  let sent = null;
+  mk = mockFetch([[/deeplink/, (u, o) => { sent = JSON.parse(o.body); return json(200, { rCode: '0', data: [{ originalUrl: 'https://www.coupang.com/vp/products/9902', shortenUrl: 'https://link.coupang.com/a/DL9902', landingUrl: 'https://link.coupang.com/re/AFFSDP?lptag=AF5550001&pageKey=9902' }] }); }]]);
+  const r2 = await linkimport.useOwnLink(OWN, pid, { url: 'https://www.coupang.com/vp/products/9902?itemId=5&vendorItemId=6', kind: 'same' });
+  mk.restore();
+  assert.equal(sent.subId, 'threads01');
+  assert.deepEqual([r2.product.affiliate.via, r2.product.affiliate.sub_id, r2.product.affiliate.shorten_url], ['deeplink', 'threads01', 'https://link.coupang.com/a/DL9902']);
+  assert.deepEqual([r2.candidate.name, r2.name_from, r2.product.match_status], ['쿠팡 진짜 상품명', 'candidate', 'matched']);
+  lm = db.J(products.getOwned(pid, OWN).attributes, {}).link_match;
+  assert.equal(lm.kind, 'same');
+
+  // 3) 다른 파트너스 계정 태그면 경고 (진행은 함), 저장된 쿠팡 검색 결과에서 이름·사진
+  const pid3 = Number(db.run("INSERT INTO products (owner_id, title, stage) VALUES (?, '캐시 상품', 'match')", OWN).lastInsertRowid);
+  db.run("INSERT OR REPLACE INTO coupang_search_cache (keyword, result, created_at) VALUES ('예전 검색', ?, ?)", JSON.stringify([{ coupang_product_id: '7707', name: '캐시에 있던 상품', price: 12900, image: 'https://thumbnail.coupangcdn.com/7707.jpg', url: 'https://link.coupang.com/re/AFFSDP?lptag=AF5550001&pageKey=7707', is_rocket: 1 }]), '2026-01-01T00:00:00.000Z');
+  mk = mockFetch([
+    [/link\.coupang\.com\/a\/OTHER/, () => new Response(null, { status: 302, headers: { location: 'https://link.coupang.com/re/AFFSDP?lptag=AF9990009&pageKey=7707&itemId=3' } })],
+    [/thumbnail\.coupangcdn\.com/, () => new Response('', { status: 404 })],
+    noSearch,
+  ]);
+  const r3 = await linkimport.useOwnLink(OWN, pid3, { url: 'https://link.coupang.com/a/OTHER' });
+  mk.restore();
+  assert.match(r3.warnings[0], /AF9990009/);
+  assert.deepEqual([r3.candidate.name, r3.candidate.price, r3.name_from], ['캐시에 있던 상품', 12900, 'search_cache']);
+  assert.equal(r3.product.affiliate.shorten_url, 'https://link.coupang.com/a/OTHER');
+
+  // 4) 거절: 쿠팡이 아닌 주소 · 상품 번호 없는 주소 · 파트너스 태그 없는 링크 · 다른 회원 상품
+  await assert.rejects(linkimport.useOwnLink(OWN, pid3, { url: 'https://example.com/a/1' }), (e) => e.code === 'VALIDATION');
+  await assert.rejects(linkimport.useOwnLink(OWN, pid3, { url: 'https://www.coupang.com/np/search?q=붕붕카' }), (e) => e.code === 'VALIDATION' && e.message.includes('상품 번호'));
+  mk = mockFetch([[/link\.coupang\.com\/a\/NOTAG/, () => new Response(null, { status: 302, headers: { location: 'https://www.coupang.com/vp/products/8801' } })]]);
+  await assert.rejects(linkimport.useOwnLink(OWN, pid3, { url: 'https://link.coupang.com/a/NOTAG' }), (e) => e.code === 'VALIDATION' && e.message.includes('파트너스 태그'));
+  mk.restore();
+  await assert.rejects(linkimport.useOwnLink(OWN + 999, pid3, { url: 'https://link.coupang.com/a/OWN1' }), (e) => e.code === 'NOT_FOUND');
+  creds.save(OWN, 'coupang', KEYS);
 });

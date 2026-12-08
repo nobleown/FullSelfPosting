@@ -81,7 +81,7 @@ async function syncThreads(now = Date.now()) {
   return n;
 }
 
-/** 쿠팡 리포트 → subId(ta{상품ID}) 별 클릭·주문·수수료 합계 (최근 30일) */
+/** 쿠팡 리포트 → subId 별 클릭·주문·수수료 합계 (최근 30일). 채널 아이디(연결 화면) 별, 예전 링크는 ta{상품ID} 별 */
 const num = (...v) => { for (const x of v) { const n = Number(x); if (x != null && Number.isFinite(n)) return n; } return 0; };
 async function syncCoupang(ownerId, now = Date.now()) {
   const ymd = (ms) => new Date(ms + 9 * 3600000).toISOString().slice(0, 10).replace(/-/g, '');
@@ -117,7 +117,7 @@ async function tick(now = Date.now()) {
   running = true;
   try {
     await syncThreads(now);
-    const owners = db.all("SELECT DISTINCT owner_id FROM products WHERE json_extract(affiliate, '$.sub_id') IS NOT NULL").map((r) => r.owner_id);
+    const owners = db.all("SELECT DISTINCT owner_id FROM products WHERE json_extract(affiliate, '$.sub_id') IS NOT NULL OR json_extract(affiliate, '$.shorten_url') IS NOT NULL").map((r) => r.owner_id);
     for (const o of owners) {
       if (now - (lastCoupang.get(o) || 0) < 6 * 3600000) continue;
       lastCoupang.set(o, now);

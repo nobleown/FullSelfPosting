@@ -31,8 +31,18 @@ async function call(ownerId, method, path, query, body) {
   return b;
 }
 
+/**
+ * 쿠팡파트너스 사이트(채널 아이디 관리)에 등록한 채널 아이디 (쿠팡 API 의 subId). 없으면 null.
+ * 등록하지 않은 채널 아이디를 보내면 수익이 정산되지 않을 수 있어, 사용자가 연결 화면에 넣은 값만 쓴다.
+ */
+function channelId(ownerId) {
+  const c = creds.resolve(ownerId, 'coupang', { required: false });
+  return String(c?.channel_id || '').trim() || null;
+}
+
 async function search(ownerId, keyword, limit = 10) {
-  const query = new URLSearchParams({ keyword, limit: String(Math.min(limit, 10)) }).toString();
+  const sub = channelId(ownerId);
+  const query = new URLSearchParams({ keyword, limit: String(Math.min(limit, 10)), ...(sub ? { subId: sub } : {}) }).toString();
   const b = await call(ownerId, 'GET', SEARCH_PATH, query);
   return (b.data?.productData || []).map((p) => ({
     coupang_product_id: String(p.productId),
@@ -88,8 +98,36 @@ async function parseProductUrl(input) {
   return { productId: id, itemId: u.match(/[?&]itemId=(\d+)/)?.[1] || null, vendorItemId: u.match(/[?&]vendorItemId=(\d+)/)?.[1] || null, keyword };
 }
 
-/** 파트너스 링크. subId 를 넣으면 쿠팡 리포트에서 그 링크의 클릭·주문을 따로 볼 수 있다 (글·상품별 성과 측정) */
-async function deeplink(ownerId, urls, { subId } = {}) {
+/**
+ * 붙여 넣은 쿠팡 주소 읽기. 파트너스 링크(link.coupang.com · coupa.ng)는 서버에서 이동 주소를 따라가(최대 3번)
+ * 상품 번호·옵션 번호·내 파트너스 태그(lptag)·채널 아이디(subid)를 읽는다. 쿠팡 주소가 아니면 null.
+ */
+async function readLink(input) {
+  const raw = String(input || '').match(/https?:\/\/[^\s"'<>]+/)?.[0] || '';
+  let u;
+  try { u = new URL(raw); } catch { return null; }
+  const host = u.hostname.toLowerCase();
+  const partner = host === 'link.coupang.com' || host === 'coupa.ng';
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
+  if (!partner && !/(^|\.)coupang\.com$/.test(host)) return null;
+  const idOf = (x) => x.searchParams.get('pageKey') || x.pathname.match(/\/(?:vp|vm)\/products\/(\d+)/)?.[1] || null;
+  let to = u;
+  for (let hop = 0; hop < 3 && !idOf(to) && /^(link\.coupang\.com|coupa\.ng)$/i.test(to.hostname); hop++) {
+    const r = await fetch(to.toString(), { redirect: 'manual', signal: AbortSignal.timeout(10000), headers: { 'user-agent': 'Mozilla/5.0' } });
+    const loc = r.headers.get('location');
+    if (!loc) break;
+    to = new URL(loc, to);
+  }
+  const q = (k) => to.searchParams.get(k) || null;
+  const productId = idOf(to);
+  return {
+    partner, url: u.toString(), landing: to.toString(), productId: productId && /^\d+$/.test(productId) ? productId : null,
+    itemId: q('itemId'), vendorItemId: q('vendorItemId'), lptag: q('lptag') || u.searchParams.get('lptag'), subId: q('subid') || q('subId') || u.searchParams.get('subid'), keyword: q('q'),
+  };
+}
+
+/** 파트너스 링크. subId(채널 아이디)를 넣으면 쿠팡 리포트에서 그 채널의 클릭·주문을 따로 볼 수 있다 */
+async function deeplink(ownerId, urls, { subId = channelId(ownerId) } = {}) {
   const b = await call(ownerId, 'POST', DEEPLINK_PATH, '', { coupangUrls: urls, ...(subId ? { subId } : {}) });
   return b.data || [];
 }
@@ -115,4 +153,4 @@ async function test(ownerId) {
   return { ok: true, detail: `상품 검색 응답 정상 (${items.length}건). 검색 API는 시간당 호출 제한이 있습니다.` };
 }
 
-module.exports = { authorization, search, deeplink, report, bestCategory, test, productPage, parseProductUrl };
+module.exports = { authorization, channelId, readLink, search, deeplink, report, bestCategory, test, productPage, parseProductUrl };

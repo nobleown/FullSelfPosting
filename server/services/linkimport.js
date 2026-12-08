@@ -1294,17 +1294,110 @@ async function addCoupangUrl(ownerId, productId, { url, name } = {}) {
   return { candidate: c, candidates: require('./matching').listCandidates(productId) };
 }
 
+/** 이 회원 계정의 파트너스 태그(lptag, AF로 시작) — 검색 API·딥링크가 돌려준 주소에서 가장 많이 나온 값. 모르면 null */
+function myLptag(ownerId) {
+  const urls = [
+    ...db.all("SELECT c.url AS u FROM coupang_candidates c JOIN products p ON p.id = c.product_id WHERE p.owner_id = ? AND c.url LIKE '%lptag=%' ORDER BY c.id DESC LIMIT 30", ownerId).map((r) => r.u),
+    ...db.all("SELECT json_extract(affiliate, '$.landing_url') AS u FROM products WHERE owner_id = ? AND json_extract(affiliate, '$.via') IN ('deeplink', 'search') ORDER BY id DESC LIMIT 30", ownerId).map((r) => r.u),
+  ];
+  const n = new Map();
+  for (const u of urls) {
+    const t = String(u || '').match(/[?&]lptag=(AF\d+)/i)?.[1]?.toUpperCase();
+    if (t) n.set(t, (n.get(t) || 0) + 1);
+  }
+  return [...n.entries()].sort((x, y) => y[1] - x[1])[0]?.[0] || null;
+}
+
+/** 저장해 둔 쿠팡 검색 결과(6시간 캐시 포함, 지난 결과도)에서 이 상품 번호의 이름·사진·가격 찾기 — 쿠팡 검색을 새로 쓰지 않음 */
+function cachedCoupangItem(productId) {
+  const id = String(productId);
+  for (const r of db.all('SELECT result FROM coupang_search_cache WHERE result LIKE ? ORDER BY created_at DESC LIMIT 5', `%"coupang_product_id":"${id}"%`)) {
+    const it = (db.J(r.result, []) || []).find((x) => String(x.coupang_product_id) === id);
+    if (it?.name) return it;
+  }
+  return null;
+}
+
+/**
+ * 직접 고른 쿠팡 상품으로 매칭 끝내기 (쿠팡 검색을 쓰지 않음 — 시간당 10번 제한과 상관없이).
+ * - 쿠팡파트너스에서 만든 링크(link.coupang.com/a/…): 그 링크를 그대로 댓글 링크로 쓴다 (이동 주소에서 상품 번호·파트너스 태그 확인)
+ * - 쿠팡 상품 주소(www.coupang.com/vp/products/…): 파트너스 링크로 바꾼다 (딥링크, 연결 화면의 채널 아이디 포함)
+ * 상품 이름·사진은 이미 찾은 후보 → 저장된 쿠팡 검색 결과 → 쿠팡 상품 페이지(서버에서 막히면 건너뜀) → 입력한 상품명 → 이 상품 이름 순서로 채운다.
+ * kind: 'same'(원본과 같은 상품) | 'similar'(비슷한 상품 — 댓글에 "비슷한 상품"이라고 밝힘)
+ */
+async function useOwnLink(ownerId, productId, { url, name, kind = 'same' } = {}) {
+  const matching = require('./matching');
+  const coupang = require('../providers/coupang');
+  const p = products.getOwned(productId, ownerId);
+  const a = db.J(p.attributes, {});
+  const k = kind === 'similar' ? 'similar' : 'same';
+  let r;
+  try { r = await coupang.readLink(url); } catch (e) {
+    throw new AppError('PROVIDER_NETWORK', { provider: 'coupang', message: '쿠팡 링크를 열어 보지 못했어요.', hint: '잠시 후 다시 시도하거나, 쿠팡 상품 주소(www.coupang.com/vp/products/…)를 넣어 주세요.', detail: e.message });
+  }
+  if (!r) throw new AppError('VALIDATION', { message: '쿠팡파트너스 링크나 쿠팡 상품 주소를 넣어 주세요.', hint: '예: https://link.coupang.com/a/abc123 또는 https://www.coupang.com/vp/products/1234567890' });
+  if (!r.productId) throw new AppError('VALIDATION', { message: '이 링크에서 쿠팡 상품 번호를 찾지 못했어요.', hint: '상품 페이지로 가는 링크인지 확인해 주세요. 검색 결과·기획전 링크는 쓸 수 없어요.' });
+  if (r.partner && !r.lptag) throw new AppError('VALIDATION', { message: '파트너스 태그가 없는 링크예요. 이 링크로는 수익이 잡히지 않아요.', hint: '쿠팡파트너스 사이트에서 만든 상품 링크를 넣어 주세요.' });
+  const id = r.productId;
+  const productUrl = `https://www.coupang.com/vp/products/${id}`;
+  const warnings = [];
+  const mine = r.partner ? myLptag(ownerId) : null;
+  const theirs = String(r.lptag || '').match(/^AF\d+/i)?.[0]?.toUpperCase() || null;
+  if (mine && theirs && mine !== theirs) warnings.push(`이 링크의 파트너스 태그(${theirs})가 연결된 쿠팡파트너스 API 계정의 태그와 달라요. 다른 계정에서 만든 링크면 수익이 이 계정으로 잡히지 않아요.`);
+
+  // 후보 (이미 있으면 그대로, 없으면 쿠팡 검색 없이 만든다)
+  let c = db.one('SELECT * FROM coupang_candidates WHERE product_id = ? AND coupang_product_id = ?', productId, id);
+  let nameFrom = 'candidate';
+  if (!c) {
+    let it = cachedCoupangItem(id);
+    nameFrom = it ? 'search_cache' : '';
+    if (!it) { it = await coupang.productPage(id, r.itemId ? { itemId: r.itemId, vendorItemId: r.vendorItemId } : {}).catch(() => null); if (it) nameFrom = 'coupang_page'; }
+    const typed = String(name || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+    if (!it) {
+      nameFrom = typed ? 'typed' : 'product';
+      it = { coupang_product_id: id, name: typed || a.product_name || p.title || `쿠팡 상품 ${id}`, price: null, image: null, url: productUrl, is_rocket: 0 };
+    }
+    const cid = matching.addCandidate(ownerId, productId, it);
+    c = db.one('SELECT * FROM coupang_candidates WHERE id = ?', cid);
+  }
+  if (r.itemId) db.run('UPDATE coupang_candidates SET item_id = COALESCE(item_id, ?), vendor_item_id = COALESCE(vendor_item_id, ?) WHERE id = ?', r.itemId, r.vendorItemId, c.id);
+
+  // 다른 쿠팡 상품을 골라 두었으면 그 상품의 링크·쿠팡 사진을 먼저 뺀다
+  const prev = p.matched_candidate_id ? db.one('SELECT coupang_product_id FROM coupang_candidates WHERE id = ?', p.matched_candidate_id) : null;
+  if (prev && String(prev.coupang_product_id) !== id) matching.unmatch(ownerId, productId);
+
+  let affiliate;
+  if (r.partner) {
+    affiliate = {
+      via: 'user_link', shorten_url: r.url, landing_url: r.landing, original_url: productUrl, sub_id: r.subId || null,
+      note: '쿠팡파트너스에서 직접 만든 링크를 그대로 사용해요.',
+      checks: ['공식 link.coupang.com 링크', `이동 주소의 상품 번호 ${id}`, `파트너스 태그 ${theirs || '있음'}${mine ? (mine === theirs ? ' (API 계정과 같음)' : ' (API 계정과 다름)') : ''}`],
+    };
+  } else {
+    affiliate = await matching.partnerLink(ownerId, productId, c);
+  }
+  affiliate = { ...affiliate, coupang_product_id: id, verified_at: db.now() };
+  db.run("UPDATE products SET matched_candidate_id = ?, match_status = ?, affiliate = ?, stage = CASE WHEN stage = 'match' THEN 'assets' ELSE stage END, updated_at = ? WHERE id = ?",
+    c.id, k === 'same' ? 'matched' : 'matched_manual', db.S(affiliate), db.now(), productId);
+  let steps = {};
+  if (isLink(products.getOwned(productId, ownerId))) steps = (await afterConfirm(ownerId, productId, { by: 'user_link', kind: k })) || {};
+  else { try { steps.images = await matching.importCoupangImages(ownerId, productId); } catch (e) { steps.images = { imported: 0, errors: [e.message] }; } }
+  console.log(`[link] 직접 넣은 쿠팡 링크로 매칭 #${productId}: 쿠팡 ${id} · ${affiliate.via} · 채널 ${affiliate.sub_id || '-'} · 이름 ${nameFrom} · ${k}${warnings.length ? ' · 태그 다름' : ''}`);
+  return { product: products.decorate(products.getOwned(productId, ownerId)), candidate: db.one('SELECT * FROM coupang_candidates WHERE id = ?', c.id), name_from: nameFrom, warnings, steps };
+}
+
 /**
  * 링크 상품에서 쿠팡 상품을 고른 뒤: 같은 상품/비슷한 상품 표시(댓글 문구에 씀) + 파트너스 링크 + 쿠팡 사진
  * 원본 영상·사진이 있으면 그것을 게시 소재로 둔다.
  */
-async function afterConfirm(ownerId, productId, { by = 'user' } = {}) {
+async function afterConfirm(ownerId, productId, { by = 'user', kind = null } = {}) {
   const matching = require('./matching');
   const p = products.getOwned(productId, ownerId);
   const c = p.matched_candidate_id ? db.one('SELECT * FROM coupang_candidates WHERE id = ?', p.matched_candidate_id) : null;
   if (!c) return null;
-  const same = c.sim_level ? c.sim_level === 'identical' : c.verdict === 'same';
-  products.patch(ownerId, productId, { attributes: { link_match: { by, kind: same ? 'same' : 'similar', level: c.sim_level || (same ? 'identical' : 'similar'), confidence: c.sim_score != null ? c.sim_score / 100 : c.score / 100, reason: c.sim_reason || null, candidate_id: c.id, name: c.name, at: db.now() } } });
+  // kind: 사용자가 직접 넣은 링크면 사용자가 고른 값(같은/비슷한 상품)을 따른다
+  const same = kind ? kind === 'same' : c.sim_level ? c.sim_level === 'identical' : c.verdict === 'same';
+  products.patch(ownerId, productId, { attributes: { link_match: { by, kind: same ? 'same' : 'similar', level: kind ? (same ? 'identical' : 'similar') : c.sim_level || (same ? 'identical' : 'similar'), confidence: c.sim_score != null ? c.sim_score / 100 : c.score / 100, reason: c.sim_reason || null, candidate_id: c.id, name: c.name, at: db.now() } } });
   const steps = {};
   if (!db.J(products.getOwned(productId, ownerId).affiliate, {}).shorten_url) {
     try { await matching.createAffiliateLink(ownerId, productId); steps.affiliate = { ok: true }; } catch (e) { steps.affiliate = { ok: false, error: e.toJSON ? e.toJSON() : { message: e.message } }; }
@@ -1315,4 +1408,4 @@ async function afterConfirm(ownerId, productId, { by = 'user' } = {}) {
 }
 const norm = (s) => String(s || '').toLowerCase().replace(/[\s\-_/·.,()[\]{}]+/g, '');
 
-module.exports = { parseLink, isLinkUrl, start, fetchPost, normalizeAweme, normalizeXhs, findXhsNote, xhsVideoUrls, importMedia, preferLinkMedia, linkAssets, useCoupangImages, rankCandidates, afterConfirm, pickedBy, webFind, addByIds, clipVideo, addCoupangUrl, shortTitle, WEB_V, isLink, linkInfo, firstFrame, threadsVideo, threadsImage, importImage, xhsJpegUrls, xhsImageUrl, imageKind, webNoteToApp, PLATFORM_LABEL };
+module.exports = { parseLink, isLinkUrl, start, fetchPost, normalizeAweme, normalizeXhs, findXhsNote, xhsVideoUrls, importMedia, preferLinkMedia, linkAssets, useCoupangImages, rankCandidates, afterConfirm, pickedBy, webFind, addByIds, clipVideo, addCoupangUrl, useOwnLink, myLptag, shortTitle, WEB_V, isLink, linkInfo, firstFrame, threadsVideo, threadsImage, importImage, xhsJpegUrls, xhsImageUrl, imageKind, webNoteToApp, PLATFORM_LABEL };

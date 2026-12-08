@@ -198,7 +198,7 @@ function productHead(p, cost, { linkBusy = false } = {}) {
   const cpId = matched ? String(p.matched?.coupang_product_id || '') : '';
   const cpPage = /^\d+$/.test(cpId) ? `https://www.coupang.com/vp/products/${cpId}` : null;
   const linkHtml = link
-    ? `<a class="badge ok ph-link" href="${esc(link)}" target="_blank" rel="noopener" title="${esc(p.affiliate.via === 'search' ? `쿠팡파트너스 공식 링크(검색 API) · 상품 ID 검증 완료 · ${p.affiliate.note || ''}` : '쿠팡파트너스 링크 · 상품 ID 검증 완료')}">🔗 ${p.affiliate.via === 'search' ? '쿠팡파트너스 공식 링크 (긴 주소)' : esc(link.replace(/^https?:\/\//, ''))}</a><button type="button" class="ph-copy" data-copy="${esc(link)}" title="링크 복사">복사</button>`
+    ? `<a class="badge ok ph-link" href="${esc(link)}" target="_blank" rel="noopener" title="${esc(`${p.affiliate.via === 'search' ? `쿠팡파트너스 공식 링크(검색 API) · 상품 ID 검증 완료 · ${p.affiliate.note || ''}` : p.affiliate.via === 'user_link' ? '직접 넣은 쿠팡파트너스 링크 · 상품 번호 확인 완료' : '쿠팡파트너스 링크 · 상품 ID 검증 완료'} · 채널 아이디 ${p.affiliate.sub_id || '없음'}`)}">🔗 ${p.affiliate.via === 'search' ? '쿠팡파트너스 공식 링크 (긴 주소)' : esc(link.replace(/^https?:\/\//, ''))}</a><button type="button" class="ph-copy" data-copy="${esc(link)}" title="링크 복사">복사</button>`
     : matched ? `<span class="badge ${linkBusy ? '' : 'warn'}">${linkBusy ? '<span class="spin" style="width:10px;height:10px"></span>파트너스 링크 만드는 중…' : '파트너스 링크 없음'}</span>` : '';
   return `<div class="product-head card" id="productHead" style="padding:12px 14px">
     ${p.matched?.image ? `<img src="${esc(p.matched.image)}" alt="" referrerpolicy="no-referrer" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'ph'}))">` : '<div class="ph"></div>'}
@@ -347,7 +347,8 @@ async function stepMatch(env) {
     const sel = p().matched;
     // 이미 고른 상품은 맨 위 상품 카드에 있으니 후보 목록에서는 뺀다
     const cands = env.data().candidates.filter((c) => c.id !== p().matched_candidate_id);
-    abInfo.innerHTML = p().affiliate?.shorten_url ? (p().affiliate.via === 'search' ? '✓ 링크 생성 완료 (쿠팡이 단축 변환을 거부해 검색 API의 공식 파트너스 링크 사용)' : '✓ 링크 생성 완료') : '';
+    const affNow = p().affiliate || {};
+    abInfo.innerHTML = affNow.shorten_url ? `${affNow.via === 'search' ? '✓ 링크 생성 완료 (쿠팡이 단축 변환을 거부해 검색 API의 공식 파트너스 링크 사용)' : affNow.via === 'user_link' ? '✓ 직접 넣은 파트너스 링크 사용' : '✓ 링크 생성 완료'}${affNow.sub_id && !/^ta\d+$/.test(affNow.sub_id) ? ` · 채널 ${esc(affNow.sub_id)}` : ''}` : '';
     // 링크 상품: 원본(SNS) 상품 장면을 위에 두고 쿠팡 후보와 눈으로 비교할 수 있게
     const src = env.link ? (env.assets || []).filter(isLinkAsset).slice(0, 6) : [];
     const mimgs = env.link ? (a.match_images || []) : [];
@@ -376,6 +377,15 @@ async function stepMatch(env) {
         <form class="row" id="search"><input class="input" id="kw" value="${esc(a.search_queries?.[0] || [a.brand, a.model, a.product_name].filter(Boolean).join(' ') || (p().source_post ? '' : p().title))}" placeholder="${p().source_post && !a.extracted_at ? '원본 게시물에서 상품명을 찾는 중…' : '쿠팡 검색어'}" style="flex:1;min-width:200px"><button class="btn primary" data-busy="검색 중…">쿠팡 검색</button></form>
         ${env.link && (a.search_plan || []).length ? `<div class="row" style="gap:6px;flex-wrap:wrap;margin-top:8px"><span class="faint" style="font-size:12px">추천 검색어</span>${a.search_plan.slice(0, 10).map((q) => { const done = (a.searched_queries || []).some((x) => String(x).replace(/\s/g, '') === q.replace(/\s/g, '')); return `<button type="button" class="badge ${done ? 'ok' : ''}" data-kw="${esc(q)}" title="${done ? '이미 검색했어요. 다시 누르면 다시 검색해요' : '이 검색어로 쿠팡 검색'}" style="cursor:pointer;border:0">${done ? '✓ ' : ''}${esc(q)}</button>`; }).join('')}</div>` : ''}
         <form class="row" id="byUrl" style="margin-top:8px"><input class="input" id="cpUrl" placeholder="쿠팡에서 찾은 상품 주소 붙여넣기" style="flex:2;min-width:220px"><input class="input" id="cpName" placeholder="상품명 (선택)" style="flex:1;min-width:120px"><button class="btn" data-busy="가져오는 중…">주소로 추가</button></form>
+        <div class="own-link" style="margin-top:12px;padding:10px 12px;border:1px dashed var(--line, #d0d7e2);border-radius:10px">
+          <div style="font-weight:600;font-size:14px">내 파트너스 링크로 바로 완료</div>
+          <div class="hint" style="margin:2px 0 8px">쿠팡파트너스 사이트에서 만든 링크(link.coupang.com/a/…)를 넣으면 그 링크를 댓글에 그대로 쓰고 이 단계를 끝내요. 쿠팡 상품 주소를 넣으면 파트너스 링크로 바꿔 줘요. 쿠팡 검색 횟수를 쓰지 않아요.</div>
+          <form class="row" id="ownLink" style="flex-wrap:wrap;gap:8px"><input class="input" id="olUrl" placeholder="https://link.coupang.com/a/…" style="flex:2;min-width:220px" autocomplete="off">
+            <input class="input" id="olName" placeholder="상품명 (선택)" style="flex:1;min-width:120px" autocomplete="off">
+            ${env.link ? '<select class="input" id="olKind" style="flex:none;width:auto"><option value="same">원본과 같은 상품</option><option value="similar">비슷한 상품</option></select>' : ''}
+            <button class="btn primary" data-busy="확인 중…">이 링크로 완료</button></form>
+          <div id="olOut"></div>
+        </div>
         <details style="margin-top:10px"><summary>상품 식별 정보 (판정 기준)</summary>
           <form class="grid grid-3" id="attrs" style="margin-top:10px">${[['product_name', '품목명'], ['brand', '브랜드'], ['model', '모델명'], ['spec', '규격'], ['color', '색상'], ['shape', '핵심 단어'], ...(env.link ? [['look', '외형 특징']] : [])].map(([k, l]) => `<div class="field"><label>${l}</label><input class="input" name="${k}" value="${esc(a[k] || '')}"></div>`).join('')}</form>
           ${env.link ? `<div class="hint" style="margin-top:8px">${a.web_find ? `웹 검색: ${a.web_find.meaning ? `원문 뜻 "${esc(a.web_find.meaning)}" · ` : ''}같은 상품 판매 페이지 ${a.web_find.titles?.length || 0}개${a.web_find.coupang_ids?.length ? ` · 쿠팡 상품 번호 ${a.web_find.coupang_ids.length}개` : ''}${a.web_find.titles?.length ? `<br><span class="faint">${a.web_find.titles.slice(0, 3).map(esc).join('<br>')}</span>` : ''}<br>` : ''}${a.alt_names?.length ? `다른 이름: ${esc(a.alt_names.join(' · '))}<br>` : ''}쿠팡 검색에 쓴 검색어: ${esc((a.link_rank?.queries?.length ? a.link_rank.queries : a.searched_queries || a.search_queries || []).join(' · ') || '아직 없음')}${a.link_rank?.compared != null ? `<br>영상·사진과 비교한 후보 ${a.link_rank.compared}개` : ''}<br><span class="faint">쿠팡은 사진으로 검색할 수 없어서, 위 검색어로 찾은 후보의 사진을 원본 영상·사진과 하나씩 비교해 순위를 매겨요.</span></div>` : ''}
@@ -405,6 +415,23 @@ async function stepMatch(env) {
           const c = r.candidate;
           if (c) toast(c.sim_level ? `추가했어요: ${c.name.slice(0, 30)} · 일치도 ${c.sim_score}%` : `추가했어요: ${c.name.slice(0, 30)}`);
         } catch (x) { body.querySelector('#searchOut').innerHTML = errorBox(x); }
+      });
+    };
+    body.querySelector('#ownLink').onsubmit = (e) => {
+      e.preventDefault();
+      const url = body.querySelector('#olUrl').value.trim();
+      if (!url) { toast('쿠팡파트너스 링크를 붙여 넣어 주세요.', 'bad'); return; }
+      busy(e.submitter, async () => {
+        try {
+          const r = await api.run(`/products/${id}/coupang/own-link`, { url, name: body.querySelector('#olName').value.trim(), kind: body.querySelector('#olKind')?.value || 'same' });
+          await env.reload();
+          linkErr = null; linkTried = true;
+          env.drawHead(); draw();
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+          const via = r.product?.affiliate?.via;
+          toast(`${via === 'user_link' ? '넣은 파트너스 링크로 연결했어요' : '파트너스 링크를 만들어 연결했어요'}${r.product?.affiliate?.sub_id ? ` · 채널 ${r.product.affiliate.sub_id}` : ''}${r.name_from === 'product' ? ' · 상품명은 이 상품 이름으로 넣었어요' : ''}`);
+          if (r.warnings?.length) toast(r.warnings.join(' '), 'bad');
+        } catch (x) { body.querySelector('#olOut').innerHTML = errorBox(x); }
       });
     };
     body.querySelector('#saveAttrs').onclick = (e) => busy(e.currentTarget, async () => {

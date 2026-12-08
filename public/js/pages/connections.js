@@ -3,7 +3,9 @@ import { api, esc, dt, errorBox, busy, toast, statusBadge, confirmBox, modal } f
 const PERSONA_OPTS = { age: ['20대', '30대', '40대 초반', '40대 후반', '50대+', '무관'], gender: ['남자', '여자', '무관'], job: ['직장인', '자영업', '사업', '주부', '학생', '무관'], tone: ['친근한 반말', '다정한 존댓말', '담백한 정보체', '유머러스'] };
 const PERSONA_LABEL = { age: '연령', gender: '성별', job: '직업', tone: '말투' };
 
-const FIELD_LABEL = { api_key: 'API Key', access_token: 'Access Token (장기 토큰)', user_id: 'Threads 사용자 ID', access_key: 'Access Key', secret_key: 'Secret Key' };
+const FIELD_LABEL = { api_key: 'API Key', access_token: 'Access Token (장기 토큰)', user_id: 'Threads 사용자 ID', access_key: 'Access Key', secret_key: 'Secret Key', channel_id: '채널 아이디 (선택)' };
+/** 비밀값이 아닌 선택 항목: 지금 값을 그대로 보여주고, 지우고 저장하면 뺀다 */
+const OPTIONAL_HINT = { channel_id: '쿠팡파트너스 사이트의 <b>채널 아이디 관리</b>에서 만든 값을 그대로 넣어요. 넣으면 이 사이트가 만드는 파트너스 링크·검색에 이 채널 아이디가 붙어 쿠팡 리포트에서 따로 볼 수 있어요. <b>등록하지 않은 값을 넣으면 수익이 정산되지 않을 수 있어요.</b> 비워 두면 채널 아이디 없이 만들어요.' };
 const GUIDE = {
   gemini: 'Google AI Studio 에서 발급한 API 키. 연결 테스트는 모델 목록 조회(무과금)로 확인합니다.',
   threads: 'Meta 개발자 앱 → 사용 사례 “Threads API 액세스” → 설정 → 아래쪽 “사용자 토큰 생성기”에서 게시할 Threads 계정 옆 “액세스 토큰 생성”을 눌러 나온 장기 토큰(60일, 보통 TH로 시작)을 붙여넣으세요. 사용자 ID 칸은 비워두면 토큰으로 자동 확인합니다(이메일 아님). 만료 전에 자동 갱신돼요.',
@@ -146,6 +148,9 @@ export async function render({ el, setTitle, user, query }) {
       <form class="stack" data-p="${c.provider}">
         ${c.fields.map((f) => `<div class="field"><label>${FIELD_LABEL[f] || f}</label>
           <input ${f === 'user_id' ? 'type="text" class="input" autocomplete="off"' : SECRET} name="${f}" placeholder="${c.masked[f] ? esc(c.masked[f]) + ' (변경 시에만 입력)' : '입력하세요'}"></div>`).join('')}
+        ${(c.optional || []).filter((f) => OPTIONAL_HINT[f]).map((f) => `<div class="field"><label>${FIELD_LABEL[f] || f}</label>
+          <input type="text" class="input" autocomplete="off" name="${f}" data-plain value="${esc(c.masked[f] || '')}" placeholder="예: threads" maxlength="50">
+          <div class="hint">${OPTIONAL_HINT[f]}</div></div>`).join('')}
         <p class="hint" style="margin:0">${esc(GUIDE[c.provider] || '')}</p>
         ${user.role === 'admin' ? '<label class="row hint"><input type="checkbox" name="shared"> 운영자 공용 연결로 저장 (회원이 사용)</label>' : ''}
         <div class="out"></div>

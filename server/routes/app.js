@@ -252,6 +252,12 @@ r.post('/products/:id/coupang/url', auth.requireFeature('match'), heavy('coupang
   products.getOwned(pid, uid(req));
   return linkimport.addCoupangUrl(uid(req), pid, { url: String(req.body?.url || ''), name: String(req.body?.name || '') });
 }));
+// 직접 고른 쿠팡 상품으로 매칭 끝내기: 쿠팡파트너스에서 만든 링크(그대로 사용) 또는 쿠팡 상품 주소(파트너스 링크로 변환). 쿠팡 검색을 쓰지 않음
+r.post('/products/:id/coupang/own-link', auth.requireFeature('match'), heavy('coupang_own_link', (req) => req.params.id, async (req) => {
+  const pid = int(req.params.id);
+  products.getOwned(pid, uid(req));
+  return linkimport.useOwnLink(uid(req), pid, { url: String(req.body?.url || ''), name: String(req.body?.name || ''), kind: req.body?.kind === 'similar' ? 'similar' : 'same' });
+}));
 r.post('/products/:id/coupang/rescore', (req, res) => res.json({ candidates: matching.rescore(uid(req), int(req.params.id)) }));
 r.post('/products/:id/coupang/:cid/visual', a(async (req, res) => res.json({ candidates: await matching.visualCompare(uid(req), int(req.params.id), int(req.params.cid)) })));
 r.post('/products/:id/coupang/:cid/confirm', a(async (req, res) => {

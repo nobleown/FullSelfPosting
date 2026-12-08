@@ -243,7 +243,7 @@ async function resolveDiscovered(ownerId, productId, run = newRun()) {
     if (!page && !imageEvidence) { run.notes.push(`쿠팡 ${d.productId}: 파트너스 검색에서 같은 번호를 찾지 못해 확인 불가`); continue; }
     let link = null;
     try {
-      const dl = await coupang.deeplink(ownerId, [d.url], { subId: matching.subIdFor(productId) });
+      const dl = await coupang.deeplink(ownerId, [d.url]);
       link = dl[0] && matching.verifyAffiliate(dl[0], d.productId).ok ? dl[0] : null;
       mark(run, 'coupang_deeplink', link ? 'OK' : 'ERROR');
     } catch (e) { mark(run, 'coupang_deeplink', statusOf(e)); logError(ownerId, 'match', e, { step: 'deeplink', product_id: productId }); }

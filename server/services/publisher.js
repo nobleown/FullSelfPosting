@@ -191,13 +191,45 @@ const notFound = (e) => /does not exist|not exist|cannot be loaded|not found|unk
 const later = (ms) => new Date(Date.now() + ms).toISOString();
 
 /**
- * 첫 댓글에 붙일 쿠팡 상품 사진 1장.
- * Threads는 글자만 있는 글의 첫 링크로 미리보기 카드를 자동으로 만든다(끄는 설정 없음).
- * 사진이 있는 글에는 카드가 붙지 않으므로, 고른 쿠팡 상품의 사진을 댓글에 붙인다.
- * 사진을 준비하지 못하면 null (예전처럼 글자만 댓글).
+ * 첫 댓글에 붙일 사진 1장 = 본문에 올린 사진 (표지로 정한 사진 → 본문 첫 사진). 본문이 영상뿐이면 그 영상의 첫 장면 캡처.
+ * Threads는 글자만 있는 댓글의 첫 링크로 미리보기 카드(쿠팡 상품 사진)를 자동으로 만든다(끄는 설정 없음).
+ * 본문 사진을 붙이면 카드가 생기지 않고 댓글이 본문과 어울린다. 사진을 준비하지 못하면 null (글자만 댓글).
  */
 const THREADS_IMG = (a) => a && ['image/jpeg', 'image/png'].includes(a.mime) && (!a.width || a.width <= 1440) && (!a.size_bytes || a.size_bytes <= 8 * 1024 * 1024);
 async function commentImage(p) {
+  const ids = (Array.isArray(p.media_asset_ids) ? p.media_asset_ids : db.J(p.media_asset_ids, [])).map(Number).filter(Boolean);
+  const rows = ids.map((id) => db.one('SELECT * FROM media_assets WHERE id = ? AND deleted_at IS NULL', id)).filter(Boolean);
+  // 본문에 이미 올라간 사진은 Threads가 받은 파일이라 그대로 다시 쓴다 (변환하지 않음)
+  const img = rows.filter((a) => a.asset_type === 'image').sort((x, y) => (y.is_cover ? 1 : 0) - (x.is_cover ? 1 : 0))[0];
+  if (img) return img.id;
+  const vid = rows.find((a) => a.asset_type === 'video');
+  if (vid) return videoFrame(p, vid);
+  return rows.length ? null : coupangImage(p);
+}
+
+/** 본문 영상의 첫 장면(검은 화면이면 조금 뒤) → JPEG 소재 (게시 목록에는 넣지 않음, 한 번 만들면 재사용) */
+async function videoFrame(p, vid) {
+  const tag = `영상 #${vid.id} 첫 장면 · 첫 댓글용`;
+  const have = db.one("SELECT * FROM media_assets WHERE product_id = ? AND asset_type = 'image' AND deleted_at IS NULL AND rights_note LIKE ? ORDER BY id DESC LIMIT 1", p.product_id, `%${tag}%`);
+  if (THREADS_IMG(have)) return have.id;
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cmt-frame-'));
+  try {
+    const out = path.join(dir, 'frame.jpg');
+    await require('./linkimport').firstFrame(assets.absPath(vid.storage_key), Number(vid.duration) || 0, out);
+    // AI 영상이면 캡처도 AI 생성물로 표시를 유지
+    const a = await assets.saveBuffer({ ownerId: p.owner_id, productId: p.product_id, buffer: fs.readFileSync(out), kind: 'original_image',
+      sourceType: vid.source_type, sourceUrl: vid.source_url, rights: vid.rights_status, rightsNote: `${tag}${vid.rights_note ? ` (원본: ${vid.rights_note})` : ''}`,
+      aiGenerated: !!vid.ai_generated, model: vid.generation_model || null, allowDuplicate: true });
+    db.run('UPDATE media_assets SET include_in_post = 0 WHERE id = ? AND is_cover = 0', a.id);
+    return THREADS_IMG(a) ? a.id : null;
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
+/** 본문에 사진·영상이 하나도 없을 때만: 고른 쿠팡 상품 사진 (예전 방식) */
+async function coupangImage(p) {
   const prod = db.one('SELECT id, matched_candidate_id FROM products WHERE id = ?', p.product_id);
   const cand = prod?.matched_candidate_id ? db.one('SELECT coupang_product_id, image FROM coupang_candidates WHERE id = ?', prod.matched_candidate_id) : null;
   if (!cand) return null;
@@ -260,7 +292,7 @@ async function doComment(p) {
       }
     }
     if (!c.comment) {
-      // 쿠팡 상품 사진을 붙여 링크 미리보기 카드가 생기지 않게 (사진을 못 구하면 글자만)
+      // 본문 사진을 붙여 링크 미리보기 카드가 생기지 않게 (사진을 못 구하면 글자만)
       if (c.comment_image === undefined && !c.comment_image_failed) {
         try { c.comment_image = await commentImage(p); } catch (e) { logError(p.owner_id, 'publish', e, { publication_id: p.id, step: 'comment_image' }); c.comment_image = null; }
       }

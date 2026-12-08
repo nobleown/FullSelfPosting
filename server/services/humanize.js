@@ -79,6 +79,8 @@ function detect(text, { tone = '', refs = [], remove = [], recentFirst = [] } = 
   if (first && recentFirst.some((r) => { const x = String(r).replace(/\s+/g, ''); return x.slice(0, 6) === first.slice(0, 6) || copiedFrom(first, [x], 8).length; })) {
     issues.push({ code: 'AI_REPEAT', message: '최근 글과 비슷하게 시작해요. 첫 줄을 다른 방식으로 바꾸세요.' });
   }
+  const bait = commentBait(t);
+  if (bait) issues.push({ code: 'COMMENT_BAIT', message: `본문에 댓글을 보거나 달게 하는 말("${bait}")이 있어요. 링크·정보는 첫 댓글에 자동으로 달리니 본문에서는 댓글 얘기를 빼고 포맷의 한마디로 맺으세요.` });
   const copied = copiedFrom(t, refs);
   if (copied.length) issues.push({ code: 'AI_COPY', message: `참고 글과 같은 문장이 있어요: "${copied[0]}…" 새 표현으로 바꾸세요.` });
   return { ok: issues.length === 0, issues };
@@ -190,13 +192,26 @@ function tonePrompt(tone) {
   ];
 }
 
-/** 마무리·댓글 문장 예시를 말투에 맞게 */
+/** 마무리 한마디 예시를 말투에 맞게 (댓글을 보라는 문장은 쓰지 않음) */
 function endingExamples(tone) {
   return {
-    banmal: '"어디 거냐고 물어볼까 봐 댓글에 남겨둠"·"궁금한 사람은 댓글 봐"',
-    haeyo: '"어디 거냐고 물어보실까 봐 댓글에 남겨 둘게요"·"궁금하신 분은 댓글 확인해 주세요"',
-    plain: '"제품 정보는 댓글에 정리"·"자세한 사양은 댓글 참고"',
+    banmal: '"이건 좀 탐나네"·"왜 이제 나온 거냐"',
+    haeyo: '"이건 좀 탐나네요"·"왜 이제야 나왔을까요"',
+    plain: '"이건 좀 탐남"·"진작 나왔어야 할 물건"',
   }[toneOf(tone).register];
+}
+
+/**
+ * 본문에서 댓글을 보거나 달게 하는 문장 ("댓글 봐"·"댓글에 남겨둠"·"댓글로 알려줘"·"아래 링크"·"👇" 등).
+ * 링크·상품 정보는 첫 댓글에 자동으로 달리니 본문에서 댓글로 안내하지 않는다.
+ */
+const COMMENT_BAIT = /댓글|덧글|답글|👇|⬇|☟|아래\s*(링크|참고|확인|정보)|밑에\s*(링크|남겨|정리)|링크는?\s*(아래|밑|프로필)|프로필\s*링크/u;
+const commentBait = (text) => String(text || '').match(COMMENT_BAIT)?.[0] || null;
+/** 댓글 유도 문장이 든 줄을 뺀다 (모델 재작성 후에도 남았을 때만 쓰는 마지막 정리). 다 빠지면 원문 그대로 */
+function stripCommentBait(text) {
+  const lines = String(text || '').split('\n');
+  const kept = lines.filter((l) => !COMMENT_BAIT.test(l));
+  return kept.some((l) => l.trim()) ? kept.join('\n').replace(/\n{3,}/g, '\n\n').trim() : String(text || '');
 }
 
 /** 재작성 후에도 남은 기계적인 문제를 서버에서 정리 (의미를 바꾸는 단어 치환은 하지 않음) */
@@ -213,6 +228,7 @@ function cleanup(text) {
   return t.replace(/[ \t]{2,}/g, ' ').replace(/ +\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
+const BAIT_RULE = '"댓글 봐"·"댓글 확인"·"정보는 댓글에"·"댓글에 남겨둠"·"댓글로 알려줘"처럼 댓글을 보거나 달게 하는 문장, "아래 링크"·"👇" 같은 안내, "구매하세요"·"링크 클릭" 같은 판매 문구는 본문 어디에도 쓰지 마세요(링크·정보는 첫 댓글에 자동으로 달려요). 매번 같은 마무리 금지.';
 /** 프롬프트에 넣는 필수 규칙 (모든 글 공통) */
 const RULES = [
   '광고처럼 시작하지 마세요("오늘 소개할", "여러분", "꿀템 공유합니다" 금지). 첫 줄은 실제 사람이 툭 던지는 혼잣말·상황·질문으로.',
@@ -221,14 +237,14 @@ const RULES = [
   `이모지 ${MAX_EMOJI}개 이하, 느낌표는 첫 줄 반응처럼 강조할 곳 ${MAX_EXCLAIM}군데까지("!!"까지), 해시태그 1개 이하. 긴 대시(—)·번호 목록·글머리표 금지.`,
   `한 줄은 ${MAX_LINE}자 이내로 짧게 끊고, 문장 길이와 어미를 섞어 리듬을 주세요(모든 줄을 같은 어미로 끝내지 않기).`,
   '매끄러운 요약문보다 약간 투박해도 실제 사람 말투가 좋아요. 확인된 사실 안에서 구체적인 상황·숫자 하나를 넣으세요.',
-  '마지막 줄은 댓글로 자연스럽게 이어지게: 경험을 묻는 공감 질문이나, "어디 거냐고 물어볼까 봐 댓글에 남겨둠"·"궁금한 사람은 댓글 봐"처럼 친구에게 말하듯 댓글을 보게 만드는 한 줄. "구매하세요"·"링크 클릭" 같은 판매 문구 금지. 매번 같은 마무리 금지.',
+  `마지막 줄은 포맷의 반전이나 짧은 감상 한마디로 맺기(예: ${endingExamples()} 같은 결). ${BAIT_RULE}`,
 ];
 /** 말투에 맞춘 필수 규칙 (마무리 예시를 그 말투로) */
 function rulesFor(tone) {
   if (!tone) return RULES;
   return RULES.map((r, i) => (i === RULES.length - 1
-    ? `마지막 줄은 댓글로 자연스럽게 이어지게: 경험을 묻는 공감 질문이나, ${endingExamples(tone)}처럼 말하듯 댓글을 보게 만드는 한 줄(설정한 말투 그대로). "구매하세요"·"링크 클릭" 같은 판매 문구 금지. 매번 같은 마무리 금지.`
+    ? `마지막 줄은 포맷의 반전이나 짧은 감상 한마디로 맺기(예: ${endingExamples(tone)} 같은 결, 설정한 말투 그대로). ${BAIT_RULE}`
     : r));
 }
 
-module.exports = { detect, cleanup, copiedFrom, RULES, BANNED, TONES, toneOf, endingOf, toneIssues, tonePrompt, rulesFor, endingExamples };
+module.exports = { detect, cleanup, copiedFrom, RULES, BANNED, TONES, toneOf, endingOf, toneIssues, tonePrompt, rulesFor, endingExamples, commentBait, stripCommentBait, COMMENT_BAIT };

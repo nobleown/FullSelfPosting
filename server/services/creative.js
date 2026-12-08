@@ -25,7 +25,7 @@ const ANGLES = [
   { id: 'comparison', label: '비교', image: 'The product shown next to a plain, unbranded "usual" alternative so the difference in design or convenience is obvious at a glance.', text: '늘 쓰던 방식과 비교해서 차이를 보여주기 (타 브랜드 비방 금지)' },
   { id: 'seasonal', label: '시즌·트렌드', image: 'A seasonal context that fits right now (winter blanket and warm light, rainy window, moving-in boxes, holiday table) with the product naturally placed.', text: '지금 시기·유행과 연결해서 "지금 필요한 이유" 만들기' },
   { id: 'mood', label: '감성 무드', image: 'A softly styled but natural vignette in daylight, calm colors, a few real props, authentic smartphone look (not a studio ad).', text: '짧고 감성적인 문장으로 분위기 전달하기' },
-  { id: 'question', label: '질문·공감', image: 'An ordinary relatable home spot where the product is used, framed casually like a quick phone snapshot.', text: '질문으로 시작해 댓글로 공감·경험을 끌어내기' },
+  { id: 'question', label: '질문·공감', image: 'An ordinary relatable home spot where the product is used, framed casually like a quick phone snapshot.', text: '누구나 겪어 본 상황을 묻는 질문으로 시작해 공감 끌어내기 ("댓글로 알려줘" 같은 댓글 유도는 쓰지 않기)' },
   { id: 'gift', label: '선물 추천', image: 'The product on a table with a subtle gift context (simple ribbon or handwritten card, no fake branded packaging) in warm natural light.', text: '누구에게 선물하면 좋은지로 풀기' },
 ];
 const BY_ID = Object.fromEntries(ANGLES.map((a) => [a.id, a]));

@@ -22,7 +22,7 @@ const MAX_POST = 500;
 
 /** 글 스타일 (AI 생성기) */
 const STYLES = {
-  hook: { label: '공감 훅형', desc: '스크롤을 멈추는 첫 줄 → 댓글로 이어지는 마무리 (3줄)', prompt: '아래 "클릭을 부르는 본문" 패턴 하나로 1~2줄을 쓰고, 3줄은 댓글을 열어보게 하는 한마디로 마무리하세요.' },
+  hook: { label: '공감 훅형', desc: '스크롤을 멈추는 첫 줄 → 짧은 한마디 마무리 (3줄)', prompt: '아래 본문 포맷 하나로 1~2줄을 쓰고, 3줄은 포맷의 반전이나 짧은 감상 한마디로 마무리하세요(댓글을 보라는 말은 쓰지 않기).' },
   info: { label: '정보 정리형', desc: '핵심 특징·장점을 깔끔하게 정리 (3줄)', prompt: '상품의 확인된 핵심 특징·장점을 3줄에 하나씩 담백하게 담으세요. 과장 없이, 줄 머리 이모지는 쓰지 마세요.' },
   story: { label: '일상 스토리형', desc: '상황 → 발견 → 마무리 (3줄)', prompt: '1줄: 누구나 겪을 법한 일상 상황이나 고민. 2줄: 이런 상품이 있다는 걸 알게 된 발견. 3줄: 기대나 한마디로 마무리. 직접 사용했다고 단정하지 마세요.' },
   list: { label: '꿀템 추천형', desc: '"이런 분께 추천" (3줄)', prompt: '이 상품이 특히 필요한 사람·상황을 짧게 짚고, 그 사람에게 도움이 되는 확인된 특징을 연결해 3줄로 쓰세요. 번호·글머리표는 쓰지 마세요.' },
@@ -139,13 +139,14 @@ function patternPrompt({ shortlist = FORMAT_IDS.slice(0, 3), recent = [], shape,
     recent.length ? `이 계정 최근 글 포맷(최신순): ${recent.map((x) => PATTERNS[x]?.label).filter(Boolean).join(', ')}.` : '',
     '[살짝 변형하기 — 같은 포맷이어도 매번 똑같아 보이지 않게]',
     '- 첫 줄은 포맷의 머리말 결을 살리되, 예시 문구를 그대로 쓰지 말고 이 상품을 쓸 사람·장소·상황에 맞게 단어를 바꾸세요(예: "아이 있는 집 특징" → "조카 바보 특징", "자취방 좁은 사람 특징"). 아래 [최근 글 첫 줄]과 같은 머리말은 쓰지 마세요.',
-    `- 구성: ${shape.lines}줄. 첫 줄은 포맷의 머리말, 가운데는 포맷의 전개, 마지막 줄은 포맷의 반전·한마디로 맺기(댓글을 열어볼 궁금증이 남으면 더 좋아요). 예시는 구조만 참고하고 말투는 설정대로.`,
+    `- 구성: ${shape.lines}줄. 첫 줄은 포맷의 머리말, 가운데는 포맷의 전개, 마지막 줄은 포맷의 반전·한마디로 맺기. 예시는 구조만 참고하고 말투는 설정대로.`,
     '- 예시 속 상품 내용(바퀴·음악·불빛·보온 등)은 이 상품과 상관없어요. 이 상품의 확인된 특징만 쓰세요.',
     '',
-    '[카피 원칙 — 사람들이 댓글과 링크를 눌러 보게]',
-    '- 정보 공백 남기기: 무엇을 해 주는 물건인지는 분명히 보여주되, 상품명·가격·파는 곳은 본문에 다 밝히지 말고 댓글에서 확인하게.',
+    '[카피 원칙 — 끝까지 읽고 궁금해지게]',
+    '- 정보 공백 남기기: 무엇을 해 주는 물건인지는 분명히 보여주되, 상품명·가격·파는 곳은 본문에 밝히지 않기.',
+    '- 본문 어디에도 댓글 얘기 금지: "댓글 봐"·"댓글 확인"·"정보는 댓글에"·"댓글에 남겨둠"·"댓글로 알려줘"·"아래 링크"·"👇" 같은 안내를 쓰지 마세요. 링크·상품 정보는 첫 댓글에 자동으로 달려요.',
     '- 포맷 속 과장(사달라고 할 듯·안 내려올 듯)은 "~할 듯"처럼 농담으로 두고, 효능·성능은 확인된 특징 범위 안에서만. 본문이 약속한 건 상품 페이지에서 그대로 확인돼야 해요(낚시·과장 금지).',
-    `- 재촉·명령("지금 클릭", "링크 확인하세요", "놓치지 마세요") 금지. 마무리는 ${humanize.endingExamples(tone)} 같은 결로 자연스럽게(설정한 말투로).`,
+    `- 재촉·명령("지금 클릭", "링크 확인하세요", "놓치지 마세요") 금지. 마무리는 포맷의 한마디로, ${humanize.endingExamples(tone)} 같은 결로 자연스럽게(설정한 말투로).`,
     '- 짧게 끊고 리듬 섞기: 광고 문구가 아니라 사람이 툭 적은 메모처럼.',
   ].filter(Boolean);
 }
@@ -226,12 +227,13 @@ function fitShape(text, shape = postShape()) {
 }
 
 /**
- * 첫 댓글 양식
+ * 첫 댓글 양식 (첫 댓글에는 본문 사진 1장이 글 아래에 함께 붙는다 · publisher.commentImage)
  * {ad_disclosure} = "[광고] " + 공정위 문구, {disclosure} = 공정위 문구, {link} {links} (링크 3줄) {product} {price}
- * {hook} = 상품 한 줄 소개(AI), {uses} = "이럴 때 좋아" 상황 2줄(AI), {media} = 영상/사진
+ * {hook} = 댓글 후킹 한 줄(AI), {uses} = "이럴 때 좋아" 상황 2줄(AI), {media} = 영상/사진
+ * {similar} = 링크 글에서 '비슷한 상품'을 골랐을 때만 "※ 영상 속 제품과 비슷한 상품이에요" (아니면 빈 줄)
  */
 const COMMENT_TEMPLATES = [
-  { label: '양식 1 · 기본 (소개+상황)', body: '{ad_disclosure}\n\n📌 {hook}\n\n👇👇 {media} 속 제품 정보 👇👇\n{links}\n\n✅ 이럴 때 좋아\n{uses}' },
+  { label: '양식 1 · 기본 ([광고]+후킹+링크 3줄+공정위)', body: '[광고]\n{hook}\n{similar}\n\n{links}\n\n{disclosure}' },
   { label: '양식 2 · 링크만', body: '{disclosure}\n\n🔗 {product}\n{link}' },
   { label: '양식 3 · 상품정보', body: '{disclosure}\n━━━━━━━━━━\n✅ 상품 정보 ✅\n{product}\n{price}\n\n👉 {link}' },
   { label: '양식 4 · 짧게', body: '정보는 여기 👉 {link}\n\n{disclosure}' },
@@ -340,20 +342,23 @@ function buildComment(p, templateId, parts) {
   const cp = normalizeCommentParts(parts) || normalizeCommentParts((typeof p.draft === 'string' ? db.J(p.draft, {}) : (p.draft || {})).comment_parts) || fallbackCommentParts(p);
   const link = aff.shorten_url || '[파트너스 링크]';
   const disc = String(pub.disclosure_text || '').trim();
+  const media = hasVideo(p.id) ? '영상' : '사진';
   const vars = {
     ad_disclosure: /^\[광고\]/.test(disc) ? disc : `[광고] ${disc}`,
-    disclosure: disc,
+    // 양식이 맨 위에 [광고]를 따로 두면 공정위 문구 앞의 [광고]는 빼서 두 번 나오지 않게
+    disclosure: /^\[광고\]/.test(t.body) ? disc.replace(/^\[광고\]\s*/, '') : disc,
+    similar: similarMatch(p) ? `※ ${media} 속 제품과 비슷한 상품이에요` : '',
     links: Array(LINK_REPEAT).fill(link).join('\n'),
     link,
     product: f.name,
     price: f.price ? `가격 ${f.price} (변동 가능)` : '',
     hook: cp.hook || f.name,
     uses: cp.uses.map((u) => `- ${u}`).join('\n'),
-    media: hasVideo(p.id) ? '영상' : '사진',
+    media,
   };
   let out = t.body.replace(/\{(\w+)\}/g, (m, k) => (k in vars ? vars[k] : m));
   // 링크로 만든 글에서 쿠팡 상품이 영상·사진 속 상품과 '비슷한 상품'이면 같은 제품처럼 보이지 않게 밝힌다
-  if (similarMatch(p)) {
+  if (similarMatch(p) && !t.body.includes('{similar}')) {
     const said = `${vars.media} 속 제품 정보`;
     out = out.includes(said) ? out.replace(said, `${vars.media} 속 제품과 비슷한 상품`) : `${out}\n\n※ ${vars.media} 속 제품과 비슷한 상품이에요`;
   }
@@ -447,7 +452,7 @@ async function callWriter(ownerId, provider, { system, prompt, hookIds = FORMAT_
           pattern: { type: 'string', enum: hookIds, description: '고른 본문 포맷 id' },
           benchmark: { type: 'object', additionalProperties: false, required: Object.keys(BENCHMARK_FIELDS), properties: Object.fromEntries(Object.entries(BENCHMARK_FIELDS).map(([k, d]) => [k, { type: 'string', description: d }])) },
           post_text: { type: 'string' }, topic: { type: 'string' },
-          comment_hook: { type: 'string', description: '이 상품이 뭘 하는 물건인지 한 줄 (25자 이내, 본문과 같은 말투, 이모지 없이)' },
+          comment_hook: { type: 'string', description: '첫 댓글 맨 위 후킹 한 줄: 이 상품이 뭘 하는 물건인지 끌리게 (25자 이내, 본문과 같은 말투, 이모지 없이)' },
           comment_uses: { type: 'array', items: { type: 'string' }, description: '이 상품이 특히 좋은 구체적 상황 2개 (각 20자 이내, "~때"로 끝나게)' },
         },
       },
@@ -555,8 +560,8 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
     '',
     `post_text 에는 게시물 본문만(빈 줄 없이 ${shape.lines}줄 · ${shape.max}자 이내, 첫 줄은 고른 포맷의 머리말을 변형한 것), pattern 과 hook_type 에는 고른 포맷 id, hook_options 에는 같은 포맷 안에서 머리말을 다르게 바꾼 첫 줄 후보 3개(type 도 같은 포맷 id), topic 에는 이 글의 주제를 10자 이내로 넣으세요.`,
     '',
-    '[첫 댓글용 문장 — 링크·광고 문구는 서버가 넣어요]',
-    `- comment_hook: 이 상품이 뭘 하는 물건인지 한 줄. 25자 이내, 본문과 같은 말투(${per.tone}), 이모지 없이. 예) ${{ banmal: '"방충망 구석에 낀 묵은 때 밀어내는 솔이야"', haeyo: '"방충망 구석에 낀 묵은 때를 밀어내는 솔이에요"', plain: '"방충망 구석 묵은 때 제거용 솔"' }[humanize.toneOf(per.tone).register]}`,
+    '[첫 댓글용 문장 — [광고] 표시·링크·공정위 문구·사진은 서버가 넣어요]',
+    `- comment_hook: 첫 댓글 맨 위 후킹 한 줄. 본문에서 궁금해진 사람에게 이 상품이 뭘 하는 물건인지 끌리게 알려 주기. 25자 이내, 본문과 같은 말투(${per.tone}), 이모지 없이. 예) ${{ banmal: '"방충망 구석에 낀 묵은 때 밀어내는 솔이야"', haeyo: '"방충망 구석에 낀 묵은 때를 밀어내는 솔이에요"', plain: '"방충망 구석 묵은 때 제거용 솔"' }[humanize.toneOf(per.tone).register]}`,
     '- comment_uses: 이 상품이 특히 좋은 구체적인 상황 2개. 각 20자 이내, "~때"로 끝나게, 확인된 특징 범위 안에서. 예) "베란다 방충망에 먼지 쌓였을 때"',
     '- 본문과 같은 표현을 반복하지 말고, AI 느낌 방지 규칙을 똑같이 지키세요.',
   ].join('\n');
@@ -585,8 +590,8 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
     }).catch(() => null);
     if (fix?.json?.post_text) { costs.push(fix); r = { ...fix, json: { ...fix.json, benchmark: fix.json.benchmark || r.json.benchmark, hook_options: fix.json.hook_options?.length ? fix.json.hook_options : r.json.hook_options } }; revised = true; }
   }
-  // 남은 기계적 문제(이모지·느낌표·대시 등)는 서버에서 정리
-  let cleaned = humanize.cleanup(r.json.post_text);
+  // 남은 기계적 문제(이모지·느낌표·대시 등)는 서버에서 정리. 재작성 후에도 댓글 유도 문장이 남았으면 그 줄을 빼고(아래에서 줄 수를 다시 맞춤)
+  let cleaned = humanize.stripCommentBait(humanize.cleanup(r.json.post_text));
   // 재작성 후에도 줄 수·글자 수가 다르면: 저가 모델로 모양만 다듬기(약 2원) → 그래도 다르면 자연스러운 자리에서 서버가 맞춤
   let shaped = null;
   if (shapeIssues(cleaned, shape).length) {
@@ -602,6 +607,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
     }
     if (shapeIssues(cleaned, shape).length) { cleaned = fitShape(cleaned, shape); shaped = 'server'; }
   }
+  if (humanize.commentBait(cleaned)) { const s2 = humanize.stripCommentBait(cleaned); if (s2 !== cleaned) { cleaned = fitShape(s2, shape); shaped = 'server'; } }
   check = humanize.detect(cleaned, humanOpts);
   const totalKrw = costs.reduce((acc, c) => acc + (c.cost.krw || 0), 0);
   costs.forEach((c, i) => {
@@ -621,7 +627,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   // 다른 첫 줄 후보 (화면에서 눌러 바꿀 수 있게): 고른 첫 줄과 같은 건 빼고 정리
   const hookOptions = (Array.isArray(r.json.hook_options) ? r.json.hook_options : [])
     .map((o) => ({ type: hookLabel(o?.type) ? o.type : null, text: humanize.cleanup(String(o?.text || '').split('\n')[0]).trim().slice(0, 40) }))
-    .filter((o) => o.text && o.text.replace(/\s/g, '') !== firstNow.replace(/\s/g, '')).slice(0, 3)
+    .filter((o) => o.text && !humanize.commentBait(o.text) && o.text.replace(/\s/g, '') !== firstNow.replace(/\s/g, '')).slice(0, 3)
     .map((o) => ({ ...o, label: hookLabel(o.type) }));
   const draft = { ...d, actually_used, style: style || per.style, pattern, pattern_label: pattern ? PATTERNS[pattern].label : null,
     hook_type: hookType, hook_label: hookLabel(hookType), hook_options: hookOptions,

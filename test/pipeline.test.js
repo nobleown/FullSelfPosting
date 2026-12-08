@@ -3232,13 +3232,14 @@ test('말투: 설정한 말투로 통일(반말 섞임·명사+요·전언 반�
   creds.remove(OWNER, 'anthropic');
   const p1 = bodies[0].messages[0].content;
   assert.ok(p1.includes('[말투 — 반드시 지키기: 다정한 존댓말]') && p1.includes('"요"만 붙이는 게 아니에요'), '말투 기준을 구체적으로');
-  assert.ok(p1.includes('물어보실까 봐 댓글에 남겨 둘게요') && !p1.includes('궁금한 사람은 댓글 봐'), '마무리 예시도 존댓말');
+  assert.ok(p1.includes('왜 이제야 나왔을까요') && !p1.includes('왜 이제 나온 거냐'), '마무리 예시도 존댓말');
+  assert.ok(p1.includes('본문 어디에도 쓰지 마세요') && !p1.includes('댓글을 열어볼') && !p1.includes('댓글에서 확인하게'), '본문에 댓글 유도 금지 (예전 "댓글 보게" 지시는 없음)');
   assert.ok(p1.includes('본문과 같은 말투(다정한 존댓말)') && p1.includes('솔이에요'), '첫 댓글 소개 문장도 존댓말');
   const fixAsk = bodies[1].messages[0].content;
   assert.ok(/반말 문장이 섞여/.test(fixAsk) && /comment_hook/.test(fixAsk), '고칠 점에 반말 섞임·댓글 문장 전달');
   assert.ok(d.human_check.ok && d.human_check.revised);
-  assert.match(d.comment_text, /✅ 이럴 때 좋아요\n/, '첫 댓글 제목도 존댓말');
-  assert.match(d.comment_text, /원목 보드예요/);
+  assert.ok(d.comment_text.startsWith('[광고]\n양면으로 쓰는 원목 보드예요\n\n'), d.comment_text);
+  assert.ok(!d.comment_text.includes('이럴 때 좋아'), '기본 양식에는 상황 목록 없음');
 });
 
 // 실제 사례: 이미 여러 번 만든 상품에서 "예상 제작비 86원이 상한을 초과(최대 85원)" → 이 상품 한도만 올려 이번 제작 최대 100원
@@ -3354,7 +3355,45 @@ test('첫 댓글: 바로 게시하지 않고 기다렸다 처리 완료 확인, 
 });
 
 // 사용자 요청: 첫 댓글에 쿠팡 링크 미리보기 카드가 나오지 않게 (글자만 있는 글의 첫 링크에만 카드가 붙음 → 상품 사진을 붙임)
-test('첫 댓글: 고른 쿠팡 상품 사진을 붙여 사진 댓글로 (링크 미리보기 카드 없음), WebP는 JPEG로, 사진 처리 오류면 글자 댓글로', async () => {
+// 사용자 요청: 댓글 사진은 쿠팡 상품 사진이 아니라 본문 사진으로 (본문과 어울리게)
+test('첫 댓글 사진 = 본문 사진: 표지 → 본문 첫 사진 (다시 받거나 변환하지 않음), 영상뿐이면 영상 첫 장면 캡처(재사용)', async () => {
+  const assets = require('../server/services/assets');
+  const cp = require('node:child_process');
+  const path = require('node:path');
+  const pid = Number(db.run("INSERT INTO products (owner_id, title, stage) VALUES (?, '댓글 본문 사진', 'done')", OWNER).lastInsertRowid);
+  const cid = Number(db.run("INSERT INTO coupang_candidates (product_id, coupang_product_id, name, price, image, url, is_rocket, score, verdict, evidence, image_view) VALUES (?, '6666', '보드', 1000, 'https://img/cmt2/230x230ex/a.jpg', 'x', 0, 90, 'same', '[]', 'visible')", pid).lastInsertRowid);
+  db.run('UPDATE products SET matched_candidate_id = ? WHERE id = ?', cid, pid);
+  const jpg = (c) => { const f = path.join(dir, `body-${c}.jpg`); cp.execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', `color=c=${c}:s=640x800`, '-frames:v', '1', f]); return fs.readFileSync(f); };
+  const mp4 = path.join(dir, 'body.mp4');
+  cp.execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=s=320x568:r=30:d=2', '-pix_fmt', 'yuv420p', mp4]);
+  const save = (o) => assets.saveBuffer({ ownerId: OWNER, productId: pid, kind: 'original_image', sourceType: 'xiaohongshu', rights: 'unverified', ...o });
+  const a1 = await save({ buffer: jpg('red') });
+  const a2 = await save({ buffer: jpg('blue') });
+  const v = await save({ filePath: mp4, kind: 'original_video', rightsNote: '샤오홍슈 원본 영상' });
+  db.run('UPDATE media_assets SET is_cover = 1 WHERE id = ?', a2.id);
+  const job = (ids) => ({ product_id: pid, owner_id: OWNER, media_asset_ids: ids });
+  const before = db.one('SELECT COUNT(*) n FROM media_assets WHERE product_id = ?', pid).n;
+  const fetched = [];
+  const mk = mockFetch([[/^https:\/\/img\/cmt2\//, (u) => { fetched.push(u); return json(404, {}); }]]);
+  try {
+    assert.equal(await publisher.commentImage(job([v.id, a1.id, a2.id])), a2.id, '표지로 정한 본문 사진');
+    db.run('UPDATE media_assets SET is_cover = 0 WHERE id = ?', a2.id);
+    assert.equal(await publisher.commentImage(job([v.id, a1.id, a2.id])), a1.id, '표지가 없으면 본문 첫 사진 (영상 다음)');
+    assert.equal(db.one('SELECT COUNT(*) n FROM media_assets WHERE product_id = ?', pid).n, before, '본문 사진은 그대로 다시 씀 (새 소재 없음)');
+    // 본문이 영상뿐: 영상 첫 장면을 JPEG 로 캡처해 댓글에 (게시 목록에는 넣지 않음), 다음엔 재사용
+    const f1 = await publisher.commentImage(job([v.id]));
+    const fa = db.one('SELECT * FROM media_assets WHERE id = ?', f1);
+    assert.equal(fa.asset_type, 'image');
+    assert.equal(fa.mime, 'image/jpeg');
+    assert.equal(fa.include_in_post, 0);
+    assert.match(fa.rights_note, new RegExp(`영상 #${v.id} 첫 장면 · 첫 댓글용`));
+    assert.equal(fa.source_type, 'xiaohongshu', '출처·권리 표시는 영상 그대로');
+    assert.equal(await publisher.commentImage(job([v.id])), f1, '한 번 만든 캡처 재사용');
+    assert.equal(fetched.length, 0, '본문 미디어가 있으면 쿠팡 사진은 받지 않음');
+  } finally { mk.restore(); }
+});
+
+test('첫 댓글: 본문에 사진·영상이 없을 때만 쿠팡 상품 사진 (링크 미리보기 카드 없음), WebP는 JPEG로, 사진 처리 오류면 글자 댓글로', async () => {
   const pid = Number(db.run("INSERT INTO products (owner_id, title, stage) VALUES (?, '댓글 사진', 'done')", OWNER).lastInsertRowid);
   const cid = Number(db.run("INSERT INTO coupang_candidates (product_id, coupang_product_id, name, price, image, url, is_rocket, score, verdict, evidence, image_view) VALUES (?, '5555', '양면 자석 보드', 39000, 'https://img/cmt/230x230ex/a.webp', 'x', 0, 90, 'same', '[]', 'visible')", pid).lastInsertRowid);
   db.run('UPDATE products SET matched_candidate_id = ? WHERE id = ?', cid, pid);
@@ -3420,7 +3459,7 @@ test('본문: 3줄·100자 이내 + 클릭 유도 패턴 — 지시문, 기준 �
   const long = '겨울엔 애가 집에만 있어서 놀거리 찾는 게 일이잖아\n\n아이방 한쪽에 양면 자석 보드 세워두니까\n마커 들고 커다랗게 원부터 그리더라\n지우개로 쓱 지우면 또 새 그림 시작이고\n어디 거냐고 물어볼까 봐 댓글에 남겨둠';
   const fit = writer.fitShape(long);
   assert.deepEqual(writer.shapeIssues(fit), [], fit);
-  assert.ok(fit.startsWith('겨울엔 애가') && fit.endsWith('댓글에 남겨둠'), '첫 줄 훅과 마지막 댓글 유도 줄은 살림');
+  assert.ok(fit.startsWith('겨울엔 애가') && fit.endsWith('댓글에 남겨둠'), '모양 맞추기는 첫 줄·마지막 줄을 살림 (댓글 유도 줄은 글 작성에서 따로 뺌)');
   assert.ok(fit.includes('세워두니까 마커 들고'), '이어 읽히는 줄끼리 잇기 (문장 중간을 자르지 않음)');
 
   db.run('UPDATE budget_ledger SET product_id = NULL WHERE product_id = ?', productId);
@@ -3433,7 +3472,8 @@ test('본문: 3줄·100자 이내 + 클릭 유도 패턴 — 지시문, 기준 �
   let mk = mockFetch([[/api\.anthropic\.com\/v1\/messages/, (u, o) => {
     bodies.push(JSON.parse(o.body));
     return bodies.length === 1 ? reply({ ...base, pattern: 'meme_trait', post_text: long })
-      : reply({ ...base, pattern: 'meme_trait', post_text: '싱크대 아래가 늘 엉망인 이유.\n안쪽 물건이 손에 안 닿아서였는데 슬라이드 선반이면 쏙 빠지네\n어디 거냐고 물어볼까 봐 댓글에 남겨둠' });
+      : reply({ ...base, pattern: 'meme_trait', post_text: '싱크대 아래가 늘 엉망인 이유.\n안쪽 물건이 손에 안 닿아서였는데 슬라이드 선반이면 쏙 빠지네\n이제 안쪽까지 한 번에 꺼낼 듯',
+        hook_options: [{ type: 'meme_trait', text: '정리 포기한 사람 특징' }, { type: 'meme_trait', text: '궁금하면 댓글 봐' }] });
   }]]);
   let d = await writer.generate(OWNER, productId, { persona: { tone: '친근한 반말' } });
   mk.restore();
@@ -3449,6 +3489,8 @@ test('본문: 3줄·100자 이내 + 클릭 유도 패턴 — 지시문, 기준 �
   assert.deepEqual(d.format_shortlist, ['meme_trait', 'fake_flaw', 'gukrule']);
   assert.ok(bodies[0].output_config.format.schema.required.includes('pattern'));
   assert.match(bodies[1].messages[0].content, /딱 3줄로 써야 해요\(지금 5줄, 빈 줄 있음\)/);
+  assert.match(bodies[1].messages[0].content, /댓글을 보거나 달게 하는 말\("댓글"\)/, '1차 글의 "댓글에 남겨둠"을 고칠 점으로 전달');
+  assert.deepEqual(d.hook_options.map((o) => o.text), ['정리 포기한 사람 특징'], '첫 줄 후보에서도 댓글 유도 문장은 뺌');
   assert.match(bodies[1].messages[0].content, /100자 이내여야 해요\(지금 1\d\d자\)/);
   assert.deepEqual(writer.shapeIssues(d.post_text), [], d.post_text);
   assert.equal(d.pattern, 'meme_trait');
@@ -3462,7 +3504,7 @@ test('본문: 3줄·100자 이내 + 클릭 유도 패턴 — 지시문, 기준 �
   const g2 = [];
   mk = mockFetch([
     [/api\.anthropic\.com\/v1\/messages/, (u, o) => { b2.push(JSON.parse(o.body)); return reply({ ...base, pattern: 'split_reaction', post_text: long }); }],
-    [/generativelanguage\.googleapis\.com/, (u, o) => { g2.push(JSON.parse(o.body)); return json(200, { candidates: [{ content: { parts: [{ text: JSON.stringify({ post_text: '책상 위에 흩어진 지우개 가루.\n이 작은 청소기로 한 번에 정리되네\n어디 거냐고 물어볼까 봐 댓글에 남겨둠' }) }] }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 50 } }); }],
+    [/generativelanguage\.googleapis\.com/, (u, o) => { g2.push(JSON.parse(o.body)); return json(200, { candidates: [{ content: { parts: [{ text: JSON.stringify({ post_text: '책상 위에 흩어진 지우개 가루.\n이 작은 청소기로 한 번에 정리되네\n손바닥만 한데 할 일은 다 함' }) }] }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 50 } }); }],
   ]);
   d = await writer.generate(OWNER, pid2, { persona: { tone: '친근한 반말' } });
   mk.restore();
@@ -3482,7 +3524,12 @@ test('본문: 3줄·100자 이내 + 클릭 유도 패턴 — 지시문, 기준 �
   creds.remove(OWNER, 'anthropic');
   assert.equal(d.shape.fixed_by, 'server');
   assert.deepEqual(writer.shapeIssues(d.post_text), [], d.post_text);
+  assert.ok(!/댓글/.test(d.post_text), `재작성 후에도 남은 댓글 유도 줄은 서버가 빼고 3줄로 맞춤: ${d.post_text}`);
+  assert.ok(d.post_text.startsWith('겨울엔 애가'), '첫 줄 훅은 살림');
   assert.ok(d.validation.ok, JSON.stringify(d.validation));
+  // 직접 고친 글에 댓글 유도 문장이 있으면 경고
+  const w = writer.validateDraft({ post_text: '이건 반칙이지\n음악에 불빛까지\n궁금하면 댓글 확인', comment_text: `[광고]\n소개\n\n${settings.getSection('publishing').disclosure_text}` }).warnings;
+  assert.ok(w.some((i) => i.code === 'COMMENT_BAIT'), JSON.stringify(w));
 });
 
 test('첫 줄 후킹: 인기 글 반응(댓글·리포스트·공유 가중) 분석 → 유형별 비중·배수는 서버 계산, 하루 캐시, 글 작성에 반영·후보 바꾸기', async () => {

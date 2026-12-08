@@ -3355,6 +3355,35 @@ test('첫 댓글: 바로 게시하지 않고 기다렸다 처리 완료 확인, 
 });
 
 // 사용자 요청: 첫 댓글에 쿠팡 링크 미리보기 카드가 나오지 않게 (글자만 있는 글의 첫 링크에만 카드가 붙음 → 상품 사진을 붙임)
+// 사용자 요청: "👇👇 영상 속 제품과 비슷한 상품 👇👇" 줄은 이미 저장된 글감·예약 글에서도 빼기
+test('첫 댓글 예전 안내 줄 정리: 예전 기본 양식 글감은 새 양식으로, 그 밖에는 안내 줄만 빼고, 예약·게시 때도 다시 뺌', async () => {
+  const disc = settings.getSection('publishing').disclosure_text;
+  const L = 'https://link.coupang.com/a/OLD1';
+  const old1 = `[광고] ${disc}\n\n📌 접어서 들고 다니는 선풍기야\n\n👇👇 영상 속 제품과 비슷한 상품 👇👇\n${L}\n${L}\n${L}\n\n✅ 이럴 때 좋아\n- 캠핑 갈 때`;
+  const mkP = (draft) => Number(db.run("INSERT INTO products (owner_id, title, stage, affiliate, draft) VALUES (?, '예전 댓글', 'write', ?, ?)", OWNER, JSON.stringify({ shorten_url: L }), JSON.stringify(draft)).lastInsertRowid);
+  const pA = mkP({ post_text: '본문', comment_text: old1, comment_template: 1, comment_parts: { hook: '접어서 들고 다니는 선풍기야', uses: ['캠핑 갈 때'] } });
+  const edited = `${disc}\n\n제가 고른 선풍기\n👇👇 사진 속 제품 정보 👇👇\n${L}\n※ 영상 속 제품과 비슷한 상품이에요`;
+  const pB = mkP({ post_text: '본문', comment_text: edited, comment_template: 3 });
+  const pC = mkP({ post_text: '본문', comment_text: `[광고]\n새 양식\n\n${L}\n\n${disc}` });
+  const job = Number(db.run(`INSERT INTO publication_jobs (product_id, owner_id, media_asset_ids, post_text, comment_text, scheduled_at, dedupe_key, publication_status)
+    VALUES (?, ?, '[]', '본문', ?, ?, ?, 'scheduled')`, pA, OWNER, old1, new Date(Date.now() + 86400000).toISOString(), `legacy-${pA}`).lastInsertRowid);
+  const r = writer.cleanLegacyComments();
+  assert.deepEqual(r, { drafts: 2, rebuilt: 1, jobs: 1 });
+  const dA = JSON.parse(db.one('SELECT draft FROM products WHERE id = ?', pA).draft);
+  assert.equal(dA.comment_text, `[광고]\n접어서 들고 다니는 선풍기야\n\n${L}\n${L}\n${L}\n\n${disc}`, '예전 기본 양식 → 새 양식');
+  const dB = JSON.parse(db.one('SELECT draft FROM products WHERE id = ?', pB).draft);
+  assert.equal(dB.comment_text, `${disc}\n\n제가 고른 선풍기\n${L}`, '직접 고친 댓글은 안내 줄만 뺌');
+  assert.ok(JSON.parse(db.one('SELECT draft FROM products WHERE id = ?', pC).draft).comment_text.startsWith('[광고]\n새 양식'), '새 양식은 그대로');
+  const jc = db.one('SELECT comment_text FROM publication_jobs WHERE id = ?', job).comment_text;
+  assert.ok(!/👇|비슷한 상품/.test(jc) && jc.startsWith('[광고]\n접어서'), jc);
+  assert.deepEqual(writer.cleanLegacyComments(), { drafts: 0, rebuilt: 0, jobs: 0 }, '다시 돌려도 바뀌는 것 없음');
+  // 열려 있던 화면에서 예전 문구를 다시 저장·예약해도 안내 줄은 빠짐
+  assert.equal(writer.stripLegacyCommentLines(`a\n\n👇👇 영상 속 제품과 비슷한 상품 👇👇\n${L}`), `a\n\n${L}`);
+  assert.equal(writer.stripLegacyCommentLines(null), null);
+  assert.equal(writer.stripLegacyCommentLines(`👇 영상 속 제품 정보 ${L}\n${disc}`), `${L}\n${disc}`, '같은 줄의 링크는 남김');
+  db.run('DELETE FROM publication_jobs WHERE id = ?', job);
+});
+
 // 사용자 요청: 댓글 사진은 쿠팡 상품 사진이 아니라 본문 사진으로 (본문과 어울리게)
 test('첫 댓글 사진 = 본문 사진: 표지 → 본문 첫 사진 (다시 받거나 변환하지 않음), 영상뿐이면 영상 첫 장면 캡처(재사용)', async () => {
   const assets = require('../server/services/assets');

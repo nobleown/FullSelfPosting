@@ -1508,7 +1508,11 @@ async function stepWrite(env) {
   };
   const validate = debounce(async () => {
     const hookPick = hk.dirty ? { type: hk.type, options: hk.options } : undefined;
-    try { validation = (await api.post(`/products/${id}/draft/validate`, { post_text: post.value, comment_text: cmt.value, actually_used: used.checked, media_asset_ids: preview.media.map((a) => a.id), hook: hookPick })).validation; if (hookPick) hk.dirty = false; } catch { validation = null; }
+    try {
+      const r = await api.post(`/products/${id}/draft/validate`, { post_text: post.value, comment_text: cmt.value, actually_used: used.checked, media_asset_ids: preview.media.map((a) => a.id), hook: hookPick });
+      validation = r.validation; if (hookPick) hk.dirty = false;
+      if (typeof r.comment_text === 'string' && r.comment_text !== cmt.value) { cmt.value = r.comment_text; sync(); } // 서버가 뺀 예전 안내 줄 반영
+    } catch { validation = null; }
     drawVal();
   }, 450);
   post.oninput = () => { sync(); validate(); }; cmt.oninput = () => { sync(); validate(); }; used.onchange = validate;

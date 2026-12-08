@@ -586,12 +586,13 @@ r.post('/products/:id/draft/validate', (req, res) => {
   const aff = db.J(p.affiliate, {});
   const ids = (req.body.media_asset_ids || []).map(Number);
   const hasAi = ids.length ? !!db.one(`SELECT id FROM media_assets WHERE id IN (${ids.map(() => '?').join(',')}) AND ai_generated = 1`, ...ids) : false;
-  const v = writer.validateDraft({ post_text: req.body.post_text, comment_text: req.body.comment_text, actually_used: !!req.body.actually_used, link_url: aff.shorten_url, hasAiMedia: hasAi });
+  const comment = writer.stripLegacyCommentLines(req.body.comment_text); // 예전 양식 안내 줄(👇👇 …)은 저장하지 않음
+  const v = writer.validateDraft({ post_text: req.body.post_text, comment_text: comment, actually_used: !!req.body.actually_used, link_url: aff.shorten_url, hasAiMedia: hasAi });
   const prevDraft = typeof p.draft === 'string' ? db.J(p.draft, {}) : (p.draft || {});
   // 화면에서 첫 줄 후보로 바꾼 경우: 고른 후킹 유형·남은 후보를 같이 저장 (계정별 후킹 성과 집계에 씀)
   const hook = req.body.hook && typeof req.body.hook === 'object' ? writer.hookChoice(prevDraft, req.body.hook) : null;
-  products.patch(uid(req), p.id, { draft: { ...prevDraft, post_text: req.body.post_text, comment_text: req.body.comment_text, actually_used: !!req.body.actually_used, validation: v, ...(hook || {}) } });
-  res.json({ validation: v });
+  products.patch(uid(req), p.id, { draft: { ...prevDraft, post_text: req.body.post_text, comment_text: comment, actually_used: !!req.body.actually_used, validation: v, ...(hook || {}) } });
+  res.json({ validation: v, ...(comment !== req.body.comment_text ? { comment_text: comment } : {}) });
 });
 r.post('/products/:id/draft/assemble', (req, res) => {
   const p = products.getOwned(int(req.params.id), uid(req));

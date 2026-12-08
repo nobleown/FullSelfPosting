@@ -363,6 +363,51 @@ function buildComment(p, templateId, parts) {
   return out.replace(/\n{3,}/g, '\n\n').trim();
 }
 
+/**
+ * 예전 양식이 남긴 안내 줄 ("👇👇 영상 속 제품과 비슷한 상품 👇👇", "👇👇 사진 속 제품 정보 👇👇", "※ 영상 속 제품과 비슷한 상품이에요").
+ * 사용자 요청으로 댓글에 넣지 않는다. 이미 저장된 글감·예약 글에 남아 있으면 저장·예약·게시할 때 뺀다.
+ */
+const LEGACY_COMMENT_LINE = /👇|속\s*제품과\s*비슷한\s*상품|속\s*제품\s*정보/;
+function stripLegacyCommentLines(text) {
+  if (text == null) return text;
+  const t = String(text);
+  if (!LEGACY_COMMENT_LINE.test(t)) return t;
+  // 안내 줄은 빼되, 같은 줄에 링크가 있으면 링크만 남김
+  const out = t.split('\n').map((l) => (LEGACY_COMMENT_LINE.test(l) ? (l.match(/https?:\/\/\S+/g) || []).join(' ') || null : l))
+    .filter((l) => l !== null).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  return out || t;
+}
+/** 예전 기본 양식(📌 소개 + 👇👇 헤더 + 링크 + ✅ 이럴 때 좋아)으로 자동 작성된 댓글이면 지금 기본 양식으로 다시 만들고, 아니면 안내 줄만 뺀다 */
+function refreshLegacyComment(p, text) {
+  const t = String(text || '');
+  if (!LEGACY_COMMENT_LINE.test(t)) return { text, rebuilt: false };
+  const d = typeof p.draft === 'string' ? db.J(p.draft, {}) : (p.draft || {});
+  const link = db.J(p.affiliate, {}).shorten_url;
+  if (/^\[광고\]/.test(t) && t.includes('📌') && /👇👇/.test(t) && link && t.includes(link)) return { text: buildComment(p, 1, d.comment_parts), rebuilt: true };
+  return { text: stripLegacyCommentLines(t), rebuilt: false };
+}
+/** 이미 저장된 글감·아직 댓글을 달지 않은 예약 글에서 예전 안내 줄 정리 (서버 시작 때. 여러 번 돌아도 결과 같음) */
+function cleanLegacyComments() {
+  const like = "(%s LIKE '%👇%' OR %s LIKE '%제품과 비슷한 상품%' OR %s LIKE '%속 제품 정보%')";
+  const cond = (col) => like.replace(/%s/g, col);
+  let drafts = 0; let rebuilt = 0; let jobs = 0;
+  for (const p of db.all(`SELECT * FROM products WHERE draft IS NOT NULL AND ${cond('draft')}`)) {
+    const d = db.J(p.draft, {});
+    if (!d.comment_text || !LEGACY_COMMENT_LINE.test(d.comment_text)) continue;
+    const r = refreshLegacyComment(p, d.comment_text);
+    db.run('UPDATE products SET draft = ? WHERE id = ?', db.S({ ...d, comment_text: r.text, ...(r.rebuilt ? { comment_template: 1 } : {}) }), p.id);
+    drafts++; if (r.rebuilt) rebuilt++;
+  }
+  for (const j of db.all(`SELECT id, product_id, comment_text FROM publication_jobs WHERE comment_id IS NULL AND comment_text IS NOT NULL AND ${cond('comment_text')}`)) {
+    const p = db.one('SELECT * FROM products WHERE id = ?', j.product_id);
+    const c = p ? refreshLegacyComment(p, j.comment_text).text : stripLegacyCommentLines(j.comment_text);
+    db.run('UPDATE publication_jobs SET comment_text = ? WHERE id = ?', c, j.id);
+    jobs++;
+  }
+  if (drafts || jobs) console.log(`[comment] 예전 댓글 안내 줄 정리: 글감 ${drafts}개(새 양식으로 ${rebuilt}개) · 예약 ${jobs}개`);
+  return { drafts, rebuilt, jobs };
+}
+
 /** 링크로 만든 상품에서 쿠팡 상품이 원본과 '비슷한 상품'으로 골라졌는지 */
 function similarMatch(p) {
   const attrs = typeof p?.attributes === 'string' ? db.J(p.attributes, {}) : (p?.attributes || {});
@@ -679,4 +724,4 @@ function hookChoice(prev, { type, options } = {}) {
   return { hook_type: t, hook_label: label(t), hook_options: opts };
 }
 
-module.exports = { hookChoice, PATTERNS, FORMAT_IDS, enabledFormats, formatShortlist, recentPatterns, postShape, shapeIssues, fitShape, splitNatural, generate, references, assemble, validateDraft, findFakeReview, hasDisclosure, buildComment, getPersona, savePersona, STYLES, COMMENT_TEMPLATES, MAX_POST };
+module.exports = { stripLegacyCommentLines, refreshLegacyComment, cleanLegacyComments, hookChoice, PATTERNS, FORMAT_IDS, enabledFormats, formatShortlist, recentPatterns, postShape, shapeIssues, fitShape, splitNatural, generate, references, assemble, validateDraft, findFakeReview, hasDisclosure, buildComment, getPersona, savePersona, STYLES, COMMENT_TEMPLATES, MAX_POST };

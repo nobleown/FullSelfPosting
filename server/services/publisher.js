@@ -84,7 +84,7 @@ function schedule(ownerId, productId, { scheduled_at, media_asset_ids, post_text
     db.run('DELETE FROM publication_jobs WHERE id = ?', dup.id);
   }
   const r = db.run(`INSERT INTO publication_jobs (product_id, owner_id, media_asset_ids, post_text, comment_text, scheduled_at, dedupe_key, account_id) VALUES (?,?,?,?,?,?,?,?)`,
-    productId, ownerId, db.S(ids), post_text, comment_text || null, when.toISOString(), dedupe, accountId);
+    productId, ownerId, db.S(ids), post_text, writer.stripLegacyCommentLines(comment_text) || null, when.toISOString(), dedupe, accountId);
   products.patch(ownerId, productId, { stage: 'schedule' });
   return decorate(db.one('SELECT * FROM publication_jobs WHERE id = ?', r.lastInsertRowid));
 }
@@ -296,9 +296,11 @@ async function doComment(p) {
       if (c.comment_image === undefined && !c.comment_image_failed) {
         try { c.comment_image = await commentImage(p); } catch (e) { logError(p.owner_id, 'publish', e, { publication_id: p.id, step: 'comment_image' }); c.comment_image = null; }
       }
+      // 예전 양식의 안내 줄("👇👇 영상 속 제품과 비슷한 상품 👇👇" 등)이 남아 있으면 빼고 올림
+      const text = writer.stripLegacyCommentLines(p.comment_text);
       const params = c.comment_image
-        ? { media_type: 'IMAGE', image_url: mediaUrl(c.comment_image), text: p.comment_text, reply_to_id: p.platform_post_id }
-        : { media_type: 'TEXT', text: p.comment_text, reply_to_id: p.platform_post_id };
+        ? { media_type: 'IMAGE', image_url: mediaUrl(c.comment_image), text, reply_to_id: p.platform_post_id }
+        : { media_type: 'TEXT', text, reply_to_id: p.platform_post_id };
       c.comment = await threads.createContainer(p.owner_id, params, acct);
       c.comment_next = later(COMMENT.checkMs); // 처리될 시간을 두고 다음 차례에 상태 확인 후 게시
       setState(p.id, { platform_container_ids: c, publication_status: 'publishing' });

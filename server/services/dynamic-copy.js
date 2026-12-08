@@ -64,5 +64,14 @@ function selectCandidate(json,check){
  const valid=rows.filter(x=>x&&typeof x.post_text==='string'&&typeof x.comment_hook==='string'&&Number.isFinite(x.score)&&x.score>=0&&x.score<=100).sort((a,b)=>b.score-a.score).filter(x=>{const k=norm(x.post_text.split('\n')[0]);if(!k||seen.has(k))return false;seen.add(k);return check(x);});
  return {candidate:valid[0]||null,count:rows.length,valid_count:valid.length,alternatives:valid.slice(1,4).map(x=>x.post_text.split('\n')[0])};
 }
+function performance(db,ownerId,accountId){
+  return db.all(`SELECT pj.post_text,pj.comment_text,pj.published_at,pm.views,pm.likes,pm.replies,pm.reposts,
+      (SELECT SUM(cm.clicks) FROM coupang_metrics cm WHERE cm.owner_id=pj.owner_id AND cm.product_id=pj.product_id) AS clicks,
+      (SELECT SUM(cm.orders) FROM coupang_metrics cm WHERE cm.owner_id=pj.owner_id AND cm.product_id=pj.product_id) AS orders
+    FROM publication_jobs pj LEFT JOIN post_metrics pm ON pm.kind='shop' AND pm.ref_id=pj.id AND pm.owner_id=pj.owner_id
+    WHERE pj.owner_id=? AND (? IS NULL OR pj.account_id=?) AND pj.published_at>=? AND pj.platform_post_id IS NOT NULL
+    ORDER BY pj.published_at DESC LIMIT 20`,ownerId,accountId,accountId,new Date(Date.now()-30*DAY).toISOString())
+    .filter(x=>x.views!=null||x.clicks!=null||x.likes!=null).map(x=>({...x,post_text:clean(x.post_text),comment_text:clean(x.comment_text)}));
+}
 function summary(r){const {posts,comments,...meta}=r;return {...meta,sources:posts.map(x=>({url:x.url||null,posted_at:x.posted_at,provider:x.source_provider||'cache'}))};}
-module.exports={ID,keywords,selectPosts,commentExamples,research,prompt,recentComments,repeated,selectCandidate,summary};
+module.exports={ID,keywords,selectPosts,commentExamples,research,prompt,recentComments,repeated,selectCandidate,performance,summary};

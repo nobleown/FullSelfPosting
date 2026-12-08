@@ -1496,7 +1496,7 @@ async function stepWrite(env) {
         <div><div class="hint">직업</div><div class="chips">${chips('job', ['직장인', '자영업', '사업', '주부', '학생', '무관'], persona.job)}</div></div>
         <div><div class="hint">말투</div><div class="chips">${chips('tone', ['친근한 반말', '다정한 존댓말', '담백한 정보체', '유머러스'], persona.tone)}</div></div>
       </div></div>
-    <div class="card"><div class="card-head"><div><h2>벤치마킹할 인기 글</h2><div class="hint">실제로 반응이 좋았던 쇼핑 글이에요. 체크한 글의 훅·구조·말투를 분석해 이 상품에 맞게 새로 써요. (최대 5개)</div></div></div>
+    <div class="card"><div class="card-head"><div><h2>벤치마킹할 인기 글</h2><div class="hint">기존 저장 글 목록이에요. 자동 모드는 이 목록과 별도로 최근 7일의 실제 Threads 글을 검색해요. 수동 포맷은 체크한 참고 글을 활용해요.</div></div></div>
       ${refs.length ? `<div class="stack" id="refs" style="gap:8px">${refs.map((r) => `<label class="ref-item ${refChecked.has(r.id) ? 'on' : ''}" style="display:flex;gap:10px;align-items:flex-start;border:1px solid var(--border);border-radius:12px;padding:10px;cursor:pointer">
         <input type="checkbox" data-ref="${r.id}" ${refChecked.has(r.id) ? 'checked' : ''} style="margin-top:3px">
         <div style="min-width:0;flex:1"><div class="row" style="gap:6px;font-size:12.5px"><b>@${esc(r.username || '알 수 없음')}</b>${r.source ? '<span class="badge brand">이 상품을 찾은 원본 글</span>' : ''}<span class="faint">♥ ${n(r.like_count)} · 💬 ${n(r.reply_count)}</span>${r.url ? `<a href="${esc(r.url)}" target="_blank" rel="noopener" class="faint" onclick="event.stopPropagation()">원본</a>` : ''}</div>
@@ -1504,10 +1504,10 @@ async function stepWrite(env) {
     : '<div class="hint">아직 수집된 인기 쇼핑 글이 없어요. 인기 쇼핑 스레드에서 "지금 수집"을 하면 여기 예시로 나와요. (예시 없이도 AI 느낌 방지 규칙은 항상 적용돼요)</div>'}
     </div>
     ${p().attributes?.creative ? `<div class="concept-card" style="margin-bottom:14px"><b>🎯 이번 콘셉트 · ${esc(p().attributes.creative.label)}</b><div class="hint" style="margin-top:4px">이미지 장면(${esc(p().attributes.creative.scene_ko || '')})과 어울리게 본문을 써요. 최근 글과 다른 방식으로 시작해요.</div></div>` : ''}
-    <div class="card"><div class="card-head"><div><h2>본문 포맷</h2><div class="hint">켜 둔 포맷 중에서 이 상품에 가장 잘 맞는 포맷을 골라 써요(순서대로 돌리지 않아요). 첫 줄은 상품에 맞게 조금씩 바꿔요.</div></div></div>
+    <div class="card"><div class="card-head"><div><h2>본문 포맷</h2><div class="hint">자동 모드는 작성할 때마다 최신 쇼핑 글과 댓글을 분석하여 자유 형식으로 써요. 아래 포맷은 직접 선택할 때만 사용해요.</div></div></div>
       <details style="margin-top:4px"><summary>포맷 켜고 끄기 · <span id="fmtCount">${formats.filter((f) => formatsOn.includes(f.id)).length}개 켜짐</span> (예시 보기)</summary>
       <div class="gen-grid" id="fmts" style="margin-top:10px">${formats.map((f) => `<label class="gen ${formatsOn.includes(f.id) ? 'on' : ''}" style="cursor:pointer"><span class="row" style="gap:6px"><input type="checkbox" data-fmt="${f.id}" ${formatsOn.includes(f.id) ? 'checked' : ''}><b>${f.no}. ${esc(f.label)}</b></span><small style="white-space:pre-line">${esc(f.ex.replace(/⏎/g, '\n'))}</small></label>`).join('')}</div></details>
-      ${d.trend_research ? `<div class="hint">트렌드 조사: ${esc(d.trend_research.status === "live" ? "실시간 수집" : d.trend_research.status === "cached" ? "저장 자료 대체" : "자료 없음")} · 본문 ${Number(d.trend_research.sample_count)||0}개 · 댓글 ${Number(d.trend_research.comment_count)||0}개${d.trend_research.errors?.length ? " · 일부 수집 실패" : ""}${d.copy_candidates ? ` · 후보 ${Number(d.copy_candidates.count)||0}개 / 검수 통과 ${Number(d.copy_candidates.valid_count)||0}개` : ""}</div>` : ""}<div class="row" style="margin-top:10px;gap:8px"><span class="hint">이번 글 포맷</span><select class="input" id="fmtPick" style="flex:none;width:auto"><option value="">자동 (상품에 맞게)</option>${formats.map((f) => `<option value="${f.id}" ${d.format_forced && d.pattern === f.id ? 'selected' : ''}>${f.no}. ${esc(f.label)}</option>`).join('')}</select></div>
+      ${d.trend_research ? `<div class="hint">트렌드 조사: ${esc(d.trend_research.status === "live" ? "실시간 수집" : d.trend_research.status === "cached" ? "저장 자료 대체" : "자료 없음")} · 본문 ${Number(d.trend_research.sample_count)||0}개 · 댓글 ${Number(d.trend_research.comment_count)||0}개${d.trend_research.errors?.length ? " · 일부 수집 실패" : ""}${d.copy_candidates ? ` · 후보 ${Number(d.copy_candidates.count)||0}개 / 검수 통과 ${Number(d.copy_candidates.valid_count)||0}개${d.copy_candidates.quality_target_met ? ' · 품질 목표 충족' : ' · 품질 목표 미확인, 직접 검토 필요'}` : ""}</div>` : ""}<div class="row" style="margin-top:10px;gap:8px"><span class="hint">이번 글 포맷</span><select class="input" id="fmtPick" style="flex:none;width:auto"><option value="">자동 (최신 트렌드 · 자유 형식)</option>${formats.map((f) => `<option value="${f.id}" ${d.format_forced && d.pattern === f.id ? 'selected' : ''}>${f.no}. ${esc(f.label)}</option>`).join('')}</select></div>
       <label class="row hint" style="margin-top:10px"><input type="checkbox" id="used" ${st.used ? 'checked' : ''}> 이 상품을 실제로 사용해 봤어요 (체크하면 실사용 후기처럼 써요. 써 본 경험을 아래 추가 요청에 한 줄 적어 주면 살려 써요. 체크하지 않으면 직접 본 사람 말투로 쓰고, 써 본 경험은 지어내지 않아요)</label>
       <div class="row" style="margin-top:10px"><input class="input" id="extra" placeholder="AI 주제·추가 요청 (선택) 예: 자취방 좁은 공간 강조" style="flex:1;min-width:200px">
         <button class="btn primary" id="gen" data-busy="작성 중…">${icon('spark')}${d.post_text ? '다시 만들기' : 'AI로 만들기'}</button></div>
@@ -1526,9 +1526,9 @@ async function stepWrite(env) {
     preview.text = post.value; preview.comment = cmt.value; env.drawPreview();
     const lines = post.value.split('\n').map((l) => l.trim()).filter(Boolean);
     const n = [...lines.join('')].length;
-    const off = lines.length !== shape.lines || n > shape.max || /\n[ \t]*\n/.test(post.value.trim());
+    const off = d.shape?.adaptive ? n > shape.max : lines.length !== shape.lines || n > shape.max || /\n[ \t]*\n/.test(post.value.trim());
     const c = body.querySelector('#cnt');
-    c.textContent = `${n}자 · ${lines.length}줄 (기준 ${shape.lines}줄 · ${shape.max}자)`;
+    c.textContent = `${n}자 · ${lines.length}줄 (${d.shape?.adaptive ? '자유 줄바꿈' : `기준 ${shape.lines}줄`} · ${shape.max}자)`;
     c.style.color = off ? 'var(--warn)' : '';
   };
   const drawVal = () => {

@@ -1406,4 +1406,25 @@ async function runProbeCap() {
   log('probecap 끝');
 }
 
-module.exports = { runProbeCap, runProbeLink, runProbeDraw, runProbeSpend, runProbeSpendFix, runProbeSb, runProbeProjClean, runProbeProj2, runProbeProj, runProbeStats, runProbeOptics, runProbeWm, runProbePrompt, runProbeSet, runProbeClip, runProbeCost, runProbeJob, runProbeCp, runProbeImg, runProbeVid, run, run3, runImages, runFix, runProbe, runProbeIg, runProbeIg2, runProbeNaver, runProbeDisc, runProbeDisc2 };
+/**
+ * 점검(읽기 전용, 유료 호출 없음): 최근 반응 좋은 쇼핑 글 본문을 로그로 (후킹 첫 줄 분석용). 작성자 이름은 남기지 않는다.
+ */
+async function runProbeHooks(runId) {
+  const done = db.one("SELECT value FROM settings WHERE key = 'demo_run'");
+  if (done && db.J(done.value, {}).id === runId) { log('이미 실행한 데모 ID', runId); return; }
+  db.run(`INSERT INTO settings (key, value, updated_at) VALUES ('demo_run', ?, ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`, db.S({ id: runId, at: db.now() }), db.now());
+  const owner = db.one("SELECT id FROM users WHERE role = 'admin' ORDER BY id LIMIT 1")?.id;
+  const since = new Date(Date.now() - 60 * 86400000).toISOString();
+  const score = '(COALESCE(like_count,0) + 2*COALESCE(reply_count,0) + 3*COALESCE(repost_count,0) + 3*COALESCE(quote_count,0))';
+  const base = `FROM threads_posts WHERE owner_id = ? AND platform = 'threads' AND is_shopping = 1 AND (item_type IS NULL OR item_type = 'product')
+    AND text IS NOT NULL AND length(text) > 10 AND posted_at >= ?`;
+  const tot = db.one(`SELECT COUNT(*) n, MAX(posted_at) mx ${base}`, owner, since);
+  log('probehooks 최근 60일 쇼핑 글', tot.n, '최신', tot.mx);
+  const show = (tag, rows) => rows.forEach((r, k) => log(`probehooks ${tag}${k + 1} ♥${r.like_count ?? '?'} 💬${r.reply_count ?? '?'} ↻${r.repost_count ?? '?'} ${String(r.posted_at || '').slice(0, 10)} | ${short(r.text, 220)}`));
+  show('top', db.all(`SELECT * ${base} ORDER BY ${score} DESC LIMIT 70`, owner, since));
+  show('kit', db.all(`SELECT * ${base} AND (text LIKE '%수세미%' OR text LIKE '%싱크대%' OR text LIKE '%설거지%' OR text LIKE '%주방%' OR text LIKE '%물때%' OR text LIKE '%행주%') ORDER BY ${score} DESC LIMIT 30`, owner, since));
+  log('probehooks 끝');
+}
+
+module.exports = { runProbeHooks, runProbeCap, runProbeLink, runProbeDraw, runProbeSpend, runProbeSpendFix, runProbeSb, runProbeProjClean, runProbeProj2, runProbeProj, runProbeStats, runProbeOptics, runProbeWm, runProbePrompt, runProbeSet, runProbeClip, runProbeCost, runProbeJob, runProbeCp, runProbeImg, runProbeVid, run, run3, runImages, runFix, runProbe, runProbeIg, runProbeIg2, runProbeNaver, runProbeDisc, runProbeDisc2 };

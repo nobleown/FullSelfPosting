@@ -50,60 +50,70 @@ function shapeIssues(text, shape = postShape()) {
 
 /**
  * 본문 포맷 (사용자가 고른 9가지, 2026-12). 모든 상품을 이 포맷 안에서만 쓰고, 첫 줄은 머리말 예시를 상품·대상에 맞게 살짝 바꿔 쓴다.
- * 같은 포맷이 연달아 나오지 않게 코드가 최근에 덜 쓴 포맷 몇 개를 골라 주고, AI 는 그중 이 상품에 가장 맞는 하나를 고른다(pattern).
- * openers: 첫 줄 머리말 변형 예 (그대로 복사하지 말고 상품에 맞게) · ex: 3줄 예시 (⏎ = 줄바꿈)
+ * 순서대로 돌리지 않는다(사용자 요청 2026-12-08): 켜 둔 포맷 전부를 보여 주고, AI 가 이 상품에 맞는 정도를 포맷마다 매긴 뒤(format_fit)
+ * 가장 잘 맞는 포맷으로 쓴다(pattern). 점수가 같을 때만 최근 글에 쓴 포맷을 피한다.
+ * fit: 이 포맷이 잘 맞는 상품 · openers: 첫 줄 머리말 변형 예 (그대로 복사하지 말고 상품에 맞게) · ex: 3줄 예시 (⏎ = 줄바꿈)
  */
 const PATTERNS = {
   meme_trait: {
     label: '밈 공감형', no: 7,
+    fit: '쓸 사람 집단(아이 있는 집·자취생·반려인·캠핑족·직장인 등)이 뚜렷하고, 그 사람들이 공통으로 겪는 웃픈 일상 문제를 이 상품이 바로 풀어 줄 때. 누구나 쓰는 물건이거나 고충이 흐릿하면 낮게.',
     how: '"○○인 사람/집 특징"처럼 이 상품을 쓸 사람들의 공감 밈으로 시작 → 그 사람들이 흔히 겪는 웃픈 상황 한 줄 → 이 상품이 그걸 바꿔 준다는 가벼운 반전으로 맺기.',
     openers: ['아이 있는 집 특징', '자취 3년 차 특징', '요리 좀 하는 사람 특징', '고양이 키우는 집 국룰 특징', '출근 준비가 전쟁인 사람 특징'],
     ex: ['아이 있는 집 특징⏎거실 한쪽이 탈것 주차장이 됨⏎근데 이건 세워만 둬도 예뻐서 용서됨 ㅋㅋ', '자취 3년 차 특징⏎싱크대 위가 늘 꽉 차 있음⏎이거 하나면 자리가 좀 생길 듯'],
   },
   fake_flaw: {
     label: '단점 반전형', no: 8,
+    fit: '눈에 띄는 장점 하나가 아주 강해서, 그 장점 때문에 생기는 "행복한 문제"(너무 조용함·너무 재밌음·너무 편함)를 만들 수 있을 때.',
     how: '"단점 하나 있음"처럼 흠을 잡는 척 시작 → 그 단점이 사실은 장점 때문에 생기는 웃긴 문제 → 그 장점(확인된 특징) 한 줄로 반전.',
     openers: ['이거 단점 딱 하나 있음', '굳이 흠을 찾자면', '치명적인 문제 발견', '솔직히 별로인 점 하나'],
     ex: ['이거 단점 딱 하나 있음⏎애가 한번 올라타면 안 내려오려고 할 듯⏎사방으로 도는 바퀴에 음악이랑 불빛까지 나오니까', '굳이 흠을 찾자면⏎너무 조용해서 켜 둔 걸 자꾸 까먹을 듯⏎소리가 거의 안 난다는 게 이런 거구나'],
   },
   gukrule: {
     label: '국룰형', no: 11,
+    fit: '이런 상품을 고를 때 흔한 딜레마(예쁨 vs 실용·크기 vs 수납·튼튼함 vs 귀여움)가 있고, 이 상품이 둘 다 잡았다고 확인될 때.',
     how: '"○○ 고를 때 국룰"처럼 누구나 아는 법칙·딜레마를 던지고 → 보통은 둘 중 하나를 포기한다는 현실 → 이 상품은 둘 다 잡았다는 한 줄.',
     openers: ['애 장난감 고를 때 국룰', '수납함 살 때 국룰', '캠핑 갈 때 국룰', '선물 고를 때 국룰'],
     ex: ['애 장난감 고를 때 국룰⏎예쁜 건 금방 질리고, 재밌는 건 거실 분위기를 망침⏎근데 이건 둘 다 잡은 느낌', '수납함 살 때 국룰⏎많이 들어가면 투박하고 예쁘면 조금밖에 안 들어감⏎이건 그 사이 어딘가'],
   },
   split_reaction: {
     label: '반응 갈림형', no: 13,
+    fit: '처음 보면 정체가 헷갈리거나 반전이 있는 상품, 또는 원래 대상(아이·반려동물)이 아닌 사람(어른)까지 탐낼 만한 상품.',
     how: '"이거 보고 반응 딱 둘로 나뉨"처럼 사람들 반응을 둘로 나눠 보여주고, 두 번째 반응에 상품 매력을 담아 웃기게 맺기.',
     openers: ['이거 보고 반응 딱 둘로 나뉨', '이거 본 사람 반응 2가지', '이거 보여주면 꼭 두 부류로 갈림'],
     ex: ['이거 보고 반응 딱 둘로 나뉨⏎"애들 거네" 하고 넘기는 사람⏎"어른용은 없나" 찾아보는 사람 ㅋㅋ', '이거 본 사람 반응 2가지⏎"그냥 컵 아냐?" 하는 사람⏎뚜껑 열리는 거 보고 장바구니 여는 사람'],
   },
   daily_lesson: {
     label: '오늘의 깨달음형', no: 15,
+    fit: '정리·청소·살림·루틴처럼 습관이나 관점을 바꿔 주는 상품, 디자인·구조 하나가 결과를 바꾸는 상품.',
     how: '"오늘의 깨달음"처럼 짧은 명언투 머리말 → 이 상품을 보고 얻은 한 줄 결론(관점) → 그 근거가 되는 확인된 특징 하나.',
     openers: ['오늘의 깨달음', '오늘 배운 것', '인생 교훈 하나 추가', '오늘의 결론'],
     ex: ['오늘의 깨달음⏎애들 장난감도 결국 디자인이 다 함⏎흰색에 연두 하나로 분위기 끝', '오늘 배운 것⏎정리는 부지런함이 아니라 칸 문제였음⏎칸만 잘 나뉘어도 반은 끝나네'],
   },
   regret_flip: {
     label: '아쉬운 점 반전형', no: 17,
+    fit: '신기하거나 탐나는 상품이라 "왜 이제 봤지"·"어른용은 없음" 같은 아쉬움이 자연스러울 때.',
     how: '"아쉬운 점 하나"로 시작 → 아쉬운 이유가 사실은 너무 탐나서라는 반전(어른용이 없음·하나뿐임·더 일찍 못 봄 등) → 그렇게 느끼게 한 확인된 특징.',
     openers: ['이거 보고 아쉬운 점 하나', '딱 하나 아쉬운 거', '보다가 억울해진 점', '이것만은 좀 아쉽다'],
     ex: ['이거 보고 아쉬운 점 하나⏎어른 사이즈가 없음⏎바퀴가 사방으로 도는 거 보니까 나도 타보고 싶은데', '딱 하나 아쉬운 거⏎이걸 왜 이제야 봤냐는 거⏎버튼 하나로 접히는 거 보고 좀 억울해짐'],
   },
   jealous: {
     label: '질투 투정형', no: 18,
+    fit: '작고 평범한 물건인데 확인된 기능이 여러 개(3개 이상) 몰려 있을 때.',
     how: '"○○ 주제에"처럼 상품을 샘내는 투정으로 시작 → 갖춘 기능(확인된 특징)을 몰아서 나열 → "내 ○○보다 낫다"처럼 가벼운 자기 개그로 맺기.',
     openers: ['애들 장난감 주제에', '컵 하나 주제에', '청소기 주제에 너무한 거 아니냐', '쟤는 뭔데 이렇게 다 갖췄어'],
     ex: ['애들 장난감 주제에⏎음악에 불빛에 수납공간까지 다 있네⏎내 의자보다 낫다 진짜', '컵 하나 주제에⏎보온에 빨대에 손잡이까지 다 챙겼네⏎내 출근 가방보다 알차다'],
   },
   reverse_ban: {
     label: '역설 금지형', no: 19,
+    fit: '보면 갖고 싶어지는 상품: 아이가 조를 만한 장난감, 충동구매를 부르는 예쁜 소품, 가족이 사자고 할 만한 물건.',
     how: '"○○ 앞에서 보여주지 마세요"처럼 말리는 척 시작 → 보여주면 생길 일(사달라고 함·장바구니에 담김 등, "~할 듯"으로) → 이길 수 없는 이유인 확인된 특징.',
     openers: ['이거 아이 앞에서 보여주지 마세요', '배우자한테 이거 보여주면 안 됨', '장바구니 비울 때 이거 보지 마세요', '이건 그냥 모르는 게 나아요'],
     ex: ['이거 아이 앞에서 보여주지 마세요⏎보는 순간 사달라고 할 듯⏎음악이랑 불빛까지 나와서 이길 방법이 없음', '장바구니 비울 때 이거 보지 마세요⏎다시 채우게 될 듯⏎한 손으로 접히는 건 반칙이잖아'],
   },
   foul_play: {
     label: '반칙 항의형', no: 20,
+    fit: '여러 강점이 한꺼번에 겹치는 상품(예쁜데 실용적·작은데 기능 많음)이라 "이건 반칙"이라고 할 만할 때.',
     how: '"이건 반칙이지"처럼 항의하는 척 시작 → 반칙인 이유로 확인된 특징을 몰아주기 → "어떻게 안 좋아해" 같은 한마디로 맺기.',
     openers: ['이건 반칙이지', '이렇게 나오면 곤란하지', '누가 이렇게 만들래', '이건 좀 선 넘었다'],
     ex: ['이건 반칙이지⏎바퀴는 사방으로 돌고 음악에 불빛까지⏎애들이 어떻게 안 좋아해', '이렇게 나오면 곤란하지⏎예쁜데 수납까지 되면 고를 이유가 없잖아⏎이건 그냥 정답 같은데'],
@@ -121,23 +131,37 @@ function enabledFormats(list) {
   return on.length ? FORMAT_IDS.filter((x) => on.includes(x)) : [...FORMAT_IDS];
 }
 /**
- * 이번 글의 포맷 후보: 직접 고른 포맷이 있으면 그것만. 아니면 켜 둔 포맷 중 최근에 덜 쓴 순서로 n개
- * (바로 앞 2개 글에 쓴 포맷은 빼서 같은 시작이 반복되지 않게; 켜 둔 포맷이 적으면 바로 앞 글 것만 뺌)
+ * 이번 글의 포맷 후보: 직접 고른 포맷이 있으면 그것만, 아니면 켜 둔 포맷 전부 (돌려 쓰지 않고 상품에 맞는 것을 AI 가 고름)
  */
-function formatShortlist({ enabled = FORMAT_IDS, recent = [], forced = null, n = 3 } = {}) {
+function formatShortlist({ enabled = FORMAT_IDS, forced = null } = {}) {
   if (forced && PATTERNS[forced]) return [forced];
-  const on = enabledFormats(enabled);
-  const lastUse = (id) => { const k = recent.indexOf(id); return k < 0 ? Infinity : k; };
-  const skip = on.length > 3 ? recent.slice(0, 2) : on.length > 1 ? recent.slice(0, 1) : [];
-  const pool = on.filter((x) => !skip.includes(x));
-  return (pool.length ? pool : on).sort((x, y) => lastUse(y) - lastUse(x) || FORMAT_IDS.indexOf(x) - FORMAT_IDS.indexOf(y)).slice(0, n);
+  return enabledFormats(enabled);
+}
+/** 프롬프트에 보여 줄 순서: 늘 같은 포맷이 맨 앞에 있으면 그걸 고르기 쉬워서, 상품마다 시작 위치를 바꿈 */
+function presentOrder(ids, seed = 0) {
+  const k = ids.length ? Math.abs(Math.floor(Number(seed) || 0)) % ids.length : 0;
+  return [...ids.slice(k), ...ids.slice(0, k)];
+}
+/** AI 가 매긴 포맷별 맞는 정도 → 정리 (후보 밖·중복·잘못된 점수 제외, 높은 순) */
+function normalizeFit(list, ids) {
+  const seen = new Set();
+  return (Array.isArray(list) ? list : [])
+    .map((x) => ({ id: x?.id, score: Math.max(0, Math.min(10, Math.round(Number(x?.score)))), why: String(x?.why || '').replace(/\s+/g, ' ').trim().slice(0, 60) }))
+    .filter((x) => ids.includes(x.id) && Number.isFinite(x.score) && !seen.has(x.id) && seen.add(x.id))
+    .sort((a, b) => b.score - a.score);
 }
 /** 프롬프트 블록: 고른 포맷 후보 + 살짝 변형하는 법 + 카피 원칙 */
-function patternPrompt({ shortlist = FORMAT_IDS.slice(0, 3), recent = [], shape, tone }) {
+function patternPrompt({ shortlist = FORMAT_IDS, recent = [], shape, tone, seed = 0 }) {
+  const many = shortlist.length > 1;
   return [
-    `[본문 포맷 — 반드시 아래 ${shortlist.length > 1 ? `${shortlist.length}가지 중 이 상품에 가장 잘 맞는 하나를 골라 pattern 에 id 를 적고` : '이 포맷으로'} 그 구조로 쓰기. 다른 방식으로 쓰지 마세요]`,
-    ...shortlist.map((id) => { const x = PATTERNS[id]; return `- ${id} (${x.label}): ${x.how}\n  첫 줄 머리말 변형 예: ${x.openers.map((o) => `"${o}"`).join(' / ')}\n  예) ${x.ex.map((e) => `"${e}"`).join('  또는  ')}`; }),
-    recent.length ? `이 계정 최근 글 포맷(최신순): ${recent.map((x) => PATTERNS[x]?.label).filter(Boolean).join(', ')}.` : '',
+    `[본문 포맷 — 반드시 아래 ${many ? `${shortlist.length}가지 중 이 상품에 가장 잘 맞는 하나를 골라 pattern 에 id 를 적고` : '이 포맷으로'} 그 구조로 쓰기. 다른 방식으로 쓰지 마세요]`,
+    ...presentOrder(shortlist, seed).map((id) => { const x = PATTERNS[id]; return `- ${id} (${x.label}): ${x.how}\n  잘 맞는 상품: ${x.fit}\n  첫 줄 머리말 변형 예: ${x.openers.map((o) => `"${o}"`).join(' / ')}\n  예) ${x.ex.map((e) => `"${e}"`).join('  또는  ')}`; }),
+    ...(many ? [
+      '[포맷 고르기 — 순서대로 돌리지 말고 이 상품에 가장 잘 맞는 것으로]',
+      `- 먼저 format_fit 에 위 ${shortlist.length}가지 포맷 모두의 "이 상품에 맞는 정도"를 0~10점으로 매기고, 이유를 15자 안팎으로 적으세요. 기준은 각 포맷의 "잘 맞는 상품"과 이 상품의 확인된 특징·쓸 사람·쓰는 상황이에요.`,
+      '- pattern 은 점수가 가장 높은 포맷이어야 해요. 목록 순서나 익숙함으로 고르지 마세요. 어느 상품에나 쓸 수 있는 포맷(예: "~특징")을 기본값처럼 고르지 말고, 이 상품만의 강점이 가장 잘 살아나는 포맷을 고르세요.',
+      recent.length ? `- 점수가 같은 포맷이 여럿일 때만 이 계정 최근 글 포맷(최신순: ${recent.map((x) => PATTERNS[x]?.label).filter(Boolean).join(', ')})이 아닌 쪽을 고르세요.` : '',
+    ] : []),
     '[살짝 변형하기 — 같은 포맷이어도 매번 똑같아 보이지 않게]',
     '- 첫 줄은 포맷의 머리말 결을 살리되, 예시 문구를 그대로 쓰지 말고 이 상품을 쓸 사람·장소·상황에 맞게 단어를 바꾸세요(예: "아이 있는 집 특징" → "조카 바보 특징", "자취방 좁은 사람 특징"). 아래 [최근 글 첫 줄]과 같은 머리말은 쓰지 마세요.',
     `- 구성: ${shape.lines}줄. 첫 줄은 포맷의 머리말, 가운데는 포맷의 전개, 마지막 줄은 포맷의 반전·한마디로 맺기. 예시는 구조만 참고하고 말투는 설정대로.`,
@@ -306,7 +330,7 @@ function savePersona(userId, p) {
     age: String(p.age || '무관').slice(0, 20), gender: String(p.gender || '무관').slice(0, 10), job: String(p.job || '무관').slice(0, 20),
     tone: String(p.tone || PERSONA_DEFAULT.tone).slice(0, 30), style: STYLES[p.style] ? p.style : 'hook',
     comment_template: Math.min(COMMENT_TEMPLATES.length, Math.max(1, Number(p.comment_template) || 1)),
-    // 돌아가며 쓸 본문 포맷 (안 보내면 저장된 값 유지, 하나도 없으면 전부)
+    // 쓸 수 있는 본문 포맷 (안 보내면 저장된 값 유지, 하나도 없으면 전부)
     formats: enabledFormats(Array.isArray(p.formats) ? p.formats : getPersona(userId).formats),
   };
   db.run(`INSERT INTO settings (key, value, updated_by) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')`,
@@ -536,8 +560,9 @@ async function callWriter(ownerId, provider, { system, prompt, hookIds = FORMAT_
     const r = await claude.generateJSON({
       ownerId, system, prompt,
       schema: {
-        type: 'object', additionalProperties: false, required: ['benchmark', 'hook_options', 'hook_type', 'pattern', 'post_text', 'topic', 'comment_format', 'comment_hook', 'comment_uses'],
+        type: 'object', additionalProperties: false, required: ['format_fit', 'benchmark', 'hook_options', 'hook_type', 'pattern', 'post_text', 'topic', 'comment_format', 'comment_hook', 'comment_uses'],
         properties: {
+          format_fit: { type: 'array', description: '후보 포맷마다 이 상품에 맞는 정도(0~10)와 짧은 이유. pattern 보다 먼저 매기기', items: { type: 'object', additionalProperties: false, required: ['id', 'score', 'why'], properties: { id: { type: 'string', enum: hookIds }, score: { type: 'integer' }, why: { type: 'string' } } } },
           hook_options: { type: 'array', description: '같은 포맷 안에서 머리말을 다르게 바꾼 첫 줄 후보 3개', items: { type: 'object', additionalProperties: false, required: ['type', 'text'], properties: { type: { type: 'string', enum: hookIds }, text: { type: 'string' } } } },
           hook_type: { type: 'string', enum: hookIds, description: '고른 포맷 id (pattern 과 같게)' },
           pattern: { type: 'string', enum: hookIds, description: '고른 본문 포맷 id' },
@@ -554,8 +579,9 @@ async function callWriter(ownerId, provider, { system, prompt, hookIds = FORMAT_
   const r = await gemini.generateJSON({
     ownerId, parts: [{ text: prompt }], system, temperature: 0.8,
     schema: {
-      type: 'OBJECT', required: ['benchmark', 'hook_options', 'hook_type', 'pattern', 'post_text', 'topic', 'comment_format', 'comment_hook', 'comment_uses'],
+      type: 'OBJECT', required: ['format_fit', 'benchmark', 'hook_options', 'hook_type', 'pattern', 'post_text', 'topic', 'comment_format', 'comment_hook', 'comment_uses'],
       properties: {
+        format_fit: { type: 'ARRAY', items: { type: 'OBJECT', properties: { id: { type: 'STRING', enum: hookIds }, score: { type: 'INTEGER' }, why: { type: 'STRING' } }, required: ['id', 'score', 'why'] } },
         hook_options: { type: 'ARRAY', items: { type: 'OBJECT', properties: { type: { type: 'STRING', enum: hookIds }, text: { type: 'STRING' } }, required: ['type', 'text'] } },
         hook_type: { type: 'STRING', enum: hookIds },
         pattern: { type: 'STRING', enum: hookIds },
@@ -613,9 +639,9 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   if (!linkMode) { try { creative = await creativeSvc.ensure(ownerId, productId); } catch { creative = null; } }
   const recentFirst = creativeSvc.recentFirstLines(ownerId, productId, 10);
   const recentLast = creativeSvc.recentLastLines(ownerId, productId, 8);
-  // 본문 포맷: 사용자가 고른 9가지 안에서만. 최근에 덜 쓴 포맷 3개를 후보로 (화면에서 하나를 고르면 그것만)
-  const recentPats = recentPatterns(ownerId, productId, 9);
-  const shortlist = formatShortlist({ enabled: per.formats, recent: recentPats, forced: format });
+  // 본문 포맷: 사용자가 고른 9가지 안에서만, 켜 둔 포맷 전부를 후보로 → 이 상품에 가장 잘 맞는 것 (화면에서 하나를 고르면 그것만)
+  const recentPats = recentPatterns(ownerId, productId, 3);
+  const shortlist = formatShortlist({ enabled: per.formats, forced: format });
   const hookProof = hooks.proofFacts(p);
   const hookIds = shortlist;
   // 첫 댓글 후킹 한 줄 포맷: 사용자가 고른 8가지 안에서 (바로 앞 2개 글에 쓴 포맷은 빼고)
@@ -638,7 +664,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
     ...linkPrompt(p),
     ...(recentFirst.length ? ['[이 계정 최근 글의 첫 줄 — 시작 방식·단어·리듬을 겹치지 않게 다르게 쓰세요]', ...recentFirst.map((x) => `- ${x}`), ''] : []),
     ...(recentLast.length ? ['[이 계정 최근 글의 마무리 — 같은 마무리를 반복하지 마세요]', ...recentLast.map((x) => `- ${x}`), ''] : []),
-    ...patternPrompt({ shortlist, recent: recentPats.slice(0, 3), shape, tone: per.tone }),
+    ...patternPrompt({ shortlist, recent: recentPats.slice(0, 2), shape, tone: per.tone, seed: productId }),
     '',
     '[필수 규칙 — AI가 쓴 티가 나지 않게]',
     ...humanize.rulesFor(per.tone).map((x) => `- ${x}`),
@@ -656,7 +682,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
       '참고할 인기 글이 없으니 benchmark 에는 이 글에 적용한 훅·구조·말투·마무리 전략을 적으세요.',
     ]),
     '',
-    `post_text 에는 게시물 본문만(빈 줄 없이 ${shape.lines}줄 · ${shape.max}자 이내, 첫 줄은 고른 포맷의 머리말을 변형한 것), pattern 과 hook_type 에는 고른 포맷 id, hook_options 에는 같은 포맷 안에서 머리말을 다르게 바꾼 첫 줄 후보 3개(type 도 같은 포맷 id), topic 에는 이 글의 주제를 10자 이내로 넣으세요.`,
+    `${shortlist.length > 1 ? 'format_fit 에는 후보 포맷 전부의 맞는 정도(0~10)와 이유, ' : ''}post_text 에는 게시물 본문만(빈 줄 없이 ${shape.lines}줄 · ${shape.max}자 이내, 첫 줄은 고른 포맷의 머리말을 변형한 것), pattern 과 hook_type 에는 고른 포맷 id, hook_options 에는 같은 포맷 안에서 머리말을 다르게 바꾼 첫 줄 후보 3개(type 도 같은 포맷 id), topic 에는 이 글의 주제를 10자 이내로 넣으세요.`,
     '',
     ...commentFormatPrompt({ shortlist: commentIds, recent: recentCmt.slice(0, 3), tone: per.tone }),
     '- comment_uses: 이 상품이 특히 좋은 구체적인 상황 2개. 각 20자 이내, "~때"로 끝나게, 확인된 특징 범위 안에서. 예) "베란다 방충망에 먼지 쌓였을 때"',
@@ -687,7 +713,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
       system, hookIds, commentIds,
       prompt: `${prompt}\n\n[1차 작성본]\n${r.json.post_text}\n\n[고칠 점 — AI가 쓴 티가 나는 부분]\n${check.issues.map((i) => `- ${i.message}`).join('\n')}\n\n위 문제를 모두 고쳐 같은 상품으로 다시 쓰세요. 좋은 부분(훅·구조)은 살리세요.`,
     }).catch(() => null);
-    if (fix?.json?.post_text) { costs.push(fix); r = { ...fix, json: { ...fix.json, benchmark: fix.json.benchmark || r.json.benchmark, hook_options: fix.json.hook_options?.length ? fix.json.hook_options : r.json.hook_options } }; revised = true; }
+    if (fix?.json?.post_text) { costs.push(fix); r = { ...fix, json: { ...fix.json, format_fit: fix.json.format_fit?.length ? fix.json.format_fit : r.json.format_fit, benchmark: fix.json.benchmark || r.json.benchmark, hook_options: fix.json.hook_options?.length ? fix.json.hook_options : r.json.hook_options } }; revised = true; }
   }
   // 남은 기계적 문제(이모지·느낌표·대시 등)는 서버에서 정리. 재작성 후에도 댓글 유도 문장이 남았으면 그 줄을 빼고(아래에서 줄 수를 다시 맞춤)
   let cleaned = humanize.stripCommentBait(humanize.cleanup(r.json.post_text));
@@ -720,6 +746,11 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   const d = assemble({ post: r.json.post_text, comment: buildComment(p, tpl, commentParts), link: aff.shorten_url, hasAi, pub, commentHasLink: true });
   const v = validateDraft({ ...d, actually_used, link_url: aff.shorten_url, hasAiMedia: hasAi });
   const pattern = shortlist.includes(r.json.pattern) ? r.json.pattern : shortlist.includes(r.json.hook_type) ? r.json.hook_type : null;
+  const formatFit = shortlist.length > 1 ? normalizeFit(r.json.format_fit, shortlist) : [];
+  const fitOf = (id) => formatFit.find((x) => x.id === id) || null;
+  if (formatFit.length && pattern && fitOf(pattern) && fitOf(pattern).score < formatFit[0].score) {
+    console.warn(`[writer] 포맷 #${productId}: 고른 ${pattern}(${fitOf(pattern).score}) < 최고 ${formatFit[0].id}(${formatFit[0].score})`);
+  }
   const commentFormat = commentIds.includes(r.json.comment_format) ? r.json.comment_format : null;
   const hookLabel = (id) => PATTERNS[id]?.label || null;
   const hookType = pattern;
@@ -732,6 +763,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   const draft = { ...d, actually_used, style: style || per.style, pattern, pattern_label: pattern ? PATTERNS[pattern].label : null,
     hook_type: hookType, hook_label: hookLabel(hookType), hook_options: hookOptions,
     hook_insight: null, format_shortlist: shortlist, format_forced: !!(format && PATTERNS[format]),
+    format_fit: formatFit.slice(0, 9), format_reason: fitOf(pattern)?.why || null,
     comment_format: commentFormat, comment_format_label: commentFormat ? COMMENT_FORMATS[commentFormat].label : null, comment_format_shortlist: commentIds,
     hook_proof: hookProof, comment_template: tpl, topic: r.json.topic, generated_by: r.model, generated_at: db.now(), cost_krw: totalKrw, benchmark: r.json.benchmark || null, creative: creative ? { angle_id: creative.angle_id, label: creative.label, reason: creative.reason } : null, comment_parts: commentParts,
     references: refs.map((x) => ({ id: x.id, username: x.username, like_count: x.like_count })), reference_posts: refs.length,
@@ -786,4 +818,4 @@ function hookChoice(prev, { type, options } = {}) {
   return { hook_type: t, hook_label: label(t), hook_options: opts };
 }
 
-module.exports = { COMMENT_FORMATS, COMMENT_FORMAT_IDS, commentFormatShortlist, recentCommentFormats, stripLegacyCommentLines, refreshLegacyComment, cleanLegacyComments, hookChoice, PATTERNS, FORMAT_IDS, enabledFormats, formatShortlist, recentPatterns, postShape, shapeIssues, fitShape, splitNatural, generate, references, assemble, validateDraft, findFakeReview, hasDisclosure, buildComment, getPersona, savePersona, STYLES, COMMENT_TEMPLATES, MAX_POST };
+module.exports = { normalizeFit, presentOrder, COMMENT_FORMATS, COMMENT_FORMAT_IDS, commentFormatShortlist, recentCommentFormats, stripLegacyCommentLines, refreshLegacyComment, cleanLegacyComments, hookChoice, PATTERNS, FORMAT_IDS, enabledFormats, formatShortlist, recentPatterns, postShape, shapeIssues, fitShape, splitNatural, generate, references, assemble, validateDraft, findFakeReview, hasDisclosure, buildComment, getPersona, savePersona, STYLES, COMMENT_TEMPLATES, MAX_POST };

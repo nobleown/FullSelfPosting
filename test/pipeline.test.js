@@ -3501,7 +3501,8 @@ test('본문: 3줄·100자 이내 + 클릭 유도 패턴 — 지시문, 기준 �
   creds.save(OWNER, 'anthropic', { api_key: 'sk-ant-test-key-0123456789' });
   const bm = { hook: '반전', structure: '3줄', tone: '반말', ending: '댓글 유도' };
   const reply = (obj) => json(200, { id: 'm', type: 'message', role: 'assistant', model: 'claude-sonnet-5-5', stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify(obj) }], usage: { input_tokens: 2000, output_tokens: 500 } });
-  const base = { benchmark: bm, topic: '정리', comment_format: 'target', comment_hook: '싱크대 아래 꽉 찬 집이면 여기', comment_uses: ['싱크대 아래 꽉 찼을 때', '안쪽 물건 꺼내기 힘들 때'] };
+  const base = { format_fit: [{ id: 'gukrule', score: 5, why: '딜레마가 약함' }, { id: 'meme_trait', score: 8.4, why: '싱크대 정리 못 하는 집 고충' }, { id: 'hacked', score: 10, why: 'x' }, { id: 'meme_trait', score: 1, why: '중복' }],
+    benchmark: bm, topic: '정리', comment_format: 'target', comment_hook: '싱크대 아래 꽉 찬 집이면 여기', comment_uses: ['싱크대 아래 꽉 찼을 때', '안쪽 물건 꺼내기 힘들 때'] };
   // 1) 첫 글이 5줄·긴 글 → 고칠 점에 3줄·글자 수 전달 → 재작성본이 기준 통과
   const bodies = [];
   let mk = mockFetch([[/api\.anthropic\.com\/v1\/messages/, (u, o) => {
@@ -3513,15 +3514,19 @@ test('본문: 3줄·100자 이내 + 클릭 유도 패턴 — 지시문, 기준 �
   let d = await writer.generate(OWNER, productId, { persona: { tone: '친근한 반말' } });
   mk.restore();
   const p1 = bodies[0].messages[0].content;
-  // 처음 쓰는 계정: 앞의 3개 포맷이 후보, 각 포맷의 구조·머리말 변형·예시가 프롬프트에
-  for (const x of Object.values(writer.PATTERNS).slice(0, 3)) assert.ok(p1.includes(x.label) && p1.includes(x.ex[0]) && p1.includes(x.openers[1]), `포맷 ${x.label} 안내·예시`);
-  assert.ok(!p1.includes(writer.PATTERNS.foul_play.label), '후보가 아닌 포맷은 넣지 않음');
+  // 순서대로 돌리지 않음: 켜 둔 포맷 전부가 후보, 각 포맷의 구조·잘 맞는 상품·머리말 변형·예시가 프롬프트에 → 맞는 정도를 매겨 가장 잘 맞는 것으로
+  for (const x of Object.values(writer.PATTERNS)) assert.ok(p1.includes(x.label) && p1.includes(x.fit) && p1.includes(x.ex[0]) && p1.includes(x.openers[1]), `포맷 ${x.label} 안내·예시`);
+  assert.ok(p1.includes('순서대로 돌리지 말고') && p1.includes('format_fit') && p1.includes('pattern 은 점수가 가장 높은 포맷'), '상품에 가장 맞는 포맷 고르기');
+  assert.ok(p1.indexOf(`- ${writer.presentOrder(writer.FORMAT_IDS, productId)[0]} (`) < p1.indexOf(`- ${writer.presentOrder(writer.FORMAT_IDS, productId)[1]} (`), '상품마다 보여 주는 순서를 바꿈');
   assert.ok(p1.includes('다른 방식으로 쓰지 마세요') && p1.includes('예시 문구를 그대로 쓰지 말고'), '포맷 안에서만, 머리말은 살짝 바꿔서');
   assert.ok(!p1.includes('[첫 줄 후킹'), '예전 첫 줄 후킹 유형은 쓰지 않음');
-  assert.deepEqual(bodies[0].output_config.format.schema.properties.pattern.enum, ['meme_trait', 'fake_flaw', 'gukrule']);
+  assert.deepEqual(bodies[0].output_config.format.schema.properties.pattern.enum, writer.FORMAT_IDS);
+  assert.ok(bodies[0].output_config.format.schema.required.includes('format_fit'));
   assert.ok(p1.includes('빈 줄 없이 딱 3줄, 공백 포함 100자 이내'), '길이 기준');
   assert.ok(p1.includes('정보 공백') && p1.includes('낚시·과장 금지'), '카피 원칙: 궁금증은 남기되 낚시 금지');
-  assert.deepEqual(d.format_shortlist, ['meme_trait', 'fake_flaw', 'gukrule']);
+  assert.deepEqual(d.format_shortlist, writer.FORMAT_IDS);
+  assert.deepEqual(d.format_fit.map((x) => [x.id, x.score]), [['meme_trait', 8], ['gukrule', 5]], '후보 밖·중복은 빼고 높은 순');
+  assert.equal(d.format_reason, '싱크대 정리 못 하는 집 고충');
   // 첫 댓글 후킹 한 줄: 사용자가 고른 8가지 포맷 안에서만 (틀은 살리고 단어는 상품에 맞게)
   assert.deepEqual(writer.COMMENT_FORMAT_IDS, ['both_sides', 'target', 'design', 'gift', 'moment', 'checklist', 'gift_scene', 'grownup']);
   for (const x of Object.values(writer.COMMENT_FORMATS)) assert.ok(p1.includes(x.label) && p1.includes(x.ex), `댓글 포맷 ${x.label} 안내·예시`);
@@ -3544,7 +3549,7 @@ test('본문: 3줄·100자 이내 + 클릭 유도 패턴 — 지시문, 기준 �
   assert.equal(d.pattern_label, '밈 공감형');
   assert.equal(d.hook_type, 'meme_trait', '첫 줄 유형 = 고른 포맷');
   assert.equal(d.shape.fixed_by, null, '재작성으로 해결');
-  // 2) 다음 글: 최근 패턴을 알려 같은 패턴 연속 방지, 재작성도 길면 → Gemini 로 다듬기
+  // 2) 다음 글: 최근 패턴은 동점일 때만 피하게 알려 줌, 재작성도 길면 → Gemini 로 다듬기
   const pid2 = Number(db.run("INSERT INTO products (owner_id, title, affiliate, matched_candidate_id) SELECT owner_id, '다음 상품', affiliate, matched_candidate_id FROM products WHERE id = ?", productId).lastInsertRowid);
   db.run(`INSERT INTO product_analysis (product_id, analysis_json, analysis_model, analysis_version, cost_krw) VALUES (?, ?, 'g', 'v', 0)`, pid2, JSON.stringify(ANALYSIS));
   const b2 = [];
@@ -3555,8 +3560,8 @@ test('본문: 3줄·100자 이내 + 클릭 유도 패턴 — 지시문, 기준 �
   ]);
   d = await writer.generate(OWNER, pid2, { persona: { tone: '친근한 반말' } });
   mk.restore();
-  assert.match(b2[0].messages[0].content, /이 계정 최근 글 포맷\(최신순\): 밈 공감형/);
-  assert.deepEqual(b2[0].output_config.format.schema.properties.pattern.enum, ['fake_flaw', 'gukrule', 'split_reaction'], '바로 앞 글의 포맷은 후보에서 빠짐');
+  assert.match(b2[0].messages[0].content, /점수가 같은 포맷이 여럿일 때만 이 계정 최근 글 포맷\(최신순: 밈 공감형\)이 아닌 쪽/, '최근 포맷은 동점일 때만 피함');
+  assert.deepEqual(b2[0].output_config.format.schema.properties.pattern.enum, writer.FORMAT_IDS, '바로 앞 글의 포맷도 후보에 남음 (상품에 가장 맞으면 다시 씀)');
   assert.ok(!b2[0].output_config.format.schema.properties.comment_format.enum.includes('target'), '바로 앞 글의 댓글 포맷도 후보에서 빠짐');
   assert.match(b2[0].messages[0].content, /이 계정 최근 첫 댓글 포맷\(최신순\): 대상 콕 집기형/);
   assert.equal(d.pattern, 'split_reaction');
@@ -3684,11 +3689,13 @@ test('첫 줄 후킹: 인기 글 반응(댓글·리포스트·공유 가중) 분
   const pick = writer.hookChoice(d, { type: 'fake_flaw', options: [{ type: 'fake_flaw', text: first }, { type: 'hacked', text: '이상한 값' }] });
   assert.deepEqual(pick, { hook_type: 'fake_flaw', hook_label: '단점 반전형', hook_options: [{ type: 'fake_flaw', text: first, label: '단점 반전형' }, { type: null, text: '이상한 값', label: null }] });
   assert.equal(writer.hookChoice(d, { type: 'nope' }).hook_type, null);
-  // 포맷 후보 고르기: 켜 둔 포맷 중 최근에 덜 쓴 순서, 바로 앞 2개 글 포맷은 뺌
-  assert.deepEqual(writer.formatShortlist({ recent: ['meme_trait', 'fake_flaw', 'gukrule'] }), ['split_reaction', 'daily_lesson', 'regret_flip']);
-  assert.deepEqual(writer.formatShortlist({ enabled: ['meme_trait', 'fake_flaw', 'jealous'], recent: ['jealous', 'meme_trait'] }), ['fake_flaw', 'meme_trait'], '켜 둔 게 3개 이하면 바로 앞 글 것만 빼고 오래된 순');
-  assert.deepEqual(writer.formatShortlist({ enabled: ['jealous'], recent: ['jealous'] }), ['jealous'], '하나만 켜면 그것만');
-  assert.deepEqual(writer.formatShortlist({ forced: 'foul_play', recent: ['foul_play'] }), ['foul_play'], '직접 고른 포맷');
+  // 포맷 후보: 돌려 쓰지 않고 켜 둔 포맷 전부 (최근에 쓴 포맷도 빼지 않음) · 직접 고르면 그것만
+  assert.deepEqual(writer.formatShortlist({ recent: ['meme_trait', 'fake_flaw'] }), writer.FORMAT_IDS);
+  assert.deepEqual(writer.formatShortlist({ enabled: ['jealous', 'meme_trait', 'fake_flaw'] }), ['meme_trait', 'fake_flaw', 'jealous'], '켜 둔 것만');
+  assert.deepEqual(writer.formatShortlist({ enabled: ['jealous'] }), ['jealous'], '하나만 켜면 그것만');
+  assert.deepEqual(writer.formatShortlist({ forced: 'foul_play' }), ['foul_play'], '직접 고른 포맷');
+  assert.deepEqual(writer.presentOrder(['a', 'b', 'c'], 4), ['b', 'c', 'a']);
+  assert.deepEqual(writer.normalizeFit([{ id: 'a', score: 12, why: ' 좋음 ' }, { id: 'b', score: -3 }, { id: 'c', score: 'x' }], ['a', 'b', 'c']), [{ id: 'a', score: 10, why: '좋음' }, { id: 'b', score: 0, why: '' }], '0~10으로 맞추고 숫자가 아니면 뺌');
   assert.deepEqual(writer.enabledFormats(['nope']), writer.FORMAT_IDS, '잘못된 값이면 전부');
   // 켜 둔 포맷 저장 (페르소나를 저장해도 유지)
   writer.savePersona(OWNER, { ...writer.getPersona(OWNER), formats: ['meme_trait', 'jealous'] });

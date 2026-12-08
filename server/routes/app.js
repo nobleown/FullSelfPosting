@@ -646,7 +646,7 @@ r.put('/products/:id/info', (req, res) => res.json({ info: productinfo.update(ui
 // account_id 를 주면 그 Threads 계정의 페르소나(없으면 회원 기본)를 돌려준다
 r.get('/persona', (req, res) => res.json({ persona: { ...writer.getPersona(uid(req)), ...(accounts.personaOf(uid(req), int(req.query.account_id)) || {}) }, account_persona: !!accounts.personaOf(uid(req), int(req.query.account_id)), styles: writer.STYLES, comment_templates: writer.COMMENT_TEMPLATES.map((t, i) => ({ id: i + 1, label: t.label, preview: t.body })),
   formats: Object.entries(writer.PATTERNS).map(([id, f]) => ({ id, no: f.no, label: f.label, how: f.how, ex: f.ex[0] })), formats_on: writer.enabledFormats(writer.getPersona(uid(req)).formats) }));
-// 돌아가며 쓸 본문 포맷 켜고 끄기 (회원 기본, 최소 1개)
+// 쓸 수 있는 본문 포맷 켜고 끄기 (회원 기본, 최소 1개) — 켜 둔 것 중 상품에 가장 맞는 포맷을 고름
 r.put('/persona/formats', (req, res) => {
   const want = (Array.isArray(req.body?.formats) ? req.body.formats : []).filter((x) => writer.PATTERNS[x]);
   if (!want.length) throw new AppError('VALIDATION', { message: '본문 포맷을 하나 이상 켜 주세요.' });

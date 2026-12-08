@@ -1474,6 +1474,7 @@ const riskBadge = (r) => ({ low: '<span class="badge ok">낮음</span>', medium:
 async function stepWrite(env) {
   const { id, p, body, gate, abInfo, preview } = env;
   const [{ persona, comment_templates: tpls, account_persona: hasAccPersona, formats = [], formats_on: formatsOn = [] }, refsRes] = await Promise.all([api.get(`/persona${preview.account_id ? `?account_id=${preview.account_id}` : ''}`), api.get(`/products/${id}/references`).catch(() => ({ items: [] }))]);
+  const fmtLabel = (fid) => { const f = formats.find((x) => x.id === fid); return f ? `${f.no}. ${f.label}` : fid; };
   const accLabel = (() => { const a = env.accounts.find((x) => x.id === preview.account_id); return a ? (a.label || `@${a.username}`) : null; })();
   const refs = refsRes.items || [];
   const d = p().draft || {};
@@ -1503,10 +1504,10 @@ async function stepWrite(env) {
     : '<div class="hint">아직 수집된 인기 쇼핑 글이 없어요. 인기 쇼핑 스레드에서 "지금 수집"을 하면 여기 예시로 나와요. (예시 없이도 AI 느낌 방지 규칙은 항상 적용돼요)</div>'}
     </div>
     ${p().attributes?.creative ? `<div class="concept-card" style="margin-bottom:14px"><b>🎯 이번 콘셉트 · ${esc(p().attributes.creative.label)}</b><div class="hint" style="margin-top:4px">이미지 장면(${esc(p().attributes.creative.scene_ko || '')})과 어울리게 본문을 써요. 최근 글과 다른 방식으로 시작해요.</div></div>` : ''}
-    <div class="card"><div class="card-head"><div><h2>본문 포맷</h2><div class="hint">켜 둔 포맷을 돌아가며 써요. 같은 포맷이 연달아 나오지 않게 하고, 첫 줄은 상품에 맞게 조금씩 바꿔요.</div></div></div>
+    <div class="card"><div class="card-head"><div><h2>본문 포맷</h2><div class="hint">켜 둔 포맷 중에서 이 상품에 가장 잘 맞는 포맷을 골라 써요(순서대로 돌리지 않아요). 첫 줄은 상품에 맞게 조금씩 바꿔요.</div></div></div>
       <details style="margin-top:4px"><summary>포맷 켜고 끄기 · <span id="fmtCount">${formats.filter((f) => formatsOn.includes(f.id)).length}개 켜짐</span> (예시 보기)</summary>
       <div class="gen-grid" id="fmts" style="margin-top:10px">${formats.map((f) => `<label class="gen ${formatsOn.includes(f.id) ? 'on' : ''}" style="cursor:pointer"><span class="row" style="gap:6px"><input type="checkbox" data-fmt="${f.id}" ${formatsOn.includes(f.id) ? 'checked' : ''}><b>${f.no}. ${esc(f.label)}</b></span><small style="white-space:pre-line">${esc(f.ex.replace(/⏎/g, '\n'))}</small></label>`).join('')}</div></details>
-      <div class="row" style="margin-top:10px;gap:8px"><span class="hint">이번 글 포맷</span><select class="input" id="fmtPick" style="flex:none;width:auto"><option value="">자동 (돌아가며)</option>${formats.map((f) => `<option value="${f.id}" ${d.format_forced && d.pattern === f.id ? 'selected' : ''}>${f.no}. ${esc(f.label)}</option>`).join('')}</select></div>
+      <div class="row" style="margin-top:10px;gap:8px"><span class="hint">이번 글 포맷</span><select class="input" id="fmtPick" style="flex:none;width:auto"><option value="">자동 (상품에 맞게)</option>${formats.map((f) => `<option value="${f.id}" ${d.format_forced && d.pattern === f.id ? 'selected' : ''}>${f.no}. ${esc(f.label)}</option>`).join('')}</select></div>
       <label class="row hint" style="margin-top:10px"><input type="checkbox" id="used" ${st.used ? 'checked' : ''}> 이 상품을 실제로 사용해 봤어요 (체크하면 실사용 후기처럼 써요. 써 본 경험을 아래 추가 요청에 한 줄 적어 주면 살려 써요. 체크하지 않으면 직접 본 사람 말투로 쓰고, 써 본 경험은 지어내지 않아요)</label>
       <div class="row" style="margin-top:10px"><input class="input" id="extra" placeholder="AI 주제·추가 요청 (선택) 예: 자취방 좁은 공간 강조" style="flex:1;min-width:200px">
         <button class="btn primary" id="gen" data-busy="작성 중…">${icon('spark')}${d.post_text ? '다시 만들기' : 'AI로 만들기'}</button></div>
@@ -1604,6 +1605,8 @@ async function stepWrite(env) {
       ${bm ? `<div class="alert info" style="margin-top:10px"><b>벤치마킹 포인트${dr.reference_posts ? ` (인기 글 ${dr.reference_posts}개 분석)` : ''}</b><ul style="margin:6px 0 0">
         <li>훅: ${esc(bm.hook)}</li><li>구조: ${esc(bm.structure)}</li><li>말투: ${esc(bm.tone)}</li><li>마무리: ${esc(bm.ending)}</li></ul></div>` : ''}
       ${hc ? `<div class="hint" style="margin-top:8px">${hc.ok ? '✓ AI 느낌 검사 통과' : '⚠ AI 느낌 검사: 아래 경고를 확인하세요'}${hc.revised ? ' · AI 티 나는 표현을 자동으로 고쳐 다시 썼어요' : ''}</div>` : ''}
+      ${dr.pattern_label && dr.format_fit?.length > 1 ? `<details class="hint" style="margin-top:8px"><summary>이 포맷을 고른 이유 · <b>${esc(dr.pattern_label)}</b>${dr.format_reason ? ` — ${esc(dr.format_reason)}` : ''}</summary>
+        <ul style="margin:6px 0 0">${dr.format_fit.map((x) => `<li>${esc(fmtLabel(x.id))} <b>${x.score}점</b>${x.why ? ` · ${esc(x.why)}` : ''}</li>`).join('')}</ul></details>` : ''}
       <div class="hint" style="margin-top:4px">${dr.pattern_label ? `글 패턴 ${esc(dr.pattern_label)} · ` : ''}작성 모델 ${esc(dr.generated_by || '')}${dr.cost_krw != null ? ` · 비용 약 ${dr.cost_krw}원` : ''}</div>`;
     drawHook();
   };
@@ -1613,7 +1616,7 @@ async function stepWrite(env) {
     cb.onchange = async () => {
       const on = [...body.querySelectorAll('[data-fmt]:checked')].map((x) => x.dataset.fmt);
       if (!on.length) { cb.checked = true; toast('본문 포맷은 하나 이상 켜 두어야 해요.', 'bad'); return; }
-      try { await api.put('/persona/formats', { formats: on }); cb.closest('.gen').classList.toggle('on', cb.checked); toast(`돌아가며 쓸 포맷 ${on.length}개로 저장했어요.`); const fc = body.querySelector('#fmtCount'); if (fc) fc.textContent = `${on.length}개 켜짐`; } catch (x) { cb.checked = !cb.checked; toast(x.message || '저장하지 못했어요.', 'bad'); }
+      try { await api.put('/persona/formats', { formats: on }); cb.closest('.gen').classList.toggle('on', cb.checked); toast(`쓸 수 있는 포맷 ${on.length}개로 저장했어요.`); const fc = body.querySelector('#fmtCount'); if (fc) fc.textContent = `${on.length}개 켜짐`; } catch (x) { cb.checked = !cb.checked; toast(x.message || '저장하지 못했어요.', 'bad'); }
     };
   });
   body.querySelector('#gen').onclick = (e) => busy(e.currentTarget, async () => {

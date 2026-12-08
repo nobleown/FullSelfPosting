@@ -1483,7 +1483,7 @@ async function stepWrite(env) {
       <div id="genOut"></div></div>
     <div class="card"><div class="card-head"><h2>Threads 본문</h2><span class="counter" id="cnt"></span></div>
       <textarea class="input" id="post" style="min-height:200px" placeholder="AI로 만들거나 직접 작성하세요">${esc(d.post_text || '')}</textarea></div>
-    <div class="card"><div class="card-head"><div><h2>본문 발행 후 등록할 첫 댓글</h2><div class="hint">[광고] 표시·파트너스 링크 3줄·공정위 문구가 자동으로 들어가요. 본문 사진 1장을 댓글 아래에 함께 붙여서 링크 미리보기 카드는 생기지 않아요.</div></div></div>
+    <div class="card"><div class="card-head"><div><h2>본문 발행 후 등록할 첫 댓글</h2><div class="hint">[광고] 표시·파트너스 링크 3줄·공정위 문구가 자동으로 들어가요. 본문 사진 1장을 댓글 아래에 함께 붙여서 링크 미리보기 카드는 생기지 않아요.${d.comment_format_label ? ` 첫 줄 포맷: <b>${esc(d.comment_format_label)}</b>` : ''}</div></div></div>
       <div class="chips" id="tpls">${tpls.map((t) => `<button type="button" class="pchip ${Number(st.tpl) === t.id ? 'on' : ''}" data-tpl="${t.id}">${Number(st.tpl) === t.id ? '✓ ' : ''}${esc(t.label)}</button>`).join('')}</div>
       <textarea class="input" id="cmt" style="min-height:120px;margin-top:10px">${esc(d.comment_text || '')}</textarea>
       <div id="val" style="margin-top:10px"></div></div>`;

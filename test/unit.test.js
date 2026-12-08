@@ -268,6 +268,17 @@ test('댓글 양식: 공정위 문구·링크·상품명 치환', () => {
   } finally { settings.saveSection('publishing', pub0); }
 });
 
+test('첫 댓글 포맷 후보: 바로 앞 2개 글에 쓴 포맷은 빼고 최근에 덜 쓴 순서, 직접 고르면 그것만', () => {
+  const w = require('../server/services/writer');
+  assert.equal(w.COMMENT_FORMAT_IDS.length, 8);
+  assert.deepEqual(w.commentFormatShortlist(), w.COMMENT_FORMAT_IDS, '처음엔 전부');
+  const s = w.commentFormatShortlist({ recent: ['target', 'gift', 'design', 'both_sides'] });
+  assert.ok(!s.includes('target') && !s.includes('gift'), '바로 앞 2개 제외');
+  assert.deepEqual(s.slice(-2), ['both_sides', 'design'], '최근에 쓴 건 뒤로 (더 최근일수록 더 뒤)');
+  assert.deepEqual(w.commentFormatShortlist({ forced: 'moment' }), ['moment']);
+  assert.deepEqual(w.commentFormatShortlist({ forced: 'nope' }).length, 8);
+});
+
 test('상품 정보 수집: 검색 응답 텍스트에서 JSON 추출·정규화', () => {
   const pi = require('../server/services/productinfo');
   const j = pi.extractJson('검색 결과입니다.\n```json\n{"summary":"슬림 4단 선반","features":["바퀴 이동"," "],"benefits":["틈새 활용"],"specs":[{"name":"폭","value":"20cm"},{"name":"x"}],"target_users":[],"cautions":[],"confidence":1.7}\n```');

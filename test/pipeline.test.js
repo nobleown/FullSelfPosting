@@ -3234,7 +3234,7 @@ test('말투: 설정한 말투로 통일(반말 섞임·명사+요·전언 반�
   assert.ok(p1.includes('[말투 — 반드시 지키기: 다정한 존댓말]') && p1.includes('"요"만 붙이는 게 아니에요'), '말투 기준을 구체적으로');
   assert.ok(p1.includes('왜 이제야 나왔을까요') && !p1.includes('왜 이제 나온 거냐'), '마무리 예시도 존댓말');
   assert.ok(p1.includes('본문 어디에도 쓰지 마세요') && !p1.includes('댓글을 열어볼') && !p1.includes('댓글에서 확인하게'), '본문에 댓글 유도 금지 (예전 "댓글 보게" 지시는 없음)');
-  assert.ok(p1.includes('본문과 같은 말투(다정한 존댓말)') && p1.includes('솔이에요'), '첫 댓글 소개 문장도 존댓말');
+  assert.ok(p1.includes('본문과 같은 말투(다정한 존댓말)') && p1.includes('탈 거 찾던 집이라면 여기예요'), '첫 댓글 후킹 한 줄도 존댓말 (포맷을 해요체로 바꾼 예)');
   const fixAsk = bodies[1].messages[0].content;
   assert.ok(/반말 문장이 섞여/.test(fixAsk) && /comment_hook/.test(fixAsk), '고칠 점에 반말 섞임·댓글 문장 전달');
   assert.ok(d.human_check.ok && d.human_check.revised);
@@ -3495,7 +3495,7 @@ test('본문: 3줄·100자 이내 + 클릭 유도 패턴 — 지시문, 기준 �
   creds.save(OWNER, 'anthropic', { api_key: 'sk-ant-test-key-0123456789' });
   const bm = { hook: '반전', structure: '3줄', tone: '반말', ending: '댓글 유도' };
   const reply = (obj) => json(200, { id: 'm', type: 'message', role: 'assistant', model: 'claude-sonnet-5-5', stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify(obj) }], usage: { input_tokens: 2000, output_tokens: 500 } });
-  const base = { benchmark: bm, topic: '정리', comment_hook: '정리할 때 쓰는 선반이야', comment_uses: ['싱크대 아래 꽉 찼을 때', '안쪽 물건 꺼내기 힘들 때'] };
+  const base = { benchmark: bm, topic: '정리', comment_format: 'target', comment_hook: '싱크대 아래 꽉 찬 집이면 여기', comment_uses: ['싱크대 아래 꽉 찼을 때', '안쪽 물건 꺼내기 힘들 때'] };
   // 1) 첫 글이 5줄·긴 글 → 고칠 점에 3줄·글자 수 전달 → 재작성본이 기준 통과
   const bodies = [];
   let mk = mockFetch([[/api\.anthropic\.com\/v1\/messages/, (u, o) => {
@@ -3516,6 +3516,15 @@ test('본문: 3줄·100자 이내 + 클릭 유도 패턴 — 지시문, 기준 �
   assert.ok(p1.includes('빈 줄 없이 딱 3줄, 공백 포함 100자 이내'), '길이 기준');
   assert.ok(p1.includes('정보 공백') && p1.includes('낚시·과장 금지'), '카피 원칙: 궁금증은 남기되 낚시 금지');
   assert.deepEqual(d.format_shortlist, ['meme_trait', 'fake_flaw', 'gukrule']);
+  // 첫 댓글 후킹 한 줄: 사용자가 고른 8가지 포맷 안에서만 (틀은 살리고 단어는 상품에 맞게)
+  assert.deepEqual(writer.COMMENT_FORMAT_IDS, ['both_sides', 'target', 'design', 'gift', 'moment', 'checklist', 'gift_scene', 'grownup']);
+  for (const x of Object.values(writer.COMMENT_FORMATS)) assert.ok(p1.includes(x.label) && p1.includes(x.ex), `댓글 포맷 ${x.label} 안내·예시`);
+  assert.ok(p1.includes('예시 문장을 그대로 쓰지 마세요') && p1.includes('선물로 주고받기 자연스러운 상품일 때'), '틀만 살리고, 상품에 맞는 포맷만');
+  assert.deepEqual(bodies[0].output_config.format.schema.properties.comment_format.enum, writer.COMMENT_FORMAT_IDS);
+  assert.ok(bodies[0].output_config.format.schema.required.includes('comment_format'));
+  assert.equal(d.comment_format, 'target');
+  assert.equal(d.comment_format_label, '대상 콕 집기형');
+  assert.ok(d.comment_text.startsWith('[광고]\n싱크대 아래 꽉 찬 집이면 여기\n\n'), d.comment_text);
   assert.ok(bodies[0].output_config.format.schema.required.includes('pattern'));
   assert.match(bodies[1].messages[0].content, /딱 3줄로 써야 해요\(지금 5줄, 빈 줄 있음\)/);
   assert.match(bodies[1].messages[0].content, /댓글을 보거나 달게 하는 말\("댓글"\)/, '1차 글의 "댓글에 남겨둠"을 고칠 점으로 전달');
@@ -3539,6 +3548,8 @@ test('본문: 3줄·100자 이내 + 클릭 유도 패턴 — 지시문, 기준 �
   mk.restore();
   assert.match(b2[0].messages[0].content, /이 계정 최근 글 포맷\(최신순\): 밈 공감형/);
   assert.deepEqual(b2[0].output_config.format.schema.properties.pattern.enum, ['fake_flaw', 'gukrule', 'split_reaction'], '바로 앞 글의 포맷은 후보에서 빠짐');
+  assert.ok(!b2[0].output_config.format.schema.properties.comment_format.enum.includes('target'), '바로 앞 글의 댓글 포맷도 후보에서 빠짐');
+  assert.match(b2[0].messages[0].content, /이 계정 최근 첫 댓글 포맷\(최신순\): 대상 콕 집기형/);
   assert.equal(d.pattern, 'split_reaction');
   assert.equal(g2.filter((x) => JSON.stringify(x).includes('줄이고 줄바꿈만 다듬습니다')).length, 1, '모양만 다듬는 저가 모델 1회 호출');
   assert.equal(d.shape.fixed_by, 'model');

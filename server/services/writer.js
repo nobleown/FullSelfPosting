@@ -151,6 +151,57 @@ function patternPrompt({ shortlist = FORMAT_IDS.slice(0, 3), recent = [], shape,
   ].filter(Boolean);
 }
 
+/**
+ * 첫 댓글 맨 위 후킹 한 줄 포맷 (사용자가 고른 8가지, 2026-12). 모든 상품을 이 포맷 안에서만 쓰고,
+ * 틀(끝맺음)은 살리되 상품·대상·상황·색 같은 단어는 상품에 맞게 바꾼다.
+ * ex: 사용자가 고른 실제 문장(아이 붕붕카 글) · alt: 다른 상품에 맞춰 바꾼 예
+ */
+const COMMENT_FORMATS = {
+  both_sides: { label: '둘 다 챙긴형', how: '보통은 하나를 포기하게 되는 두 장점(확인된 특징)을 "A+B 둘 다 챙긴 ○○"로 묶기. 본문이 던진 고민의 답이 되면 더 좋아요.',
+    ex: '튼튼함+귀여움 둘 다 챙긴 붕붕카', alt: ['수납+디자인 둘 다 챙긴 선반', '가벼움+튼튼함 둘 다 챙긴 캠핑 의자'] },
+  target: { label: '대상 콕 집기형', how: '"○○ 찾던 집/사람이면 여기"처럼 이 상품이 딱 필요한 사람을 불러 세우고 "여기"로 아래 링크를 가리키기.',
+    ex: '실내에서 탈 거 찾던 집이면 여기', alt: ['자취방 좁아서 고민이던 사람이면 여기', '설거지 미루는 집이면 여기'] },
+  design: { label: '디자인 감탄형', how: '사진에서 보이는 색·모양 하나를 짚어 "○○ 하나로 분위기 끝난 ○○"처럼 감탄하기. 색·디자인은 상품 사진·원문에서 확인된 것만.',
+    ex: '흰색에 연두 하나로 분위기 끝난 붕붕카', alt: ['무광 베이지 하나로 분위기 끝난 가습기', '원목 손잡이 하나로 분위기 끝난 수납함'] },
+  gift: { label: '선물 연결형', how: '"○○ 선물 고민 중이었으면 여기서 끝날 듯"처럼 선물 고민과 잇기. 받는 사람(조카·손주·부모님·집들이·친구 등)은 상품에 맞게.',
+    ex: '조카 선물 고민 중이었으면 여기서 끝날 듯', alt: ['집들이 선물 고민 중이었으면 여기서 끝날 듯', '부모님 선물 고민 중이었으면 여기서 끝날 듯'] },
+  moment: { label: '상황 저격형', how: '사람 대신 이 상품을 꺼내 쓰는 순간을 콕 집어 "○○할 때 딱일 듯"으로.',
+    ex: '비 오는 날 집에서 놀 거 없을 때 딱일 듯', alt: ['퇴근하고 손 하나 까딱하기 싫을 때 딱일 듯', '주말 아침 늦잠 자고 일어났을 때 딱일 듯'] },
+  checklist: { label: '조건 체크형', how: '"○○에 ○○까지 한 거 찾았으면 여기"처럼 조건 두 개(확인된 특징)를 붙여 해당하는 사람을 부르기.',
+    ex: '실내용에 예쁘기까지 한 거 찾았으면 여기', alt: ['조용한데 힘까지 센 거 찾았으면 여기', '접히는데 튼튼하기까지 한 거 찾았으면 여기'] },
+  gift_scene: { label: '선물 장면형', how: '선물을 건네는 순간을 그려 "○○ 선물 포장 뜯는 순간 ○○할 듯"처럼 반응을 농담으로("~할 듯").',
+    ex: '생일 선물 포장 뜯는 순간 소리 지를 듯', alt: ['집들이 선물 꺼내는 순간 다들 모여들 듯', '어버이날 선물 열어 보는 순간 웃으실 듯'] },
+  grownup: { label: '어른 취향 저격형', how: '"○○보다 ○○가 먼저 반할 디자인"처럼 쓰는 사람보다 사 주는 사람·옆 사람 취향을 노리기.',
+    ex: '애보다 어른이 먼저 반할 디자인', alt: ['고양이보다 집사가 먼저 반할 디자인', '손님보다 집주인이 먼저 반할 디자인'] },
+};
+const COMMENT_FORMAT_IDS = Object.keys(COMMENT_FORMATS);
+/** 이 계정의 최근 글 첫 댓글에 쓴 포맷 (최신순) */
+function recentCommentFormats(ownerId, exceptProductId, limit = 8) {
+  return db.all(`SELECT json_extract(draft, '$.comment_format') AS cf FROM products WHERE owner_id = ? AND id != ? AND json_extract(draft, '$.comment_format') IS NOT NULL
+      ORDER BY updated_at DESC LIMIT ?`, ownerId, exceptProductId || 0, limit).map((r) => r.cf).filter((x) => COMMENT_FORMATS[x]);
+}
+/** 이번 첫 댓글 포맷 후보: 바로 앞 2개 글에 쓴 포맷은 빼고, 최근에 덜 쓴 순서로 전부 (상품에 맞는지는 AI 가 고름) */
+function commentFormatShortlist({ recent = [], forced = null } = {}) {
+  if (forced && COMMENT_FORMATS[forced]) return [forced];
+  const lastUse = (id) => { const k = recent.indexOf(id); return k < 0 ? Infinity : k; };
+  const skip = recent.slice(0, 2);
+  const pool = COMMENT_FORMAT_IDS.filter((x) => !skip.includes(x));
+  return [...pool].sort((x, y) => lastUse(y) - lastUse(x) || COMMENT_FORMAT_IDS.indexOf(x) - COMMENT_FORMAT_IDS.indexOf(y));
+}
+/** 첫 댓글 후킹 한 줄 지시문 */
+function commentFormatPrompt({ shortlist = COMMENT_FORMAT_IDS, recent = [], tone }) {
+  const reg = humanize.toneOf(tone).register;
+  return [
+    '[첫 댓글 맨 위 후킹 한 줄(comment_hook) — 반드시 아래 포맷 중 이 상품에 가장 잘 맞는 하나로 쓰고 comment_format 에 id 를 적기. [광고] 표시·링크 3줄·공정위 문구·사진은 서버가 넣어요]',
+    ...shortlist.map((id) => { const x = COMMENT_FORMATS[id]; return `- ${id} (${x.label}): ${x.how}\n  예) "${x.ex}"  /  다른 상품이면: ${x.alt.map((a) => `"${a}"`).join(' / ')}`; }),
+    recent.length ? `이 계정 최근 첫 댓글 포맷(최신순): ${recent.map((x) => COMMENT_FORMATS[x]?.label).filter(Boolean).join(', ')}. 앞쪽 후보(최근에 덜 쓴 것)를 먼저 고려하되 상품에 맞는 게 우선이에요.` : '',
+    '- 예시의 틀(끝맺음: "둘 다 챙긴 ○○"·"~면 여기"·"분위기 끝난 ○○"·"여기서 끝날 듯"·"딱일 듯"·"소리 지를 듯"·"먼저 반할 디자인")은 살리고, 상품·대상·상황·색 단어는 이 상품에 맞게 바꾸세요. 예시 문장을 그대로 쓰지 마세요.',
+    '- 상품에 맞는 포맷만: 선물 포맷(gift·gift_scene)은 선물로 주고받기 자연스러운 상품일 때, design·grownup 은 색·모양이 매력인 상품일 때, both_sides·checklist 는 확인된 특징이 두 개 있을 때.',
+    '- 장점·색·디자인은 상품 원문·사진에서 확인된 것만. 과장은 "~할 듯"처럼 농담으로. 본문 문장을 그대로 반복하지 말고, 본문을 읽은 사람이 아래 링크를 눌러 보고 싶게.',
+    `- 한 줄, 25자 안팎(최대 30자), 이모지·해시태그 없이, 본문과 같은 말투(${tone || '친근한 반말'}).${reg === 'haeyo' ? ' 해요체 예) "실내에서 탈 거 찾던 집이라면 여기예요", "조카 선물 고민 중이셨다면 여기서 끝날 것 같아요"' : reg === 'plain' ? ' 정보체 예) "실내용 탈것 찾던 집이라면 여기", "튼튼함+귀여움 둘 다 챙긴 붕붕카"' : ''}`,
+  ].filter(Boolean);
+}
+
 // 자연스러운 줄바꿈 자리 (앞쪽일수록 우선): 문장 끝 → 쉼표 → 연결 어미 뒤
 const BREAKS = [
   /(?:[.!?…~]+|ㅋ{2,}|ㅎ{2,}|ㅠ{2,}|\p{Extended_Pictographic}\uFE0F?)(?=\s)/gu,
@@ -479,19 +530,20 @@ function pickReferences(ownerId, productId, ids) {
 const BENCHMARK_FIELDS = { hook: '참고 글들의 첫 줄 훅 방식', structure: '줄 수·호흡·전개 구조', tone: '말투·어휘 특징', ending: '마무리 방식' };
 
 /** 모델 호출 (Claude 우선, 미연결 시 Gemini) — 비용을 함께 돌려준다 */
-async function callWriter(ownerId, provider, { system, prompt, hookIds = FORMAT_IDS }) {
+async function callWriter(ownerId, provider, { system, prompt, hookIds = FORMAT_IDS, commentIds = COMMENT_FORMAT_IDS }) {
   if (provider === 'claude') {
     const r = await claude.generateJSON({
       ownerId, system, prompt,
       schema: {
-        type: 'object', additionalProperties: false, required: ['benchmark', 'hook_options', 'hook_type', 'pattern', 'post_text', 'topic', 'comment_hook', 'comment_uses'],
+        type: 'object', additionalProperties: false, required: ['benchmark', 'hook_options', 'hook_type', 'pattern', 'post_text', 'topic', 'comment_format', 'comment_hook', 'comment_uses'],
         properties: {
           hook_options: { type: 'array', description: '같은 포맷 안에서 머리말을 다르게 바꾼 첫 줄 후보 3개', items: { type: 'object', additionalProperties: false, required: ['type', 'text'], properties: { type: { type: 'string', enum: hookIds }, text: { type: 'string' } } } },
           hook_type: { type: 'string', enum: hookIds, description: '고른 포맷 id (pattern 과 같게)' },
           pattern: { type: 'string', enum: hookIds, description: '고른 본문 포맷 id' },
           benchmark: { type: 'object', additionalProperties: false, required: Object.keys(BENCHMARK_FIELDS), properties: Object.fromEntries(Object.entries(BENCHMARK_FIELDS).map(([k, d]) => [k, { type: 'string', description: d }])) },
           post_text: { type: 'string' }, topic: { type: 'string' },
-          comment_hook: { type: 'string', description: '첫 댓글 맨 위 후킹 한 줄: 이 상품이 뭘 하는 물건인지 끌리게 (25자 이내, 본문과 같은 말투, 이모지 없이)' },
+          comment_format: { type: 'string', enum: commentIds, description: '첫 댓글 후킹 한 줄에 고른 포맷 id' },
+          comment_hook: { type: 'string', description: '첫 댓글 맨 위 후킹 한 줄: 고른 포맷의 틀로, 이 상품에 맞게 (25자 안팎·최대 30자, 본문과 같은 말투, 이모지 없이)' },
           comment_uses: { type: 'array', items: { type: 'string' }, description: '이 상품이 특히 좋은 구체적 상황 2개 (각 20자 이내, "~때"로 끝나게)' },
         },
       },
@@ -501,21 +553,21 @@ async function callWriter(ownerId, provider, { system, prompt, hookIds = FORMAT_
   const r = await gemini.generateJSON({
     ownerId, parts: [{ text: prompt }], system, temperature: 0.8,
     schema: {
-      type: 'OBJECT', required: ['benchmark', 'hook_options', 'hook_type', 'pattern', 'post_text', 'topic', 'comment_hook', 'comment_uses'],
+      type: 'OBJECT', required: ['benchmark', 'hook_options', 'hook_type', 'pattern', 'post_text', 'topic', 'comment_format', 'comment_hook', 'comment_uses'],
       properties: {
         hook_options: { type: 'ARRAY', items: { type: 'OBJECT', properties: { type: { type: 'STRING', enum: hookIds }, text: { type: 'STRING' } }, required: ['type', 'text'] } },
         hook_type: { type: 'STRING', enum: hookIds },
         pattern: { type: 'STRING', enum: hookIds },
         benchmark: { type: 'OBJECT', required: Object.keys(BENCHMARK_FIELDS), properties: Object.fromEntries(Object.keys(BENCHMARK_FIELDS).map((k) => [k, { type: 'STRING' }])) },
         post_text: { type: 'STRING' }, topic: { type: 'STRING' },
-        comment_hook: { type: 'STRING' }, comment_uses: { type: 'ARRAY', items: { type: 'STRING' } },
+        comment_format: { type: 'STRING', enum: commentIds }, comment_hook: { type: 'STRING' }, comment_uses: { type: 'ARRAY', items: { type: 'STRING' } },
       },
     },
   });
   return { json: r.json, model: r.model, cost: { krw: settings.getSection('budget').gemini_call_krw || 0, status: 'estimated', provider: 'gemini' } };
 }
 
-async function generate(ownerId, productId, { actually_used = false, extra = '', style, comment_template, persona, reference_ids, format } = {}) {
+async function generate(ownerId, productId, { actually_used = false, extra = '', style, comment_template, persona, reference_ids, format, comment_format } = {}) {
   const p = products.getOwned(productId, ownerId);
   const aff = db.J(p.affiliate, {});
   if (!aff.shorten_url) throw new AppError('VALIDATION', { message: '파트너스 링크가 아직 생성되지 않았습니다.', hint: '쿠팡 매칭 단계에서 동일 상품을 선택하면 자동으로 생성됩니다.' });
@@ -562,6 +614,9 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   const shortlist = formatShortlist({ enabled: per.formats, recent: recentPats, forced: format });
   const hookProof = hooks.proofFacts(p);
   const hookIds = shortlist;
+  // 첫 댓글 후킹 한 줄 포맷: 사용자가 고른 8가지 안에서 (바로 앞 2개 글에 쓴 포맷은 빼고)
+  const recentCmt = recentCommentFormats(ownerId, productId, 8);
+  const commentIds = commentFormatShortlist({ recent: recentCmt, forced: comment_format });
   const refTexts = [...refs.map((r) => r.text), ...hooks.EXAMPLE_TEXTS, ...Object.values(PATTERNS).flatMap((x) => x.ex.map((e) => e.replace(/⏎/g, '\n')))];
   const prompt = [
     parts[0].text,
@@ -599,10 +654,9 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
     '',
     `post_text 에는 게시물 본문만(빈 줄 없이 ${shape.lines}줄 · ${shape.max}자 이내, 첫 줄은 고른 포맷의 머리말을 변형한 것), pattern 과 hook_type 에는 고른 포맷 id, hook_options 에는 같은 포맷 안에서 머리말을 다르게 바꾼 첫 줄 후보 3개(type 도 같은 포맷 id), topic 에는 이 글의 주제를 10자 이내로 넣으세요.`,
     '',
-    '[첫 댓글용 문장 — [광고] 표시·링크·공정위 문구·사진은 서버가 넣어요]',
-    `- comment_hook: 첫 댓글 맨 위 후킹 한 줄. 본문에서 궁금해진 사람에게 이 상품이 뭘 하는 물건인지 끌리게 알려 주기. 25자 이내, 본문과 같은 말투(${per.tone}), 이모지 없이. 예) ${{ banmal: '"방충망 구석에 낀 묵은 때 밀어내는 솔이야"', haeyo: '"방충망 구석에 낀 묵은 때를 밀어내는 솔이에요"', plain: '"방충망 구석 묵은 때 제거용 솔"' }[humanize.toneOf(per.tone).register]}`,
+    ...commentFormatPrompt({ shortlist: commentIds, recent: recentCmt.slice(0, 3), tone: per.tone }),
     '- comment_uses: 이 상품이 특히 좋은 구체적인 상황 2개. 각 20자 이내, "~때"로 끝나게, 확인된 특징 범위 안에서. 예) "베란다 방충망에 먼지 쌓였을 때"',
-    '- 본문과 같은 표현을 반복하지 말고, AI 느낌 방지 규칙을 똑같이 지키세요.',
+    '- 댓글 문장도 AI 느낌 방지 규칙을 똑같이 지키세요.',
   ].join('\n');
   const system = '당신은 Threads에서 반응이 좋은 쇼핑 글을 쓰는 카피라이터입니다. 잘된 실제 글을 분석해 그 구조와 리듬을 새 글에 적용하고, 실제 사람이 쓴 것 같은 자연스러운 한국어 구어체로 씁니다. 공정거래위원회 추천·보증 심사지침을 준수하고, 확인된 사실만 서술합니다.';
   const left = budget.productSpent(productId).remaining;
@@ -610,7 +664,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   // 남은 금액이 Claude 1회 비용(약 30원)보다 적으면 저가 모델(Gemini)로 작성
   const writerProvider = left < 30 ? 'gemini' : pickWriter(ownerId);
   const costs = [];
-  let r = await callWriter(ownerId, writerProvider, { system, prompt, hookIds });
+  let r = await callWriter(ownerId, writerProvider, { system, prompt, hookIds, commentIds });
   costs.push(r);
   if (!r.json?.post_text || typeof r.json.post_text !== 'string') throw new AppError('PROVIDER_BAD_RESPONSE', { provider: r.cost.provider, detail: '본문 없음' });
   // AI 느낌 검사 → 문제가 있으면 고칠 점을 알려 주고 1회 재작성
@@ -624,7 +678,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   const leftAfter = budget.productSpent(productId).remaining - (costs[0].cost.krw || 0);
   if (!check.ok && leftAfter >= (costs[0].cost.krw || 30)) {
     const fix = await callWriter(ownerId, writerProvider, {
-      system, hookIds,
+      system, hookIds, commentIds,
       prompt: `${prompt}\n\n[1차 작성본]\n${r.json.post_text}\n\n[고칠 점 — AI가 쓴 티가 나는 부분]\n${check.issues.map((i) => `- ${i.message}`).join('\n')}\n\n위 문제를 모두 고쳐 같은 상품으로 다시 쓰세요. 좋은 부분(훅·구조)은 살리세요.`,
     }).catch(() => null);
     if (fix?.json?.post_text) { costs.push(fix); r = { ...fix, json: { ...fix.json, benchmark: fix.json.benchmark || r.json.benchmark, hook_options: fix.json.hook_options?.length ? fix.json.hook_options : r.json.hook_options } }; revised = true; }
@@ -660,6 +714,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   const d = assemble({ post: r.json.post_text, comment: buildComment(p, tpl, commentParts), link: aff.shorten_url, hasAi, pub, commentHasLink: true });
   const v = validateDraft({ ...d, actually_used, link_url: aff.shorten_url, hasAiMedia: hasAi });
   const pattern = shortlist.includes(r.json.pattern) ? r.json.pattern : shortlist.includes(r.json.hook_type) ? r.json.hook_type : null;
+  const commentFormat = commentIds.includes(r.json.comment_format) ? r.json.comment_format : null;
   const hookLabel = (id) => PATTERNS[id]?.label || null;
   const hookType = pattern;
   const firstNow = bodyLines(r.json.post_text)[0] || '';
@@ -671,6 +726,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   const draft = { ...d, actually_used, style: style || per.style, pattern, pattern_label: pattern ? PATTERNS[pattern].label : null,
     hook_type: hookType, hook_label: hookLabel(hookType), hook_options: hookOptions,
     hook_insight: null, format_shortlist: shortlist, format_forced: !!(format && PATTERNS[format]),
+    comment_format: commentFormat, comment_format_label: commentFormat ? COMMENT_FORMATS[commentFormat].label : null, comment_format_shortlist: commentIds,
     hook_proof: hookProof, comment_template: tpl, topic: r.json.topic, generated_by: r.model, generated_at: db.now(), cost_krw: totalKrw, benchmark: r.json.benchmark || null, creative: creative ? { angle_id: creative.angle_id, label: creative.label, reason: creative.reason } : null, comment_parts: commentParts,
     references: refs.map((x) => ({ id: x.id, username: x.username, like_count: x.like_count })), reference_posts: refs.length,
     human_check: { ok: check.ok, revised, issues: check.issues }, shape: { ...shape, fixed_by: shaped }, validation: v };
@@ -724,4 +780,4 @@ function hookChoice(prev, { type, options } = {}) {
   return { hook_type: t, hook_label: label(t), hook_options: opts };
 }
 
-module.exports = { stripLegacyCommentLines, refreshLegacyComment, cleanLegacyComments, hookChoice, PATTERNS, FORMAT_IDS, enabledFormats, formatShortlist, recentPatterns, postShape, shapeIssues, fitShape, splitNatural, generate, references, assemble, validateDraft, findFakeReview, hasDisclosure, buildComment, getPersona, savePersona, STYLES, COMMENT_TEMPLATES, MAX_POST };
+module.exports = { COMMENT_FORMATS, COMMENT_FORMAT_IDS, commentFormatShortlist, recentCommentFormats, stripLegacyCommentLines, refreshLegacyComment, cleanLegacyComments, hookChoice, PATTERNS, FORMAT_IDS, enabledFormats, formatShortlist, recentPatterns, postShape, shapeIssues, fitShape, splitNatural, generate, references, assemble, validateDraft, findFakeReview, hasDisclosure, buildComment, getPersona, savePersona, STYLES, COMMENT_TEMPLATES, MAX_POST };

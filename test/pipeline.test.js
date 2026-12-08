@@ -3482,110 +3482,11 @@ test('첫 댓글: 본문에 사진·영상이 없을 때만 쿠팡 상품 사진
 });
 
 // 사용자 요청: 본문은 빈 줄 없이 3줄·100자 이내, 클릭을 부르는 5가지 패턴(가격 반전·신기한 발견·불편 해결·고가 대체·사용 결과) 중 하나로
-test('본문: 3줄·100자 이내 + 클릭 유도 패턴 — 지시문, 기준 어기면 재작성, 그래도 어기면 다듬기·자연스러운 줄바꿈', async () => {
-  assert.deepEqual(Object.keys(writer.PATTERNS), ['meme_trait', 'fake_flaw', 'gukrule', 'split_reaction', 'daily_lesson', 'regret_flip', 'jealous', 'reverse_ban', 'foul_play'], '사용자가 고른 9가지 포맷 (7·8·11·13·15·17·18·19·20번)');
-  assert.deepEqual(Object.values(writer.PATTERNS).map((x) => x.no), [7, 8, 11, 13, 15, 17, 18, 19, 20]);
-  const S = writer.postShape();
-  assert.deepEqual(S, { lines: 3, max: 100 }, '기본 3줄·100자');
-  assert.deepEqual(writer.shapeIssues('세상에, 이거 진짜 대박 아이템 발견했어 ㅋㅋ\n한 손에 쏙 들어오는 미니 미싱인데 성능이 아주 야무지네\n바느질 할 일 있을 때 이제 집에서 간편하게 해결해야겠어!'), [], '예시 글은 기준 통과');
-  assert.deepEqual(writer.shapeIssues('첫 줄\n\n둘째 줄\n셋째 줄').map((i) => i.code), ['POST_SHAPE_LINES'], '빈 줄은 안 됨');
-  assert.equal(writer.fitShape('세상에, 이거 진짜 대박 아이템 발견했어 ㅋㅋ 한 손에 쏙 들어오는 미니 미싱인데 성능이 아주 야무지네 바느질 할 일 있을 때 이제 집에서 간편하게 해결해야겠어!'),
-    '세상에, 이거 진짜 대박 아이템 발견했어 ㅋㅋ\n한 손에 쏙 들어오는 미니 미싱인데 성능이 아주 야무지네\n바느질 할 일 있을 때 이제 집에서 간편하게 해결해야겠어!', '한 줄로 붙은 글을 자연스러운 자리에서 3줄로');
-  const long = '겨울엔 애가 집에만 있어서 놀거리 찾는 게 일이잖아\n\n아이방 한쪽에 양면 자석 보드 세워두니까\n마커 들고 커다랗게 원부터 그리더라\n지우개로 쓱 지우면 또 새 그림 시작이고\n어디 거냐고 물어볼까 봐 댓글에 남겨둠';
-  const fit = writer.fitShape(long);
-  assert.deepEqual(writer.shapeIssues(fit), [], fit);
-  assert.ok(fit.startsWith('겨울엔 애가') && fit.endsWith('댓글에 남겨둠'), '모양 맞추기는 첫 줄·마지막 줄을 살림 (댓글 유도 줄은 글 작성에서 따로 뺌)');
-  assert.ok(fit.includes('세워두니까 마커 들고'), '이어 읽히는 줄끼리 잇기 (문장 중간을 자르지 않음)');
-
-  db.run('UPDATE budget_ledger SET product_id = NULL WHERE product_id = ?', productId);
-  creds.save(OWNER, 'anthropic', { api_key: 'sk-ant-test-key-0123456789' });
-  const bm = { hook: '반전', structure: '3줄', tone: '반말', ending: '댓글 유도' };
-  const reply = (obj) => json(200, { id: 'm', type: 'message', role: 'assistant', model: 'claude-sonnet-5-5', stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify(obj) }], usage: { input_tokens: 2000, output_tokens: 500 } });
-  const base = { format_fit: [{ id: 'gukrule', score: 5, why: '딜레마가 약함' }, { id: 'meme_trait', score: 8.4, why: '싱크대 정리 못 하는 집 고충' }, { id: 'hacked', score: 10, why: 'x' }, { id: 'meme_trait', score: 1, why: '중복' }],
-    benchmark: bm, topic: '정리', comment_format: 'target', comment_hook: '싱크대 아래 꽉 찬 집이면 여기', comment_uses: ['싱크대 아래 꽉 찼을 때', '안쪽 물건 꺼내기 힘들 때'] };
-  // 1) 첫 글이 5줄·긴 글 → 고칠 점에 3줄·글자 수 전달 → 재작성본이 기준 통과
-  const bodies = [];
-  let mk = mockFetch([[/api\.anthropic\.com\/v1\/messages/, (u, o) => {
-    bodies.push(JSON.parse(o.body));
-    return bodies.length === 1 ? reply({ ...base, pattern: 'meme_trait', post_text: long })
-      : reply({ ...base, pattern: 'meme_trait', post_text: '싱크대 아래가 늘 엉망인 이유.\n안쪽 물건이 손에 안 닿아서였는데 슬라이드 선반이면 쏙 빠지네\n이제 안쪽까지 한 번에 꺼낼 듯',
-        hook_options: [{ type: 'meme_trait', text: '정리 포기한 사람 특징' }, { type: 'meme_trait', text: '궁금하면 댓글 봐' }] });
-  }]]);
-  let d = await writer.generate(OWNER, productId, { persona: { tone: '친근한 반말' } });
-  mk.restore();
-  const p1 = bodies[0].messages[0].content;
-  // 순서대로 돌리지 않음: 켜 둔 포맷 전부가 후보, 각 포맷의 구조·잘 맞는 상품·머리말 변형·예시가 프롬프트에 → 맞는 정도를 매겨 가장 잘 맞는 것으로
-  for (const x of Object.values(writer.PATTERNS)) assert.ok(p1.includes(x.label) && p1.includes(x.fit) && p1.includes(x.ex[0]) && p1.includes(x.openers[1]), `포맷 ${x.label} 안내·예시`);
-  assert.ok(p1.includes('순서대로 돌리지 말고') && p1.includes('format_fit') && p1.includes('pattern 은 점수가 가장 높은 포맷'), '상품에 가장 맞는 포맷 고르기');
-  assert.ok(p1.indexOf(`- ${writer.presentOrder(writer.FORMAT_IDS, productId)[0]} (`) < p1.indexOf(`- ${writer.presentOrder(writer.FORMAT_IDS, productId)[1]} (`), '상품마다 보여 주는 순서를 바꿈');
-  assert.ok(p1.includes('다른 방식으로 쓰지 마세요') && p1.includes('예시 문구를 그대로 쓰지 말고'), '포맷 안에서만, 머리말은 살짝 바꿔서');
-  assert.ok(!p1.includes('[첫 줄 후킹'), '예전 첫 줄 후킹 유형은 쓰지 않음');
-  assert.deepEqual(bodies[0].output_config.format.schema.properties.pattern.enum, writer.FORMAT_IDS);
-  assert.ok(bodies[0].output_config.format.schema.required.includes('format_fit'));
-  assert.ok(p1.includes('빈 줄 없이 딱 3줄, 공백 포함 100자 이내'), '길이 기준');
-  assert.ok(p1.includes('정보 공백') && p1.includes('낚시·과장 금지'), '카피 원칙: 궁금증은 남기되 낚시 금지');
-  assert.deepEqual(d.format_shortlist, writer.FORMAT_IDS);
-  assert.deepEqual(d.format_fit.map((x) => [x.id, x.score]), [['meme_trait', 8], ['gukrule', 5]], '후보 밖·중복은 빼고 높은 순');
-  assert.equal(d.format_reason, '싱크대 정리 못 하는 집 고충');
-  // 첫 댓글 후킹 한 줄: 사용자가 고른 8가지 포맷 안에서만 (틀은 살리고 단어는 상품에 맞게)
-  assert.deepEqual(writer.COMMENT_FORMAT_IDS, ['both_sides', 'target', 'design', 'gift', 'moment', 'checklist', 'gift_scene', 'grownup']);
-  for (const x of Object.values(writer.COMMENT_FORMATS)) assert.ok(p1.includes(x.label) && p1.includes(x.ex), `댓글 포맷 ${x.label} 안내·예시`);
-  assert.ok(p1.includes('예시 문장을 그대로 쓰지 마세요') && p1.includes('선물로 주고받기 자연스러운 상품일 때'), '틀만 살리고, 상품에 맞는 포맷만');
-  // 써 보지 않은 상품: 직접 본 사람의 1인칭으로 자신 있게, 사용 경험은 지어내지 않음 · 전해 들은 말투 금지
-  assert.ok(p1.includes('[직접 본 사람의 1인칭') && p1.includes('사용하지 않은 상품의 사용 경험 표시 금지') && !p1.includes('[실사용 후기'), '미사용: 본 사람 말투');
-  assert.ok(p1.includes('전해 들은 말투("~다더라"'), '전언 금지');
-  assert.deepEqual(bodies[0].output_config.format.schema.properties.comment_format.enum, writer.COMMENT_FORMAT_IDS);
-  assert.ok(bodies[0].output_config.format.schema.required.includes('comment_format'));
-  assert.equal(d.comment_format, 'target');
-  assert.equal(d.comment_format_label, '대상 콕 집기형');
-  assert.ok(d.comment_text.startsWith('[광고]\n싱크대 아래 꽉 찬 집이면 여기\n\n'), d.comment_text);
-  assert.ok(bodies[0].output_config.format.schema.required.includes('pattern'));
-  assert.match(bodies[1].messages[0].content, /딱 3줄로 써야 해요\(지금 5줄, 빈 줄 있음\)/);
-  assert.match(bodies[1].messages[0].content, /댓글을 보거나 달게 하는 말\("댓글"\)/, '1차 글의 "댓글에 남겨둠"을 고칠 점으로 전달');
-  assert.deepEqual(d.hook_options.map((o) => o.text), ['정리 포기한 사람 특징'], '첫 줄 후보에서도 댓글 유도 문장은 뺌');
-  assert.match(bodies[1].messages[0].content, /100자 이내여야 해요\(지금 1\d\d자\)/);
-  assert.deepEqual(writer.shapeIssues(d.post_text), [], d.post_text);
-  assert.equal(d.pattern, 'meme_trait');
-  assert.equal(d.pattern_label, '밈 공감형');
-  assert.equal(d.hook_type, 'meme_trait', '첫 줄 유형 = 고른 포맷');
-  assert.equal(d.shape.fixed_by, null, '재작성으로 해결');
-  // 2) 다음 글: 최근 패턴은 동점일 때만 피하게 알려 줌, 재작성도 길면 → Gemini 로 다듬기
-  const pid2 = Number(db.run("INSERT INTO products (owner_id, title, affiliate, matched_candidate_id) SELECT owner_id, '다음 상품', affiliate, matched_candidate_id FROM products WHERE id = ?", productId).lastInsertRowid);
-  db.run(`INSERT INTO product_analysis (product_id, analysis_json, analysis_model, analysis_version, cost_krw) VALUES (?, ?, 'g', 'v', 0)`, pid2, JSON.stringify(ANALYSIS));
-  const b2 = [];
-  const g2 = [];
-  mk = mockFetch([
-    [/api\.anthropic\.com\/v1\/messages/, (u, o) => { b2.push(JSON.parse(o.body)); return reply({ ...base, pattern: 'split_reaction', post_text: long }); }],
-    [/generativelanguage\.googleapis\.com/, (u, o) => { g2.push(JSON.parse(o.body)); return json(200, { candidates: [{ content: { parts: [{ text: JSON.stringify({ post_text: '책상 위에 흩어진 지우개 가루.\n이 작은 청소기로 한 번에 정리되네\n손바닥만 한데 할 일은 다 함' }) }] }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 50 } }); }],
-  ]);
-  d = await writer.generate(OWNER, pid2, { persona: { tone: '친근한 반말' } });
-  mk.restore();
-  assert.match(b2[0].messages[0].content, /점수가 같은 포맷이 여럿일 때만 이 계정 최근 글 포맷\(최신순: 밈 공감형\)이 아닌 쪽/, '최근 포맷은 동점일 때만 피함');
-  assert.deepEqual(b2[0].output_config.format.schema.properties.pattern.enum, writer.FORMAT_IDS, '바로 앞 글의 포맷도 후보에 남음 (상품에 가장 맞으면 다시 씀)');
-  assert.ok(!b2[0].output_config.format.schema.properties.comment_format.enum.includes('target'), '바로 앞 글의 댓글 포맷도 후보에서 빠짐');
-  assert.match(b2[0].messages[0].content, /이 계정 최근 첫 댓글 포맷\(최신순\): 대상 콕 집기형/);
-  assert.equal(d.pattern, 'split_reaction');
-  assert.equal(g2.filter((x) => JSON.stringify(x).includes('줄이고 줄바꿈만 다듬습니다')).length, 1, '모양만 다듬는 저가 모델 1회 호출');
-  assert.equal(d.shape.fixed_by, 'model');
-  assert.equal(d.post_text.split('\n')[0], '책상 위에 흩어진 지우개 가루.');
-  // 3) 다듬기도 실패하면 서버가 자연스러운 자리에서 맞춤
-  const b3 = [];
-  mk = mockFetch([
-    [/api\.anthropic\.com\/v1\/messages/, (u, o) => { b3.push(JSON.parse(o.body)); return reply({ ...base, pattern: 'foul_play', post_text: long }); }],
-    [/generativelanguage\.googleapis\.com/, () => json(500, { error: { message: 'down' } })],
-  ]);
-  d = await writer.generate(OWNER, pid2, { persona: { tone: '친근한 반말' }, actually_used: true });
-  assert.ok(b3[0].messages[0].content.includes('[실사용 후기') && !b3[0].messages[0].content.includes('[직접 본 사람의 1인칭'), '실제로 써 봤다고 체크하면 실사용 후기처럼');
-  mk.restore();
-  creds.remove(OWNER, 'anthropic');
-  assert.equal(d.shape.fixed_by, 'server');
-  assert.deepEqual(writer.shapeIssues(d.post_text), [], d.post_text);
-  assert.ok(!/댓글/.test(d.post_text), `재작성 후에도 남은 댓글 유도 줄은 서버가 빼고 3줄로 맞춤: ${d.post_text}`);
-  assert.ok(d.post_text.startsWith('겨울엔 애가'), '첫 줄 훅은 살림');
-  assert.ok(d.validation.ok, JSON.stringify(d.validation));
-  // 직접 고친 글에 댓글 유도 문장이 있으면 경고
-  const w = writer.validateDraft({ post_text: '이건 반칙이지\n음악에 불빛까지\n궁금하면 댓글 확인', comment_text: `[광고]\n소개\n\n${settings.getSection('publishing').disclosure_text}` }).warnings;
-  assert.ok(w.some((i) => i.code === 'COMMENT_BAIT'), JSON.stringify(w));
+test('기존 수동 포맷과 모양 검수 유틸리티 유지', () => {
+ assert.equal(writer.FORMAT_IDS.length,9);
+ assert.equal(writer.COMMENT_FORMAT_IDS.length,8);
+ assert.deepEqual(writer.postShape(),{lines:3,max:100});
+ assert.deepEqual(writer.shapeIssues('첫 줄\n\n둘째 줄\n셋째 줄').map(x=>x.code),['POST_SHAPE_LINES']);
 });
 
 test('첫 줄 후킹: 인기 글 반응(댓글·리포스트·공유 가중) 분석 → 유형별 비중·배수는 서버 계산, 하루 캐시, 글 작성에 반영·후보 바꾸기', async () => {

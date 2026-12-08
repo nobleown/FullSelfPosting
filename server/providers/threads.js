@@ -55,9 +55,9 @@ async function refreshToken(ownerId) {
 }
 
 /** 공식 키워드 검색 (threads_keyword_search 권한 필요). 타인 게시물의 반응 지표는 제공되지 않는다. */
-async function keywordSearch(ownerId, q, { since, until, limit = 50 } = {}) {
+async function keywordSearch(ownerId, q, { since, until, limit = 50, searchType = 'TOP' } = {}) {
   const body = await call(ownerId, '/keyword_search', {
-    params: { q, search_type: 'TOP', fields: 'id,text,media_type,media_url,permalink,timestamp,username,shortcode', since, until, limit },
+    params: { q, search_type: searchType, fields: 'id,text,media_type,media_url,permalink,timestamp,username,shortcode', since, until, limit },
   });
   return body?.data || [];
 }

@@ -3409,7 +3409,8 @@ test('첫 댓글: 고른 쿠팡 상품 사진을 붙여 사진 댓글로 (링크
 
 // 사용자 요청: 본문은 빈 줄 없이 3줄·100자 이내, 클릭을 부르는 5가지 패턴(가격 반전·신기한 발견·불편 해결·고가 대체·사용 결과) 중 하나로
 test('본문: 3줄·100자 이내 + 클릭 유도 패턴 — 지시문, 기준 어기면 재작성, 그래도 어기면 다듬기·자연스러운 줄바꿈', async () => {
-  assert.deepEqual(Object.keys(writer.PATTERNS), ['price_flip', 'discovery', 'pain_fix', 'premium_alt', 'result']);
+  assert.deepEqual(Object.keys(writer.PATTERNS), ['meme_trait', 'fake_flaw', 'gukrule', 'split_reaction', 'daily_lesson', 'regret_flip', 'jealous', 'reverse_ban', 'foul_play'], '사용자가 고른 9가지 포맷 (7·8·11·13·15·17·18·19·20번)');
+  assert.deepEqual(Object.values(writer.PATTERNS).map((x) => x.no), [7, 8, 11, 13, 15, 17, 18, 19, 20]);
   const S = writer.postShape();
   assert.deepEqual(S, { lines: 3, max: 100 }, '기본 3줄·100자');
   assert.deepEqual(writer.shapeIssues('세상에, 이거 진짜 대박 아이템 발견했어 ㅋㅋ\n한 손에 쏙 들어오는 미니 미싱인데 성능이 아주 야무지네\n바느질 할 일 있을 때 이제 집에서 간편하게 해결해야겠어!'), [], '예시 글은 기준 통과');
@@ -3431,21 +3432,28 @@ test('본문: 3줄·100자 이내 + 클릭 유도 패턴 — 지시문, 기준 �
   const bodies = [];
   let mk = mockFetch([[/api\.anthropic\.com\/v1\/messages/, (u, o) => {
     bodies.push(JSON.parse(o.body));
-    return bodies.length === 1 ? reply({ ...base, pattern: 'pain_fix', post_text: long })
-      : reply({ ...base, pattern: 'pain_fix', post_text: '싱크대 아래가 늘 엉망인 이유.\n안쪽 물건이 손에 안 닿아서였는데 슬라이드 선반이면 쏙 빠지네\n어디 거냐고 물어볼까 봐 댓글에 남겨둠' });
+    return bodies.length === 1 ? reply({ ...base, pattern: 'meme_trait', post_text: long })
+      : reply({ ...base, pattern: 'meme_trait', post_text: '싱크대 아래가 늘 엉망인 이유.\n안쪽 물건이 손에 안 닿아서였는데 슬라이드 선반이면 쏙 빠지네\n어디 거냐고 물어볼까 봐 댓글에 남겨둠' });
   }]]);
   let d = await writer.generate(OWNER, productId, { persona: { tone: '친근한 반말' } });
   mk.restore();
   const p1 = bodies[0].messages[0].content;
-  for (const x of Object.values(writer.PATTERNS)) assert.ok(p1.includes(x.label) && p1.includes(x.ex), `패턴 ${x.label} 안내·예시`);
+  // 처음 쓰는 계정: 앞의 3개 포맷이 후보, 각 포맷의 구조·머리말 변형·예시가 프롬프트에
+  for (const x of Object.values(writer.PATTERNS).slice(0, 3)) assert.ok(p1.includes(x.label) && p1.includes(x.ex[0]) && p1.includes(x.openers[1]), `포맷 ${x.label} 안내·예시`);
+  assert.ok(!p1.includes(writer.PATTERNS.foul_play.label), '후보가 아닌 포맷은 넣지 않음');
+  assert.ok(p1.includes('다른 방식으로 쓰지 마세요') && p1.includes('예시 문구를 그대로 쓰지 말고'), '포맷 안에서만, 머리말은 살짝 바꿔서');
+  assert.ok(!p1.includes('[첫 줄 후킹'), '예전 첫 줄 후킹 유형은 쓰지 않음');
+  assert.deepEqual(bodies[0].output_config.format.schema.properties.pattern.enum, ['meme_trait', 'fake_flaw', 'gukrule']);
   assert.ok(p1.includes('빈 줄 없이 딱 3줄, 공백 포함 100자 이내'), '길이 기준');
   assert.ok(p1.includes('정보 공백') && p1.includes('낚시·과장 금지'), '카피 원칙: 궁금증은 남기되 낚시 금지');
+  assert.deepEqual(d.format_shortlist, ['meme_trait', 'fake_flaw', 'gukrule']);
   assert.ok(bodies[0].output_config.format.schema.required.includes('pattern'));
   assert.match(bodies[1].messages[0].content, /딱 3줄로 써야 해요\(지금 5줄, 빈 줄 있음\)/);
   assert.match(bodies[1].messages[0].content, /100자 이내여야 해요\(지금 1\d\d자\)/);
   assert.deepEqual(writer.shapeIssues(d.post_text), [], d.post_text);
-  assert.equal(d.pattern, 'pain_fix');
-  assert.equal(d.pattern_label, '생활 불편 해결형');
+  assert.equal(d.pattern, 'meme_trait');
+  assert.equal(d.pattern_label, '밈 공감형');
+  assert.equal(d.hook_type, 'meme_trait', '첫 줄 유형 = 고른 포맷');
   assert.equal(d.shape.fixed_by, null, '재작성으로 해결');
   // 2) 다음 글: 최근 패턴을 알려 같은 패턴 연속 방지, 재작성도 길면 → Gemini 로 다듬기
   const pid2 = Number(db.run("INSERT INTO products (owner_id, title, affiliate, matched_candidate_id) SELECT owner_id, '다음 상품', affiliate, matched_candidate_id FROM products WHERE id = ?", productId).lastInsertRowid);
@@ -3453,18 +3461,20 @@ test('본문: 3줄·100자 이내 + 클릭 유도 패턴 — 지시문, 기준 �
   const b2 = [];
   const g2 = [];
   mk = mockFetch([
-    [/api\.anthropic\.com\/v1\/messages/, (u, o) => { b2.push(JSON.parse(o.body)); return reply({ ...base, pattern: 'result', post_text: long }); }],
+    [/api\.anthropic\.com\/v1\/messages/, (u, o) => { b2.push(JSON.parse(o.body)); return reply({ ...base, pattern: 'split_reaction', post_text: long }); }],
     [/generativelanguage\.googleapis\.com/, (u, o) => { g2.push(JSON.parse(o.body)); return json(200, { candidates: [{ content: { parts: [{ text: JSON.stringify({ post_text: '책상 위에 흩어진 지우개 가루.\n이 작은 청소기로 한 번에 정리되네\n어디 거냐고 물어볼까 봐 댓글에 남겨둠' }) }] }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 50 } }); }],
   ]);
   d = await writer.generate(OWNER, pid2, { persona: { tone: '친근한 반말' } });
   mk.restore();
-  assert.match(b2[0].messages[0].content, /이 계정 최근 글 패턴\(최신순\): 생활 불편 해결형/);
+  assert.match(b2[0].messages[0].content, /이 계정 최근 글 포맷\(최신순\): 밈 공감형/);
+  assert.deepEqual(b2[0].output_config.format.schema.properties.pattern.enum, ['fake_flaw', 'gukrule', 'split_reaction'], '바로 앞 글의 포맷은 후보에서 빠짐');
+  assert.equal(d.pattern, 'split_reaction');
   assert.equal(g2.filter((x) => JSON.stringify(x).includes('줄이고 줄바꿈만 다듬습니다')).length, 1, '모양만 다듬는 저가 모델 1회 호출');
   assert.equal(d.shape.fixed_by, 'model');
   assert.equal(d.post_text.split('\n')[0], '책상 위에 흩어진 지우개 가루.');
   // 3) 다듬기도 실패하면 서버가 자연스러운 자리에서 맞춤
   mk = mockFetch([
-    [/api\.anthropic\.com\/v1\/messages/, () => reply({ ...base, pattern: 'discovery', post_text: long })],
+    [/api\.anthropic\.com\/v1\/messages/, () => reply({ ...base, pattern: 'foul_play', post_text: long })],
     [/generativelanguage\.googleapis\.com/, () => json(500, { error: { message: 'down' } })],
   ]);
   d = await writer.generate(OWNER, pid2, { persona: { tone: '친근한 반말' } });
@@ -3545,41 +3555,48 @@ test('첫 줄 후킹: 인기 글 반응(댓글·리포스트·공유 가중) 분
   const pr2 = hooks.prompt({ insights: null, proof, actuallyUsed: false }).join('\n');
   assert.ok(!/trend_proof \([^)]+\):.*이번엔 쓰지 마세요/.test(pr2) && pr2.includes('좋아요 1.2만'), '확인된 근거가 있으면 화제 증거형 허용');
 
-  // 글 작성: 후킹 블록·유형 enum 전달, 첫 줄 후보(지금 첫 줄과 같은 건 제외)·분석 요약 저장
+  // 글 작성: 사용자가 고른 본문 포맷만 — 예전 첫 줄 후킹 유형·인기 글 분석은 프롬프트에 넣지 않음.
+  // 화면에서 포맷을 고르면 그 포맷만, 첫 줄 후보는 같은 포맷 안의 머리말 변형 (지금 첫 줄과 같은 건 제외)
   db.run(`INSERT INTO hook_insights (owner_id, data, posts, model, updated_at) VALUES (?,?,?,?,?)
           ON CONFLICT(owner_id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at`, OWNER, JSON.stringify(a), a.sample, 'g', db.now());
   db.run('UPDATE budget_ledger SET product_id = NULL WHERE product_id = ?', productId);
   creds.save(OWNER, 'anthropic', { api_key: 'sk-ant-test-key-0123456789' });
   const bodies = [];
-  const first = '설마 이걸로 싱크대가 정리된다고?';
+  const first = '굳이 흠을 찾자면';
   mk = mockFetch([[/api\.anthropic\.com\/v1\/messages/, (u, o) => {
     bodies.push(JSON.parse(o.body));
     return json(200, { id: 'm', type: 'message', role: 'assistant', model: 'claude-sonnet-5-5', stop_reason: 'end_turn', usage: { input_tokens: 2000, output_tokens: 500 },
-      content: [{ type: 'text', text: JSON.stringify({ benchmark: { hook: '의문', structure: '3줄', tone: '반말', ending: '댓글' }, pattern: 'pain_fix', topic: '정리',
-        hook_type: 'doubt_q', hook_options: [{ type: 'doubt_q', text: first }, { type: 'wow_reco', text: '와 이건 진짜 챙겨!!!' }, { type: 'confession', text: '나만 몰랐던 싱크대 정리법' }],
-        post_text: `${first}\n안쪽 물건이 손에 안 닿았는데 슬라이드 선반이면 쏙 빠지네\n어디 거냐고 물어볼까 봐 댓글에 남겨둠`, comment_hook: '정리 선반이야', comment_uses: ['싱크대 아래 꽉 찼을 때'] }) }] });
+      content: [{ type: 'text', text: JSON.stringify({ benchmark: { hook: '단점', structure: '3줄', tone: '반말', ending: '반전' }, pattern: 'fake_flaw', topic: '정리',
+        hook_type: 'fake_flaw', hook_options: [{ type: 'fake_flaw', text: first }, { type: 'fake_flaw', text: '이 선반 치명적인 문제 발견' }, { type: 'doubt_q', text: '설마 이걸로 정리된다고?' }],
+        post_text: `${first}\n한번 넣으면 안쪽 물건까지 다 보여서 정리 욕심이 남\n슬라이드로 쏙 빠지는 선반이라 그럴 듯`, comment_hook: '정리 선반이야', comment_uses: ['싱크대 아래 꽉 찼을 때', '안쪽 물건 꺼내기 힘들 때'] }) }] });
   }]]);
-  const d = await writer.generate(OWNER, productId, { persona: { tone: '친근한 반말' } });
+  const d = await writer.generate(OWNER, productId, { persona: { tone: '친근한 반말' }, format: 'fake_flaw' });
   mk.restore();
   creds.remove(OWNER, 'anthropic');
   const wp = bodies[0].messages[0].content;
-  assert.ok(wp.includes('[첫 줄 후킹') && wp.includes('설마 의문형') && wp.includes('고백형'), '후킹 유형·인기 글 분석이 프롬프트에');
+  assert.ok(!wp.includes('[첫 줄 후킹') && !wp.includes('설마 의문형') && !wp.includes('고백형'), '예전 후킹 유형·인기 글 분석은 넣지 않음');
+  assert.ok(wp.includes('단점 반전형') && wp.includes('굳이 흠을 찾자면') && !wp.includes('밈 공감형'), '고른 포맷만');
   const sch = bodies[0].output_config.format.schema;
-  assert.ok(sch.required.includes('hook_options') && sch.required.includes('hook_type'));
-  assert.ok(sch.properties.hook_type.enum.includes('confession'), '새로 발견한 유형도 고를 수 있음');
-  assert.equal(d.hook_type, 'doubt_q');
-  assert.equal(d.hook_label, '설마 의문형');
-  assert.deepEqual(d.hook_options.map((o) => o.type), ['wow_reco', 'confession'], '지금 첫 줄과 같은 후보는 뺌');
-  assert.equal(d.hook_options[0].text, '와 이건 진짜 챙겨!!', '느낌표는 !!까지');
-  assert.equal(d.hook_insight.sample, 9);
-  assert.ok(d.hook_insight.types.length <= 3 && d.hook_insight.summary);
+  assert.deepEqual(sch.properties.pattern.enum, ['fake_flaw']);
+  assert.deepEqual(sch.properties.hook_type.enum, ['fake_flaw']);
+  assert.deepEqual([d.pattern, d.hook_type, d.hook_label, d.format_forced], ['fake_flaw', 'fake_flaw', '단점 반전형', true]);
+  assert.deepEqual(d.hook_options.map((o) => [o.type, o.text]), [['fake_flaw', '이 선반 치명적인 문제 발견'], [null, '설마 이걸로 정리된다고?']], '지금 첫 줄과 같은 후보는 빼고, 포맷 밖 유형은 표시하지 않음');
+  assert.equal(d.hook_insight, null);
   // 화면에서 후보로 바꾸면 유형·남은 후보 저장 (모르는 유형은 받지 않음)
-  const pick = writer.hookChoice(d, { type: 'confession', options: [{ type: 'doubt_q', text: first }, { type: 'hacked', text: '이상한 값' }] });
-  assert.deepEqual(pick, { hook_type: 'confession', hook_label: '고백형', hook_options: [{ type: 'doubt_q', text: first, label: '설마 의문형' }, { type: null, text: '이상한 값', label: null }] });
+  const pick = writer.hookChoice(d, { type: 'fake_flaw', options: [{ type: 'fake_flaw', text: first }, { type: 'hacked', text: '이상한 값' }] });
+  assert.deepEqual(pick, { hook_type: 'fake_flaw', hook_label: '단점 반전형', hook_options: [{ type: 'fake_flaw', text: first, label: '단점 반전형' }, { type: null, text: '이상한 값', label: null }] });
   assert.equal(writer.hookChoice(d, { type: 'nope' }).hook_type, null);
-  // 다음 글에는 최근 첫 줄 유형을 알려 같은 유형 연속을 피함
-  db.run("UPDATE products SET draft = json_set(COALESCE(draft, '{}'), '$.hook_type', 'doubt_q') WHERE id = ?", productId);
-  assert.ok(hooks.recent(OWNER, 0).includes('doubt_q'));
+  // 포맷 후보 고르기: 켜 둔 포맷 중 최근에 덜 쓴 순서, 바로 앞 2개 글 포맷은 뺌
+  assert.deepEqual(writer.formatShortlist({ recent: ['meme_trait', 'fake_flaw', 'gukrule'] }), ['split_reaction', 'daily_lesson', 'regret_flip']);
+  assert.deepEqual(writer.formatShortlist({ enabled: ['meme_trait', 'fake_flaw', 'jealous'], recent: ['jealous', 'meme_trait'] }), ['fake_flaw', 'meme_trait'], '켜 둔 게 3개 이하면 바로 앞 글 것만 빼고 오래된 순');
+  assert.deepEqual(writer.formatShortlist({ enabled: ['jealous'], recent: ['jealous'] }), ['jealous'], '하나만 켜면 그것만');
+  assert.deepEqual(writer.formatShortlist({ forced: 'foul_play', recent: ['foul_play'] }), ['foul_play'], '직접 고른 포맷');
+  assert.deepEqual(writer.enabledFormats(['nope']), writer.FORMAT_IDS, '잘못된 값이면 전부');
+  // 켜 둔 포맷 저장 (페르소나를 저장해도 유지)
+  writer.savePersona(OWNER, { ...writer.getPersona(OWNER), formats: ['meme_trait', 'jealous'] });
+  writer.savePersona(OWNER, { tone: '친근한 반말' });
+  assert.deepEqual(writer.getPersona(OWNER).formats, ['meme_trait', 'jealous']);
+  writer.savePersona(OWNER, { ...writer.getPersona(OWNER), formats: writer.FORMAT_IDS });
   db.run('DELETE FROM hook_insights WHERE owner_id = ?', OWNER);
 });
 

@@ -1433,7 +1433,7 @@ const riskBadge = (r) => ({ low: '<span class="badge ok">낮음</span>', medium:
 // ================= 4. 글 작성 =================
 async function stepWrite(env) {
   const { id, p, body, gate, abInfo, preview } = env;
-  const [{ persona, styles, comment_templates: tpls, account_persona: hasAccPersona }, refsRes] = await Promise.all([api.get(`/persona${preview.account_id ? `?account_id=${preview.account_id}` : ''}`), api.get(`/products/${id}/references`).catch(() => ({ items: [] }))]);
+  const [{ persona, comment_templates: tpls, account_persona: hasAccPersona, formats = [], formats_on: formatsOn = [] }, refsRes] = await Promise.all([api.get(`/persona${preview.account_id ? `?account_id=${preview.account_id}` : ''}`), api.get(`/products/${id}/references`).catch(() => ({ items: [] }))]);
   const accLabel = (() => { const a = env.accounts.find((x) => x.id === preview.account_id); return a ? (a.label || `@${a.username}`) : null; })();
   const refs = refsRes.items || [];
   const d = p().draft || {};
@@ -1463,8 +1463,10 @@ async function stepWrite(env) {
     : '<div class="hint">아직 수집된 인기 쇼핑 글이 없어요. 인기 쇼핑 스레드에서 "지금 수집"을 하면 여기 예시로 나와요. (예시 없이도 AI 느낌 방지 규칙은 항상 적용돼요)</div>'}
     </div>
     ${p().attributes?.creative ? `<div class="concept-card" style="margin-bottom:14px"><b>🎯 이번 콘셉트 · ${esc(p().attributes.creative.label)}</b><div class="hint" style="margin-top:4px">이미지 장면(${esc(p().attributes.creative.scene_ko || '')})과 어울리게 본문을 써요. 최근 글과 다른 방식으로 시작해요.</div></div>` : ''}
-    <div class="card"><div class="card-head"><h2>AI 생성기 선택</h2></div>
-      <div class="gen-grid">${Object.entries(styles).map(([k, s]) => `<button type="button" class="gen ${st.style === k ? 'on' : ''}" data-style="${k}"><b>${esc(s.label)}</b><small>${esc(s.desc)}</small>${st.style === k ? '<span class="badge brand">선택됨</span>' : ''}</button>`).join('')}</div>
+    <div class="card"><div class="card-head"><div><h2>본문 포맷</h2><div class="hint">켜 둔 포맷을 돌아가며 써요. 같은 포맷이 연달아 나오지 않게 하고, 첫 줄은 상품에 맞게 조금씩 바꿔요.</div></div></div>
+      <details style="margin-top:4px"><summary>포맷 켜고 끄기 · <span id="fmtCount">${formats.filter((f) => formatsOn.includes(f.id)).length}개 켜짐</span> (예시 보기)</summary>
+      <div class="gen-grid" id="fmts" style="margin-top:10px">${formats.map((f) => `<label class="gen ${formatsOn.includes(f.id) ? 'on' : ''}" style="cursor:pointer"><span class="row" style="gap:6px"><input type="checkbox" data-fmt="${f.id}" ${formatsOn.includes(f.id) ? 'checked' : ''}><b>${f.no}. ${esc(f.label)}</b></span><small style="white-space:pre-line">${esc(f.ex.replace(/⏎/g, '\n'))}</small></label>`).join('')}</div></details>
+      <div class="row" style="margin-top:10px;gap:8px"><span class="hint">이번 글 포맷</span><select class="input" id="fmtPick" style="flex:none;width:auto"><option value="">자동 (돌아가며)</option>${formats.map((f) => `<option value="${f.id}" ${d.format_forced && d.pattern === f.id ? 'selected' : ''}>${f.no}. ${esc(f.label)}</option>`).join('')}</select></div>
       <label class="row hint" style="margin-top:10px"><input type="checkbox" id="used" ${st.used ? 'checked' : ''}> 이 상품을 실제로 사용해 봤어요 (체크하지 않으면 후기처럼 보이는 표현을 막아요)</label>
       <div class="row" style="margin-top:10px"><input class="input" id="extra" placeholder="AI 주제·추가 요청 (선택) 예: 자취방 좁은 공간 강조" style="flex:1;min-width:200px">
         <button class="btn primary" id="gen" data-busy="작성 중…">${icon('spark')}${d.post_text ? '다시 만들기' : 'AI로 만들기'}</button></div>
@@ -1562,9 +1564,17 @@ async function stepWrite(env) {
     drawHook();
   };
   if (d.post_text && (d.benchmark || d.human_check || d.hook_label)) showGen(d);
+  // 본문 포맷 켜고 끄기 (회원 기본에 바로 저장, 최소 1개)
+  body.querySelectorAll('[data-fmt]').forEach((cb) => {
+    cb.onchange = async () => {
+      const on = [...body.querySelectorAll('[data-fmt]:checked')].map((x) => x.dataset.fmt);
+      if (!on.length) { cb.checked = true; toast('본문 포맷은 하나 이상 켜 두어야 해요.', 'bad'); return; }
+      try { await api.put('/persona/formats', { formats: on }); cb.closest('.gen').classList.toggle('on', cb.checked); toast(`돌아가며 쓸 포맷 ${on.length}개로 저장했어요.`); const fc = body.querySelector('#fmtCount'); if (fc) fc.textContent = `${on.length}개 켜짐`; } catch (x) { cb.checked = !cb.checked; toast(x.message || '저장하지 못했어요.', 'bad'); }
+    };
+  });
   body.querySelector('#gen').onclick = (e) => busy(e.currentTarget, async () => {
     try {
-      const r = await api.run(`/products/${id}/write`, { style: st.style, comment_template: st.tpl, persona: personaVal(), actually_used: used.checked, extra: body.querySelector('#extra').value, reference_ids: [...body.querySelectorAll('[data-ref]:checked')].map((x) => Number(x.dataset.ref)) });
+      const r = await api.run(`/products/${id}/write`, { style: st.style, format: body.querySelector('#fmtPick')?.value || undefined, comment_template: st.tpl, persona: personaVal(), actually_used: used.checked, extra: body.querySelector('#extra').value, reference_ids: [...body.querySelectorAll('[data-ref]:checked')].map((x) => Number(x.dataset.ref)) });
       post.value = r.draft.post_text; cmt.value = r.draft.comment_text; validation = r.draft.validation; sync(); drawVal();
       showGen(r.draft);
     } catch (x) { body.querySelector('#genOut').innerHTML = errorBox(x); }

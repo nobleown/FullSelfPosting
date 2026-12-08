@@ -607,7 +607,15 @@ r.put('/products/:id/info', (req, res) => res.json({ info: productinfo.update(ui
 
 // ---------------- 글쓰기 페르소나 ----------------
 // account_id 를 주면 그 Threads 계정의 페르소나(없으면 회원 기본)를 돌려준다
-r.get('/persona', (req, res) => res.json({ persona: { ...writer.getPersona(uid(req)), ...(accounts.personaOf(uid(req), int(req.query.account_id)) || {}) }, account_persona: !!accounts.personaOf(uid(req), int(req.query.account_id)), styles: writer.STYLES, comment_templates: writer.COMMENT_TEMPLATES.map((t, i) => ({ id: i + 1, label: t.label, preview: t.body })) }));
+r.get('/persona', (req, res) => res.json({ persona: { ...writer.getPersona(uid(req)), ...(accounts.personaOf(uid(req), int(req.query.account_id)) || {}) }, account_persona: !!accounts.personaOf(uid(req), int(req.query.account_id)), styles: writer.STYLES, comment_templates: writer.COMMENT_TEMPLATES.map((t, i) => ({ id: i + 1, label: t.label, preview: t.body })),
+  formats: Object.entries(writer.PATTERNS).map(([id, f]) => ({ id, no: f.no, label: f.label, how: f.how, ex: f.ex[0] })), formats_on: writer.enabledFormats(writer.getPersona(uid(req)).formats) }));
+// 돌아가며 쓸 본문 포맷 켜고 끄기 (회원 기본, 최소 1개)
+r.put('/persona/formats', (req, res) => {
+  const want = (Array.isArray(req.body?.formats) ? req.body.formats : []).filter((x) => writer.PATTERNS[x]);
+  if (!want.length) throw new AppError('VALIDATION', { message: '본문 포맷을 하나 이상 켜 주세요.' });
+  const saved = writer.savePersona(uid(req), { ...writer.getPersona(uid(req)), formats: want });
+  res.json({ formats_on: saved.formats });
+});
 r.put('/persona', a(async (req, res) => {
   const b = req.body || {};
   // 계정을 지정하면 그 계정의 말투로 저장 (글 스타일·댓글 양식은 회원 기본에 저장)

@@ -4483,6 +4483,75 @@ test('원본 영상 구간 자르기: 고른 구간만 새 영상(정확한 시�
   await assert.rejects(li.clipVideo(OWNER + 99, pid, v.id, { start: 0, end: 3 }), (e) => e.code === 'NOT_FOUND');
 });
 
+test('원본 직접 넣기: 저장해 둔 영상·사진 파일을 SNS 원본으로 저장(Threads 규격·게시 켬·영상 맨 앞·사진 없으면 첫 장면 캡처를 표지로) · 채운 종류의 오류 안내 지움 · 형식·상품 확인', async () => {
+  const li = require('../server/services/linkimport');
+  const path = require('node:path');
+  const url = 'https://www.xiaohongshu.com/explore/dddddddddddddddddddddddd';
+  const pid = Number(db.run("INSERT INTO products (owner_id, title, options, attributes) VALUES (?, '직접 넣기', ?, ?)", OWNER, JSON.stringify({ source_mode: 'link' }),
+    JSON.stringify({ link_import: { platform: 'xiaohongshu', url, username: '小红', kind: 'video', video: { urls: ['https://xhs.cdn/v.mp4'] }, images: [],
+      import_errors: ['영상: 샤오홍슈 서버가 영상 파일 받기를 거절했어요(403)', '표지: x', '사진 1: y'] } })).lastInsertRowid);
+  // 쿠팡 이미지가 게시에 켜져 있던 상태
+  const cp = await assets.saveBuffer({ ownerId: OWNER, productId: pid, buffer: makeImage(dir, 'own-cp.jpg', 'gray'), kind: 'original_image', sourceType: 'coupang', rights: 'supplier' });
+  db.run('UPDATE media_assets SET include_in_post = 1, is_cover = 1 WHERE id = ?', cp.id);
+  const vfile = path.join(dir, 'own-in.mp4');
+  makeVideo(dir, 'own-in.mp4', { size: '360x640', seconds: 3, fps: 30 });
+  const r = await li.addOwnFile(OWNER, pid, vfile, { name: '저장한영상.mp4' });
+  assert.ok(r.video && r.frame, '영상 + 첫 장면 캡처');
+  const v = db.one('SELECT * FROM media_assets WHERE id = ?', r.video);
+  assert.deepEqual([v.asset_type, v.source_type, v.rights_status, v.include_in_post, v.source_url], ['video', 'xiaohongshu', 'sns_original', 1, url]);
+  assert.match(v.rights_note, /샤오홍슈 @小红 원본 영상 \(직접 올림: 저장한영상\.mp4\) · 원문 .+ · 워터마크·자막 손대지 않음/);
+  const f = db.one('SELECT * FROM media_assets WHERE id = ?', r.frame);
+  assert.deepEqual([f.asset_type, f.include_in_post, f.is_cover], ['image', 1, 1], '캡처가 표지');
+  assert.match(f.rights_note, /첫 장면 캡처/);
+  const order = db.all('SELECT id FROM media_assets WHERE product_id = ? AND deleted_at IS NULL ORDER BY sort_order, id', pid).map((x) => x.id);
+  assert.equal(order[0], r.video, '영상이 맨 앞');
+  assert.equal(db.one('SELECT include_in_post FROM media_assets WHERE id = ?', cp.id).include_in_post, 0, '원본이 있으니 쿠팡 이미지는 게시에서 뺌');
+  let info = db.J(products.getOwned(pid, OWNER).attributes, {}).link_import;
+  assert.deepEqual(info.import_errors, ['사진 1: y'], '영상·표지 오류 안내는 지움');
+  assert.equal(info.own_uploads.length, 1);
+  // 사진: 표지는 그대로(이미 원본 사진이 표지), 게시에 켬
+  const ifile = path.join(dir, 'own-in.png');
+  require('node:child_process').execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=pink:s=900x1200', '-frames:v', '1', ifile]);
+  const r2 = await li.addOwnFile(OWNER, pid, ifile, { name: 'a.png' });
+  const im = db.one('SELECT * FROM media_assets WHERE id = ?', r2.image);
+  assert.deepEqual([im.asset_type, im.mime, im.source_type, im.include_in_post, im.is_cover], ['image', 'image/png', 'xiaohongshu', 1, 0], 'Threads가 받는 형식(PNG)은 그대로, 표지는 그대로');
+  info = db.J(products.getOwned(pid, OWNER).attributes, {}).link_import;
+  assert.deepEqual(info.import_errors, [], '사진 오류 안내도 지움');
+  // 거절: 사진·영상이 아닌 파일, 빈 파일, 링크 상품이 아님, 다른 사람 상품
+  const txt = path.join(dir, 'own.txt');
+  fs.writeFileSync(txt, 'hello world, not a media file');
+  await assert.rejects(li.addOwnFile(OWNER, pid, txt, { name: 'own.txt' }), (e) => e.code === 'ASSET_UNSUPPORTED' && /own\.txt/.test(e.message));
+  fs.writeFileSync(txt, '');
+  await assert.rejects(li.addOwnFile(OWNER, pid, txt), (e) => e.code === 'VALIDATION');
+  const plain = Number(db.run("INSERT INTO products (owner_id, title) VALUES (?, '일반')", OWNER).lastInsertRowid);
+  await assert.rejects(li.addOwnFile(OWNER, plain, ifile), (e) => e.code === 'VALIDATION' && /링크/.test(e.message));
+  await assert.rejects(li.addOwnFile(OWNER + 99, pid, ifile), (e) => e.code === 'NOT_FOUND');
+});
+
+test('링크 영상 받기 403: 같은 주소를 출처 표시 없이 한 번 더 · 모두 거절되면 "API 권한" 대신 파일 서버가 거절했다고 안내', async () => {
+  const li = require('../server/services/linkimport');
+  const mp4 = makeVideo(dir, 'v403.mp4', { size: '320x568', seconds: 2, fps: 30 });
+  const mkP = (urls) => Number(db.run("INSERT INTO products (owner_id, title, options, attributes) VALUES (?, '403', ?, ?)", OWNER, JSON.stringify({ source_mode: 'link' }),
+    JSON.stringify({ link_import: { platform: 'xiaohongshu', url: 'https://www.xiaohongshu.com/explore/eeeeeeeeeeeeeeeeeeeeeeee', kind: 'video', video: { urls }, images: [] } })).lastInsertRowid);
+  const seen = [];
+  const mk = mockFetch([
+    [/^https:\/\/cdn403\.test\/ref/, (u, o) => { seen.push(o.headers?.referer || ''); return o.headers?.referer ? new Response('Forbidden', { status: 403 }) : bin(mp4, 'video/mp4'); }],
+    [/^https:\/\/cdn403\.test\/all/, () => new Response('<Error>AccessDenied</Error>', { status: 403 })],
+    [/tikhub/, () => json(401, { detail: 'no key' })],
+  ]);
+  try {
+    const p1 = mkP(['https://cdn403.test/ref.mp4']);
+    const r1 = await li.importMedia(OWNER, p1);
+    assert.ok(r1.video, '출처 표시 없이 받음');
+    assert.deepEqual(seen, ['https://www.xiaohongshu.com/', '']);
+    const p2 = mkP(['https://cdn403.test/all-1.mp4', 'https://cdn403.test/all-2.mp4']);
+    const r2 = await li.importMedia(OWNER, p2);
+    assert.equal(r2.video, null);
+    assert.equal(r2.errors[0], '영상: 샤오홍슈 서버가 영상 파일 받기를 거절했어요(403)');
+    assert.equal(mk.calls.filter((c) => /all-/.test(c.url)).length, 4, '주소마다 두 번씩');
+  } finally { mk.restore(); }
+});
+
 test('직접 넣은 쿠팡파트너스 링크로 매칭 완료: 링크 그대로 사용·쿠팡 검색 안 씀 · 상품 주소는 채널 아이디로 딥링크 · 다른 계정 태그 경고 · 잘못된 링크 거절', async () => {
   const linkimport = require('../server/services/linkimport');
   const KEYS = { access_key: 'ak-123456789', secret_key: 'sk-123456789' };

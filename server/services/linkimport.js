@@ -516,18 +516,29 @@ async function download(ownerId, url, platform) {
 }
 /** 영상은 메모리에 올리지 않고 파일로 바로 받는다 (서버 메모리 보호) */
 const MAX_LINK_VIDEO_BYTES = 150 * 1024 * 1024;
+const hostOf = (u) => { try { return new URL(u).host; } catch { return 'url'; } };
+// 파일 서버가 403으로 거절하면 같은 주소를 머리글만 바꿔 한 번 더 (출처 표시(referer)를 막는 서버가 있음)
 async function tryDownloadFile(ownerId, urls, platform, file) {
   let last = null;
+  const tried = [];
   for (const u of urls) {
-    try {
-      const r = await downloadToFile('download', u, { file, maxBytes: MAX_LINK_VIDEO_BYTES, ownerId, timeoutMs: 180000, headers: { 'user-agent': UA, referer: REFERER[platform] || '' },
-        endpointLabel: `download ${(() => { try { return new URL(u).host; } catch { return 'url'; } })()}` });
-      if (r.bytes) return { bytes: r.bytes, url: u };
-    } catch (e) {
-      last = e;
-      if (e.code === 'ASSET_TOO_LARGE') break; // 다른 주소도 같은 영상이라 더 받지 않음
+    const variants = [{ 'user-agent': UA, referer: REFERER[platform] || '' }, { 'user-agent': DESKTOP_UA }];
+    for (const [vi, headers] of variants.entries()) {
+      try {
+        const r = await downloadToFile('download', u, { file, maxBytes: MAX_LINK_VIDEO_BYTES, ownerId, timeoutMs: 180000, headers, endpointLabel: `download ${hostOf(u)}` });
+        if (r.bytes) {
+          if (tried.length || vi) console.log(`[link] 영상 받기 성공 ${hostOf(u)}${vi ? ' (referer 없이)' : ''} · 앞서 실패: ${tried.join(', ') || '-'}`);
+          return { bytes: r.bytes, url: u };
+        }
+      } catch (e) {
+        last = e;
+        tried.push(`${hostOf(u)}${vi ? '(referer 없이)' : ''} ${String(e.detail || e.code || '').slice(0, 80)}`);
+        if (e.code === 'ASSET_TOO_LARGE') throw e; // 다른 주소도 같은 영상이라 더 받지 않음
+        if (e.code !== 'PROVIDER_FORBIDDEN') break; // 머리글 문제일 때만 바꿔 다시
+      }
     }
   }
+  if (last) last.tried = tried;
   throw last || new AppError('IMAGE_URL_FETCH_FAILED', { message: '파일을 받지 못했어요.' });
 }
 async function tryDownload(ownerId, urls, platform) {
@@ -680,6 +691,8 @@ async function importMedia(ownerId, productId, { refetch = false, noVideo = fals
   const label = PLATFORM_LABEL[li.platform] || li.platform;
   const who = li.username ? ` @${li.username}` : '';
   const note = (what) => `${label}${who} ${what} · 원문 ${li.url} · 워터마크·자막 손대지 않음`;
+  // 파일 서버(CDN)가 거절한 경우는 "API 권한" 같은 일반 문구 대신 실제 원인으로
+  const why = (e, what) => (e.code === 'PROVIDER_FORBIDDEN' ? `${label} 서버가 ${what} 파일 받기를 거절했어요(403)` : e.code === 'PROVIDER_NOT_FOUND' ? `${label} 서버에 ${what} 파일이 없어요(404)` : e.message);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ta-link-'));
   const out = { video: null, images: 0, frame: null, notes: [], errors: [] };
   const saved = [];
@@ -698,14 +711,28 @@ async function importMedia(ownerId, productId, { refetch = false, noVideo = fals
             rightsNote: note('원본 영상 표지'), allowDuplicate: true });
           out.frame = f.id;
           saved.push(f.id);
-        } catch (e) { out.errors.push(`표지: ${e.message}`); }
+        } catch (e) { out.errors.push(`표지: ${why(e, '표지 사진')}`); }
       }
     } else if (li.video?.urls?.length) {
       const videoDone = await videoTurn();
       try {
         const src = path.join(dir, 'src.mp4');
         const t0 = Date.now();
-        const { bytes } = await tryDownloadFile(ownerId, li.video.urls, li.platform, src);
+        let bytes;
+        try {
+          ({ bytes } = await tryDownloadFile(ownerId, li.video.urls, li.platform, src));
+        } catch (e) {
+          console.warn(`[link] 영상 받기 실패 #${productId} ${e.code || ''}: ${(e.tried || []).join(', ') || e.detail || e.message}`);
+          // 주소 서명이 만료·거절된 경우가 있어, 방금 읽은 주소가 아니면 글을 한 번 다시 읽어 새 주소로 (TikHub 조회 1회)
+          if (e.code !== 'PROVIDER_FORBIDDEN' || refetch) throw e;
+          let post;
+          try { post = await fetchPost(ownerId, parseLink(li.url) || parseLink(li.input)); } catch (re) { console.warn(`[link] 다시 읽기 실패 #${productId} ${re.code || re.message}`); throw e; }
+          const fresh = (post.video?.urls || []).filter((u) => !li.video.urls.includes(u));
+          li = { ...li, video: post.video || li.video, fetched_at: db.now() };
+          if (!fresh.length) throw e;
+          ({ bytes } = await tryDownloadFile(ownerId, fresh, li.platform, src));
+          console.log(`[link] 영상 받기 #${productId}: 글을 다시 읽어 새 주소로 받음`);
+        }
         const info = await ffmpeg.probe(src);
         console.log(`[link] 영상 받음 #${productId} ${(bytes / 1048576).toFixed(1)}MB ${info.codec || '?'} ${info.width || '?'}x${info.height || '?'} ${info.fps || '?'}fps ${Math.round(info.duration || 0)}초 ${info.pix_fmt || ''} (${Date.now() - t0}ms, rss ${rssMb()}MB)`);
         if (!info.width) throw new AppError('FILE_CORRUPT', { message: '영상 파일을 읽지 못했어요.' });
@@ -728,7 +755,7 @@ async function importMedia(ownerId, productId, { refetch = false, noVideo = fals
           saved.push(f.id);
         }
       } catch (e) {
-        out.errors.push(`영상: ${e.message}`);
+        out.errors.push(`영상: ${why(e, '영상')}`);
         logError(ownerId, 'linkimport', e, { product_id: productId, step: 'video' });
       } finally { videoDone(); }
     } else if (li.kind === 'video') {
@@ -744,7 +771,7 @@ async function importMedia(ownerId, productId, { refetch = false, noVideo = fals
         out.images += 1;
         saved.push(a.id);
       } catch (e) {
-        out.errors.push(`사진 ${i + 1}: ${e.message}`);
+        out.errors.push(`사진 ${i + 1}: ${why(e, '사진')}`);
         if (i === 0) logError(ownerId, 'linkimport', e, { product_id: productId, step: 'image', url: String(u).slice(0, 300) });
       }
     }
@@ -758,6 +785,82 @@ async function importMedia(ownerId, productId, { refetch = false, noVideo = fals
   products.patch(ownerId, productId, { attributes: { link_import: { ...li, imported_at: db.now(), imported: { video: out.video, images: out.images, frame: out.frame }, import_notes: out.notes, import_errors: out.errors } } });
   return out;
 }
+/**
+ * 원본을 자동으로 못 가져왔을 때(파일 서버 403 등) 사용자가 저장해 둔 원본 영상·사진 파일을 직접 넣는다.
+ * 자동으로 가져온 원본과 똑같이 다룬다: 'SNS 원본'으로 저장, Threads 규격으로 맞춤(영상 변환·사진 JPEG), 게시에 켬,
+ * 사진이 없는 영상이면 첫 장면을 캡처해 표지로. 워터마크·자막은 손대지 않는다.
+ * filePath: 요청 본문을 받아 둔 임시 파일 (메모리 512MB 서버라 메모리에 올리지 않음)
+ */
+const MAX_OWN_IMAGE_BYTES = 30 * 1024 * 1024;
+async function addOwnFile(ownerId, productId, filePath, { name = '' } = {}) {
+  const p = products.getOwned(productId, ownerId);
+  const li = linkInfo(p);
+  if (!li) throw new AppError('VALIDATION', { message: '링크로 만든 상품이 아니에요.' });
+  const size = fs.statSync(filePath).size;
+  if (!size) throw new AppError('VALIDATION', { message: '파일이 비어 있어요.' });
+  const head = Buffer.alloc(64);
+  const fd = fs.openSync(filePath, 'r');
+  try { fs.readSync(fd, head, 0, 64, 0); } finally { fs.closeSync(fd); }
+  const t = assets.sniff(head);
+  const kind = imageKind(head);
+  const isImage = t?.type === 'image' || ['HEIC', 'AVIF'].includes(kind);
+  const isVideo = t?.type === 'video';
+  if (!isImage && !isVideo) throw new AppError('ASSET_UNSUPPORTED', { message: `사진(JPG·PNG·WEBP·HEIC)이나 영상(MP4·MOV) 파일만 넣을 수 있어요${name ? ` (${name})` : ''}.` });
+  const label = PLATFORM_LABEL[li.platform] || li.platform;
+  const who = li.username ? ` @${li.username}` : '';
+  const note = (what) => `${label}${who} ${what} (직접 올림${name ? `: ${String(name).slice(0, 60)}` : ''}) · 원문 ${li.url} · 워터마크·자막 손대지 않음`;
+  const linkRows = () => db.all("SELECT * FROM media_assets WHERE product_id = ? AND source_type IN ('douyin','xiaohongshu') AND deleted_at IS NULL ORDER BY sort_order, id", productId);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ta-own-'));
+  const out = { video: null, image: null, frame: null, notes: [] };
+  try {
+    if (isImage) {
+      if (size > MAX_OWN_IMAGE_BYTES) throw new AppError('ASSET_TOO_LARGE', { message: `사진은 ${MAX_OWN_IMAGE_BYTES / 1048576}MB까지 넣을 수 있어요.` });
+      const img = await threadsImage(fs.readFileSync(filePath), dir, 'own');
+      const a = await assets.saveBuffer({ ownerId, productId, buffer: img.buf, kind: 'original_image', sourceType: li.platform, sourceUrl: li.url, rights: 'sns_original', rightsNote: note('원본 사진'), allowDuplicate: true });
+      db.run('UPDATE media_assets SET include_in_post = 1 WHERE id = ?', a.id);
+      out.image = a.id;
+    } else {
+      const done = await videoTurn();
+      try {
+        const info = await ffmpeg.probe(filePath);
+        if (!info.width) throw new AppError('FILE_CORRUPT', { message: '영상 파일을 읽지 못했어요.' });
+        const tv = await threadsVideo(filePath, info, dir);
+        console.log(`[link] 영상 직접 올림 #${productId} ${(size / 1048576).toFixed(1)}MB ${info.codec || '?'} ${info.width}x${info.height} ${Math.round(info.duration || 0)}초${tv.transcoded ? ` → 변환(${tv.transcoded})` : ''} (rss ${rssMb()}MB)`);
+        const a = await assets.saveBuffer({ ownerId, productId, filePath: tv.file, kind: 'original_video', sourceType: li.platform, sourceUrl: li.url, rights: 'sns_original',
+          rightsNote: note(`원본 영상${tv.transcoded ? ` (Threads 규격 변환: ${tv.transcoded})` : ''}`), allowDuplicate: true });
+        const tooLong = (info.duration || 0) > MAX_VIDEO_SECONDS + 0.5;
+        db.run('UPDATE media_assets SET include_in_post = ? WHERE id = ?', tooLong ? 0 : 1, a.id);
+        if (tooLong) out.notes.push(`영상이 ${Math.round(info.duration)}초라 Threads 제한(5분)을 넘어요. "✂ 자르기"로 필요한 구간만 잘라 쓰세요.`);
+        out.video = a.id;
+        // 영상을 맨 앞에
+        const minOrder = db.one('SELECT MIN(sort_order) AS m FROM media_assets WHERE product_id = ? AND deleted_at IS NULL', productId).m;
+        db.run('UPDATE media_assets SET sort_order = ? WHERE id = ?', (minOrder ?? 0) - 1, a.id);
+        // 원본 사진이 하나도 없으면 첫 장면을 캡처해 사진으로 (상품 비교·첫 댓글 사진에 씀)
+        if (!linkRows().some((x) => x.asset_type === 'image')) {
+          const jpg = path.join(dir, 'frame.jpg');
+          const at = await firstFrame(tv.file, info.duration, jpg);
+          const f = await assets.saveBuffer({ ownerId, productId, buffer: fs.readFileSync(jpg), kind: 'original_image', sourceType: li.platform, sourceUrl: li.url, rights: 'sns_original',
+            rightsNote: note(`원본 영상 첫 장면 캡처(${at}초, 영상 #${a.id})`), allowDuplicate: true });
+          db.run('UPDATE media_assets SET include_in_post = 1, sort_order = ? WHERE id = ?', (minOrder ?? 0), f.id);
+          out.frame = f.id;
+        }
+      } finally { done(); }
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  // 원본 사진이 표지가 아니면 원본 사진을 표지로, 링크 소재가 있으니 쿠팡 이미지는 게시에서 뺌 (자동으로 가져온 때와 같게)
+  const imgs = linkRows().filter((x) => x.asset_type === 'image');
+  if (imgs.length && !imgs.some((x) => x.is_cover)) db.run('UPDATE media_assets SET is_cover = CASE WHEN id = ? THEN 1 ELSE 0 END WHERE product_id = ?', imgs[0].id, productId);
+  preferLinkMedia(productId);
+  // 같은 종류의 "가져오지 못했어요" 안내는 지움 (직접 넣어 채웠으니)
+  const fresh = linkInfo(products.getOwned(productId, ownerId)) || li;
+  const filled = isVideo ? /^(영상|표지)/ : /^(사진|표지)/;
+  products.patch(ownerId, productId, { attributes: { link_import: { ...fresh, import_errors: (fresh.import_errors || []).filter((x) => !filled.test(x)),
+    own_uploads: [...(fresh.own_uploads || []), { at: db.now(), video: out.video, image: out.image || out.frame }].slice(-20) } } });
+  return out;
+}
+
 /**
  * 원본 영상에서 필요한 구간만 잘라 새 영상 소재로 저장 → 게시에 켜고, 잘라낸 원래 영상은 게시에서 뺀다 (지우지 않음).
  * 시작 장면이 정확하도록 다시 인코딩 (스트림 복사는 앞쪽 키프레임부터 시작해 앞부분이 멈춰 보임).
@@ -1408,4 +1511,4 @@ async function afterConfirm(ownerId, productId, { by = 'user', kind = null } = {
 }
 const norm = (s) => String(s || '').toLowerCase().replace(/[\s\-_/·.,()[\]{}]+/g, '');
 
-module.exports = { parseLink, isLinkUrl, start, fetchPost, normalizeAweme, normalizeXhs, findXhsNote, xhsVideoUrls, importMedia, preferLinkMedia, linkAssets, useCoupangImages, rankCandidates, afterConfirm, pickedBy, webFind, addByIds, clipVideo, addCoupangUrl, useOwnLink, myLptag, shortTitle, WEB_V, isLink, linkInfo, firstFrame, threadsVideo, threadsImage, importImage, xhsJpegUrls, xhsImageUrl, imageKind, webNoteToApp, PLATFORM_LABEL };
+module.exports = { addOwnFile, parseLink, isLinkUrl, start, fetchPost, normalizeAweme, normalizeXhs, findXhsNote, xhsVideoUrls, importMedia, preferLinkMedia, linkAssets, useCoupangImages, rankCandidates, afterConfirm, pickedBy, webFind, addByIds, clipVideo, addCoupangUrl, useOwnLink, myLptag, shortTitle, WEB_V, isLink, linkInfo, firstFrame, threadsVideo, threadsImage, importImage, xhsJpegUrls, xhsImageUrl, imageKind, webNoteToApp, PLATFORM_LABEL };

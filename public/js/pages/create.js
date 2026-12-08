@@ -1288,6 +1288,7 @@ function etaText(sec) {
 // ================= 3'. 소재 확인 (샤오홍슈·도우인 링크로 만든 상품) =================
 // AI 이미지·영상 제작 화면 대신: 가져온 원본 영상·사진을 확인하고, 필요하면 게시할 소재만 바꾼다
 const LINK_SRC = { douyin: '도우인', xiaohongshu: '샤오홍슈' };
+const LINK_FILE_ACCEPT = 'image/jpeg,image/png,image/webp,image/heic,image/heif,image/avif,.heic,.heif,video/mp4,video/quicktime,video/webm,.mov,.m4v';
 async function stepLinkMedia(env) {
   const { id, p, body, gate, abInfo } = env;
   const isLinkAsset = (a) => a.source_type === 'douyin' || a.source_type === 'xiaohongshu';
@@ -1305,7 +1306,8 @@ async function stepLinkMedia(env) {
         <span class="faint">${a.width || '?'}×${a.height || '?'}${a.asset_type === 'video' && a.duration ? ` · ${Math.round(a.duration)}초` : ''}</span></div>
       <div class="acts"><button data-include="${a.id}" data-on="${a.include_in_post ? 1 : 0}">${a.include_in_post ? '✓ 게시' : '게시 안 함'}</button>${a.asset_type === 'video' && !a.clip_range && a.duration > 1.5 ? `<button data-clip="${a.id}" title="필요한 구간만 잘라 게시용 영상으로">✂ 자르기</button>` : ''}${a.clip_range ? `<button data-delclip="${a.id}" title="잘라낸 영상 지우기 (원래 영상은 그대로)">삭제</button>` : ''}</div></div>`;
   const fmtS = (x) => `${Number(x).toFixed(1)}초`;
-  const labelOf = (a) => (a.clip_range ? `구간 ${Number(a.clip_range.start).toFixed(1)}~${fmtS(a.clip_range.end)}` : a.asset_type === 'video' ? '원본 영상' : /첫 장면 캡처/.test(a.rights_note || '') ? '영상 첫 장면' : a.source_type === 'coupang' ? '쿠팡 상품 이미지' : a.source_type === 'upload' ? '직접 올림' : '원본 사진');
+  const own = (a) => (isLinkAsset(a) && /직접 올림/.test(a.rights_note || '') ? ' (직접 올림)' : '');
+  const labelOf = (a) => (a.clip_range ? `구간 ${Number(a.clip_range.start).toFixed(1)}~${fmtS(a.clip_range.end)}` : a.asset_type === 'video' ? `원본 영상${own(a)}` : /첫 장면 캡처/.test(a.rights_note || '') ? '영상 첫 장면' : a.source_type === 'coupang' ? '쿠팡 상품 이미지' : a.source_type === 'upload' ? '직접 올림' : `원본 사진${own(a)}`);
 
   function draw(err) {
     const li = p().attributes?.link_import || {};
@@ -1319,12 +1321,14 @@ async function stepLinkMedia(env) {
       <div class="card">
         <div class="card-head"><div><h2>${esc(src)} 원본 영상·사진</h2>
           <div class="hint">${li.username ? `@${esc(li.username)} · ` : ''}${li.url ? `<a href="${esc(li.url)}" target="_blank" rel="noopener">원문 보기 ↗</a> · ` : ''}AI 이미지·영상 제작 없이 원본을 그대로 써요. 워터마크·자막은 손대지 않아요.</div></div>
-          ${linkA.length || !running() ? `<button class="btn sm" id="reimport" data-busy="가져오는 중…" ${running() ? 'disabled' : ''}>원본 다시 가져오기</button>` : ''}</div>
+          <div class="row" style="gap:6px;flex-wrap:wrap;justify-content:flex-end">
+            ${linkA.length || !running() ? `<button class="btn sm" id="reimport" data-busy="가져오는 중…" ${running() || busyMsg ? 'disabled' : ''}>원본 다시 가져오기</button>` : ''}
+            ${running() || busyMsg ? '' : `<label class="btn sm" style="cursor:pointer" title="휴대폰·PC에 저장해 둔 원문 영상·사진을 직접 넣어요">📎 파일로 직접 넣기<input type="file" id="linkFiles" multiple accept="${LINK_FILE_ACCEPT}" hidden></label>`}</div></div>
         ${running() ? '<div class="alert"><span class="spin" style="width:12px;height:12px"></span> 원본 영상·사진을 가져오는 중이에요. 영상은 길이·화질에 따라 몇 분 걸릴 수 있어요(4K는 Threads 규격으로 줄여요).</div>' : ''}
         ${busyMsg ? `<div class="alert"><span class="spin" style="width:12px;height:12px"></span> ${esc(busyMsg)}</div>` : ''}
         ${(li.import_notes || []).map((x) => `<div class="alert warn">${esc(x)}</div>`).join('')}
-        ${(li.import_errors || []).length ? `<div class="alert bad"><b>일부를 가져오지 못했어요.</b> ${li.import_errors.map(esc).join(' / ')}<div class="hint">링크 주소가 만료됐을 수 있어요. "원본 다시 가져오기"를 눌러 보세요.</div></div>` : ''}
-        ${linkA.length ? `<div class="media-grid">${linkA.map((a) => card(a, labelOf(a))).join('')}</div>` : running() ? '<div class="skeleton" style="height:120px"></div>' : empty('가져온 원본 영상·사진이 없어요.')}
+        ${(li.import_errors || []).length ? `<div class="alert bad"><b>일부를 가져오지 못했어요.</b> ${li.import_errors.map(esc).join(' / ')}<div class="hint">${li.import_errors.some((x) => /403/.test(x)) ? `${esc(src)} 파일 서버가 우리 서버의 다운로드를 막았어요. "원본 다시 가져오기"로 다시 시도하거나, 원문 영상·사진을 저장해 두었다가 "파일로 직접 넣기"로 올려 주세요.` : '링크 주소가 만료됐을 수 있어요. "원본 다시 가져오기"를 누르거나, 저장해 둔 파일을 "파일로 직접 넣기"로 올려 주세요.'}</div></div>` : ''}
+        ${linkA.length ? `<div class="media-grid">${linkA.map((a) => card(a, labelOf(a))).join('')}</div>` : running() ? '<div class="skeleton" style="height:120px"></div>' : empty('가져온 원본 영상·사진이 없어요.', '휴대폰·PC에 저장해 둔 원문 영상·사진을 "파일로 직접 넣기"로 올릴 수 있어요.')}
       </div>
       <div class="card">
         <div class="card-head"><div><h2>쿠팡 상품 이미지</h2><div class="hint">원본 대신 쿠팡 상품 이미지로 올리고 싶을 때만 누르세요.</div></div>
@@ -1352,6 +1356,32 @@ async function stepLinkMedia(env) {
       busyMsg = '원본 글을 다시 읽고 영상·사진을 가져오는 중이에요…'; draw();
       try { const r = await api.run(`/products/${id}/link/reimport`); busyMsg = ''; toast(`가져왔어요: 영상 ${r.video ? 1 : 0}개 · 사진 ${r.images + (r.frame ? 1 : 0)}장`); await refresh(); } catch (x) { busyMsg = ''; await refresh().catch(() => {}); draw(x); }
     }));
+    body.querySelector('#linkFiles')?.addEventListener('change', async (e) => {
+      const files = [...e.currentTarget.files];
+      if (!files.length) return;
+      const errs = [];
+      let v = 0;
+      let im = 0;
+      const notes = [];
+      for (const [i, f] of files.entries()) {
+        const isVid = /^video\//.test(f.type) || /\.(mp4|mov|m4v|webm)$/i.test(f.name);
+        const cap = isVid ? 200 : 30;
+        if (f.size > cap * 1048576) { errs.push(`${f.name}: ${isVid ? '영상' : '사진'}은 ${cap}MB까지 넣을 수 있어요`); continue; }
+        busyMsg = `${files.length > 1 ? `(${i + 1}/${files.length}) ` : ''}${f.name} 올리는 중… ${isVid ? '영상은 Threads 규격으로 맞추느라 1~2분 걸릴 수 있어요.' : ''}`;
+        draw();
+        try {
+          const r = await api.upload(`/products/${id}/link/upload`, f, { timeoutMs: 20 * 60000 });
+          if (r?.video) v += 1;
+          if (r?.image) im += 1;
+          if (r?.frame) im += 1;
+          notes.push(...(r?.notes || []));
+        } catch (x) { errs.push(`${f.name}: ${x.message}`); }
+      }
+      busyMsg = '';
+      await refresh().catch(() => draw());
+      if (v || im) toast(`넣었어요: 영상 ${v}개 · 사진 ${im}장${notes.length ? ` · ${notes.join(' ')}` : ''}`);
+      if (errs.length) toast(errs.join(' / '), 'bad');
+    });
     body.querySelector('#ownUp')?.addEventListener('click', (e) => busy(e.currentTarget, async () => {
       const errs = [];
       for (const f of body.querySelector('#ownFiles').files) { try { await api(`/products/${id}/assets/upload?rights=owned`, { method: 'POST', raw: f, headers: { 'content-type': 'application/octet-stream' } }); } catch (x) { errs.push(`${f.name}: ${x.message}`); } }

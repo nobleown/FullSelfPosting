@@ -57,8 +57,11 @@ api.del = (p) => api(p, { method: 'DELETE' });
  * 오래 걸리는 요청: 서버가 백그라운드 작업으로 돌리고, 여기서 결과가 나올 때까지 짧게 확인(폴링)한다.
  * 화면이 멈추지 않고, 휴대폰에서 앱을 잠깐 전환해도 작업은 서버에서 계속된다.
  */
-api.run = async (p, body = {}, { interval = 1500, timeoutMs = 10 * 60000 } = {}) => {
-  const first = await api(p, { method: 'POST', body, headers: { 'x-async': '1' } });
+api.run = async (p, body = {}, opts = {}) => api.wait(await api(p, { method: 'POST', body, headers: { 'x-async': '1' } }), opts);
+/** 파일 하나를 그대로 올리고(본문 = 파일), 서버의 백그라운드 작업(변환 등)이 끝날 때까지 기다린다 */
+api.upload = async (p, file, opts = {}) => api.wait(await api(p, { method: 'POST', raw: file, headers: { 'x-async': '1', 'content-type': file.type || 'application/octet-stream', 'x-file-name': encodeURIComponent(file.name || '') } }), opts);
+/** 202 {task} 응답이면 작업이 끝날 때까지 확인(폴링)해 결과를 돌려준다 */
+api.wait = async (first, { interval = 1500, timeoutMs = 10 * 60000 } = {}) => {
   if (!first?.task) return first; // 예전 방식(바로 결과)
   const started = Date.now();
   let t = first.task;

@@ -91,6 +91,20 @@ test('T05 접근 제어: 회원 A 는 회원 B 의 상품·소재에 접근 불�
   assert.equal(up.status, 200, JSON.stringify(up.body));
   const aid = up.body.asset.id;
   assert.equal((await a.call('GET', `/api/products/${pid}`)).status, 404);
+  // 원본 직접 넣기(링크 상품): 링크 상품만 · 다른 회원 상품은 404 · 백그라운드 작업 결과
+  const pic = makeImage(dir, 'own-link.jpg', 'blue');
+  const notLink = await b.call('POST', `/api/products/${pid}/link/upload`, null, { raw: pic, headers: { 'content-type': 'image/jpeg' } });
+  assert.equal(notLink.status, 400, '링크 상품이 아니면 거절');
+  db.run('UPDATE products SET attributes = ? WHERE id = ?', JSON.stringify({ link_import: { platform: 'xiaohongshu', url: 'https://www.xiaohongshu.com/explore/ffffffffffffffffffffffff', kind: 'video', images: [] } }), pid);
+  assert.equal((await a.call('POST', `/api/products/${pid}/link/upload`, null, { raw: pic, headers: { 'content-type': 'image/jpeg' } })).status, 404);
+  const lu = await b.call('POST', `/api/products/${pid}/link/upload`, null, { raw: pic, headers: { 'content-type': 'image/jpeg', 'x-async': '1', 'x-file-name': encodeURIComponent('내 사진.jpg') } });
+  assert.equal(lu.status, 202, JSON.stringify(lu.body));
+  let task = lu.body.task;
+  for (let i = 0; i < 100 && task.status === 'running'; i += 1) { await new Promise((r) => setTimeout(r, 50)); task = (await b.call('GET', `/api/tasks/${task.id}`)).body.task; }
+  assert.equal(task.status, 'done', JSON.stringify(task));
+  const own = db.one('SELECT * FROM media_assets WHERE id = ?', task.result.image);
+  assert.deepEqual([own.source_type, own.rights_status, own.include_in_post], ['xiaohongshu', 'sns_original', 1]);
+  assert.match(own.rights_note, /직접 올림: 내 사진\.jpg/);
   assert.equal((await a.call('GET', `/api/assets/${aid}/file`)).status, 404);
   assert.equal((await a.call('PATCH', `/api/assets/${aid}`, { include_in_post: false })).status, 404);
   assert.equal((await a.call('POST', '/api/media/plan', { product_id: pid, options: {} })).status, 404);

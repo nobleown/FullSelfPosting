@@ -310,6 +310,42 @@ r.post('/products/:id/link/reimport', heavy('link_reimport', (req) => req.params
   products.getOwned(pid, uid(req));
   return linkimport.importMedia(uid(req), pid, { refetch: true });
 }));
+// 원본을 자동으로 못 가져왔을 때 저장해 둔 원본 영상·사진 파일을 직접 넣기.
+// 서버 메모리(512MB) 보호: 본문을 메모리에 올리지 않고 임시 파일로 바로 받는다. 받은 뒤 변환은 백그라운드 작업.
+r.post('/products/:id/link/upload', a(async (req, res) => {
+  const pid = int(req.params.id);
+  const owner = uid(req);
+  if (!linkimport.linkInfo(products.getOwned(pid, owner))) throw new AppError('VALIDATION', { message: '링크로 만든 상품이 아니에요.' });
+  const len = Number(req.headers['content-length'] || 0);
+  if (len > assets.MAX_BYTES) throw new AppError('ASSET_TOO_LARGE', { message: `파일은 ${assets.MAX_BYTES / 1048576}MB까지 넣을 수 있어요.` });
+  const os = require('node:os');
+  const path = require('node:path');
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ta-up-')), 'in');
+  const cleanup = () => fs.rmSync(path.dirname(file), { recursive: true, force: true });
+  try {
+    await new Promise((resolve, reject) => {
+      const out = fs.createWriteStream(file);
+      let bytes = 0;
+      req.on('data', (c) => {
+        bytes += c.length;
+        if (bytes > assets.MAX_BYTES) { req.unpipe(out); out.destroy(); reject(new AppError('ASSET_TOO_LARGE', { message: `파일은 ${assets.MAX_BYTES / 1048576}MB까지 넣을 수 있어요.` })); req.resume(); }
+      });
+      req.on('error', reject);
+      req.on('close', () => { if (!req.complete) reject(new AppError('VALIDATION', { message: '파일 올리기가 중간에 끊겼어요. 다시 올려 주세요.' })); });
+      out.on('error', reject);
+      out.on('finish', resolve);
+      req.pipe(out);
+    });
+  } catch (e) { cleanup(); throw e; }
+  let name = '';
+  try { name = decodeURIComponent(String(req.headers['x-file-name'] || '')).slice(0, 120); } catch { /* 이름은 기록용 */ }
+  const run = () => linkimport.addOwnFile(owner, pid, file, { name }).finally(cleanup);
+  if (req.headers['x-async'] === '1') {
+    const t = tasks.start(owner, 'link_upload', `${pid}:${Date.now()}`, run);
+    return res.status(202).json({ task: tasks.view(t) });
+  }
+  res.json(await run());
+}));
 // 원본 영상에서 필요한 구간만 잘라 게시용 영상으로 (다시 인코딩이라 몇십 초 걸림 → 백그라운드 작업)
 r.post('/products/:id/assets/:assetId/clip', heavy('video_clip', (req) => req.params.id, async (req) => {
   const pid = int(req.params.id);

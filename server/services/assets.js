@@ -146,6 +146,38 @@ function clipRange(note) {
   return m ? { start: Number(m[1]), end: Number(m[2]), from: Number(m[3]) } : null;
 }
 
+/** 영상에서 캡처한 사진: 몇 초 장면인지와 원래 영상 번호 {at, video} (첫 장면 자동 캡처·직접 고른 장면 캡처 모두) */
+function frameOf(note) {
+  const m = String(note || '').match(/캡처\((\d+(?:\.\d+)?)초, 영상 #(\d+)\)/);
+  return m ? { at: Number(m[1]), video: Number(m[2]), auto: /첫 장면 캡처/.test(note) } : null;
+}
+
+/**
+ * 게시에 넣은 사진 중 표지가 없으면 표지를 정한다 (첫 댓글 사진·대표 이미지에 씀).
+ * 원본(샤오홍슈·도우인) 사진을 먼저, 없으면 게시 순서상 첫 사진.
+ */
+function ensureCover(productId) {
+  const inc = db.all("SELECT id, is_cover, source_type FROM media_assets WHERE product_id = ? AND asset_type = 'image' AND include_in_post = 1 AND deleted_at IS NULL ORDER BY sort_order, id", productId);
+  if (!inc.length || inc.some((x) => x.is_cover)) return null;
+  const pick = inc.find((x) => ['douyin', 'xiaohongshu'].includes(x.source_type)) || inc[0];
+  db.run('UPDATE media_assets SET is_cover = CASE WHEN id = ? THEN 1 ELSE 0 END WHERE product_id = ?', pick.id, productId);
+  return pick.id;
+}
+
+/** 소재 지우기 (복구할 수 있게 표시만). 영상이면 그 영상에서 캡처한 사진도 함께 지울 수 있다. */
+function remove(ownerId, id, { withFrames = false } = {}) {
+  const a = getOwned(id, ownerId);
+  const ids = [a.id];
+  if (withFrames && a.asset_type === 'video' && a.product_id) {
+    ids.push(...db.all("SELECT id, rights_note FROM media_assets WHERE product_id = ? AND asset_type = 'image' AND deleted_at IS NULL", a.product_id)
+      .filter((x) => frameOf(x.rights_note)?.video === a.id).map((x) => x.id));
+  }
+  const now = db.now();
+  for (const x of ids) db.run('UPDATE media_assets SET deleted_at = ?, include_in_post = 0, is_cover = 0 WHERE id = ?', now, x);
+  if (a.product_id) ensureCover(a.product_id);
+  return ids;
+}
+
 function decorate(a, review) {
   return {
     ...a,
@@ -153,6 +185,7 @@ function decorate(a, review) {
     usable: POSTABLE_RIGHTS.includes(a.rights_status),
     clip_start: String(a.rights_note || '').startsWith('시연 영상 시작 장면'), // 시연 영상 재료(게시 안 함)
     clip_range: clipRange(a.rights_note), // 원본 영상에서 잘라낸 구간 {start, end, from}
+    frame_of: frameOf(a.rights_note), // 영상에서 캡처한 사진 {at, video, auto}
     url: `/api/assets/${a.id}/file`,
     thumb_url: a.thumb_key ? `/api/assets/${a.id}/thumb` : (a.asset_type === 'image' ? `/api/assets/${a.id}/file` : null),
     review: review ? { ...review, failure_reasons: db.J(review.failure_reasons, []), uncertain_items: db.J(review.uncertain_items, []), technical: db.J(review.technical, {}) } : null,
@@ -169,4 +202,4 @@ function readFile(a) {
   return fs.readFileSync(absPath(a.storage_key));
 }
 
-module.exports = { sniff, saveBuffer, importFromUrl, nearDuplicates, listForProduct, decorate, clipRange, getOwned, readFile, absPath, RIGHTS, USABLE_RIGHTS, POSTABLE_RIGHTS, KINDS, MAX_BYTES };
+module.exports = { sniff, saveBuffer, importFromUrl, nearDuplicates, listForProduct, decorate, clipRange, frameOf, ensureCover, remove, getOwned, readFile, absPath, RIGHTS, USABLE_RIGHTS, POSTABLE_RIGHTS, KINDS, MAX_BYTES };

@@ -172,13 +172,21 @@ table.table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
 .media .frame .tag { position: absolute; left: 6px; top: 6px; }
 .media .frame .order { position: absolute; right: 6px; top: 6px; background: rgba(0,0,0,.6); color: #fff; border-radius: 6px; padding: 0 6px; font-size: 12px; font-weight: 700; }
 .media .frame .play { position: absolute; inset: 0; display: grid; place-items: center; color: #fff; pointer-events: none; }
+.media .frame .media-x { position: absolute; right: 6px; top: 6px; z-index: 2; width: 28px; height: 28px; border: 0; border-radius: 99px; background: rgba(0,0,0,.6); color: #fff; font-size: 18px; line-height: 1; cursor: pointer; display: grid; place-items: center; padding: 0; }
+.media .frame .media-x:hover { background: var(--bad, #d33); }
 .media .frame .play svg { width: 36px; height: 36px; filter: drop-shadow(0 1px 4px rgba(0,0,0,.5)); }
 .media .meta { padding: 8px 10px; font-size: 12px; display: flex; flex-direction: column; gap: 4px; }
 .media .meta .row { gap: 4px; }
 .media.excluded .frame { opacity: .4; }
 .media .acts { display: flex; border-top: 1px solid var(--border); }
-.media .acts button { flex: 1; border: 0; background: none; min-height: 38px; cursor: pointer; color: var(--muted); font-size: 12px; font-weight: 600; }
+.media .acts button { flex: 1; min-width: 0; border: 0; background: none; min-height: 38px; padding: 0 2px; cursor: pointer; color: var(--muted); font-size: 12px; font-weight: 600; white-space: nowrap; letter-spacing: -.2px; }
 .media .acts button + button { border-left: 1px solid var(--border); }
+/* 좁은 화면: 버튼 3개(게시·캡처·자르기)면 게시를 윗줄로 */
+@media (max-width: 560px) {
+  .media .acts.acts3 { flex-wrap: wrap; }
+  .media .acts.acts3 button:first-child { flex-basis: 100%; border-bottom: 1px solid var(--border); }
+  .media .acts.acts3 button:nth-child(2) { border-left: 0; }
+}
 .media .acts button:hover { background: var(--surface-2); color: var(--text); }
 
 /* 작업 단계 */

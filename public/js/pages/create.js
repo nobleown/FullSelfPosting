@@ -1327,14 +1327,16 @@ async function stepLinkMedia(env, { importMode = false } = {}) {
   gate.msg = '';
   const refresh = async () => { await env.reload(); await loadPreviewMedia(env); env.drawPreview(); draw(); env.redrawBanner?.(); };
 
+  const canCap = (a) => a.asset_type === 'video' && a.kind === 'original_video';
   const card = (a, label) => `<div class="media ${a.include_in_post ? 'picked' : 'excluded'}">
-      <div class="frame" data-view="${a.id}" data-type="${a.asset_type}">${a.thumb_url ? `<img src="${a.thumb_url}" alt="" loading="lazy">` : ''}${a.asset_type === 'video' ? '<div class="play"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z" fill="currentColor"/></svg></div>' : ''}</div>
+      <div class="frame" data-view="${a.id}" data-type="${a.asset_type}" title="${canCap(a) ? '눌러서 재생 · 원하는 장면을 캡처' : '크게 보기'}">${a.thumb_url ? `<img src="${a.thumb_url}" alt="" loading="lazy">` : ''}${a.asset_type === 'video' ? '<div class="play"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z" fill="currentColor"/></svg></div>' : ''}
+        <button type="button" class="media-x" data-del="${a.id}" title="지우기" aria-label="지우기">×</button></div>
       <div class="meta"><div class="row"><span class="badge">${esc(label)}</span></div>
         <span class="faint">${a.width || '?'}×${a.height || '?'}${a.asset_type === 'video' && a.duration ? ` · ${Math.round(a.duration)}초` : ''}</span></div>
-      <div class="acts"><button data-include="${a.id}" data-on="${a.include_in_post ? 1 : 0}">${a.include_in_post ? '✓ 게시' : '게시 안 함'}</button>${a.asset_type === 'video' && !a.clip_range && a.duration > 1.5 ? `<button data-clip="${a.id}" title="필요한 구간만 잘라 게시용 영상으로">✂ 자르기</button>` : ''}${a.clip_range ? `<button data-delclip="${a.id}" title="잘라낸 영상 지우기 (원래 영상은 그대로)">삭제</button>` : ''}</div></div>`;
+      <div class="acts ${canCap(a) && !a.clip_range && a.duration > 1.5 ? 'acts3' : ''}"><button data-include="${a.id}" data-on="${a.include_in_post ? 1 : 0}">${a.include_in_post ? '✓ 게시' : '게시 안 함'}</button>${canCap(a) ? `<button data-cap="${a.id}" title="영상에서 원하는 장면을 골라 사진으로">📸 캡처</button>` : ''}${a.asset_type === 'video' && !a.clip_range && a.duration > 1.5 ? `<button data-clip="${a.id}" title="필요한 구간만 잘라 게시용 영상으로">✂ 자르기</button>` : ''}</div></div>`;
   const fmtS = (x) => `${Number(x).toFixed(1)}초`;
   const own = (a) => (isLinkAsset(a) && /직접 올림/.test(a.rights_note || '') ? ' (직접 올림)' : '');
-  const labelOf = (a) => (a.kind === 'ai_image' ? 'AI 이미지' : a.kind === 'ai_video' || a.kind === 'final_video' ? 'AI 영상' : a.clip_range ? `구간 ${Number(a.clip_range.start).toFixed(1)}~${fmtS(a.clip_range.end)}` : a.asset_type === 'video' ? `원본 영상${own(a)}` : /첫 장면 캡처/.test(a.rights_note || '') ? '영상 첫 장면' : a.source_type === 'coupang' ? '쿠팡 상품 이미지' : a.source_type === 'upload' ? '직접 올림' : `원본 사진${own(a)}`);
+  const labelOf = (a) => (a.kind === 'ai_image' ? 'AI 이미지' : a.kind === 'ai_video' || a.kind === 'final_video' ? 'AI 영상' : a.clip_range ? `구간 ${Number(a.clip_range.start).toFixed(1)}~${fmtS(a.clip_range.end)}` : a.asset_type === 'video' ? `원본 영상${own(a)}` : a.frame_of ? (a.frame_of.auto ? '영상 첫 장면' : `영상 장면 ${fmtS(a.frame_of.at)}`) : a.source_type === 'coupang' ? '쿠팡 상품 이미지' : a.source_type === 'upload' ? '직접 올림' : `원본 사진${own(a)}`);
 
   function draw(err) {
     const li = p().attributes?.link_import || {};
@@ -1380,17 +1382,34 @@ async function stepLinkMedia(env, { importMode = false } = {}) {
         <details style="margin-top:10px"><summary>내 사진·영상 직접 올리기 (직접 촬영·소유)</summary>
           <div class="stack" style="margin-top:8px"><input type="file" id="ownFiles" multiple accept="image/jpeg,image/png,image/webp,video/mp4,video/quicktime" class="input"><button class="btn sm" id="ownUp" data-busy="올리는 중…">올리기</button></div></details>
       </div>`;
-    body.querySelectorAll('[data-view]').forEach((f) => { f.onclick = () => openMedia(f.dataset.view, f.dataset.type); });
+    body.querySelectorAll('[data-view]').forEach((f) => {
+      f.onclick = (e) => {
+        if (e.target.closest('[data-del]')) return;
+        const a = env.assets.find((x) => String(x.id) === f.dataset.view);
+        if (a && canCap(a)) openCapture(a); else openMedia(f.dataset.view, f.dataset.type);
+      };
+    });
+    body.querySelectorAll('[data-cap]').forEach((b) => { b.onclick = () => openCapture(env.assets.find((x) => String(x.id) === b.dataset.cap)); });
+    body.querySelectorAll('[data-del]').forEach((b) => {
+      b.onclick = async (e) => {
+        e.stopPropagation();
+        const a = env.assets.find((x) => String(x.id) === b.dataset.del);
+        if (!a) return;
+        const frames = a.asset_type === 'video' ? env.assets.filter((x) => x.frame_of?.video === a.id) : [];
+        const what = a.clip_range ? '잘라낸 영상' : a.asset_type === 'video' ? '이 영상' : '이 사진';
+        const msg = frames.length ? `${what}을 지울까요?\n이 영상에서 만든 캡처 사진 ${frames.length}장도 함께 지워요.` : `${what}을 지울까요?${a.clip_range ? ' 원래 영상은 그대로 남아 있어요.' : ''}`;
+        if (!(await confirmBox(msg, { ok: '지우기', danger: true }))) return;
+        try {
+          const r = await api.del(`/assets/${a.id}${frames.length ? '?with_frames=1' : ''}`);
+          toast(`지웠어요${(r?.deleted?.length || 1) > 1 ? ` (캡처 사진 ${r.deleted.length - 1}장 포함)` : ''}.`);
+          await refresh();
+        } catch (x) { toast(x.message, 'bad'); }
+      };
+    });
     body.querySelectorAll('[data-include]').forEach((b) => {
       b.onclick = () => busy(b, async () => { try { await api.patch(`/assets/${b.dataset.include}`, { include_in_post: b.dataset.on !== '1' }); await refresh(); } catch (x) { toast(x.message, 'bad'); } });
     });
     body.querySelectorAll('[data-clip]').forEach((b) => { b.onclick = () => openClipper(env.assets.find((x) => String(x.id) === b.dataset.clip)); });
-    body.querySelectorAll('[data-delclip]').forEach((b) => {
-      b.onclick = async () => {
-        if (!(await confirmBox('잘라낸 영상을 지울까요? 원래 영상은 그대로 남아 있어요.', { ok: '지우기', danger: true }))) return;
-        try { await api.del(`/assets/${b.dataset.delclip}`); toast('잘라낸 영상을 지웠어요. 원래 영상을 쓰려면 "게시"를 켜 주세요.'); await refresh(); } catch (x) { toast(x.message, 'bad'); }
-      };
-    });
     body.querySelector('#useCp')?.addEventListener('click', (e) => busy(e.currentTarget, async () => {
       try { const r = await api.post(`/products/${id}/link/use-coupang`); toast(`쿠팡 상품 이미지 ${r.included}장으로 바꿨어요. 원본 영상·사진은 게시하지 않아요.`); await refresh(); } catch (x) { toast(x.message, 'bad'); }
     }));
@@ -1443,6 +1462,40 @@ async function stepLinkMedia(env, { importMode = false } = {}) {
       if (errs.length) toast(errs.join(' / '), 'bad'); else toast('올렸어요.');
       await refresh();
     }));
+  }
+  /** 장면 캡처: 영상을 보다가 원하는 위치에서 "이 장면 캡처" → 그 장면을 사진으로 (여러 장 가능) */
+  function openCapture(a) {
+    if (!a) return;
+    let made = 0;
+    const m = modal(`<h3 style="margin:0 0 6px">장면 캡처</h3>
+      <div class="hint" style="margin-bottom:8px">영상을 재생하거나 막대를 움직여 원하는 장면에 멈춘 뒤 <b>📸 이 장면 캡처</b>를 누르세요. 캡처한 사진은 게시에 바로 들어가요. 여러 장 만들 수 있어요.</div>
+      <video id="capV" src="/api/assets/${a.id}/file" controls playsinline preload="auto" style="width:100%;max-height:52vh;background:#000;border-radius:10px;display:block"></video>
+      <div class="row" style="gap:6px;margin-top:8px;flex-wrap:wrap;align-items:center">
+        <button type="button" class="btn sm" data-step="-0.1" title="0.1초 앞으로">◀ 0.1초</button>
+        <button type="button" class="btn sm" data-step="0.1" title="0.1초 뒤로">0.1초 ▶</button>
+        <span class="faint" id="capT" style="font-variant-numeric:tabular-nums">0.0초</span>
+        <span class="faint" id="capN"></span>
+      </div>
+      <div class="row" style="justify-content:flex-end;gap:8px;margin-top:12px;flex-wrap:wrap">
+        <button type="button" class="btn" data-close>닫기</button>
+        <button type="button" class="btn primary" id="capOk" data-busy="캡처 중…">📸 이 장면 캡처</button>
+      </div>`);
+    const v = m.el.querySelector('#capV');
+    const showT = () => { m.el.querySelector('#capT').textContent = `현재 ${(v.currentTime || 0).toFixed(1)}초${Number.isFinite(v.duration) ? ` / ${v.duration.toFixed(1)}초` : ''}`; };
+    v.addEventListener('timeupdate', showT);
+    v.addEventListener('seeked', showT);
+    v.addEventListener('loadedmetadata', showT);
+    m.el.querySelectorAll('[data-step]').forEach((b) => { b.onclick = () => { v.pause(); v.currentTime = Math.max(0, Math.min(v.duration || 0, (v.currentTime || 0) + Number(b.dataset.step))); }; });
+    m.el.querySelector('#capOk').onclick = (e) => busy(e.currentTarget, async () => {
+      v.pause();
+      try {
+        const r = await api.post(`/products/${id}/assets/${a.id}/capture`, { at: v.currentTime || 0 });
+        made += 1;
+        m.el.querySelector('#capN').textContent = `· 캡처 ${made}장 만들었어요`;
+        toast(`${r.at.toFixed(1)}초 장면을 사진으로 만들어 게시에 넣었어요.`);
+        await refresh();
+      } catch (x) { toast(x.message, 'bad'); }
+    });
   }
   /** 영상 구간 자르기: 보면서 시작·끝을 고르고, 구간만 미리 재생한 뒤 자르기 */
   function openClipper(a) {

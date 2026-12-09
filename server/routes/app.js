@@ -306,6 +306,10 @@ r.get('/products/:id/match-image/:name', (req, res, next) => {
   res.setHeader('Cache-Control', 'private, max-age=3600');
   res.sendFile(file);
 });
+// 원본 영상에서 고른 장면을 사진으로 캡처
+r.post('/products/:id/assets/:assetId/capture', a(async (req, res) => {
+  res.json(await linkimport.captureFrame(uid(req), int(req.params.id), int(req.params.assetId), req.body?.at));
+}));
 r.post('/products/:id/link/reimport', heavy('link_reimport', (req) => req.params.id, async (req) => {
   const pid = int(req.params.id);
   products.getOwned(pid, uid(req));
@@ -432,10 +436,10 @@ r.patch('/assets/:id', (req, res) => {
   if (sets.length) db.run(`UPDATE media_assets SET ${sets.join(', ')} WHERE id = ?`, ...vals, asset.id);
   res.json({ asset: assets.decorate(db.one('SELECT * FROM media_assets WHERE id = ?', asset.id)) });
 });
+// 소재 지우기 (?with_frames=1 이면 영상에서 캡처한 사진도 함께)
 r.delete('/assets/:id', (req, res) => {
-  const asset = assets.getOwned(int(req.params.id), uid(req));
-  db.run('UPDATE media_assets SET deleted_at = ?, include_in_post = 0 WHERE id = ?', db.now(), asset.id);
-  res.json({ ok: true });
+  const deleted = assets.remove(uid(req), int(req.params.id), { withFrames: req.query.with_frames === '1' });
+  res.json({ ok: true, deleted });
 });
 function sendFile(res, file, mime, req) {
   if (!fs.existsSync(file)) throw new AppError('NOT_FOUND');

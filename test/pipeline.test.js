@@ -4748,3 +4748,41 @@ test('미디어 추가 → 미디어 불러오기: 쿠팡 상품을 고른 상�
   assert.match(lp, /도우인 글의 원본 영상/);
   assert.match(lp, /手持缝纫机/);
 });
+
+test('원본 영상: 넣을 때마다 첫 장면 캡처 · 원하는 장면 직접 캡처 · 영상 지우면 그 캡처도 함께 지우고 표지는 남은 사진으로', async () => {
+  const li = require('../server/services/linkimport');
+  const path = require('node:path');
+  const U = 824;
+  db.run("INSERT OR IGNORE INTO users (id, email, name, password_hash, role) VALUES (?, 'cap@x.co', 'c', 'x', 'member')", U);
+  const pid = Number(db.run("INSERT INTO products (owner_id, title, options, attributes) VALUES (?, '캡처', ?, ?)", U, JSON.stringify({ source_mode: 'link' }),
+    JSON.stringify({ link_import: { platform: 'xiaohongshu', url: 'https://www.xiaohongshu.com/explore/eeeeeeeeeeeeeeeeeeeeeeee', kind: 'video', images: [] } })).lastInsertRowid);
+  const v1f = path.join(dir, 'cap-v1.mp4');
+  const v2f = path.join(dir, 'cap-v2.mp4');
+  require('node:child_process').execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=size=360x640:rate=30:duration=4', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', v1f]);
+  require('node:child_process').execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=360x640:rate=30:duration=4', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', v2f]);
+  const r1 = await li.addOwnFile(U, pid, v1f, { name: 'v1.mp4' });
+  const r2 = await li.addOwnFile(U, pid, v2f, { name: 'v2.mp4' });
+  assert.ok(r1.frame && r2.frame, '두 번째 영상도 첫 장면 캡처를 만듦');
+  const deco = (id) => assets.decorate(db.one('SELECT * FROM media_assets WHERE id = ?', id));
+  assert.deepEqual([deco(r1.frame).frame_of.video, deco(r2.frame).frame_of.video, deco(r2.frame).frame_of.auto], [r1.video, r2.video, true]);
+  const order = db.all('SELECT id FROM media_assets WHERE product_id = ? AND deleted_at IS NULL ORDER BY sort_order, id', pid).map((x) => x.id);
+  assert.deepEqual(order.slice(0, 2), [r2.video, r2.frame], '새 영상과 그 캡처가 맨 앞');
+  // 원하는 장면 직접 캡처 (영상 길이를 넘으면 끝 장면으로)
+  const c = await li.captureFrame(U, pid, r2.video, 2.34);
+  assert.deepEqual([c.at, c.asset.frame_of.at, c.asset.frame_of.video, c.asset.frame_of.auto, c.asset.include_in_post, c.asset.source_type, c.asset.rights_status], [2.3, 2.3, r2.video, false, 1, 'xiaohongshu', 'sns_original']);
+  assert.match(c.asset.rights_note, /원본 영상 장면 캡처\(2\.3초, 영상 #\d+\) · 원문 https:\/\/www\.xiaohongshu\.com/);
+  assert.ok((await li.captureFrame(U, pid, r2.video, 99)).at < 4);
+  await assert.rejects(li.captureFrame(U, pid, r2.frame, 1), (e) => e.code === 'VALIDATION');
+  await assert.rejects(li.captureFrame(U, pid, r2.video, -1), (e) => e.code === 'VALIDATION');
+  await assert.rejects(li.captureFrame(U + 99, pid, r2.video, 1), (e) => e.code === 'NOT_FOUND');
+  // 첫 영상을 캡처째 지우기: 표지였던 첫 캡처가 지워지면 남은 원본 사진이 표지
+  assert.equal(db.one('SELECT is_cover FROM media_assets WHERE id = ?', r1.frame).is_cover, 1);
+  const gone = assets.remove(U, r1.video, { withFrames: true });
+  assert.deepEqual(gone.sort(), [r1.video, r1.frame].sort());
+  const left = db.all('SELECT id, is_cover FROM media_assets WHERE product_id = ? AND deleted_at IS NULL', pid);
+  assert.ok(!left.some((x) => x.id === r1.video || x.id === r1.frame));
+  assert.equal(left.filter((x) => x.is_cover).length, 1, '남은 사진 중 하나가 표지');
+  // 사진만 지우기
+  assert.deepEqual(assets.remove(U, c.asset.id), [c.asset.id]);
+  await assert.rejects(async () => assets.remove(U + 99, r2.video), (e) => e.code === 'NOT_FOUND');
+});

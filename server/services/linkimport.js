@@ -783,8 +783,8 @@ async function importMedia(ownerId, productId, { refetch = false, noVideo = fals
         if (tooLong) out.notes.push(`영상이 ${Math.round(info.duration)}초라 Threads 제한(5분)을 넘어요. 영상은 게시에서 뺐어요.`);
         out.video = a.id;
         saved.push(a.id);
-        // 2) 이미지가 없는 영상 글: 첫 장면 캡처
-        if (!(li.images || []).length) {
+        // 2) 영상을 넣으면 항상 첫 장면 캡처 (표지·첫 댓글 사진·상품 비교에 씀)
+        {
           const jpg = path.join(dir, 'frame.jpg');
           const at = await firstFrame(tv.file, info.duration, jpg);
           const f = await assets.saveBuffer({ ownerId, productId, buffer: fs.readFileSync(jpg), kind: 'original_image', sourceType: li.platform, sourceUrl: li.url, rights: 'sns_original',
@@ -848,7 +848,6 @@ async function addOwnFile(ownerId, productId, filePath, { name = '' } = {}) {
   const label = PLATFORM_LABEL[li.platform] || li.platform;
   const who = li.username ? ` @${li.username}` : '';
   const note = (what) => `${label}${who} ${what} (직접 올림${name ? `: ${String(name).slice(0, 60)}` : ''})${li.url ? ` · 원문 ${li.url}` : ''} · 워터마크·자막 손대지 않음`;
-  const linkRows = () => db.all("SELECT * FROM media_assets WHERE product_id = ? AND source_type IN ('douyin','xiaohongshu') AND deleted_at IS NULL ORDER BY sort_order, id", productId);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ta-own-'));
   const out = { video: null, image: null, frame: null, notes: [] };
   try {
@@ -873,14 +872,14 @@ async function addOwnFile(ownerId, productId, filePath, { name = '' } = {}) {
         out.video = a.id;
         // 영상을 맨 앞에
         const minOrder = db.one('SELECT MIN(sort_order) AS m FROM media_assets WHERE product_id = ? AND deleted_at IS NULL', productId).m;
-        db.run('UPDATE media_assets SET sort_order = ? WHERE id = ?', (minOrder ?? 0) - 1, a.id);
-        // 원본 사진이 하나도 없으면 첫 장면을 캡처해 사진으로 (상품 비교·첫 댓글 사진에 씀)
-        if (!linkRows().some((x) => x.asset_type === 'image')) {
+        db.run('UPDATE media_assets SET sort_order = ? WHERE id = ?', (minOrder ?? 0) - 2, a.id);
+        // 영상을 넣으면 항상 첫 장면을 캡처해 사진으로 (상품 비교·첫 댓글 사진에 씀). 영상 바로 뒤 순서
+        {
           const jpg = path.join(dir, 'frame.jpg');
           const at = await firstFrame(tv.file, info.duration, jpg);
           const f = await assets.saveBuffer({ ownerId, productId, buffer: fs.readFileSync(jpg), kind: 'original_image', sourceType: li.platform, sourceUrl: li.url, rights: 'sns_original',
             rightsNote: note(`원본 영상 첫 장면 캡처(${at}초, 영상 #${a.id})`), allowDuplicate: true });
-          db.run('UPDATE media_assets SET include_in_post = 1, sort_order = ? WHERE id = ?', (minOrder ?? 0), f.id);
+          db.run('UPDATE media_assets SET include_in_post = ?, sort_order = ? WHERE id = ?', tooLong ? 0 : 1, (minOrder ?? 0) - 1, f.id);
           out.frame = f.id;
         }
       } finally { done(); }
@@ -889,9 +888,9 @@ async function addOwnFile(ownerId, productId, filePath, { name = '' } = {}) {
     fs.rmSync(dir, { recursive: true, force: true });
   }
   // 원본 사진이 표지가 아니면 원본 사진을 표지로, 링크 소재가 있으니 쿠팡 이미지는 게시에서 뺌 (자동으로 가져온 때와 같게)
-  const imgs = linkRows().filter((x) => x.asset_type === 'image');
-  if (imgs.length && !imgs.some((x) => x.is_cover)) db.run('UPDATE media_assets SET is_cover = CASE WHEN id = ? THEN 1 ELSE 0 END WHERE product_id = ?', imgs[0].id, productId);
   if (isLink(p)) preferLinkMedia(productId); else preferImported(productId);
+  // 게시에 넣은 사진 중 표지가 없으면(예: 표지였던 캡처를 게시에서 뺌) 원본 사진을 표지로
+  assets.ensureCover(productId);
   // 같은 종류의 "가져오지 못했어요" 안내는 지움 (직접 넣어 채웠으니)
   const fresh = linkInfo(products.getOwned(productId, ownerId)) || li;
   const filled = isVideo ? /^(영상|표지)/ : /^(사진|표지)/;
@@ -905,6 +904,34 @@ async function addOwnFile(ownerId, productId, filePath, { name = '' } = {}) {
  * 시작 장면이 정확하도록 다시 인코딩 (스트림 복사는 앞쪽 키프레임부터 시작해 앞부분이 멈춰 보임).
  * 메모리 512MB 서버: 영상 작업은 한 번에 하나, 스레드 1개 (1080×1920 약 180MB). 워터마크·자막은 손대지 않는다.
  */
+/**
+ * 영상에서 고른 장면을 사진으로 캡처 (영상 플레이어에서 위치를 옮긴 뒤 "이 장면 캡처").
+ * 원래 영상과 같은 출처·권리로 저장하고 게시에 켠다. 워터마크·자막은 손대지 않는다.
+ */
+async function captureFrame(ownerId, productId, assetId, at) {
+  products.getOwned(productId, ownerId);
+  const v = assets.getOwned(assetId, ownerId);
+  if (v.product_id !== productId || v.asset_type !== 'video' || v.kind !== 'original_video') throw new AppError('VALIDATION', { message: '이 상품의 원본 영상이 아니에요.' });
+  let t = Math.round(Number(at) * 10) / 10;
+  if (!Number.isFinite(t) || t < 0) throw new AppError('VALIDATION', { message: '캡처할 위치를 확인해 주세요.' });
+  const dur = Number(v.duration) || 0;
+  if (dur) t = Math.min(t, Math.max(0, Math.floor((dur - 0.05) * 10) / 10));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ta-cap-'));
+  try {
+    const jpg = path.join(dir, 'cap.jpg');
+    await ffmpeg.ff(['-ss', String(t), '-i', assets.absPath(v.storage_key), '-frames:v', '1', '-vf', "scale='min(1440,iw)':-2", '-q:v', '2', jpg], { timeoutMs: 60000 });
+    if (!fs.existsSync(jpg) || !fs.statSync(jpg).size) throw new AppError('FILE_CORRUPT', { message: '이 장면을 캡처하지 못했어요. 조금 앞 장면에서 다시 해 보세요.' });
+    const label = PLATFORM_LABEL[v.source_type] || '';
+    const f = await assets.saveBuffer({ ownerId, productId, buffer: fs.readFileSync(jpg), kind: 'original_image', sourceType: v.source_type, sourceUrl: v.source_url, rights: v.rights_status,
+      rightsNote: `${label ? `${label} ` : ''}원본 영상 장면 캡처(${t}초, 영상 #${v.id})${v.source_url ? ` · 원문 ${v.source_url}` : ''} · 워터마크·자막 손대지 않음`, allowDuplicate: true });
+    db.run('UPDATE media_assets SET include_in_post = 1 WHERE id = ?', f.id);
+    assets.ensureCover(productId);
+    return { asset: assets.decorate(db.one('SELECT * FROM media_assets WHERE id = ?', f.id)), at: t };
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 const MIN_CLIP_SECONDS = 1;
 async function clipVideo(ownerId, productId, assetId, { start, end } = {}) {
   products.getOwned(productId, ownerId);
@@ -1550,4 +1577,4 @@ async function afterConfirm(ownerId, productId, { by = 'user', kind = null } = {
 }
 const norm = (s) => String(s || '').toLowerCase().replace(/[\s\-_/·.,()[\]{}]+/g, '');
 
-module.exports = { attachLink, canImport, preferImported, readLinkPost, addOwnFile, parseLink, isLinkUrl, start, fetchPost, normalizeAweme, normalizeXhs, findXhsNote, xhsVideoUrls, importMedia, preferLinkMedia, linkAssets, useCoupangImages, rankCandidates, afterConfirm, pickedBy, webFind, addByIds, clipVideo, addCoupangUrl, useOwnLink, myLptag, shortTitle, WEB_V, isLink, linkInfo, firstFrame, threadsVideo, threadsImage, importImage, xhsJpegUrls, xhsImageUrl, imageKind, webNoteToApp, PLATFORM_LABEL };
+module.exports = { captureFrame, attachLink, canImport, preferImported, readLinkPost, addOwnFile, parseLink, isLinkUrl, start, fetchPost, normalizeAweme, normalizeXhs, findXhsNote, xhsVideoUrls, importMedia, preferLinkMedia, linkAssets, useCoupangImages, rankCandidates, afterConfirm, pickedBy, webFind, addByIds, clipVideo, addCoupangUrl, useOwnLink, myLptag, shortTitle, WEB_V, isLink, linkInfo, firstFrame, threadsVideo, threadsImage, importImage, xhsJpegUrls, xhsImageUrl, imageKind, webNoteToApp, PLATFORM_LABEL };

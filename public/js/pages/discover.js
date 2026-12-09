@@ -55,6 +55,14 @@ function actions(d) {
     <button type="button" class="btn sm ghost" data-dismiss="${d.id}" title="이 상품은 추천에서 빼요">관심 없음</button>
     <button type="button" class="btn sm primary" data-start="${d.id}" data-busy="준비 중…" ${ok ? '' : 'disabled'}>만들기</button></div>`;
 }
+/** 샤오홍슈에서 같은 상품을 찾을 중국어 검색어: 누르면 복사, ↗는 샤오홍슈 웹 검색 */
+const xhsSearch = (k) => `https://www.xiaohongshu.com/search_result?keyword=${encodeURIComponent(k)}`;
+function xhsLine(d) {
+  const ks = d.xhs_keywords || [];
+  if (!ks.length) return '';
+  return `<div class="disc-xhs"><span class="lbl" title="샤오홍슈(小红书)에서 같은 상품을 찾을 때 쓰는 중국어 검색어예요">샤오홍슈 검색어</span>${ks.map((k) => `<span class="xhs-kw"><button type="button" data-xhs="${esc(k)}" title="눌러서 복사">${esc(k)}</button><a href="${esc(xhsSearch(k))}" target="_blank" rel="noopener" title="샤오홍슈에서 검색">↗</a></span>`).join('')}</div>`;
+}
+
 /** 사진·제목을 누르면 원문 게시물을 새 창으로 연다 */
 const srcLink = (d, inner, cls = '') => (d.source_url
   ? `<a class="${cls}" href="${esc(d.source_url)}" target="_blank" rel="noopener" title="원문 게시물 보기">${inner}</a>` : inner);
@@ -71,6 +79,7 @@ function card(d, th) {
         ${scoreBars(d, th)}
         ${d.reasons?.length ? `<div class="chips">${d.reasons.map((r) => `<span class="badge ${/쿠팡 베스트/.test(r) ? 'warn' : ''}">${esc(r)}</span>`).join('')}</div>` : ''}
         ${d.novelty_reason ? `<div class="hint">💡 ${esc(d.novelty_reason)}</div>` : ''}
+        ${xhsLine(d)}
         ${coupangLine(d)}
         ${evidenceBlock(d)}
         ${actions(d)}
@@ -81,6 +90,11 @@ function card(d, th) {
 /** 카드 버튼 공통 처리 (발굴 화면·만들기 화면 TOP 5) */
 function bindActions(root, onChange) {
   root.addEventListener('click', async (e) => {
+    const kw = e.target.closest('[data-xhs]');
+    if (kw) {
+      navigator.clipboard.writeText(kw.dataset.xhs).then(() => toast(`"${kw.dataset.xhs}" 복사했어요. 샤오홍슈 검색창에 붙여 넣으세요.`), () => toast('복사하지 못했어요. 글자를 길게 눌러 복사하세요.', 'bad'));
+      return;
+    }
     const dis = e.target.closest('[data-dismiss]');
     if (dis) {
       try { await api.post(`/discovery/${dis.dataset.dismiss}/dismiss`); toast('추천에서 뺐어요.'); onChange?.(); } catch (x) { toast(x.message, 'bad'); }
@@ -125,6 +139,7 @@ export async function mountTop(el) {
         <div class="row" style="gap:6px;flex-wrap:wrap">${srcLink(d, `<b>${esc(d.name)}</b>${d.source_url ? '<span class="disc-ext">↗</span>' : ''}`, 'disc-title')}${stageBadge(d)}${d.qualified ? '<span class="badge ok">4가지 조건 충족</span>' : ''}</div>
         <div class="disc-mini">${SCORE.map(([k, l]) => `<span class="${(d.scores?.[k] ?? 0) >= (th?.[k] ?? 0) ? 'pass' : ''}">${l} <b>${d.scores?.[k] ?? 0}</b></span>`).join('')}</div>
         ${d.reasons?.length ? `<div class="chips" style="margin-top:4px">${d.reasons.slice(0, 3).map((x) => `<span class="badge">${esc(x)}</span>`).join('')}</div>` : ''}
+        ${xhsLine(d)}
         ${actions(d).replace(/<button type="button" class="btn sm ghost"[^>]*>관심 없음<\/button>/, '')}
       </div></div>`).join('')}</div>`
     : empty('오늘 추천할 발굴 상품이 아직 없어요.', r.running ? '지금 찾는 중이에요. 잠시 뒤 다시 확인하세요.' : '상품 발굴 화면에서 "지금 찾기"를 누르거나, 서버가 15분마다 자동으로 찾아요.');

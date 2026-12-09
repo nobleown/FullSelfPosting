@@ -215,13 +215,27 @@ const imageUrls = (post) => db.J(post.media, []).map((m) => (m?.type === 'video'
 
 const IDENTIFY_SCHEMA = {
   type: 'OBJECT', required: ['items'], properties: { items: { type: 'ARRAY', items: { type: 'OBJECT',
-    required: ['id', 'kind', 'view', 'match_id', 'name', 'category', 'brand', 'model', 'feature', 'novelty', 'novelty_reason', 'commodity', 'search_query'],
+    required: ['id', 'kind', 'view', 'match_id', 'name', 'category', 'brand', 'model', 'feature', 'novelty', 'novelty_reason', 'commodity', 'search_query', 'xhs_keywords'],
     properties: {
       id: { type: 'INTEGER' }, kind: { type: 'STRING', enum: ['single', 'multi', 'not_product'] }, view: { type: 'STRING', enum: ['visible', 'packaging', 'unclear'] },
       match_id: { type: 'INTEGER' }, name: { type: 'STRING' }, category: { type: 'STRING' }, brand: { type: 'STRING' }, model: { type: 'STRING' },
       feature: { type: 'STRING' }, novelty: { type: 'INTEGER' }, novelty_reason: { type: 'STRING' }, commodity: { type: 'BOOLEAN' }, search_query: { type: 'STRING' },
+      xhs_keywords: { type: 'ARRAY', items: { type: 'STRING' } },
     } } } },
 };
+/** 샤오홍슈 검색어 지시 (식별·보충 공통) */
+const XHS_KEYWORD_RULE = '샤오홍슈(小红书) 검색창에 넣으면 이 상품과 같은 상품 글이 나오는 간체 중국어 검색어 3개. 중국 소비자가 실제로 부르는 품목명·별칭 위주(예: 水槽置物架, 沥水篮), 각 2~10자, 서로 다른 표현으로. 브랜드가 확인되면 그중 하나는 "브랜드+품목". 한국어·영어·후킹 문구·해시태그(#) 금지.';
+/** AI가 준 검색어 정리: 한자 포함·짧은 것만, 중복 제거, 최대 3개 */
+function cleanXhsKeywords(list) {
+  const out = [];
+  for (const x of Array.isArray(list) ? list : []) {
+    const k = String(x || '').replace(/[#＃"'“”「」]/g, '').replace(/\s+/g, ' ').trim();
+    if (!k || [...k].length > 14 || !/\p{Script=Han}/u.test(k) || /[가-힣\p{Script=Hiragana}\p{Script=Katakana}]/u.test(k)) continue;
+    if (!out.some((o) => o.replace(/\s/g, '') === k.replace(/\s/g, ''))) out.push(k);
+    if (out.length >= 3) break;
+  }
+  return out;
+}
 
 /** 게시물 묶음을 AI로 식별해 같은 상품끼리 묶는다 */
 async function identify(ownerId, cfg, stats, { max = 40 } = {}) {
@@ -242,7 +256,8 @@ async function identify(ownerId, cfg, stats, { max = 40 } = {}) {
       '- novelty: 한국 소비자에게 얼마나 새롭고 독특한지 0~100 (흔한 생필품·어디서나 파는 기본 상품은 낮게, 새로운 아이디어·기능·디자인은 높게). novelty_reason: 이유 한 줄.',
       '- commodity: 휴지·세제·생수처럼 흔한 소모품·기본 상품이면 true.',
       '- search_query: 쿠팡 검색창에 넣을 한국어 검색어 2~5단어 (브랜드가 있으면 브랜드+품목).',
-      '본문과 사진에서 확인되지 않는 내용은 추정하지 마세요. 중국어 글도 한국어로 답하세요.',
+      `- xhs_keywords: ${XHS_KEYWORD_RULE}`,
+      '본문과 사진에서 확인되지 않는 내용은 추정하지 마세요. 중국어 글도 한국어로 답하세요 (xhs_keywords만 중국어).',
       catalog.length ? `\n기존 상품 목록:\n${catalog.map((c) => `#${c.id} ${[c.brand, c.model, c.name].filter(Boolean).join(' / ')}`).join('\n')}` : '\n기존 상품 목록: (없음)',
     ].join('\n') }];
     const ready = [];
@@ -260,6 +275,43 @@ async function identify(ownerId, cfg, stats, { max = 40 } = {}) {
     const byId = new Map((r.json?.items || []).map((x) => [Number(x.id), x]));
     for (const p of ready) applyIdentity(ownerId, p, byId.get(p.id), stats);
   }
+}
+
+const XHS_SCHEMA = { type: 'OBJECT', required: ['items'], properties: { items: { type: 'ARRAY', items: { type: 'OBJECT', required: ['id', 'keywords'],
+  properties: { id: { type: 'INTEGER' }, keywords: { type: 'ARRAY', items: { type: 'STRING' } } } } } } };
+
+/**
+ * 샤오홍슈 검색어 보충: 식별 때 검색어가 안 붙은 상품(이 기능 전에 찾은 상품 포함)을
+ * 추천 상품·점수 높은 순으로 최대 max개 골라 글 요청 한 번(약 2원)으로 채운다.
+ * 해외 근거 글이 있으면 그 중국어 본문을 같이 줘서 현지에서 실제로 부르는 이름을 쓰게 한다.
+ */
+async function fillXhsKeywords(ownerId, stats, { max = 30 } = {}) {
+  const rows = db.all(`SELECT id, name, category, brand, model, feature FROM discovery_products
+      WHERE owner_id = ? AND xhs_keywords IS NULL AND status != 'dismissed'
+      ORDER BY (recommended_on IS NOT NULL) DESC, recommended_on DESC, total_score DESC LIMIT ?`, ownerId, max);
+  if (!rows.length) return 0;
+  const zhText = (id) => db.one(`SELECT text FROM threads_posts WHERE discovery_id = ? AND platform IN ('douyin','xiaohongshu') AND text IS NOT NULL
+      ORDER BY like_count DESC LIMIT 1`, id)?.text;
+  const lines = rows.map((d) => {
+    const zh = String(zhText(d.id) || '').replace(/https?:\/\/\S+/g, '').replace(/\s+/g, ' ').slice(0, 120);
+    return `#${d.id} ${[d.brand, d.model, d.name].filter(Boolean).join(' / ')}${d.category ? ` (품목: ${d.category})` : ''}${d.feature ? ` — ${d.feature}` : ''}${zh ? ` [현지 글: ${zh}]` : ''}`;
+  });
+  const gemini = require('../providers/gemini');
+  const r = await gemini.generateJSON({ ownerId, temperature: 0, schema: XHS_SCHEMA,
+    system: '당신은 중국 생활용품 쇼핑(샤오홍슈·타오바오)에 밝은 상품 검색 전문가입니다.',
+    parts: [{ text: ['아래 한국 상품마다 keywords를 주세요.', `- keywords: ${XHS_KEYWORD_RULE}`, '- 상품 정보에 없는 기능·브랜드를 지어내지 마세요.', '', ...lines].join('\n') }] });
+  stats.gemini += 1;
+  recordGemini(ownerId, r.model, `상품 발굴 샤오홍슈 검색어 ${rows.length}건`);
+  const byId = new Map((r.json?.items || []).map((x) => [Number(x.id), x.keywords]));
+  let filled = 0;
+  for (const d of rows) {
+    const k = cleanXhsKeywords(byId.get(d.id));
+    // 못 만든 상품은 빈 배열로 표시해 매 주기 다시 묻지 않음 (나중에 새 근거 글 식별 때 채워질 수 있음)
+    db.run('UPDATE discovery_products SET xhs_keywords = ? WHERE id = ?', db.S(k), d.id);
+    if (k.length) filled += 1;
+  }
+  stats.xhs_keywords += filled;
+  return filled;
 }
 
 function recordGemini(ownerId, model, note) {
@@ -288,11 +340,12 @@ function applyIdentity(ownerId, post, it, stats) {
   if (!d) d = db.one('SELECT * FROM discovery_products WHERE owner_id = ? AND name_key = ?', ownerId, key);
   const img = imageUrls(post)[0] || null;
   const posted = post.posted_at || now;
+  const xhs = cleanXhsKeywords(it.xhs_keywords);
   if (!d) {
-    const r = db.run(`INSERT INTO discovery_products (owner_id, name, name_key, category, brand, model, feature, novelty, novelty_reason, commodity, image_url, search_query, first_seen_at, last_seen_at)
-                      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    const r = db.run(`INSERT INTO discovery_products (owner_id, name, name_key, category, brand, model, feature, novelty, novelty_reason, commodity, image_url, search_query, xhs_keywords, first_seen_at, last_seen_at)
+                      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     ownerId, name, key, it.category || null, it.brand || null, it.model || null, it.feature || null, clamp(Math.round(Number(it.novelty) || 0), 0, 100),
-    it.novelty_reason || null, it.commodity ? 1 : 0, img, String(it.search_query || name).slice(0, 60), posted, posted);
+    it.novelty_reason || null, it.commodity ? 1 : 0, img, String(it.search_query || name).slice(0, 60), xhs.length ? db.S(xhs) : null, posted, posted);
     d = db.one('SELECT * FROM discovery_products WHERE id = ?', r.lastInsertRowid);
     stats.new_products += 1;
   } else {
@@ -306,6 +359,7 @@ function applyIdentity(ownerId, post, it, stats) {
     clamp(Math.round(Number(it.novelty) || 0), 0, 100), clamp(Math.round(Number(it.novelty) || 0), 0, 100), it.novelty_reason || null,
     img, krImg && !db.one("SELECT 1 FROM threads_posts WHERE discovery_id = ? AND platform IN ('threads','instagram') LIMIT 1", d.id) ? 1 : 0, img,
     posted, posted, posted, posted, now, d.id);
+    if (xhs.length) db.run("UPDATE discovery_products SET xhs_keywords = ? WHERE id = ? AND (xhs_keywords IS NULL OR xhs_keywords = '[]')", db.S(xhs), d.id);
     stats.merged += 1;
   }
   db.run('UPDATE threads_posts SET discovery_id = ?, identified_at = ? WHERE id = ?', d.id, now, post.id);
@@ -590,7 +644,7 @@ function refreshToday(ownerId, cfg) {
 // ---------- 전체 주기 ----------
 const running = new Set();
 function emptyStats() {
-  return { tikhub: 0, gemini: 0, coupang: 0, seeded: 0, watch_accounts: 0, watch_posts: 0, watch_errors: 0, overseas_posts: 0, new_products: 0, merged: 0, comments: 0, scored: 0, coupang_found: 0, today_added: 0 };
+  return { tikhub: 0, gemini: 0, coupang: 0, seeded: 0, watch_accounts: 0, watch_posts: 0, watch_errors: 0, overseas_posts: 0, new_products: 0, merged: 0, comments: 0, scored: 0, coupang_found: 0, today_added: 0, xhs_keywords: 0 };
 }
 async function cycle(ownerId, trigger = 'schedule', { forceOverseas = false } = {}) {
   if (running.has(ownerId)) return { skipped: 'running' };
@@ -634,6 +688,7 @@ async function cycle(ownerId, trigger = 'schedule', { forceOverseas = false } = 
       await step('score2', () => { scoreAll(ownerId, cfg); });
     }
     await step('today', () => { stats.today_added = refreshToday(ownerId, cfg); });
+    if (hasGem) await step('xhs', () => fillXhsKeywords(ownerId, stats));
   } finally {
     db.run('UPDATE discovery_runs SET finished_at = ?, stats = ?, errors = ? WHERE id = ?', db.now(), db.S(stats), db.S(errors), runId);
     running.delete(ownerId);
@@ -685,7 +740,7 @@ function decorate(ownerId, d) {
   return {
     id: d.id, name: d.name, category: d.category, brand: d.brand, model: d.model, feature: d.feature, novelty: d.novelty, novelty_reason: d.novelty_reason,
     image_url: d.image_url, stage: d.stage, qualified: !!d.qualified, total_score: d.total_score, scores: db.J(d.scores, {}), reasons: db.J(d.reasons, []),
-    metrics: db.J(d.metrics, {}), coupang_status: d.coupang_status, coupang: db.J(d.coupang, null), status: d.status, product_id: d.product_id,
+    metrics: db.J(d.metrics, {}), xhs_keywords: db.J(d.xhs_keywords, []), coupang_status: d.coupang_status, coupang: db.J(d.coupang, null), status: d.status, product_id: d.product_id,
     recommended_on: d.recommended_on, first_seen_at: d.first_seen_at, last_seen_at: d.last_seen_at, evidence: evidence(ownerId, d.id), source_url: sourceUrl(ownerId, d),
   };
 }
@@ -816,7 +871,7 @@ function removeWatch(ownerId, id) {
   return listWatch(ownerId);
 }
 
-module.exports = {
+module.exports = { cleanXhsKeywords, fillXhsKeywords,
   cycle, tick, view, top, dismiss, reset, start, getOwnerSettings, saveOwnerSettings, listWatch, addWatch, removeWatch, parseHandle,
   computeScores, isIntent, nameKey, eng, kstDate, seedWatchlist, fetchWatch, fetchOverseas, identify, applyIdentity, checkComments, scoreAll,
   coupangMatch, coupangBudget, refreshToday, refreshBest, IDENTIFY_SCHEMA, timing,

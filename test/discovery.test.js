@@ -94,7 +94,11 @@ function cycleMock({ coupangFound = true } = {}) {
         const ids = [...t.matchAll(/\[게시물 (\d+)\]/g)].map((m) => Number(m[1]));
         const existing = t.match(/#(\d+) [^\n]*전기주전자/);
         const isKettle = (id) => new RegExp(`\\[게시물 ${id}\\][^\\[]*(주전자|热水壶)`).test(t);
-        return geminiReply({ items: ids.map((id) => (!isKettle(id) ? { id, kind: 'not_product', view: 'unclear', match_id: 0, name: '', category: '', brand: '', model: '', feature: '', novelty: 0, novelty_reason: '', commodity: false, search_query: '' } : { id, kind: 'single', view: 'visible', match_id: existing ? Number(existing[1]) : 0, name: '접이식 실리콘 전기주전자', category: '전기주전자', brand: '', model: '', feature: '실리콘이라 납작하게 접혀요', novelty: 85, novelty_reason: '접어서 보관하는 주전자는 드물어요', commodity: false, search_query: '접이식 전기주전자' })) });
+        return geminiReply({ items: ids.map((id) => (!isKettle(id) ? { id, kind: 'not_product', view: 'unclear', match_id: 0, name: '', category: '', brand: '', model: '', feature: '', novelty: 0, novelty_reason: '', commodity: false, search_query: '' } : { id, kind: 'single', view: 'visible', match_id: existing ? Number(existing[1]) : 0, name: '접이식 실리콘 전기주전자', category: '전기주전자', brand: '', model: '', feature: '실리콘이라 납작하게 접혀요', novelty: 85, novelty_reason: '접어서 보관하는 주전자는 드물어요', commodity: false, search_query: '접이식 전기주전자', xhs_keywords: ['折叠电热水壶', '#硅胶烧水壶', 'foldable kettle', '접이식 주전자', '旅行电水壶', '便携烧水壶'] })) });
+      }
+      if (t.includes('아래 한국 상품마다 keywords')) {
+        const ids = [...t.matchAll(/#(\d+) /g)].map((m) => Number(m[1]));
+        return geminiReply({ items: ids.map((id) => ({ id, keywords: ['水槽置物架', '沥水篮', '龙头挂篮'] })) });
       }
       if (t.includes('쿠팡 검색 결과에서 고르세요')) return geminiReply(coupangFound ? { match: 1, confidence: 0.9, view: 'visible', reason: '같은 형태' } : { match: 0, confidence: 0.2, view: 'unclear' });
       return geminiReply({ items: [] });
@@ -143,6 +147,9 @@ test('발굴 한 바퀴: 계정 자동 추적 → 새 글 → 상품 식별·묶
   assert.equal(v.items.length, 1);
   assert.equal(v.today_count, 1);
   assert.ok(v.items[0].evidence.length >= 2);
+  // 샤오홍슈 검색어: 식별 때 함께 받은 중국어만 3개 (해시태그 기호·영어·한국어는 뺌), 따로 보충 요청 없음
+  assert.deepEqual(v.items[0].xhs_keywords, ['折叠电热水壶', '硅胶烧水壶', '旅行电水壶']);
+  assert.equal(mk.geminiCalls.filter((x) => /keywords/.test(x)).length, 0);
   assert.ok(v.overseas.errors.some((e) => /샤오홍슈/.test(e)), '샤오홍슈 실패는 기록하고 계속 진행');
   assert.equal(db.one('SELECT COUNT(*) AS c FROM discovery_runs WHERE owner_id = ?', U).c, 1);
   // 바로 다시 돌면 이미 식별한 글은 다시 묻지 않음 (추적 간격 전이라 새 글 조회도 없음)
@@ -151,6 +158,24 @@ test('발굴 한 바퀴: 계정 자동 추적 → 새 글 → 상품 식별·묶
   mk2.restore();
   assert.equal(mk2.geminiCalls.filter((x) => /식별/.test(x)).length, 0);
   assert.equal(mk2.calls.filter((c) => /fetch_user_posts/.test(c.url)).length, 0);
+});
+
+test('샤오홍슈 검색어 보충: 검색어 없는 기존 상품만 한 번에 묶어 채우고, 다시 묻지 않음', async () => {
+  const O = 77;
+  creds.save(O, 'gemini', { api_key: 'g-key-123456789' });
+  const ins = (name, kw) => db.run(`INSERT INTO discovery_products (owner_id, name, name_key, category, feature, xhs_keywords, first_seen_at, last_seen_at)
+    VALUES (?, ?, ?, '수세미 거치대', '수도꼭지에 끼우는 물받침 선반', ?, ?, ?)`, O, name, name, kw, db.now(), db.now()).lastInsertRowid;
+  const a = ins('수도꼭지 수세미 걸이', null);
+  const b = ins('이미 있는 상품', JSON.stringify(['已有']));
+  const mk = cycleMock();
+  const stats = { gemini: 0, xhs_keywords: 0 };
+  assert.equal(await discovery.fillXhsKeywords(O, stats), 1);
+  assert.equal(mk.geminiCalls.length, 1);
+  assert.deepEqual(JSON.parse(db.one('SELECT xhs_keywords FROM discovery_products WHERE id = ?', a).xhs_keywords), ['水槽置物架', '沥水篮', '龙头挂篮']);
+  assert.deepEqual(JSON.parse(db.one('SELECT xhs_keywords FROM discovery_products WHERE id = ?', b).xhs_keywords), ['已有']);
+  assert.equal(await discovery.fillXhsKeywords(O, stats), 0);
+  assert.equal(mk.geminiCalls.length, 1, '채운 뒤에는 다시 묻지 않음');
+  mk.restore();
 });
 
 test('발굴 상품으로 만들기: 상품·식별 정보·쿠팡 동일 상품이 미리 채워지고 바로 선택됨 (자동 만들기 없음)', async () => {

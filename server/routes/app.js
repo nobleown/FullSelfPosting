@@ -311,12 +311,18 @@ r.post('/products/:id/link/reimport', heavy('link_reimport', (req) => req.params
   products.getOwned(pid, uid(req));
   return linkimport.importMedia(uid(req), pid, { refetch: true });
 }));
+// 미디어 추가 → 미디어 불러오기: 쿠팡 상품을 이미 고른 상품에 샤오홍슈·도우인 원본 영상·사진 붙이기 (쿠팡 매칭은 그대로)
+r.post('/products/:id/media/import-link', heavy('link_attach', (req) => req.params.id, async (req) => {
+  const pid = int(req.params.id);
+  products.getOwned(pid, uid(req));
+  return linkimport.attachLink(uid(req), pid, String(req.body?.url || ''));
+}));
 // 원본을 자동으로 못 가져왔을 때 저장해 둔 원본 영상·사진 파일을 직접 넣기.
 // 서버 메모리(512MB) 보호: 본문을 메모리에 올리지 않고 임시 파일로 바로 받는다. 받은 뒤 변환은 백그라운드 작업.
 r.post('/products/:id/link/upload', a(async (req, res) => {
   const pid = int(req.params.id);
   const owner = uid(req);
-  if (!linkimport.linkInfo(products.getOwned(pid, owner))) throw new AppError('VALIDATION', { message: '링크로 만든 상품이 아니에요.' });
+  if (!linkimport.canImport(products.getOwned(pid, owner))) throw new AppError('VALIDATION', { message: '링크로 만든 상품이 아니에요. 미디어 추가에서 "미디어 불러오기"를 고르세요.' });
   const len = Number(req.headers['content-length'] || 0);
   if (len > assets.MAX_BYTES) throw new AppError('ASSET_TOO_LARGE', { message: `파일은 ${assets.MAX_BYTES / 1048576}MB까지 넣을 수 있어요.` });
   const os = require('node:os');

@@ -4693,3 +4693,58 @@ test('직접 넣은 쿠팡파트너스 링크로 매칭 완료: 링크 그대로
   await assert.rejects(linkimport.useOwnLink(OWN + 999, pid3, { url: 'https://link.coupang.com/a/OWN1' }), (e) => e.code === 'NOT_FOUND');
   creds.save(OWN, 'coupang', KEYS);
 });
+
+test('미디어 추가 → 미디어 불러오기: 쿠팡 상품을 고른 상품에 링크 원본만 붙임(쿠팡 매칭·식별 다시 안 함) · 쿠팡·AI 이미지는 게시에서 뺌 · 링크 없이 파일 첨부도', async () => {
+  const li = require('../server/services/linkimport');
+  const writer = require('../server/services/writer');
+  const path = require('node:path');
+  const U = 823;
+  db.run("INSERT OR IGNORE INTO users (id, email, name, password_hash, role) VALUES (?, 'attach@x.co', 'a', 'x', 'member')", U);
+  creds.save(U, 'tikhub', { api_key: 'tk-attach-0123456789' });
+  const pid = Number(db.run("INSERT INTO products (owner_id, title, stage, options) VALUES (?, '발굴 상품', 'produce', ?)", U, JSON.stringify({ ai_image: true })).lastInsertRowid);
+  const cp = await assets.saveBuffer({ ownerId: U, productId: pid, buffer: makeImage(dir, 'at-cp.jpg', 'gray'), kind: 'original_image', sourceType: 'coupang', rights: 'supplier' });
+  const ai = await assets.saveBuffer({ ownerId: U, productId: pid, buffer: makeImage(dir, 'at-ai.jpg', 'teal'), kind: 'ai_image', sourceType: 'ai', rights: 'owned', aiGenerated: true });
+  const inc = (id) => db.one('SELECT include_in_post FROM media_assets WHERE id = ?', id).include_in_post;
+  assert.deepEqual([inc(cp.id), inc(ai.id)], [1, 1]);
+  // AI 제작 모드에서는 파일 첨부 불가 → "미디어 불러오기"를 고르면 링크 없이도 첨부 가능
+  const ifile = path.join(dir, 'at-own.jpg');
+  makeImage(dir, 'at-own.jpg', 'pink', '900x1200');
+  await assert.rejects(li.addOwnFile(U, pid, ifile), (e) => e.code === 'VALIDATION' && /미디어 불러오기/.test(e.message));
+  products.patch(U, pid, { options: { media_mode: 'import' } });
+  assert.equal(writer.usesSourceMedia(products.getOwned(pid, U)), false, '원본을 넣기 전에는 AI 글 흐름');
+  const r1 = await li.addOwnFile(U, pid, ifile, { name: '저장.jpg' });
+  const own = db.one('SELECT * FROM media_assets WHERE id = ?', r1.image);
+  assert.deepEqual([own.source_type, own.rights_status, own.include_in_post], ['xiaohongshu', 'sns_original', 1]);
+  assert.doesNotMatch(own.rights_note, /원문 /, '링크가 없으면 원문 주소를 적지 않음');
+  assert.deepEqual([inc(cp.id), inc(ai.id)], [0, 0], '원본을 넣으면 쿠팡·AI 이미지는 게시에서 뺌 (지우지 않음)');
+  assert.equal(writer.usesSourceMedia(products.getOwned(pid, U)), true, '원본으로 게시하면 원본 영상·사진에 맞춰 글을 씀');
+  // 링크로 불러오기 (도우인 공유 링크 · 영상 글)
+  await assert.rejects(li.attachLink(U, pid, '그냥 상품 이름'), (e) => e.code === 'VALIDATION');
+  const vfile = makeVideo(dir, 'at-src.mp4', { size: '480x640', seconds: 3, fps: 30 });
+  const aweme = { aweme_id: '7592116912205630999', desc: '这个手持缝纫机太方便了', create_time: NOW - 86400, author: { nickname: '小缝', unique_id: 'xf01' },
+    statistics: { digg_count: 5000, comment_count: 100, share_count: 10, collect_count: 300 },
+    video: { duration: 3000, width: 480, height: 640, download_addr: { url_list: ['https://dy.cdn/at.mp4'] }, play_addr: { url_list: ['https://dy.cdn/at.mp4'] }, cover: { url_list: ['https://dy.cdn/at-cover.jpg'] } } };
+  const mk = mockFetch([
+    [/fetch_one_video_by_share_url/, () => json(200, { code: 200, data: { aweme_detail: aweme } })],
+    [/^https:\/\/dy\.cdn\/at\.mp4/, () => bin(Buffer.isBuffer(vfile) ? vfile : fs.readFileSync(vfile), 'video/mp4')],
+    [/^https:\/\/dy\.cdn\//, () => bin(makeImage(dir, 'at-cover.jpg', 'pink'), 'image/jpeg')],
+  ]);
+  let r;
+  try { r = await li.attachLink(U, pid, '7.66 复制打开抖音 https://v.douyin.com/aTtAcH1/ 看看'); } finally { mk.restore(); }
+  assert.ok(r.video, JSON.stringify(r.errors));
+  const p = products.getOwned(pid, U);
+  const o = db.J(p.options, {});
+  const at = db.J(p.attributes, {});
+  assert.equal(o.media_mode, 'import');
+  assert.equal(o.source_mode, undefined, '링크 상품으로 바꾸지 않음');
+  assert.equal(at.link_prep, undefined, '상품 식별·쿠팡 비교를 다시 시작하지 않음');
+  assert.equal(at.link_import.platform, 'douyin');
+  assert.match(at.link_import.text, /手持缝纫机/);
+  const v = db.one('SELECT * FROM media_assets WHERE id = ?', r.video);
+  assert.deepEqual([v.asset_type, v.source_type, v.include_in_post], ['video', 'douyin', 1]);
+  assert.equal(inc(cp.id), 0);
+  // 글 작성: 원본 영상이 붙는다는 것과 불러온 글 내용(참고용)
+  const lp = writer.linkPrompt(p).join('\n');
+  assert.match(lp, /도우인 글의 원본 영상/);
+  assert.match(lp, /手持缝纫机/);
+});

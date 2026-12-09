@@ -1,11 +1,11 @@
-// 쇼핑 스레드 만들기 — 상품 발견 → 쿠팡 매칭 → 이미지 생성(AI 실사 이미지) → 글 작성 → 발행
+// 쇼핑 스레드 만들기 — 상품 발견 → 쿠팡 매칭 → 미디어 추가(AI 영상·이미지 제작 또는 미디어 불러오기) → 글 작성 → 발행
 import { api, esc, dt, ago, n, won, errorBox, busy, toast, modal, confirmBox, debounce, empty, icon, statusBadge, toKstInput, fromKstInput } from '../core.js';
 import { watermarkPanel, watermarkNote } from '../watermark.js';
 
 const BASE_STEPS = [
   { id: 'discover', label: '상품 발견' },
   { id: 'match', label: '쿠팡 매칭' },
-  { id: 'media', label: '이미지 생성' },
+  { id: 'media', label: '미디어 추가' },
   { id: 'write', label: '글 작성' },
   { id: 'publish', label: '발행' },
 ];
@@ -118,7 +118,7 @@ export async function render(ctx) {
   if (!el.isConnected) { if (gateTimer) clearInterval(gateTimer); return undefined; }
   env.drawPreview();
   env.link = LINK;
-  const fn = { discover: stepDiscover, match: stepMatch, media: LINK ? stepLinkMedia : stepMedia, write: stepWrite, publish: stepPublish }[step];
+  const fn = { discover: stepDiscover, match: stepMatch, media: LINK ? stepLinkMedia : stepMediaAdd, write: stepWrite, publish: stepPublish }[step];
   const stepCleanup = await fn(env);
   syncNext();
   const apCleanup = id && el.isConnected ? mountPrep(el.querySelector('#apBanner'), env, step) : null;
@@ -567,6 +567,31 @@ function candCard(c, selectedId, rank = 0, link = false) {
 }
 
 // ================= 3. 이미지 선택 (원문 분석 + AI 생성) =================
+/**
+ * 3. 미디어 추가: 게시할 영상·사진을 넣는 방법 고르기
+ *  - AI 영상·이미지 제작: 쿠팡 상품 사진으로 AI 실사 이미지·영상 (기존 흐름)
+ *  - 미디어 불러오기: 샤오홍슈·도우인 링크로 원본 영상·사진 가져오기, 또는 저장해 둔 파일 직접 첨부 (쿠팡 매칭은 그대로)
+ */
+async function stepMediaAdd(env) {
+  const mode = env.p().options?.media_mode === 'import' ? 'import' : 'ai';
+  const wrap = env.body;
+  wrap.innerHTML = `<div class="card"><div class="card-head"><div><h2>미디어 추가</h2><div class="hint">게시할 영상·사진을 어떻게 넣을지 고르세요. 언제든 바꿀 수 있어요.</div></div></div>
+    <div class="mode-pick" role="radiogroup" aria-label="미디어 추가 방법">
+      <button type="button" role="radio" aria-checked="${mode === 'ai'}" class="mode-opt ${mode === 'ai' ? 'on' : ''}" data-mode="ai"><b>${icon('spark')} AI 영상·이미지 제작</b><small>쿠팡 상품 사진으로 AI 실사 이미지·영상을 만들어요 (제작 비용 있음)</small></button>
+      <button type="button" role="radio" aria-checked="${mode === 'import'}" class="mode-opt ${mode === 'import' ? 'on' : ''}" data-mode="import"><b>📥 미디어 불러오기</b><small>샤오홍슈 링크로 원본 영상·사진을 가져오거나, 저장해 둔 파일을 직접 첨부해요</small></button>
+    </div></div><div id="modeBody"></div>`;
+  wrap.querySelectorAll('[data-mode]').forEach((b) => {
+    b.onclick = async () => {
+      if (b.dataset.mode === mode) return;
+      b.disabled = true;
+      try { await api.patch(`/products/${env.id}`, { options: { media_mode: b.dataset.mode } }); } catch (x) { b.disabled = false; toast(x.message, 'bad'); return; }
+      window.dispatchEvent(new HashChangeEvent('hashchange'));
+    };
+  });
+  env.body = wrap.querySelector('#modeBody');
+  return mode === 'import' ? stepLinkMedia(env, { importMode: true }) : stepMedia(env);
+}
+
 async function stepMedia(env) {
   const { id, p, body, gate, abInfo } = env;
   const [{ items: templates }, caps, jobsRes] = await Promise.all([api.get('/media/templates'), api.get('/media/capabilities'), api.get(`/media/jobs?product_id=${id}`)]);
@@ -1289,14 +1314,16 @@ function etaText(sec) {
 // AI 이미지·영상 제작 화면 대신: 가져온 원본 영상·사진을 확인하고, 필요하면 게시할 소재만 바꾼다
 const LINK_SRC = { douyin: '도우인', xiaohongshu: '샤오홍슈' };
 const LINK_FILE_ACCEPT = 'image/jpeg,image/png,image/webp,image/heic,image/heif,image/avif,.heic,.heif,video/mp4,video/quicktime,video/webm,.mov,.m4v';
-async function stepLinkMedia(env) {
+async function stepLinkMedia(env, { importMode = false } = {}) {
   const { id, p, body, gate, abInfo } = env;
+  let linkInput = '';
+  const fileLbl = importMode ? '파일 첨부' : '파일로 직접 넣기';
   const isLinkAsset = (a) => a.source_type === 'douyin' || a.source_type === 'xiaohongshu';
   const running = () => p().attributes?.link_prep?.status === 'running' && p().attributes?.link_prep?.step === 'media';
   const included = () => env.assets.filter((a) => a.include_in_post);
   let busyMsg = '';
   gate.ok = () => !running() && !busyMsg && included().length > 0;
-  gate.reason = () => (running() ? '원본 영상·사진을 가져오는 중이에요.' : !included().length ? '게시할 영상·사진을 1개 이상 고르세요.' : '');
+  gate.reason = () => (running() ? '원본 영상·사진을 가져오는 중이에요.' : busyMsg ? '불러오는 중이에요.' : !included().length ? (importMode && !env.assets.some(isLinkAsset) ? '샤오홍슈 링크로 불러오거나 파일을 첨부하세요.' : '게시할 영상·사진을 1개 이상 고르세요.') : '');
   gate.msg = '';
   const refresh = async () => { await env.reload(); await loadPreviewMedia(env); env.drawPreview(); draw(); env.redrawBanner?.(); };
 
@@ -1307,7 +1334,7 @@ async function stepLinkMedia(env) {
       <div class="acts"><button data-include="${a.id}" data-on="${a.include_in_post ? 1 : 0}">${a.include_in_post ? '✓ 게시' : '게시 안 함'}</button>${a.asset_type === 'video' && !a.clip_range && a.duration > 1.5 ? `<button data-clip="${a.id}" title="필요한 구간만 잘라 게시용 영상으로">✂ 자르기</button>` : ''}${a.clip_range ? `<button data-delclip="${a.id}" title="잘라낸 영상 지우기 (원래 영상은 그대로)">삭제</button>` : ''}</div></div>`;
   const fmtS = (x) => `${Number(x).toFixed(1)}초`;
   const own = (a) => (isLinkAsset(a) && /직접 올림/.test(a.rights_note || '') ? ' (직접 올림)' : '');
-  const labelOf = (a) => (a.clip_range ? `구간 ${Number(a.clip_range.start).toFixed(1)}~${fmtS(a.clip_range.end)}` : a.asset_type === 'video' ? `원본 영상${own(a)}` : /첫 장면 캡처/.test(a.rights_note || '') ? '영상 첫 장면' : a.source_type === 'coupang' ? '쿠팡 상품 이미지' : a.source_type === 'upload' ? '직접 올림' : `원본 사진${own(a)}`);
+  const labelOf = (a) => (a.kind === 'ai_image' ? 'AI 이미지' : a.kind === 'ai_video' || a.kind === 'final_video' ? 'AI 영상' : a.clip_range ? `구간 ${Number(a.clip_range.start).toFixed(1)}~${fmtS(a.clip_range.end)}` : a.asset_type === 'video' ? `원본 영상${own(a)}` : /첫 장면 캡처/.test(a.rights_note || '') ? '영상 첫 장면' : a.source_type === 'coupang' ? '쿠팡 상품 이미지' : a.source_type === 'upload' ? '직접 올림' : `원본 사진${own(a)}`);
 
   function draw(err) {
     const li = p().attributes?.link_import || {};
@@ -1315,21 +1342,36 @@ async function stepLinkMedia(env) {
     const src = LINK_SRC[li.platform] || '원문';
     const linkA = env.assets.filter(isLinkAsset);
     const cp = env.assets.filter((a) => a.source_type === 'coupang' || a.source_type === 'upload');
+    // 불러오기로 바꾸기 전에 만든 AI 이미지·영상 (게시 여부를 여기서도 볼 수 있게)
+    const aiA = importMode ? env.assets.filter((a) => a.kind === 'ai_image' || a.kind === 'final_video') : [];
     abInfo.textContent = included().length ? `게시할 소재 ${included().length}개 (영상이 맨 앞)` : '';
     body.innerHTML = `
       ${err ? errorBox(err) : ''}
       <div class="card">
-        <div class="card-head"><div><h2>${esc(src)} 원본 영상·사진</h2>
-          <div class="hint">${li.username ? `@${esc(li.username)} · ` : ''}${li.url ? `<a href="${esc(li.url)}" target="_blank" rel="noopener">원문 보기 ↗</a> · ` : ''}AI 이미지·영상 제작 없이 원본을 그대로 써요. 워터마크·자막은 손대지 않아요.</div></div>
+        <div class="card-head"><div><h2>${importMode ? '미디어 불러오기' : `${esc(src)} 원본 영상·사진`}</h2>
+          <div class="hint">${li.username ? `@${esc(li.username)} · ` : ''}${li.url ? `<a href="${esc(li.url)}" target="_blank" rel="noopener">원문 보기 ↗</a> · ` : ''}${importMode ? '고른 쿠팡 상품은 그대로 두고 원본 영상·사진만 가져와요. ' : 'AI 이미지·영상 제작 없이 원본을 그대로 써요. '}워터마크·자막은 손대지 않아요.</div></div>
           <div class="row" style="gap:6px;flex-wrap:wrap;justify-content:flex-end">
-            ${linkA.length || !running() ? `<button class="btn sm" id="reimport" data-busy="가져오는 중…" ${running() || busyMsg ? 'disabled' : ''}>원본 다시 가져오기</button>` : ''}
-            ${running() || busyMsg ? '' : `<label class="btn sm" style="cursor:pointer" title="휴대폰·PC에 저장해 둔 원문 영상·사진을 직접 넣어요">📎 파일로 직접 넣기<input type="file" id="linkFiles" multiple accept="${LINK_FILE_ACCEPT}" hidden></label>`}</div></div>
+            ${li.url && (linkA.length || !running()) ? `<button class="btn sm" id="reimport" data-busy="가져오는 중…" ${running() || busyMsg ? 'disabled' : ''}>원본 다시 가져오기</button>` : ''}
+            ${importMode || running() || busyMsg ? '' : `<label class="btn sm" style="cursor:pointer" title="휴대폰·PC에 저장해 둔 원문 영상·사진을 직접 넣어요">📎 파일로 직접 넣기<input type="file" id="linkFiles" multiple accept="${LINK_FILE_ACCEPT}" hidden></label>`}</div></div>
+        ${importMode ? `<div class="import-ways">
+          <div class="import-way">
+            <label class="lbl" for="xhsUrl">🔗 샤오홍슈 링크로 불러오기</label>
+            <div class="row" style="gap:6px;flex-wrap:nowrap"><input class="input" id="xhsUrl" inputmode="url" autocomplete="off" placeholder="샤오홍슈 글 주소나 앱 공유 문구 붙여 넣기" value="${esc(linkInput)}" ${busyMsg ? 'disabled' : ''}>
+              <button type="button" class="btn primary" id="xhsGo" data-busy="불러오는 중…" ${busyMsg ? 'disabled' : ''}>불러오기</button></div>
+            <div class="hint">원본 영상·사진을 그대로 가져와요. 도우인 링크도 돼요.</div></div>
+          <div class="import-way">
+            <span class="lbl">📎 파일 첨부로 넣기</span>
+            <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">${busyMsg || running() ? '<button type="button" class="btn" disabled>파일 선택</button>' : `<label class="btn" style="cursor:pointer">파일 선택<input type="file" id="linkFiles" multiple accept="${LINK_FILE_ACCEPT}" hidden></label>`}
+              <span class="hint">저장해 둔 원본 영상(MP4·MOV, 200MB까지)·사진(JPG·PNG·HEIC). 여러 개 한 번에 고를 수 있어요.</span></div></div>
+        </div>` : ''}
         ${running() ? '<div class="alert"><span class="spin" style="width:12px;height:12px"></span> 원본 영상·사진을 가져오는 중이에요. 영상은 길이·화질에 따라 몇 분 걸릴 수 있어요(4K는 Threads 규격으로 줄여요).</div>' : ''}
         ${busyMsg ? `<div class="alert"><span class="spin" style="width:12px;height:12px"></span> ${esc(busyMsg)}</div>` : ''}
         ${(li.import_notes || []).map((x) => `<div class="alert warn">${esc(x)}</div>`).join('')}
-        ${(li.import_errors || []).length ? `<div class="alert bad"><b>일부를 가져오지 못했어요.</b> ${li.import_errors.map(esc).join(' / ')}<div class="hint">${li.import_errors.some((x) => /403/.test(x)) ? `${esc(src)} 파일 서버가 우리 서버의 다운로드를 막았어요. "원본 다시 가져오기"로 다시 시도하거나, 원문 영상·사진을 저장해 두었다가 "파일로 직접 넣기"로 올려 주세요.` : '링크 주소가 만료됐을 수 있어요. "원본 다시 가져오기"를 누르거나, 저장해 둔 파일을 "파일로 직접 넣기"로 올려 주세요.'}</div></div>` : ''}
-        ${linkA.length ? `<div class="media-grid">${linkA.map((a) => card(a, labelOf(a))).join('')}</div>` : running() ? '<div class="skeleton" style="height:120px"></div>' : empty('가져온 원본 영상·사진이 없어요.', '휴대폰·PC에 저장해 둔 원문 영상·사진을 "파일로 직접 넣기"로 올릴 수 있어요.')}
+        ${(li.import_errors || []).length ? `<div class="alert bad"><b>일부를 가져오지 못했어요.</b> ${li.import_errors.map(esc).join(' / ')}<div class="hint">${li.import_errors.some((x) => /403/.test(x)) ? `${esc(src)} 파일 서버가 우리 서버의 다운로드를 막았어요. "원본 다시 가져오기"로 다시 시도하거나, 원문 영상·사진을 저장해 두었다가 "${fileLbl}"로 올려 주세요.` : `링크 주소가 만료됐을 수 있어요. "원본 다시 가져오기"를 누르거나, 저장해 둔 파일을 "${fileLbl}"로 올려 주세요.`}</div></div>` : ''}
+        ${linkA.length ? `<div class="media-grid">${linkA.map((a) => card(a, labelOf(a))).join('')}</div>` : running() ? '<div class="skeleton" style="height:120px"></div>' : importMode ? '' : empty('가져온 원본 영상·사진이 없어요.', '휴대폰·PC에 저장해 둔 원문 영상·사진을 "파일로 직접 넣기"로 올릴 수 있어요.')}
       </div>
+      ${aiA.length ? `<div class="card"><div class="card-head"><div><h2>AI로 만든 이미지·영상</h2><div class="hint">불러온 원본을 게시하면 자동으로 빠져요. 같이 올리고 싶으면 "게시"를 켜세요.</div></div></div>
+        <div class="media-grid">${aiA.map((a) => card(a, labelOf(a))).join('')}</div></div>` : ''}
       <div class="card">
         <div class="card-head"><div><h2>쿠팡 상품 이미지</h2><div class="hint">원본 대신 쿠팡 상품 이미지로 올리고 싶을 때만 누르세요.</div></div>
           ${cp.length ? '<button class="btn sm" id="useCp" data-busy="바꾸는 중…">쿠팡 이미지로 게시</button>' : ''}</div>
@@ -1352,6 +1394,19 @@ async function stepLinkMedia(env) {
     body.querySelector('#useCp')?.addEventListener('click', (e) => busy(e.currentTarget, async () => {
       try { const r = await api.post(`/products/${id}/link/use-coupang`); toast(`쿠팡 상품 이미지 ${r.included}장으로 바꿨어요. 원본 영상·사진은 게시하지 않아요.`); await refresh(); } catch (x) { toast(x.message, 'bad'); }
     }));
+    const goImport = (btn) => busy(btn, async () => {
+      linkInput = body.querySelector('#xhsUrl')?.value.trim() || '';
+      if (!linkInput) { toast('샤오홍슈 링크를 넣어 주세요.', 'bad'); return; }
+      busyMsg = '샤오홍슈 글을 읽고 원본 영상·사진을 가져오는 중이에요… 영상은 길이·화질에 따라 몇 분 걸릴 수 있어요.'; draw();
+      try {
+        const r = await api.run(`/products/${id}/media/import-link`, { url: linkInput });
+        busyMsg = ''; linkInput = '';
+        toast(`불러왔어요: 영상 ${r.video ? 1 : 0}개 · 사진 ${r.images + (r.frame ? 1 : 0)}장`);
+        await refresh();
+      } catch (x) { busyMsg = ''; await refresh().catch(() => {}); draw(x); }
+    });
+    body.querySelector('#xhsGo')?.addEventListener('click', (e) => goImport(e.currentTarget));
+    body.querySelector('#xhsUrl')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); goImport(body.querySelector('#xhsGo')); } });
     body.querySelector('#reimport')?.addEventListener('click', (e) => busy(e.currentTarget, async () => {
       busyMsg = '원본 글을 다시 읽고 영상·사진을 가져오는 중이에요…'; draw();
       try { const r = await api.run(`/products/${id}/link/reimport`); busyMsg = ''; toast(`가져왔어요: 영상 ${r.video ? 1 : 0}개 · 사진 ${r.images + (r.frame ? 1 : 0)}장`); await refresh(); } catch (x) { busyMsg = ''; await refresh().catch(() => {}); draw(x); }

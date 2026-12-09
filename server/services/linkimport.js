@@ -433,14 +433,14 @@ async function fetchPost(ownerId, link) {
  * 링크로 만들기 시작: 글을 읽고 상품을 만든 뒤 준비 작업(원본 소재·식별·쿠팡 후보 비교)을 시작한다.
  * 같은 글로 이미 만든 상품이 있으면 그 상품을 이어서 쓴다.
  */
-async function start(ownerId, input) {
+/** 링크 확인 + 글 읽기 (실패하면 사용자에게 보여줄 문구로). again: 다시 누를 버튼 이름 */
+async function readLinkPost(ownerId, input, { again = '상품 찾기' } = {}) {
   const link = parseLink(input);
   if (!link) throw new AppError('VALIDATION', { message: '샤오홍슈·도우인 게시물 주소를 확인해 주세요.' });
   if (!creds.resolve(ownerId, 'tikhub', { required: false })) {
     throw new AppError('COLLECT_NO_PROVIDER', { message: '샤오홍슈·도우인 링크를 읽으려면 TikHub 연결이 필요해요.', hint: 'API 연결에서 TikHub를 등록하세요.' });
   }
-  let post;
-  try { post = await fetchPost(ownerId, link); } catch (e) {
+  try { return { link, post: await fetchPost(ownerId, link) }; } catch (e) {
     console.warn(`[link] ${link.platform} 읽기 실패 ${e.code || ''} ${String((e.tried || []).join(' | ') || e.detail || e.message || '').slice(0, 900)}`);
     logError(ownerId, 'linkimport', e, { step: 'fetch', platform: link.platform });
     const label = PLATFORM_LABEL[link.platform];
@@ -450,13 +450,17 @@ async function start(ownerId, input) {
         provider: 'tikhub',
         message: `TikHub가 지금 이 ${label} 글을 읽지 못했어요(일시 오류 · 과금 없음).${again}`,
         hint: e.resolved === false
-          ? '잠시 뒤 "상품 찾기"를 다시 눌러 주세요. 계속되면 앱의 공유 문구 대신 브라우저 주소창의 긴 주소로 넣어 보세요.'
-          : `TikHub의 ${label} 조회가 일시 장애인 것 같아요. 10~30분 뒤 "상품 찾기"를 다시 눌러 주세요.`,
+          ? `잠시 뒤 "${again}"를 다시 눌러 주세요. 계속되면 앱의 공유 문구 대신 브라우저 주소창의 긴 주소로 넣어 보세요.`
+          : `TikHub의 ${label} 조회가 일시 장애인 것 같아요. 10~30분 뒤 "${again}"를 다시 눌러 주세요.`,
         detail: e.detail,
       });
     }
     throw e;
   }
+}
+
+async function start(ownerId, input) {
+  const { link, post } = await readLinkPost(ownerId, input);
   const collector = require('./collector');
   const media = [
     ...(post.video ? [{ type: 'video', url: post.video.urls[0], thumb: post.cover }] : []),
@@ -490,6 +494,40 @@ async function start(ownerId, input) {
   console.log(`[link] 상품 찾기 #${product.id}: ${kept ? '직접 고른 쿠팡 상품 유지' : `준비 시작 (${link_prep?.step})`}`);
   return { product: products.decorate(products.getOwned(product.id, ownerId)), link_prep, kept, post: { platform: post.platform, kind: post.kind } };
 }
+
+/**
+ * 미디어 불러오기: 이미 쿠팡 상품을 고른 상품(상품 발굴·직접 만들기)에 샤오홍슈·도우인 원본 영상·사진을 붙인다.
+ * 링크로 만든 상품과 달리 상품 식별·쿠팡 비교는 다시 하지 않는다(고른 쿠팡 상품 그대로). 원본 소재만 가져와 게시에 켜고,
+ * 쿠팡 이미지·AI 이미지는 게시에서 뺀다(지우지 않음). 다른 글 링크로 바꾸면 전에 가져온 원본은 게시에서만 뺀다.
+ */
+async function attachLink(ownerId, productId, input) {
+  const p = products.getOwned(productId, ownerId);
+  const { link, post } = await readLinkPost(ownerId, input, { again: '불러오기' });
+  const prev = linkInfo(p);
+  if (prev?.url && prev.url !== post.url) db.run("UPDATE media_assets SET include_in_post = 0 WHERE product_id = ? AND source_type IN ('douyin','xiaohongshu')", productId);
+  products.patch(ownerId, productId, {
+    options: { media_mode: 'import' },
+    attributes: {
+      link_import: {
+        platform: post.platform, input: link.url, url: post.url, post_id: post.id, username: post.username, author_id: post.author_id,
+        kind: post.kind, video: post.video, images: post.images, cover: post.cover, allow_download: post.allow_download, video_error: post.video_error || null,
+        text: String(post.text || '').slice(0, 1000), attached: true, fetched_at: db.now(),
+        own_uploads: prev?.url === post.url ? prev.own_uploads : undefined,
+      },
+    },
+  });
+  const out = await importMedia(ownerId, productId);
+  if (out.video || out.images || out.frame) preferImported(productId);
+  return { ...out, platform: post.platform, kind: post.kind };
+}
+/** 불러온 원본이 있으면 쿠팡 이미지·AI 이미지·AI 영상은 게시에서 뺀다 (지우지 않음, 다시 켤 수 있음) */
+function preferImported(productId) {
+  if (!preferLinkMedia(productId)) return false;
+  db.run("UPDATE media_assets SET include_in_post = 0 WHERE product_id = ? AND kind IN ('ai_image','ai_video','final_video') AND deleted_at IS NULL", productId);
+  return true;
+}
+/** 원본 소재를 넣을 수 있는 상품: 링크로 만든 상품, 또는 미디어 추가에서 "미디어 불러오기"를 고른 상품 */
+const canImport = (p) => !!linkInfo(p) || db.J(p?.options, {}).media_mode === 'import';
 
 const isLink = (p) => db.J(p?.options, {}).source_mode === 'link';
 /**
@@ -794,8 +832,9 @@ async function importMedia(ownerId, productId, { refetch = false, noVideo = fals
 const MAX_OWN_IMAGE_BYTES = 30 * 1024 * 1024;
 async function addOwnFile(ownerId, productId, filePath, { name = '' } = {}) {
   const p = products.getOwned(productId, ownerId);
-  const li = linkInfo(p);
-  if (!li) throw new AppError('VALIDATION', { message: '링크로 만든 상품이 아니에요.' });
+  if (!canImport(p)) throw new AppError('VALIDATION', { message: '링크로 만든 상품이 아니에요. 미디어 추가에서 "미디어 불러오기"를 고르세요.' });
+  // 링크 없이 파일만 넣는 경우: 저장해 둔 샤오홍슈 원본으로 다룬다
+  const li = linkInfo(p) || { platform: 'xiaohongshu', url: '' };
   const size = fs.statSync(filePath).size;
   if (!size) throw new AppError('VALIDATION', { message: '파일이 비어 있어요.' });
   const head = Buffer.alloc(64);
@@ -808,7 +847,7 @@ async function addOwnFile(ownerId, productId, filePath, { name = '' } = {}) {
   if (!isImage && !isVideo) throw new AppError('ASSET_UNSUPPORTED', { message: `사진(JPG·PNG·WEBP·HEIC)이나 영상(MP4·MOV) 파일만 넣을 수 있어요${name ? ` (${name})` : ''}.` });
   const label = PLATFORM_LABEL[li.platform] || li.platform;
   const who = li.username ? ` @${li.username}` : '';
-  const note = (what) => `${label}${who} ${what} (직접 올림${name ? `: ${String(name).slice(0, 60)}` : ''}) · 원문 ${li.url} · 워터마크·자막 손대지 않음`;
+  const note = (what) => `${label}${who} ${what} (직접 올림${name ? `: ${String(name).slice(0, 60)}` : ''})${li.url ? ` · 원문 ${li.url}` : ''} · 워터마크·자막 손대지 않음`;
   const linkRows = () => db.all("SELECT * FROM media_assets WHERE product_id = ? AND source_type IN ('douyin','xiaohongshu') AND deleted_at IS NULL ORDER BY sort_order, id", productId);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ta-own-'));
   const out = { video: null, image: null, frame: null, notes: [] };
@@ -852,7 +891,7 @@ async function addOwnFile(ownerId, productId, filePath, { name = '' } = {}) {
   // 원본 사진이 표지가 아니면 원본 사진을 표지로, 링크 소재가 있으니 쿠팡 이미지는 게시에서 뺌 (자동으로 가져온 때와 같게)
   const imgs = linkRows().filter((x) => x.asset_type === 'image');
   if (imgs.length && !imgs.some((x) => x.is_cover)) db.run('UPDATE media_assets SET is_cover = CASE WHEN id = ? THEN 1 ELSE 0 END WHERE product_id = ?', imgs[0].id, productId);
-  preferLinkMedia(productId);
+  if (isLink(p)) preferLinkMedia(productId); else preferImported(productId);
   // 같은 종류의 "가져오지 못했어요" 안내는 지움 (직접 넣어 채웠으니)
   const fresh = linkInfo(products.getOwned(productId, ownerId)) || li;
   const filled = isVideo ? /^(영상|표지)/ : /^(사진|표지)/;
@@ -1511,4 +1550,4 @@ async function afterConfirm(ownerId, productId, { by = 'user', kind = null } = {
 }
 const norm = (s) => String(s || '').toLowerCase().replace(/[\s\-_/·.,()[\]{}]+/g, '');
 
-module.exports = { addOwnFile, parseLink, isLinkUrl, start, fetchPost, normalizeAweme, normalizeXhs, findXhsNote, xhsVideoUrls, importMedia, preferLinkMedia, linkAssets, useCoupangImages, rankCandidates, afterConfirm, pickedBy, webFind, addByIds, clipVideo, addCoupangUrl, useOwnLink, myLptag, shortTitle, WEB_V, isLink, linkInfo, firstFrame, threadsVideo, threadsImage, importImage, xhsJpegUrls, xhsImageUrl, imageKind, webNoteToApp, PLATFORM_LABEL };
+module.exports = { attachLink, canImport, preferImported, readLinkPost, addOwnFile, parseLink, isLinkUrl, start, fetchPost, normalizeAweme, normalizeXhs, findXhsNote, xhsVideoUrls, importMedia, preferLinkMedia, linkAssets, useCoupangImages, rankCandidates, afterConfirm, pickedBy, webFind, addByIds, clipVideo, addCoupangUrl, useOwnLink, myLptag, shortTitle, WEB_V, isLink, linkInfo, firstFrame, threadsVideo, threadsImage, importImage, xhsJpegUrls, xhsImageUrl, imageKind, webNoteToApp, PLATFORM_LABEL };

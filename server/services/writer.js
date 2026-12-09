@@ -487,11 +487,19 @@ function similarMatch(p) {
   return attrs.link_match?.kind === 'similar';
 }
 
-/** 링크로 만든 글: 원본 SNS 영상·사진이 붙는다는 것과 원문 내용(참고용) */
+/**
+ * 원본 SNS 영상·사진으로 게시하는 글인지: 링크로 만든 상품, 또는 미디어 추가에서 "미디어 불러오기"로 원본을 게시에 넣은 상품
+ */
+function usesSourceMedia(p) {
+  const o = db.J(p.options, {});
+  if (o.source_mode === 'link') return true;
+  return o.media_mode === 'import' && !!db.one("SELECT id FROM media_assets WHERE product_id = ? AND include_in_post = 1 AND source_type IN ('douyin','xiaohongshu') AND deleted_at IS NULL LIMIT 1", p.id);
+}
+/** 원본 SNS 영상·사진이 붙는 글: 그 사실과 원문 내용(참고용) */
 function linkPrompt(p) {
-  if (db.J(p.options, {}).source_mode !== 'link') return [];
+  if (!usesSourceMedia(p)) return [];
   const li = db.J(p.attributes, {}).link_import || {};
-  const src = p.source_post_id ? db.one('SELECT text FROM threads_posts WHERE id = ?', p.source_post_id) : null;
+  const src = li.text ? { text: li.text } : p.source_post_id ? db.one('SELECT text FROM threads_posts WHERE id = ?', p.source_post_id) : null;
   const label = li.platform === 'douyin' ? '도우인' : '샤오홍슈';
   const hasVid = !!db.one("SELECT id FROM media_assets WHERE product_id = ? AND include_in_post = 1 AND asset_type = 'video' AND deleted_at IS NULL LIMIT 1", p.id);
   return [
@@ -777,9 +785,9 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   const pl = trends.pool(ownerId, { product: p });
   const trend = trendState(insight, pl);
   const refs = pickReferences(ownerId, productId, reference_ids, pl);
-  const linkMode = db.J(p.options, {}).source_mode === 'link';
+  const linkMode = usesSourceMedia(p);
   let creative = null;
-  // 링크로 만들기는 AI 이미지가 없으니 이미지용 후킹 콘셉트를 만들지 않는다 (원본 영상·사진에 맞춰 씀)
+  // 원본 영상·사진으로 게시하면 AI 이미지가 없으니 이미지용 후킹 콘셉트를 만들지 않는다 (원본 영상·사진에 맞춰 씀)
   if (!linkMode) { try { creative = await creativeSvc.ensure(ownerId, productId); } catch { creative = null; } }
   const recentFirst = creativeSvc.recentFirstLines(ownerId, productId, 10);
   const usedFrames = [...new Set(recentFirst.map((x) => humanize.hookFrame(x)?.label).filter(Boolean))];
@@ -1042,4 +1050,4 @@ function assemble({ post, comment, link, hasAi, pub = settings.getSection('publi
   return { post_text: body, comment_text: cmt };
 }
 
-module.exports = { QUALITY_EXAMPLES, PASS_SCORE, RUBRIC, CANDIDATES, similarity, bodyOnly, recentBodies, screenCandidate, screenCommentHook, applyScores, pickCandidate, pickCommentHook, COMMENT_FORMATS, COMMENT_FORMAT_IDS, stripLegacyCommentLines, refreshLegacyComment, cleanLegacyComments, PATTERNS, FORMAT_IDS, enabledFormats, postShape, shapeIssues, fitShape, splitNatural, generate, references, assemble, validateDraft, findFakeReview, hasDisclosure, buildComment, getPersona, savePersona, STYLES, COMMENT_TEMPLATES, MAX_POST };
+module.exports = { usesSourceMedia, linkPrompt, QUALITY_EXAMPLES, PASS_SCORE, RUBRIC, CANDIDATES, similarity, bodyOnly, recentBodies, screenCandidate, screenCommentHook, applyScores, pickCandidate, pickCommentHook, COMMENT_FORMATS, COMMENT_FORMAT_IDS, stripLegacyCommentLines, refreshLegacyComment, cleanLegacyComments, PATTERNS, FORMAT_IDS, enabledFormats, postShape, shapeIssues, fitShape, splitNatural, generate, references, assemble, validateDraft, findFakeReview, hasDisclosure, buildComment, getPersona, savePersona, STYLES, COMMENT_TEMPLATES, MAX_POST };

@@ -481,3 +481,18 @@ a.toast { display: block; text-decoration: none; cursor: pointer; }
 .cand-head { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 12.5px; }
 .cand-head .sp { flex: 1; }
 .cand-text { white-space: pre-line; font-size: 13.5px; margin-top: 6px; word-break: keep-all; overflow-wrap: anywhere; }
+
+/* 미디어 추가: 방법 고르기 (AI 제작 / 불러오기) */
+.mode-pick { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.mode-opt { display: flex; flex-direction: column; gap: 4px; text-align: left; padding: 12px 14px; border: 1.5px solid var(--border); border-radius: 12px; background: var(--surface); color: var(--text); font: inherit; cursor: pointer; }
+.mode-opt b { display: inline-flex; align-items: center; gap: 6px; font-size: 15px; }
+.mode-opt small { color: var(--muted); font-size: 12.5px; line-height: 1.45; }
+.mode-opt:hover { border-color: var(--brand); }
+.mode-opt.on { border-color: var(--brand); background: var(--brand-soft, var(--surface-2)); box-shadow: 0 0 0 1px var(--brand) inset; }
+.mode-opt:disabled { opacity: .6; cursor: wait; }
+.mode-opt b svg { width: 18px; height: 18px; flex: none; }
+.import-ways { display: grid; gap: 10px; margin-bottom: 12px; }
+.import-way { display: flex; flex-direction: column; gap: 6px; padding: 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-2); }
+.import-way .lbl { font-size: 14px; font-weight: 600; }
+.import-way .input { flex: 1; min-width: 0; background: var(--surface); }
+@media (max-width: 560px) { .mode-pick { grid-template-columns: 1fr; } }

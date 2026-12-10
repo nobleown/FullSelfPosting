@@ -1581,7 +1581,8 @@ const riskBadge = (r) => ({ low: '<span class="badge ok">낮음</span>', medium:
 // ================= 4. 글 작성 =================
 async function stepWrite(env) {
   const { id, p, body, gate, abInfo, preview } = env;
-  const [{ persona, comment_templates: tpls, account_persona: hasAccPersona, formats = [] }, refsRes] = await Promise.all([api.get(`/persona${preview.account_id ? `?account_id=${preview.account_id}` : ''}`), api.get(`/products/${id}/references`).catch(() => ({ items: [] }))]);
+  const [{ persona, comment_templates: tpls, account_persona: hasAccPersona, formats = [] }, refsRes, rvRes] = await Promise.all([api.get(`/persona${preview.account_id ? `?account_id=${preview.account_id}` : ''}`), api.get(`/products/${id}/references`).catch(() => ({ items: [] })), api.get(`/products/${id}/reviews`).catch(() => null)]);
+  let rv = rvRes;
   const accLabel = (() => { const a = env.accounts.find((x) => x.id === preview.account_id); return a ? (a.label || `@${a.username}`) : null; })();
   const refs = refsRes.items || [];
   const d = p().draft || {};
@@ -1609,7 +1610,9 @@ async function stepWrite(env) {
     : '<div class="hint">최근 수집된 인기 쇼핑 글이 없어요. 인기 쇼핑 스레드에서 "지금 수집"을 하면 여기 나와요. (없어도 사용자 예시 기준과 AI 느낌 방지 규칙으로 써요)</div>'}
     </div>
     ${p().attributes?.creative ? `<div class="concept-card" style="margin-bottom:14px"><b>🎯 이번 콘셉트 · ${esc(p().attributes.creative.label)}</b><div class="hint" style="margin-top:4px">이미지 장면(${esc(p().attributes.creative.scene_ko || '')})과 어울리게 본문을 써요. 최근 글과 다른 방식으로 시작해요.</div></div>` : ''}
-    <div class="card"><div class="card-head"><div><h2>본문 만들기</h2><div class="hint">최신 인기 쇼핑 글의 원리를 이 상품에 맞게 응용해 후보 10개를 쓰고, 100점 기준(후킹 30·자연스러움 25·상품 연관성 15·클릭 유도 15·차별성 10·트렌드 5)으로 심사해 가장 좋은 글을 골라요. 90점에 못 미치면 한 번 더 써요.</div></div></div>
+    ${rv ? `<div class="card" id="rvCard"><div class="card-head"><div><h2>쿠팡 베스트 리뷰로 쓰기 <span class="badge">선택</span></h2><div class="hint">쿠팡 상품 페이지의 <b>상품 리뷰(베스트순)</b>를 캡처해 올리거나 글을 복사해 붙여 넣으면, 구매자들이 실제로 말한 장점·쓰는 장면을 기초로 본문을 써요. 리뷰가 없거나 ${rv.min_reviews}개보다 적으면 지금 방식으로 써요. 서버에서는 쿠팡 페이지가 막혀 있어 리뷰를 직접 넣어 주셔야 해요.</div></div>
+      ${rv.coupang_url ? `<a class="btn sm" href="${esc(rv.coupang_url)}" target="_blank" rel="noopener">쿠팡 리뷰 열기 ↗</a>` : ''}</div><div id="rvBody"></div></div>` : ''}
+    <div class="card"><div class="card-head"><div><h2>본문 만들기</h2><div class="hint" id="genHint">최신 인기 쇼핑 글의 원리를 이 상품에 맞게 응용해 후보 10개를 쓰고, 100점 기준(후킹 30·자연스러움 25·상품 연관성 15·클릭 유도 15·차별성 10·트렌드 5)으로 심사해 가장 좋은 글을 골라요. 90점에 못 미치면 한 번 더 써요.</div></div></div>
       <div class="row" style="gap:8px"><span class="hint">글 방향</span><select class="input" id="fmtPick" style="flex:1;min-width:0;width:auto"><option value="">자동 (최신 트렌드로 새로 쓰기)</option>${formats.map((f) => `<option value="${f.id}" ${d.format_forced && d.pattern === f.id ? 'selected' : ''}>포맷 지정 · ${f.no}. ${esc(f.label)}</option>`).join('')}</select></div>
       <label class="row hint" style="margin-top:10px"><input type="checkbox" id="used" ${st.used ? 'checked' : ''}> 이 상품을 실제로 사용해 봤어요 (체크하면 실사용 후기처럼 써요. 써 본 경험을 아래 추가 요청에 한 줄 적어 주면 살려 써요. 체크하지 않으면 써 본 경험은 지어내지 않아요)</label>
       <div class="row" style="margin-top:10px"><input class="input" id="extra" placeholder="AI 주제·추가 요청 (선택) 예: 자취방 좁은 공간 강조" style="flex:1;min-width:200px">
@@ -1691,6 +1694,7 @@ async function stepWrite(env) {
     const cands = dr.candidates || [];
     const ci = Number(dr.chosen_index) || 0;
     body.querySelector('#genOut').innerHTML = `
+      ${dr.basis_note ? `<div class="hint" style="margin-top:10px">${dr.basis === 'reviews' ? '📝' : 'ℹ️'} ${esc(dr.basis_note)}</div>` : ''}
       ${tr ? `<div class="hint" style="margin-top:10px">📈 ${tr.status === 'none' ? esc(tr.note || '최신 분석 없음') : `최신 분석: ${esc(tr.label || '')} 수집 ${n(tr.collected)}개 중 반응 상위 ${n(tr.sample)}개${tr.analyzed_at ? ` · ${ago(tr.analyzed_at)} 분석` : ''}${tr.note ? ` · ${esc(tr.note)}` : ''}`}</div>` : ''}
       ${q ? `<div class="row" style="gap:6px;margin-top:8px;align-items:center"><b>품질 점수</b>${q.score != null ? scoreBadge(q.score, q.passed !== false) : '<span class="badge">심사 없음</span>'}<span class="faint" style="font-size:12.5px">기준 ${q.threshold}점 · ${q.passed ? '통과' : q.passed === false ? '기준 미달 (직접 다듬거나 다른 후보를 골라 보세요)' : '서버 검사만'} · 후보 ${q.written}개 중 검사 탈락 ${q.screened_out}개${q.rounds > 1 ? ' · 90점 미달로 한 번 더 씀' : ''}</span></div>
         ${q.note ? `<div class="hint" style="margin-top:4px">${esc(q.note)}</div>` : ''}` : ''}
@@ -1713,6 +1717,49 @@ async function stepWrite(env) {
     });
     drawCmtHooks(dr);
   };
+  // 쿠팡 베스트 리뷰: 캡처·붙여넣기 → 리뷰 목록 · 충분하면 글쓰기의 기초
+  let rvBusy = '';
+  const drawRv = () => {
+    const box = body.querySelector('#rvBody');
+    if (!box || !rv) return;
+    const items = rv.reviews?.items || [];
+    const stars = (k) => (k ? `<span style="color:#f59e0b">${'★'.repeat(k)}</span>` : '');
+    const status = rv.stale ? '<div class="alert warn" style="margin-bottom:10px">넣어 둔 리뷰는 예전에 매칭한 다른 쿠팡 상품의 리뷰라 쓰지 않아요. 지우고 새로 넣어 주세요.</div>'
+      : rv.enough ? `<div class="alert ok" style="margin-bottom:10px">✓ 리뷰 ${items.length}개 · 이 리뷰를 기초로 본문을 써요${rv.reviews.review_count ? ` (쿠팡 리뷰 ${n(rv.reviews.review_count)}개${rv.reviews.top_rating_pct ? ` · 최고 ${rv.reviews.top_rating_pct}%` : ''})` : ''}</div>`
+        : items.length ? `<div class="alert info" style="margin-bottom:10px">리뷰 ${items.length}개 (${n(rv.chars)}자) — ${rv.min_reviews}개 이상, ${rv.min_chars}자 이상이어야 리뷰로 써요. 지금은 기존 방식으로 써요.</div>` : '';
+    box.innerHTML = `${status}
+      ${items.length ? `<div class="stack" style="gap:6px;margin-bottom:10px">${items.map((r, i) => `<div class="rv-item"><div class="row" style="gap:6px;font-size:12.5px">${stars(r.rating)}${r.headline ? `<b>${esc(r.headline)}</b>` : ''}<span class="sp" style="flex:1"></span><button type="button" class="btn sm ghost" data-rvdel="${i}" title="이 리뷰 빼기" ${rvBusy ? 'disabled' : ''}>×</button></div><div class="rv-text">${esc(r.text)}</div></div>`).join('')}</div>` : ''}
+      ${rvBusy ? `<div class="hint">${esc(rvBusy)}</div>` : !rv.can_extract ? '<div class="hint">리뷰를 읽으려면 설정 → 연결에서 Gemini 키가 필요해요.</div>' : `<div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
+        <label class="btn sm" style="cursor:pointer">📷 리뷰 캡처 올리기<input type="file" id="rvFiles" accept="image/png,image/jpeg,image/webp,image/heic,image/heif" multiple hidden></label>
+        <button type="button" class="btn sm" id="rvPasteOpen">📋 리뷰 글 붙여넣기</button>
+        ${items.length ? '<button type="button" class="btn sm ghost" id="rvClear">리뷰 모두 지우기</button>' : ''}
+        <span class="faint" style="font-size:12px">캡처 1장·붙여넣기 1번에 약 2원 · 최대 10개</span></div>
+      <div id="rvPaste" hidden style="margin-top:8px"><textarea class="input" id="rvText" style="min-height:110px" placeholder="쿠팡 상품 리뷰(베스트순)에서 리뷰 글을 드래그해 복사한 뒤 붙여 넣으세요. 이름·날짜가 섞여 있어도 리뷰 글만 골라 넣어요."></textarea>
+        <div class="row" style="margin-top:6px;justify-content:flex-end"><button type="button" class="btn sm primary" id="rvTextGo">리뷰 넣기</button></div></div>`}`;
+    const gh = body.querySelector('#genHint');
+    if (gh) { gh.dataset.base = gh.dataset.base || gh.textContent; gh.textContent = rv.enough ? `쿠팡 베스트 리뷰 ${items.length}개에서 구매자들이 공통으로 말한 장점·장면을 기초로 후보 10개를 쓰고(리뷰 문장은 옮기지 않고, 써 본 것처럼 쓰지 않아요), 100점 기준으로 심사해 가장 좋은 글을 골라요. 90점에 못 미치면 한 번 더 써요.` : gh.dataset.base; }
+    box.querySelectorAll('[data-rvdel]').forEach((b) => { b.onclick = async () => { try { rv = await api.del(`/products/${id}/reviews/${b.dataset.rvdel}`); drawRv(); } catch (x) { toast(x.message, 'bad'); } }; });
+    box.querySelector('#rvClear')?.addEventListener('click', async () => { if (!(await confirmBox('넣어 둔 리뷰를 모두 지울까요?', { ok: '지우기', danger: true }))) return; try { rv = await api.del(`/products/${id}/reviews`); drawRv(); } catch (x) { toast(x.message, 'bad'); } });
+    box.querySelector('#rvPasteOpen')?.addEventListener('click', () => { const el = box.querySelector('#rvPaste'); el.hidden = !el.hidden; if (!el.hidden) box.querySelector('#rvText').focus(); });
+    box.querySelector('#rvTextGo')?.addEventListener('click', async () => {
+      const text = box.querySelector('#rvText').value.trim();
+      if (text.length < 20) { toast('리뷰 글을 붙여 넣어 주세요.', 'bad'); return; }
+      rvBusy = '붙여 넣은 글에서 리뷰를 고르는 중…'; drawRv();
+      try { const r = await api.run(`/products/${id}/reviews/text`, { text }); rvBusy = ''; rv = r; drawRv(); toast(r.added ? `리뷰 ${r.added}개를 넣었어요.` : '새로 넣을 리뷰가 없었어요(같은 리뷰이거나 리뷰가 아님).', r.added ? undefined : 'bad'); } catch (x) { rvBusy = ''; drawRv(); toast(x.message, 'bad'); }
+    });
+    box.querySelector('#rvFiles')?.addEventListener('change', async (e) => {
+      const files = [...e.currentTarget.files].slice(0, 6);
+      let added = 0; const errs = [];
+      for (const [i, f] of files.entries()) {
+        if (f.size > 15 * 1048576) { errs.push(`${f.name}: 15MB까지 올릴 수 있어요`); continue; }
+        rvBusy = `${files.length > 1 ? `(${i + 1}/${files.length}) ` : ''}캡처에서 리뷰 읽는 중…`; drawRv();
+        try { const r = await api.upload(`/products/${id}/reviews/screen`, f); rv = r; added += r.added || 0; } catch (x) { errs.push(`${f.name}: ${x.message}`); }
+      }
+      rvBusy = ''; drawRv();
+      if (errs.length) toast(errs.join(' / '), 'bad'); else toast(added ? `리뷰 ${added}개를 넣었어요.` : '새로 넣을 리뷰가 없었어요(이미 넣은 리뷰).');
+    });
+  };
+  drawRv();
   if (d.post_text && (d.candidates || d.benchmark || d.human_check)) showGen(d);
   body.querySelector('#gen').onclick = (e) => busy(e.currentTarget, async () => {
     try {

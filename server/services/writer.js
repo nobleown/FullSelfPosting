@@ -11,6 +11,7 @@ const budget = require('./budget');
 const settings = require('../settings');
 const products = require('./products');
 const analysisSvc = require('./analysis');
+const reviewsSvc = require('./reviews');
 const { AppError } = require('../errors');
 
 /**
@@ -672,6 +673,7 @@ async function judge(ownerId, provider, { posts, comments, facts, tone, actually
     '아래는 한 상품을 소개하는 Threads 쇼핑 글 후보와 첫 댓글 첫 줄 후보예요. 실제 Threads 사용자가 스크롤하다 본다고 생각하고 엄격하게 채점하세요. 대부분의 무난한 글은 70점대예요. 90점 이상은 첫 문장만으로 멈추고 끝까지 읽게 되는 글에만 주세요.',
     `[상품] ${facts.name}`,
     `[확인된 특징] ${facts.features || '(상품명 범위만)'}`,
+    facts.reviews ? `[쿠팡 베스트 리뷰 요지 — 본문은 이 리뷰를 기초로 써야 해요. 리뷰와 상관없는 내용 위주면 상품 연관성 감점] ${facts.reviews}` : '',
     `[말투 설정] ${tone}`,
     `[작성자 실사용] ${actuallyUsed ? '써 봄(1인칭 사용 경험 가능)' : '써 보지 않음(사용 경험을 지어내면 탈락)'}`,
     insight?.summary ? `[요즘 반응 좋은 글의 공통점] ${insight.summary}` : '',
@@ -793,13 +795,15 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   const usedFrames = [...new Set(recentFirst.map((x) => humanize.hookFrame(x)?.label).filter(Boolean))];
   const recentLast = creativeSvc.recentLastLines(ownerId, productId, 8);
   const ownBodies = recentBodies(ownerId, productId, 100);
-  const hookProof = hooks.proofFacts(p);
+  const bestReviews = reviewsSvc.forWriting(p); // 쿠팡 베스트 리뷰가 충분하면 본문의 기초 (없거나 부족하면 지금 방식)
+  const someReviews = reviewsSvc.current(p);
+  const hookProof = [...hooks.proofFacts(p), ...reviewsSvc.proof(bestReviews)];
   const forced = format && PATTERNS[format] ? format : null;
   const learned = feedback.prefs(ownerId);
   const perf = feedback.performance(ownerId);
   const features = [...(a?.verified_features || []), ...(info?.features || [])];
   const copyRefs = [...refs.map((r) => r.text), ...pl.posts.slice(0, 40).map((x) => x.text), ...QUALITY_EXAMPLES.map((x) => x.text), ...hooks.EXAMPLE_TEXTS,
-    ...Object.values(PATTERNS).flatMap((x) => x.ex.map((e) => e.replace(/⏎/g, '\n')))];
+    ...Object.values(PATTERNS).flatMap((x) => x.ex.map((e) => e.replace(/⏎/g, '\n'))), ...(bestReviews ? bestReviews.items.flatMap((r) => [r.headline, r.text]).filter(Boolean) : [])];
   const prompt = [
     `Threads 쇼핑 게시물 본문 후보 ${CANDIDATES}개를 한국어로 쓰세요. 목표: 스크롤하던 사람이 첫 문장에서 멈추고, 끝까지 읽고, 이 물건이 뭔지 더 알아보고 싶어지게.`,
     `작성자 페르소나: 연령 ${per.age}, 성별 ${per.gender}, 직업 ${per.job}, 말투 ${per.tone}. (무관이면 중립)`,
@@ -816,6 +820,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
     a?.usage_environment ? `사용 환경: ${a.usage_environment}` : '',
     hookProof.length ? `확인된 화제성 근거(화제성을 말할 때는 이 범위 안에서만): ${hookProof.join(' / ')}` : '화제성 근거가 없으니 "요즘 난리"·"품절 대란" 같은 화제성 주장은 쓰지 마세요.',
     '',
+    ...reviewsSvc.prompt(bestReviews, { actuallyUsed: actually_used }),
     actually_used
       ? '[실사용 — 작성자가 이 상품을 실제로 써 봤어요] 써 본 사람의 1인칭으로 써도 돼요. 구체적인 경험은 "추가 요청"에 적힌 내용이 있으면 그걸 살리고, 없으면 확인된 특징을 쓰는 장면 수준으로만(기간·횟수·가족 반응 같은 구체적 경험담은 지어내지 않기).'
       : '[작성자는 이 상품을 써 보지 않았어요] 일상 불편(문제)은 1인칭 공감으로 써도 되지만, "써보니"·"내돈내산"·"샀는데"·"우리 애가 타 보더니"처럼 이 상품을 써 본 경험은 지어내지 마세요(공정위 추천·보증 심사지침). 확인된 특징은 "~있음"·"~되네"처럼 단정하고, 본 것에 대한 반응은 "보니까"·"~더라"로.',
@@ -917,7 +922,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   let hooksAll = rawCommentHooks(r1.json).map((h) => ({ angle: h.angle, ...screenCommentHook(h.text, { tone: per.tone, actuallyUsed: actually_used }) }));
   // 3) 심사 (90점 기준): 검사를 통과한 후보만. 미달이면 피드백을 주고 1번 더(새 후보 5개)
   const judgeProvider = pickJudge(ownerId);
-  const facts = { name: f.name, features: features.slice(0, 8).join(' / ') };
+  const facts = { name: f.name, features: features.slice(0, 8).join(' / '), reviews: bestReviews ? bestReviews.items.slice(0, 5).map((r) => (r.headline || r.text).slice(0, 60)).join(' / ') : '' };
   let judged = false;
   let judgeModel = null;
   const runJudge = async (round) => {
@@ -986,6 +991,8 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
       written: all.length, screened_out: all.filter((c) => c.fatal.length).length, note: !judged ? (judgeProvider ? '심사 모델 호출에 실패해 서버 검사만 통과한 후보 중 첫 번째를 골랐어요' : '심사 모델(Gemini·Claude)이 연결되어 있지 않아 서버 검사만 했어요') : (!ok.length ? '기준을 통과한 후보가 없어 문제가 가장 적은 후보를 골랐어요. 직접 다듬어 주세요' : null) },
     comment_hook_options: hooksAll.filter((h) => h.text).map((h) => ({ text: h.text, angle: h.angle || null, score: h.score ?? null, ok: h.ok && !h.fail })).sort((x, y) => (y.ok - x.ok) || ((y.score ?? -1) - (x.score ?? -1))).slice(0, 5),
     trend, analysis: r1.json.analysis || lastJson.analysis || null, strategy: String(r1.json.strategy || lastJson.strategy || '').slice(0, 300) || null,
+    basis: bestReviews ? 'reviews' : 'default', reviews_used: bestReviews ? bestReviews.items.length : 0,
+    basis_note: bestReviews ? `쿠팡 베스트 리뷰 ${bestReviews.items.length}개를 기초로 썼어요` : someReviews?.items?.length ? `리뷰가 ${someReviews.items.length}개라 부족해서(${reviewsSvc.MIN_REVIEWS}개·${reviewsSvc.MIN_CHARS}자 이상 필요) 지금 방식으로 썼어요` : null,
     hook_proof: hookProof, comment_template: tpl, topic: r1.json.topic || lastJson.topic || null, generated_by: r1.model, generated_at: db.now(), cost_krw: totalKrw,
     benchmark: r1.json.benchmark || lastJson.benchmark || null, creative: creative ? { angle_id: creative.angle_id, label: creative.label, reason: creative.reason } : null, comment_parts: commentParts,
     references: refs.map((x) => ({ id: x.id, username: x.username, like_count: x.like_count })), reference_posts: refs.length,

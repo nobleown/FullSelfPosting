@@ -357,6 +357,22 @@ r.post('/products/:id/link/upload', a(async (req, res) => {
   }
   res.json(await run());
 }));
+// 쿠팡 베스트 리뷰 (본문의 기초): 서버가 쿠팡 페이지를 열 수 없어 사용자가 리뷰 화면 캡처나 글을 넣는다
+r.get('/products/:id/reviews', (req, res) => res.json(require('../services/reviews').view(products.getOwned(int(req.params.id), uid(req)))));
+r.post('/products/:id/reviews/screen', express.raw({ type: () => true, limit: 15 * 1048576 }), a(async (req, res) => {
+  const pid = int(req.params.id); const owner = uid(req);
+  products.getOwned(pid, owner);
+  const buf = Buffer.isBuffer(req.body) ? req.body : null;
+  const run = () => require('../services/reviews').addScreen(owner, pid, buf, req.headers['content-type']);
+  if (req.headers['x-async'] === '1') {
+    const t = tasks.start(owner, 'reviews_screen', `${pid}:${Date.now()}`, run);
+    return res.status(202).json({ task: tasks.view(t) });
+  }
+  res.json(await run());
+}));
+r.post('/products/:id/reviews/text', heavy('reviews_text', (req) => req.params.id, (req) => require('../services/reviews').addText(uid(req), int(req.params.id), req.body?.text)));
+r.delete('/products/:id/reviews/:index', (req, res) => res.json(require('../services/reviews').removeOne(uid(req), int(req.params.id), int(req.params.index))));
+r.delete('/products/:id/reviews', (req, res) => res.json(require('../services/reviews').clear(uid(req), int(req.params.id))));
 // 원본 영상에서 필요한 구간만 잘라 게시용 영상으로 (다시 인코딩이라 몇십 초 걸림 → 백그라운드 작업)
 r.post('/products/:id/assets/:assetId/clip', heavy('video_clip', (req) => req.params.id, async (req) => {
   const pid = int(req.params.id);

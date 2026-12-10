@@ -4839,3 +4839,79 @@ test('원본 영상: 넣을 때마다 첫 장면 캡처 · 원하는 장면 직�
   assert.deepEqual(assets.remove(U, c.asset.id), [c.asset.id]);
   await assert.rejects(async () => assets.remove(U + 99, r2.video), (e) => e.code === 'NOT_FOUND');
 });
+
+test('쿠팡 베스트 리뷰: 캡처·붙여넣기 → 리뷰만 저장(중복·짧은 것 빼고) · 충분하면 본문의 기초(리뷰 문장 베끼기·써 본 척은 탈락) · 부족하면 지금 방식 · 다른 상품 리뷰는 안 씀', async () => {
+  const reviews = require('../server/services/reviews');
+  const U = 826;
+  db.run("INSERT OR IGNORE INTO users (id, email, name, password_hash, role) VALUES (?, 'rv@x.co', 'r', 'x', 'member')", U);
+  creds.save(U, 'gemini', { api_key: 'AIza-test-key-0123456789' });
+  const pid = Number(db.run("INSERT INTO products (owner_id, title, stage, affiliate) VALUES (?, '자석 기차 레일', 'write', ?)", U, JSON.stringify({ shorten_url: 'https://link.coupang.com/a/RV1', coupang_product_id: '8800' })).lastInsertRowid);
+  const R1 = '자석이라 블록끼리 딱딱 붙어서 생각보다 조립이 훨씬 쉬웠고 아이가 혼자서도 레일을 이어 붙이며 한참 놀았어요';
+  const R2 = '66피스라 양이 넉넉하고 색감이 선명해서 거실에 펼쳐 두면 아이가 TV 대신 이걸 먼저 찾아요';
+  const R3 = '별도 공구 없이 자석으로 연결되니 아이랑 같이 조립하기 딱 좋은 난이도였어요';
+  const GOOD = '레일 장난감은 조립 걱정부터 드는 집 있지\n\n후기 보니까 자석이라 그냥 붙이면 끝\n공구 없이 아이 혼자서도 이어 붙이더라\n거실에 깔아 두면 TV는 잊을 듯';
+  const gem = []; let extract = null;
+  const mk = mockFetch([[/generateContent/, (u, o) => {
+    const parts = JSON.parse(o.body).contents[0].parts;
+    const t = parts.map((x) => x.text || '').join(' ');
+    gem.push({ t, imgs: parts.filter((x) => x.inlineData).length });
+    if (t.includes('구매자가 쓴 리뷰만')) return geminiReply(extract);
+    if (t.includes('Threads 쇼핑 게시물 본문')) {
+      return geminiReply({ benchmark: { hook: 'h', structure: 's', tone: 't', ending: 'e' }, analysis: { problem: '조립 걱정', target: '아이 있는 집', moment: '주말', selling: '자석 연결', emotion: '안도' }, strategy: '리뷰 공통점', topic: '자석 기차',
+        candidates: [{ angle: '베낌', text: `레일 조립 걱정했지\n\n${R1.slice(0, 26)}\n아이도 한참 놀 듯` }, { angle: '써본척', text: '아이 장난감 샀는데\n\n자석이라 조립이 금방 끝남\n거실이 기차역 됨' }, { angle: '리뷰', text: GOOD }],
+        comment_hooks: [{ angle: '장점', text: '공구 없이 붙이는 자석 기차 레일' }] });
+    }
+    if (t.includes('[본문 후보]')) {
+      const block = t.split('[본문 후보]')[1].split('[첫 댓글 첫 줄 후보]');
+      return geminiReply({ posts: [...block[0].matchAll(/^(\d+)\) /gm)].map((m) => ({ n: Number(m[1]), hook: 28, natural: 23, relevance: 14, click: 14, fresh: 9, trend: 4, fail: '', note: '' })),
+        comments: [...(block[1] || '').matchAll(/^(\d+)\) /gm)].map((m) => ({ n: Number(m[1]), score: 90, fail: '' })) });
+    }
+    return json(500, { error: { message: 'no' } });
+  }]]);
+  try {
+    // 1) 캡처: 리뷰 본문만, 같은 리뷰·너무 짧은 리뷰는 빼고, 전체 리뷰 수·최고 비율 저장, 비용 기록
+    extract = { is_review_page: true, product_name: '선스마일 레일큐브 자석기차', review_count: 101, top_rating_pct: 96,
+      reviews: [{ rating: 5, headline: '기차놀이의 끝판왕 장난감!', text: R1, option: '디럭스 66pcs' }, { rating: 5, headline: '', text: `${R1} `, option: '' }, { rating: 5, headline: '', text: '좋아요', option: '' }] };
+    const v1 = await reviews.addScreen(U, pid, Buffer.from('png'), 'image/png');
+    assert.deepEqual([v1.added, v1.reviews.items.length, v1.enough, v1.reviews.review_count, v1.reviews.top_rating_pct], [1, 1, false, 101, 96]);
+    assert.equal(gem.at(-1).imgs, 1, '캡처 사진을 Gemini 에 보냄');
+    assert.ok(gem.at(-1).t.includes('리뷰어 이름·닉네임'), '이름·날짜는 빼라고 지시');
+    assert.ok(db.one("SELECT 1 FROM budget_ledger WHERE product_id = ? AND note LIKE '쿠팡 베스트 리뷰 읽기(캡처)%'", pid), '비용 기록');
+    assert.equal(v1.coupang_url, 'https://www.coupang.com/vp/products/8800');
+    await assert.rejects(() => reviews.addScreen(U, pid, Buffer.from('x'), 'application/pdf'), (e) => e.code === 'VALIDATION');
+    extract = { is_review_page: false, product_name: '', review_count: 0, top_rating_pct: 0, reviews: [] };
+    await assert.rejects(() => reviews.addScreen(U, pid, Buffer.from('png'), 'image/jpeg'), /리뷰 화면이 아닌/);
+
+    // 2) 리뷰 1개(부족) → 지금 방식으로 쓰고 이유를 알려줌
+    let d = await writer.generate(U, pid, {});
+    let wp = gem.filter((g) => g.t.includes('Threads 쇼핑 게시물 본문')).at(-1).t;
+    assert.ok(!wp.includes('[쿠팡 베스트 리뷰'), '부족하면 리뷰 블록 없음');
+    assert.equal(d.basis, 'default'); assert.match(d.basis_note, /리뷰가 1개라 부족해서/);
+
+    // 3) 붙여넣기로 2개 더 → 충분 → 리뷰를 기초로: 리뷰 블록·숫자 근거, 리뷰 문장 베끼기·써 본 척은 탈락
+    extract = { is_review_page: true, product_name: '', review_count: 0, top_rating_pct: 0, reviews: [{ rating: 5, headline: '', text: R2, option: '' }, { rating: 4, headline: '', text: R3, option: '' }] };
+    const v2 = await reviews.addText(U, pid, `파버카스텔\n2026.03.06\n${R2}\n도움이 돼요 3\n${R3}`);
+    assert.ok(gem.at(-1).t.includes('도움이 돼요 3'), '붙여 넣은 글을 그대로 보내 리뷰만 고르게');
+    assert.deepEqual([v2.added, v2.reviews.items.length, v2.enough, v2.reviews.review_count], [2, 3, true, 101], '앞 캡처의 리뷰 수는 유지');
+    d = await writer.generate(U, pid, {});
+    wp = gem.filter((g) => g.t.includes('Threads 쇼핑 게시물 본문')).at(-1).t;
+    assert.ok(wp.includes('[쿠팡 베스트 리뷰 — 이번 본문의 기초') && wp.includes(R2) && wp.includes('★4'), '리뷰 본문을 기초로 전달');
+    assert.ok(wp.includes('쿠팡 리뷰 101개 · 별점 "최고" 96%'), '숫자는 확인된 그대로');
+    assert.ok(wp.indexOf('[쿠팡 베스트 리뷰') < wp.indexOf('[좋은 본문 기준'), '리뷰가 다른 참고보다 먼저');
+    assert.ok(gem.find((g) => g.t.includes('[본문 후보]') && g.t.includes('[쿠팡 베스트 리뷰 요지')), '심사도 리뷰 기준으로');
+    const byAngle = Object.fromEntries(d.candidates.map((c) => [c.angle, c]));
+    assert.ok(!byAngle['베낌'].ok && byAngle['베낌'].issues.some((m) => /참고 글과 같은 문장/.test(m)), '리뷰 문장 그대로 옮기면 탈락');
+    assert.ok(!byAngle['써본척'].ok && byAngle['써본척'].issues.some((m) => /샀는데/.test(m)), '써 본 척하면 탈락');
+    assert.ok(d.post_text.startsWith(GOOD), d.post_text);
+    assert.deepEqual([d.basis, d.reviews_used], ['reviews', 3]);
+    assert.match(d.basis_note, /베스트 리뷰 3개를 기초로/);
+
+    // 4) 리뷰 빼기 → 글자 수가 모자라면 다시 지금 방식 / 다른 쿠팡 상품으로 다시 매칭하면 예전 리뷰는 안 씀
+    const v3 = reviews.removeOne(U, pid, 0);
+    assert.deepEqual([v3.reviews.items.length, v3.enough], [2, false], `${v3.chars}자 < ${reviews.MIN_CHARS}자`);
+    db.run("UPDATE products SET affiliate = json_set(affiliate, '$.coupang_product_id', '9900') WHERE id = ?", pid);
+    const p2 = products.getOwned(pid, U);
+    assert.equal(reviews.view(p2).stale, true); assert.equal(reviews.forWriting(p2), null);
+    assert.equal(reviews.clear(U, pid).reviews, null);
+  } finally { mk.restore(); creds.remove(U, 'gemini'); }
+});

@@ -504,3 +504,7 @@ a.toast { display: block; text-decoration: none; cursor: pointer; }
 .import-way .lbl { font-size: 14px; font-weight: 600; }
 .import-way .input { flex: 1; min-width: 0; background: var(--surface); }
 @media (max-width: 560px) { .mode-pick { grid-template-columns: 1fr; } }
+/* 쿠팡 베스트 리뷰 */
+.rv-item { border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; background: var(--surface-2); }
+.rv-item .btn.sm.ghost { padding: 0 8px; min-height: 24px; line-height: 1; }
+.rv-text { font-size: 13px; margin-top: 3px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }

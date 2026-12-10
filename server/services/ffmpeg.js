@@ -196,4 +196,24 @@ function validateOutputSpec(info, { minW = 540, minH = 720, minSeconds = 4.9 } =
   return { ok: issues.length === 0, issues };
 }
 
-module.exports = { available, probe, dhash, hamming, thumbnail, decideFraming, framingFilter, normalizeClip, imageMotion, concat, extractFrames, validateOutputSpec, ff, ENC };
+/**
+ * 영상 소리 없애기 (사용자 요청 2026-12-10: 올리거나 가져온 영상은 무조건 무음).
+ * 화면은 다시 인코딩하지 않고 그대로 옮기고 음성·자막·데이터 트랙만 뺀다 (빠르고 메모리 적게).
+ * 그대로 옮기지 못하는 파일이면 H.264로 다시 인코딩(무음). 만든 파일 경로를 돌려준다.
+ */
+async function stripAudio(input, dir, ext = 'mp4') {
+  const e = String(ext || 'mp4').toLowerCase();
+  const out = path.join(dir, `muted.${e}`);
+  try {
+    await ff(['-i', input, '-map', '0:v:0', '-c:v', 'copy', '-an', '-sn', '-dn', ...(['mp4', 'mov', 'm4v'].includes(e) ? ['-movflags', '+faststart'] : []), out], { timeoutMs: 600000 });
+    return out;
+  } catch {
+    const mp4 = path.join(dir, 'muted-enc.mp4');
+    // 메모리 512MB 서버: 스레드 1개·짧은 미리보기로 묶음 (linkimport.threadsVideo 와 같은 설정)
+    await ff(['-threads', '1', '-i', input, '-map', '0:v:0', '-filter_threads', '1', '-vf', 'format=yuv420p', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-threads', '1',
+      '-x264-params', 'rc-lookahead=5:mbtree=0:sync-lookahead=0', '-an', '-sn', '-dn', '-movflags', '+faststart', mp4], { timeoutMs: 1800000 });
+    return mp4;
+  }
+}
+
+module.exports = { stripAudio, available, probe, dhash, hamming, thumbnail, decideFraming, framingFilter, normalizeClip, imageMotion, concat, extractFrames, validateOutputSpec, ff, ENC };

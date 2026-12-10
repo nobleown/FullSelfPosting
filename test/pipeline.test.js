@@ -4605,6 +4605,48 @@ test('원본 영상 구간 자르기: 고른 구간만 새 영상(정확한 시�
   await assert.rejects(li.clipVideo(OWNER + 99, pid, v.id, { start: 0, end: 3 }), (e) => e.code === 'NOT_FOUND');
 });
 
+// 사용자 요청 2026-12-10: 영상을 올리거나 가져오면 소리는 무조건 없앤다
+test('영상 소리 없애기: 올린 영상·직접 넣은 영상·자른 영상은 무음으로 저장, 예전에 소리 있게 저장된 영상은 게시 전에 무음으로 바꿈', async () => {
+  const li = require('../server/services/linkimport');
+  const path = require('node:path');
+  const { execFileSync } = require('node:child_process');
+  const withSound = (name, codec = 'aac') => {
+    const f = path.join(dir, name);
+    execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=size=360x640:rate=30:duration=4', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=4',
+      '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', codec, '-shortest', f]);
+    return f;
+  };
+  const pid = Number(db.run("INSERT INTO products (owner_id, title, options, attributes) VALUES (?, '무음', ?, ?)", OWNER, JSON.stringify({ source_mode: 'link' }),
+    JSON.stringify({ link_import: { platform: 'xiaohongshu', url: 'https://www.xiaohongshu.com/explore/eeeeeeeeeeeeeeeeeeeeeeee', kind: 'video', images: [] } })).lastInsertRowid);
+  const src = withSound('snd.mp4');
+  assert.equal((await ffmpeg.probe(src)).has_audio, true, '준비: 소리 있는 영상');
+  // 1) 일반 업로드(버퍼)·파일 저장 모두 무음, 화면은 다시 인코딩하지 않음
+  const up = await assets.saveBuffer({ ownerId: OWNER, productId: pid, buffer: fs.readFileSync(src), kind: 'original_video', sourceType: 'upload', rights: 'owned' });
+  const upInfo = await ffmpeg.probe(assets.absPath(up.storage_key));
+  assert.deepEqual([upInfo.has_audio, upInfo.codec, upInfo.width, upInfo.height], [false, 'h264', 360, 640], '소리만 빠짐');
+  assert.ok(Math.abs(up.duration - 4) < 0.2, `길이 그대로 ${up.duration}`);
+  // 2) 링크 상품에 직접 넣은 영상 (AAC 아닌 소리도)
+  const r = await li.addOwnFile(OWNER, pid, withSound('snd-mp3.mp4', 'libmp3lame'), { name: '소리있음.mp4' });
+  const own = db.one('SELECT * FROM media_assets WHERE id = ?', r.video);
+  assert.equal((await ffmpeg.probe(assets.absPath(own.storage_key))).has_audio, false, '직접 넣은 영상 무음');
+  // 3) 예전에 소리 있게 저장된 영상(바뀌기 전 기록) → 자르면 무음, 게시 전 확인에서 무음으로 바꿈
+  const key = `products/${pid}/original-videos/legacy-sound.mp4`;
+  fs.mkdirSync(path.dirname(assets.absPath(key)), { recursive: true });
+  fs.copyFileSync(src, assets.absPath(key));
+  const old = Number(db.run(`INSERT INTO media_assets (owner_id, product_id, asset_type, kind, source_type, storage_key, mime, size_bytes, file_hash, rights_status, rights_note, duration, sort_order, include_in_post)
+    VALUES (?, ?, 'video', 'original_video', 'xiaohongshu', ?, 'video/mp4', ?, 'legacyhash', 'sns_original', '샤오홍슈 원본 영상', 4, 0, 1)`, OWNER, pid, key, fs.statSync(src).size).lastInsertRowid);
+  const clip = await li.clipVideo(OWNER, pid, old, { start: 1, end: 3 });
+  assert.equal((await ffmpeg.probe(assets.absPath(db.one('SELECT storage_key FROM media_assets WHERE id = ?', clip.asset.id).storage_key))).has_audio, false, '자른 영상 무음');
+  assert.equal(await assets.ensureMuted(old), true, '소리 있던 예전 영상 → 바꿈');
+  const after = db.one('SELECT * FROM media_assets WHERE id = ?', old);
+  assert.notEqual(after.storage_key, key);
+  assert.equal((await ffmpeg.probe(assets.absPath(after.storage_key))).has_audio, false);
+  assert.ok(!fs.existsSync(assets.absPath(key)), '소리 있던 예전 파일은 지움');
+  assert.notEqual(after.file_hash, 'legacyhash');
+  assert.equal(await assets.ensureMuted(old), false, '이미 무음이면 그대로');
+  assert.equal(await assets.ensureMuted(up.id), false);
+});
+
 test('원본 직접 넣기: 저장해 둔 영상·사진 파일을 SNS 원본으로 저장(Threads 규격·게시 켬·영상 맨 앞·사진 없으면 첫 장면 캡처를 표지로) · 채운 종류의 오류 안내 지움 · 형식·상품 확인', async () => {
   const li = require('../server/services/linkimport');
   const path = require('node:path');

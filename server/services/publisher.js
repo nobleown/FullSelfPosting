@@ -114,6 +114,12 @@ async function process(pubId) {
     for (const id of ids) {
       if (c.items[id]) continue;
       const a = db.one('SELECT * FROM media_assets WHERE id = ?', id);
+      // 영상은 무조건 무음으로 게시: 예전에 소리 있는 채로 저장된 영상이면 여기서 소리를 없앤다
+      if (a.asset_type === 'video') {
+        try { await require('./assets').ensureMuted(id); } catch (e) {
+          throw new AppError('FILE_CORRUPT', { message: `영상 #${id}의 소리를 없애지 못해 게시를 멈췄어요.`, detail: e.detail || e.message });
+        }
+      }
       const params = a.asset_type === 'video'
         ? { media_type: 'VIDEO', video_url: mediaUrl(id) }
         : { media_type: 'IMAGE', image_url: mediaUrl(id) };

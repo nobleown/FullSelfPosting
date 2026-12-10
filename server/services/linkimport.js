@@ -692,7 +692,7 @@ async function importImage(ownerId, urls, platform, dir, n) {
   }
   throw last || new AppError('IMAGE_URL_FETCH_FAILED', { message: '사진을 받지 못했어요.' });
 }
-/** Threads 영상 규격(H.264/HEVC 8비트 4:2:0, AAC, 23~60fps, 폭 1920 이하)에 안 맞을 때만 다시 인코딩 */
+/** Threads 영상 규격(H.264/HEVC 8비트 4:2:0, 23~60fps, 폭 1920 이하)에 안 맞을 때만 다시 인코딩. 소리는 항상 뺌(저장할 때도 한 번 더 확인) */
 async function threadsVideo(file, info, dir) {
   const issues = [];
   if (!['h264', 'hevc'].includes(info.codec)) issues.push(`코덱 ${info.codec || '?'}`);
@@ -700,7 +700,6 @@ async function threadsVideo(file, info, dir) {
   if (info.fps && (info.fps < 23 || info.fps > 60)) issues.push(`${info.fps}fps`);
   // Threads 는 폭 1920 이하. 세로 4K(2160×3840)를 폭만 맞추면 1920×3413이 돼 변환 메모리가 1GB 가까이 → 긴 변을 1920으로
   if (Math.max(info.width || 0, info.height || 0) > 1920) issues.push(`크기 ${info.width}x${info.height}`);
-  if (info.has_audio && info.audio_codec && info.audio_codec !== 'aac') issues.push(`음성 ${info.audio_codec}`);
   if (!issues.length) return { file, transcoded: null };
   const out = path.join(dir, 'threads.mp4');
   const big = Math.max(info.width || 0, info.height || 0) > 1920;
@@ -708,8 +707,8 @@ async function threadsVideo(file, info, dir) {
   const vf = [big ? "scale='if(gte(iw,ih),min(1920,iw),-2)':'if(gte(iw,ih),-2,min(1920,ih))'" : null, info.fps && (info.fps < 23 || info.fps > 60) ? 'fps=30' : null, 'format=yuv420p'].filter(Boolean).join(',');
   // 메모리 512MB 서버: 기본값(스레드 = CPU 수 × 1.5)이면 1080×1920 변환 한 번에 400~800MB를 써서 서버가 죽는다.
   // 스레드 1개·짧은 미리보기로 묶으면 약 180MB (대신 느려서 시간 제한을 넉넉히)
-  await ffmpeg.ff(['-threads', '1', '-i', file, '-filter_threads', '1', '-vf', vf, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-threads', '1',
-    '-x264-params', 'rc-lookahead=5:mbtree=0:sync-lookahead=0', '-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-movflags', '+faststart', out], { timeoutMs: 1800000 });
+  await ffmpeg.ff(['-threads', '1', '-i', file, '-map', '0:v:0', '-filter_threads', '1', '-vf', vf, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-threads', '1',
+    '-x264-params', 'rc-lookahead=5:mbtree=0:sync-lookahead=0', '-an', '-movflags', '+faststart', out], { timeoutMs: 1800000 });
   return { file: out, transcoded: issues.join(', ') };
 }
 
@@ -772,7 +771,7 @@ async function importMedia(ownerId, productId, { refetch = false, noVideo = fals
           console.log(`[link] 영상 받기 #${productId}: 글을 다시 읽어 새 주소로 받음`);
         }
         const info = await ffmpeg.probe(src);
-        console.log(`[link] 영상 받음 #${productId} ${(bytes / 1048576).toFixed(1)}MB ${info.codec || '?'} ${info.width || '?'}x${info.height || '?'} ${info.fps || '?'}fps ${Math.round(info.duration || 0)}초 ${info.pix_fmt || ''} (${Date.now() - t0}ms, rss ${rssMb()}MB)`);
+        console.log(`[link] 영상 받음 #${productId} ${(bytes / 1048576).toFixed(1)}MB ${info.codec || '?'} ${info.width || '?'}x${info.height || '?'} ${info.fps || '?'}fps ${Math.round(info.duration || 0)}초 ${info.pix_fmt || ''}${info.has_audio ? ' · 소리 없앰' : ''} (${Date.now() - t0}ms, rss ${rssMb()}MB)`);
         if (!info.width) throw new AppError('FILE_CORRUPT', { message: '영상 파일을 읽지 못했어요.' });
         const tv = await threadsVideo(src, info, dir);
         if (tv.transcoded) console.log(`[link] 영상 변환 #${productId} ${tv.transcoded} (rss ${rssMb()}MB)`);
@@ -863,7 +862,7 @@ async function addOwnFile(ownerId, productId, filePath, { name = '' } = {}) {
         const info = await ffmpeg.probe(filePath);
         if (!info.width) throw new AppError('FILE_CORRUPT', { message: '영상 파일을 읽지 못했어요.' });
         const tv = await threadsVideo(filePath, info, dir);
-        console.log(`[link] 영상 직접 올림 #${productId} ${(size / 1048576).toFixed(1)}MB ${info.codec || '?'} ${info.width}x${info.height} ${Math.round(info.duration || 0)}초${tv.transcoded ? ` → 변환(${tv.transcoded})` : ''} (rss ${rssMb()}MB)`);
+        console.log(`[link] 영상 직접 올림 #${productId} ${(size / 1048576).toFixed(1)}MB ${info.codec || '?'} ${info.width}x${info.height} ${Math.round(info.duration || 0)}초${tv.transcoded ? ` → 변환(${tv.transcoded})` : ''}${info.has_audio ? ' · 소리 없앰' : ''} (rss ${rssMb()}MB)`);
         const a = await assets.saveBuffer({ ownerId, productId, filePath: tv.file, kind: 'original_video', sourceType: li.platform, sourceUrl: li.url, rights: 'sns_original',
           rightsNote: note(`원본 영상${tv.transcoded ? ` (Threads 규격 변환: ${tv.transcoded})` : ''}`), allowDuplicate: true });
         const tooLong = (info.duration || 0) > MAX_VIDEO_SECONDS + 0.5;
@@ -951,9 +950,9 @@ async function clipVideo(ownerId, productId, assetId, { start, end } = {}) {
   try {
     const out = path.join(dir, 'clip.mp4');
     const t0 = Date.now();
-    await ffmpeg.ff(['-threads', '1', '-ss', s.toFixed(2), '-i', assets.absPath(a.storage_key), '-t', (e - s).toFixed(2), '-map', '0:v:0', '-map', '0:a:0?',
+    await ffmpeg.ff(['-threads', '1', '-ss', s.toFixed(2), '-i', assets.absPath(a.storage_key), '-t', (e - s).toFixed(2), '-map', '0:v:0',
       '-filter_threads', '1', '-vf', 'format=yuv420p', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-threads', '1',
-      '-x264-params', 'rc-lookahead=5:mbtree=0:sync-lookahead=0', '-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-movflags', '+faststart', out], { timeoutMs: 900000 });
+      '-x264-params', 'rc-lookahead=5:mbtree=0:sync-lookahead=0', '-an', '-movflags', '+faststart', out], { timeoutMs: 900000 });
     const base = String(a.rights_note || '').replace(/ · 구간 [\d.]+~[\d.]+초 \(영상 #\d+에서 자름\)$/, '');
     const c = await assets.saveBuffer({ ownerId, productId, filePath: out, kind: a.kind || 'original_video', sourceType: a.source_type, sourceUrl: a.source_url, rights: a.rights_status,
       rightsNote: `${base} · 구간 ${s.toFixed(1)}~${e.toFixed(1)}초 (영상 #${a.id}에서 자름)`, allowDuplicate: true });

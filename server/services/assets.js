@@ -1,6 +1,7 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
+const os = require('node:os');
 const crypto = require('node:crypto');
 const config = require('../config');
 const db = require('../db');
@@ -53,9 +54,55 @@ function hashFile(file) {
  * 파일 저장 + 메타데이터 기록.
  * 동일 해시 파일이 같은 상품에 이미 있으면 ASSET_DUPLICATE (allowDuplicate=true 면 기존 항목 반환)
  */
-async function saveBuffer({ ownerId, productId, buffer, filePath = null, kind, sourceType, sourceUrl = null, rights = 'unverified', rightsNote = null,
+async function saveBuffer(opts) {
+  if (!KINDS.includes(opts.kind)) throw new AppError('VALIDATION', { message: `알 수 없는 소재 유형: ${opts.kind}` });
+  const size = opts.filePath ? fs.statSync(opts.filePath).size : opts.buffer.length;
+  if (size > MAX_BYTES) throw new AppError('ASSET_TOO_LARGE');
+  const t = sniff(opts.filePath ? readHead(opts.filePath) : opts.buffer);
+  if (!t) throw new AppError('ASSET_UNSUPPORTED');
+  if (t.type !== 'video') return saveFile(opts);
+  // 영상은 소리를 항상 없애고 저장 (올린 영상·링크로 가져온 영상·자른 영상·AI 영상 모두)
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ta-mute-'));
+  try {
+    let src = opts.filePath;
+    if (!src) { src = path.join(dir, `in.${t.ext}`); fs.writeFileSync(src, opts.buffer); }
+    let info = null;
+    try { info = await ffmpeg.probe(src); } catch { info = null; }
+    if (!info?.has_audio) return await saveFile(opts);
+    const out = await ffmpeg.stripAudio(src, dir, t.ext);
+    return await saveFile({ ...opts, buffer: null, filePath: out });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** 이미 저장된 영상에 소리가 있으면 없앤 파일로 바꾼다 (예전에 올린 영상을 게시하기 직전에). 바꿨으면 true */
+async function ensureMuted(assetId) {
+  const a = db.one('SELECT * FROM media_assets WHERE id = ?', assetId);
+  if (!a || a.asset_type !== 'video') return false;
+  const file = absPath(a.storage_key);
+  const info = await ffmpeg.probe(file);
+  if (!info.has_audio) return false;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ta-mute-'));
+  try {
+    const out = await ffmpeg.stripAudio(file, dir, path.extname(a.storage_key).slice(1) || 'mp4');
+    const t = sniff(readHead(out));
+    if (!t || t.type !== 'video') throw new AppError('FILE_CORRUPT', { message: '소리를 없앤 영상 파일을 확인하지 못했어요.' });
+    const hash = await hashFile(out);
+    const key = a.storage_key.replace(/[^/]+$/, `${hash.slice(0, 32)}.${t.ext}`);
+    const dest = absPath(key);
+    if (!fs.existsSync(dest)) fs.copyFileSync(out, dest);
+    db.run('UPDATE media_assets SET storage_key = ?, file_hash = ?, size_bytes = ?, mime = ? WHERE id = ?', key, hash, fs.statSync(dest).size, t.mime, a.id);
+    if (key !== a.storage_key && !db.one('SELECT id FROM media_assets WHERE storage_key = ?', a.storage_key)) fs.rmSync(file, { force: true });
+    console.log(`[assets] 영상 소리 없앰 #${a.id} (${a.storage_key} → ${key})`);
+    return true;
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+async function saveFile({ ownerId, productId, buffer, filePath = null, kind, sourceType, sourceUrl = null, rights = 'unverified', rightsNote = null,
   aiGenerated = false, model = null, jobId = null, costKrw = 0, allowDuplicate = false, sourceMeta = null }) {
-  if (!KINDS.includes(kind)) throw new AppError('VALIDATION', { message: `알 수 없는 소재 유형: ${kind}` });
   // filePath: 큰 영상은 메모리에 올리지 않고 파일에서 바로 (머리 부분만 읽어 형식 확인, 해시는 스트림으로)
   const size = filePath ? fs.statSync(filePath).size : buffer.length;
   if (size > MAX_BYTES) throw new AppError('ASSET_TOO_LARGE');
@@ -202,4 +249,4 @@ function readFile(a) {
   return fs.readFileSync(absPath(a.storage_key));
 }
 
-module.exports = { sniff, saveBuffer, importFromUrl, nearDuplicates, listForProduct, decorate, clipRange, frameOf, ensureCover, remove, getOwned, readFile, absPath, RIGHTS, USABLE_RIGHTS, POSTABLE_RIGHTS, KINDS, MAX_BYTES };
+module.exports = { sniff, saveBuffer, ensureMuted, importFromUrl, nearDuplicates, listForProduct, decorate, clipRange, frameOf, ensureCover, remove, getOwned, readFile, absPath, RIGHTS, USABLE_RIGHTS, POSTABLE_RIGHTS, KINDS, MAX_BYTES };

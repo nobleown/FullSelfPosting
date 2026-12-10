@@ -336,17 +336,39 @@ function savePersona(userId, p) {
   return clean;
 }
 
-function findFakeReview(text) {
-  const t = String(text || '');
-  return FAKE_REVIEW_PATTERNS.filter((p) => t.includes(p));
+// 산 것·써 본 기간을 말하는 표현 (작성자가 안 써 봤으면 금지). 기간은 불편을 말하는 줄("몇 주째 고민")이면 괜찮음
+const FAKE_REVIEW_RES = [
+  { re: /(?:^|[\s,.])(?:산|샀던|사 준|사준) (?:거|게|지|뒤|후|다음)(?=[\s,.!?~]|$)/ }, { re: /사고 나서|샀더니|사 줬더니|들여놓고/ },
+  { re: /\d+\s*(?:일|주|달|개월)\s*째|(?:며칠|몇\s?주|몇\s?달|몇\s?개월)\s*째/, duration: true },
+];
+/** 리뷰를 출처로 말하는 줄 (리뷰를 넣은 글에서만 리뷰 속 경험·전언을 허용) */
+const REVIEW_ATTR = /후기|리뷰|구매평|산 사람들|구매자/;
+/** 리뷰를 전하는 줄: "후기 보니까 ~" 줄과, 그 뒤에 이어서 전해 들은 말투로 전하는 줄("~안 질린대요") */
+function reviewLines(text) {
+  const out = new Set();
+  String(text || '').split('\n').forEach((l, i, arr) => {
+    if (REVIEW_ATTR.test(l)) out.add(i);
+    else if (l.trim() && humanize.hearsay(l) && [...out].some((j) => j < i && arr.slice(j + 1, i).every((x) => !x.trim() || humanize.hearsay(x)))) out.add(i);
+  });
+  return out;
 }
+function findFakeReview(text, { attributed = false } = {}) {
+  const at = attributed ? reviewLines(text) : new Set();
+  const lines = String(text || '').split('\n').filter((l, i) => !at.has(i));
+  const t = lines.join('\n');
+  const hits = FAKE_REVIEW_PATTERNS.filter((p) => t.includes(p));
+  for (const l of lines) for (const { re, duration } of FAKE_REVIEW_RES) { const m = l.match(re); if (m && !(duration && /고민|찾|망설|기다/.test(l))) hits.push(m[0].trim()); }
+  return [...new Set(hits)];
+}
+/** 전해 들은 말투가 리뷰를 출처로 말하는 줄에만 있나 */
+const hearsayOnlyAttributed = (text) => { const at = reviewLines(text); return String(text || '').split('\n').every((l, i) => !humanize.hearsay(l) || at.has(i)); };
 
 function hasDisclosure(text, disclosure) {
   const t = String(text || '');
   return t.includes(disclosure) || (/쿠팡\s*파트너스/.test(t) && /수수료/.test(t));
 }
 
-function validateDraft({ post_text, comment_text, actually_used = false, link_url, hasAiMedia = false }) {
+function validateDraft({ post_text, comment_text, actually_used = false, link_url, hasAiMedia = false, reviews = false }) {
   const pub = settings.getSection('publishing');
   const issues = [];
   if (!post_text || !String(post_text).trim()) issues.push({ code: 'POST_TEXT_INVALID', message: '본문이 비어 있습니다.' });
@@ -359,7 +381,7 @@ function validateDraft({ post_text, comment_text, actually_used = false, link_ur
     if (!/#광고|\[광고\]|\(광고\)/.test(String(post_text || '')) && !hasDisclosure(post_text, pub.disclosure_text)) issues.push({ code: 'DISCLOSURE_MISSING', message: '본문에 광고 표시(#광고)가 없습니다.' });
   } else if (!hasDisclosure(post_text, pub.disclosure_text)) issues.push({ code: 'DISCLOSURE_MISSING', message: '본문에 쿠팡파트너스 경제적 이해관계 고지가 없습니다.' });
   if (!actually_used) {
-    const hits = findFakeReview(`${post_text}\n${comment_text || ''}`);
+    const hits = findFakeReview(`${post_text}\n${comment_text || ''}`, { attributed: reviews });
     if (hits.length) issues.push({ code: 'FAKE_REVIEW_RISK', message: `실사용 후기로 오인될 수 있는 표현: ${hits.join(', ')}` });
   }
   if (link_url) {
@@ -370,7 +392,7 @@ function validateDraft({ post_text, comment_text, actually_used = false, link_ur
     issues.push({ code: 'POST_TEXT_INVALID', message: 'AI 연출 미디어가 포함되어 있으나 AI 표시 문구가 없습니다.' });
   }
   // AI 느낌 검사 (경고): 광고 고지·AI 표시·링크 문구는 제외하고 본문만 검사
-  const warnings = humanize.detect(post_text, { remove: [pub.disclosure_text, pub.ai_label_text, link_url] }).issues;
+  const warnings = humanize.detect(post_text, { remove: [pub.disclosure_text, pub.ai_label_text, link_url] }).issues.filter((i) => !(reviews && i.code === 'AI_HEARSAY' && hearsayOnlyAttributed(post_text)));
   return { ok: issues.length === 0, issues, warnings };
 }
 
@@ -559,8 +581,8 @@ function pickReferences(ownerId, productId, ids, pl = null) {
 
 const BENCHMARK_FIELDS = { hook: '잘된 글들의 첫 문장이 멈추게 하는 방식', structure: '전개·제품을 꺼내는 시점·줄바꿈', tone: '말투·감정·어휘 특징', ending: '마무리 방식' };
 const ANALYSIS_FIELDS = { problem: '이 상품이 해결하는 일상 불편', target: '가장 공감할 사람', moment: '그 불편을 느끼는 구체적인 순간', selling: '핵심 셀링포인트(확인된 특징)', emotion: '건드릴 감정(짜증·귀찮음·감탄·아쉬움 등)' };
-const CANDIDATES = 10;   // 1차 후보 수
-const RETRY_CANDIDATES = 5; // 기준 점수 미달 시 2차 후보 수
+const CANDIDATES = 5;    // 1차 후보 수 (사용자 요청 2026-12-10: 10개 → 5개)
+const RETRY_CANDIDATES = 3; // 기준 점수 미달 시 2차 후보 수
 const PASS_SCORE = 90;
 const RUBRIC = { hook: 30, natural: 25, relevance: 15, click: 15, fresh: 10, trend: 5 };
 // 후보를 바로 빼는 문제 (점수와 상관없이)
@@ -622,9 +644,10 @@ function screenCandidate(text, ctx) {
   let shaped = null;
   if (shapeIssues(t, ctx.shape).length) { t = fitShape(t, ctx.shape); shaped = 'server'; }
   const issues = [...shapeIssues(t, ctx.shape), ...humanize.detect(t, { tone: ctx.tone, refs: ctx.copyRefs, recentFirst: ctx.recentFirst }).issues]
-    .filter((i) => !(ctx.forced && i.code === 'AI_REPEAT_FRAME')); // 사용자가 포맷을 직접 고른 경우엔 같은 틀이 의도
+    .filter((i) => !(ctx.forced && i.code === 'AI_REPEAT_FRAME')) // 사용자가 포맷을 직접 고른 경우엔 같은 틀이 의도
+    .filter((i) => !(ctx.reviews && i.code === 'AI_HEARSAY' && hearsayOnlyAttributed(t))); // 리뷰를 넣은 글: "후기 보니까 ~래"는 출처가 있는 말
   if (!ctx.actuallyUsed) {
-    const hits = findFakeReview(t);
+    const hits = findFakeReview(t, { attributed: ctx.reviews });
     if (hits.length) issues.push({ code: 'FAKE_REVIEW_RISK', message: `써 보지 않은 사용 경험처럼 보여요: ${hits.join(', ')}` });
   }
   const first = bodyLines(t)[0] || '';
@@ -673,12 +696,11 @@ async function judge(ownerId, provider, { posts, comments, facts, tone, actually
     '아래는 한 상품을 소개하는 Threads 쇼핑 글 후보와 첫 댓글 첫 줄 후보예요. 실제 Threads 사용자가 스크롤하다 본다고 생각하고 엄격하게 채점하세요. 대부분의 무난한 글은 70점대예요. 90점 이상은 첫 문장만으로 멈추고 끝까지 읽게 되는 글에만 주세요.',
     `[상품] ${facts.name}`,
     `[확인된 특징] ${facts.features || '(상품명 범위만)'}`,
-    facts.reviews ? `[쿠팡 베스트 리뷰 요지 — 본문은 이 리뷰를 기초로 써야 해요. 리뷰와 상관없는 내용 위주면 상품 연관성 감점] ${facts.reviews}` : '',
+    facts.reviews ? `[쿠팡 베스트 리뷰 요지 — 본문은 이 리뷰를 기초로 써야 해요. 리뷰와 상관없는 내용 위주면 상품 연관성 감점. "후기 보니까 ~래요"처럼 리뷰를 출처로 전한 구매자 경험은 지어낸 경험이 아니에요] ${facts.reviews}` : '',
     `[말투 설정] ${tone}`,
     `[작성자 실사용] ${actuallyUsed ? '써 봄(1인칭 사용 경험 가능)' : '써 보지 않음(사용 경험을 지어내면 탈락)'}`,
     insight?.summary ? `[요즘 반응 좋은 글의 공통점] ${insight.summary}` : '',
-    '[좋은 글 기준 예 — 다른 상품 글이에요. 수준만 비교]',
-    ...QUALITY_EXAMPLES.slice(0, 3).map((x) => `- ${x.text.replace(/\n+/g, ' ⏎ ')}`),
+    '[좋은 글] 정리된 리뷰·광고 같지 않고 사람이 툭 적은 혼잣말·일기 같은 글, 장면 하나(언제·어디서·무슨 행동·한마디 대사)가 구체적인 글, 첫 줄이 짧고 센 글. 무난하게 특징을 나열한 글은 70점대.',
     '',
     '[본문 채점 기준]',
     `- hook (0~${RUBRIC.hook}): 첫 문장만 읽고도 멈추는가. 설명보다 감정·불편·궁금증·반응이 먼저인가`,
@@ -729,7 +751,7 @@ const rank = (a, b) => (b.score ?? -1) - (a.score ?? -1) || (a.fatal?.length || 
 /** 최신 트렌드 분석 블록 (분석이 없으면 없다고 밝힘) */
 function trendPrompt(insight, pl) {
   if (!insight?.summary) {
-    return [`[최신 쇼핑 스레드 분석 — 이번엔 없음] 분석할 만큼 최근 글이 모이지 않았거나(${pl.label} 수집 ${pl.collected}개) 분석 모델이 연결되어 있지 않아요. 아래 [좋은 본문 기준]과 원칙으로만 쓰세요.`, ''];
+    return [`[최신 쇼핑 스레드 분석 — 이번엔 없음] 분석할 만큼 최근 글이 모이지 않았거나(${pl.label} 수집 ${pl.collected}개) 분석 모델이 연결되어 있지 않아요. 아래 [요즘 스레드에서 먹히는 글] 원칙으로 쓰세요.`, ''];
   }
   const st = insight.stats;
   return [
@@ -804,105 +826,70 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   const features = [...(a?.verified_features || []), ...(info?.features || [])];
   const copyRefs = [...refs.map((r) => r.text), ...pl.posts.slice(0, 40).map((x) => x.text), ...QUALITY_EXAMPLES.map((x) => x.text), ...hooks.EXAMPLE_TEXTS,
     ...Object.values(PATTERNS).flatMap((x) => x.ex.map((e) => e.replace(/⏎/g, '\n'))), ...(bestReviews ? bestReviews.items.flatMap((r) => [r.headline, r.text]).filter(Boolean) : [])];
+  // 본문 지시문 (2026-12-10 사용자 비교: 포맷·예시·규칙을 잔뜩 준 긴 지시문보다 "리뷰·포인트 + 요즘 스레드 흐름 + 꼭 지킬 것 몇 줄"이
+  // 훨씬 자연스러운 글을 씀). 규칙은 서버 검사가 지키고, 지시문은 무엇을 쓸지에 집중한다.
+  const keyPoints = String(extra || '').trim();
   const prompt = [
-    `Threads 쇼핑 게시물 본문 후보 ${CANDIDATES}개를 한국어로 쓰세요. 목표: 스크롤하던 사람이 첫 문장에서 멈추고, 끝까지 읽고, 이 물건이 뭔지 더 알아보고 싶어지게.`,
-    `작성자 페르소나: 연령 ${per.age}, 성별 ${per.gender}, 직업 ${per.job}, 말투 ${per.tone}. (무관이면 중립)`,
-    ...humanize.tonePrompt(per.tone),
+    `Threads 쇼핑 게시물 본문 ${CANDIDATES}개를 한국어로 써 주세요. 정해진 포맷은 없어요. 아래 [요즘 스레드 흐름]을 보고, 요즘 반응 좋은 글처럼 사람이 툭 적은 짧은 글로 쓰세요.`,
     '',
-    '[상품 — 아래에서 확인된 것만 사실로]',
-    `쿠팡 상품명(원문): ${f.name}`,
-    f.price ? `가격: ${f.price} (본문에 쓰지 않기)` : '',
-    `상품 원문·이미지 분석에서 확인된 특징: ${(a?.verified_features || []).join(' / ') || '(분석 없음 — 상품명에서 알 수 있는 범위만)'}`,
-    (a?.visual_selling_points || []).length ? `확인된 장점·매력 포인트: ${a.visual_selling_points.join(' / ')}` : '',
-    ...(info ? [`수집한 상품 정보(${info.method === 'web_search' ? '웹 검색 출처 확인' : '상세페이지 내용'}): 요약 ${info.summary}`, `특징: ${info.features.join(' / ')}`, `장점: ${info.benefits.join(' / ')}`,
-      `사양: ${info.specs.map((s) => `${s.name} ${s.value}`).join(' / ')}`, `추천 대상: ${info.target_users.join(' / ')}`] : []),
-    (a?.unverified_features || []).length ? `확인되지 않은 특징(단정 금지): ${a.unverified_features.join(' / ')}` : '',
-    a?.usage_environment ? `사용 환경: ${a.usage_environment}` : '',
-    hookProof.length ? `확인된 화제성 근거(화제성을 말할 때는 이 범위 안에서만): ${hookProof.join(' / ')}` : '화제성 근거가 없으니 "요즘 난리"·"품절 대란" 같은 화제성 주장은 쓰지 마세요.',
-    '',
-    ...reviewsSvc.prompt(bestReviews, { actuallyUsed: actually_used }),
-    actually_used
-      ? '[실사용 — 작성자가 이 상품을 실제로 써 봤어요] 써 본 사람의 1인칭으로 써도 돼요. 구체적인 경험은 "추가 요청"에 적힌 내용이 있으면 그걸 살리고, 없으면 확인된 특징을 쓰는 장면 수준으로만(기간·횟수·가족 반응 같은 구체적 경험담은 지어내지 않기).'
-      : '[작성자는 이 상품을 써 보지 않았어요] 일상 불편(문제)은 1인칭 공감으로 써도 되지만, "써보니"·"내돈내산"·"샀는데"·"우리 애가 타 보더니"처럼 이 상품을 써 본 경험은 지어내지 마세요(공정위 추천·보증 심사지침). 확인된 특징은 "~있음"·"~되네"처럼 단정하고, 본 것에 대한 반응은 "보니까"·"~더라"로.',
-    '전해 들은 말투("~다더라"·"~래"·"~대"·"~다고 하더라"·"~라던데")는 쓰지 마세요.',
-    '',
-    ...linkPrompt(p),
-    ...(creative ? [
-      '[이번 글의 이미지 콘셉트 — 본문과 같은 이야기가 되게]',
-      `콘셉트: ${creative.label} — ${creative.text_guide}`,
-      `이미지 장면: ${creative.scene_ko || creative.scene}`,
-      creative.hook_idea ? `장면 아이디어(소재로만 참고): ${creative.hook_idea}` : '',
-      `시즌: ${creative.season}${creative.trend_words?.length ? ` · 요즘 키워드: ${creative.trend_words.join(', ')}` : ''} (자연스러울 때만 활용)`,
+    `[상품] ${f.name}`,
+    keyPoints ? `[강조할 포인트 — 사용자가 직접 적음, 가장 먼저 반영] ${keyPoints}` : '',
+    ...(bestReviews ? reviewsSvc.prompt(bestReviews, { actuallyUsed: actually_used }) : [
+      `[확인된 특징] ${features.slice(0, 8).join(' / ') || '(상품명에서 알 수 있는 범위만)'}`,
+      (a?.visual_selling_points || []).length ? `[매력 포인트] ${a.visual_selling_points.slice(0, 5).join(' / ')}` : '',
+      info?.target_users?.length ? `[잘 맞는 사람] ${info.target_users.slice(0, 4).join(' / ')}` : '',
+      (a?.unverified_features || []).length ? `[확인 안 된 특징 — 단정 금지] ${a.unverified_features.slice(0, 5).join(' / ')}` : '',
       '',
-    ].filter(Boolean) : []),
+    ]),
+    hookProof.length ? `[화제성 근거 — 화제성을 말할 때는 이것만] ${hookProof.join(' / ')}` : '',
+    '',
     ...trendPrompt(insight, pl),
     ...(refs.length ? [
-      `[이 상품과 가까운 최근 인기 쇼핑 글 — ${refs.some((r) => r.chosen) ? '사용자가 고른 글' : `${pl.label} 반응·관련성 상위`}. 왜 반응이 좋았는지 원리만 가져오고 문장·표현은 옮기지 마세요(같은 문장 12자 이상 금지). 글 속 상품 내용은 섞지 마세요]`,
-      ...refs.map((r, i) => `[참고 ${i + 1}] (댓글 ${r.reply_count ?? '?'} · 리포스트·인용 ${(r.repost_count || 0) + (r.quote_count || 0)} · 좋아요 ${r.like_count ?? '?'}${r.view_count ? ` · 조회 ${r.view_count}` : ''})\n${String(r.text).split('\n').map((l) => l.trim()).filter(Boolean).slice(0, 4).join('\n')}`),
+      `[요즘 반응 좋은 쇼핑 글 ${Math.min(3, refs.length)}개 — ${refs.some((r) => r.chosen) ? '사용자가 고른 글' : pl.label}. 리듬·말투만 보고 문장·상품 내용은 가져오지 마세요]`,
+      ...refs.slice(0, 3).map((r, i) => `[참고 ${i + 1}] (댓글 ${r.reply_count ?? '?'} · 좋아요 ${r.like_count ?? '?'}) ${String(r.text).split('\n').map((l) => l.trim()).filter(Boolean).slice(0, 3).join(' ⏎ ')}`),
       '',
     ] : []),
-    '[좋은 본문 기준 — 다른 상품(수세미 거치대)으로 사용자가 직접 쓴 글. 틀이 아니에요: 구조·문장을 따라 쓰지 말고 왜 좋은지만 가져가세요]',
-    ...QUALITY_EXAMPLES.map((x) => `- (${x.kind}) "${x.text.replace(/\n/g, '⏎')}"\n  왜 좋은가: ${x.why}`),
+    '[요즘 스레드에서 먹히는 글]',
+    '- 정리된 리뷰·광고 말고 혼잣말·일기 같은 날것의 말투. 짧은 단독 글이 반응이 제일 좋아요.',
+    '- 장면 하나를 구체적으로: 언제·어디서·무슨 행동(예: 설거지하다 돌아봤는데, 커피가 식기 전에)이나 한마디 대사로. 포인트를 다 나열하지 말고 1~2개만 장면으로 보여 주기.',
+    '- 첫 줄은 짧고 세게(감정·반전·솔직한 고백·대사). 끝은 짧은 감상 한마디나 진짜 궁금한 질문 하나로, 억지 질문·재촉은 빼기.',
+    `- ${CANDIDATES}개는 서로 다른 각도로(혼잣말·공감·대사로 시작·짧고 세게·솔직한 고백 등 이 상품에 맞는 것). 같은 첫 단어·같은 마무리 반복 금지.`,
     '',
-    '[핵심 원칙]',
-    '- 첫 문장 하나만 읽어도 멈추게: 상품 설명보다 감정·일상 불편·반응·궁금증이 먼저. 첫 문장은 그 자체로 완결된 한 문장.',
-    '- 감정과 일상 불편을 먼저, 제품은 둘째 줄 이후에 해결책으로 자연스럽게. 상품명·가격·파는 곳은 본문에 쓰지 않기(정보는 첫 댓글에 자동으로 달려요).',
-    `- ${CANDIDATES}개 후보는 서로 다른 각도로: 호기심(뒤늦은 발견)·자기 점검(행동 지적)·일상 공감·감탄·상식 반전·유머(의인화·과장)·손해 자극 등에서 이 상품에 맞는 것을 고르고, 같은 첫 단어·같은 끝맺음을 반복하지 마세요. 정해진 유형을 순서대로 채우지 마세요.`,
-    '- 반말·구어체로 사람이 툭 적은 메모처럼(말투 설정이 다르면 설정 우선). 줄 수·문장 수·순서는 내용에 맞게 자유롭게.',
-    `- 모양: ${shape.minLines}~${shape.maxLines}줄, 공백 포함 ${shape.max}자 이내(줄바꿈 제외). 첫 줄 다음에 빈 줄 하나를 둬도 돼요(그 밖의 빈 줄은 금지). 모바일에서 한 줄이 한 호흡(25자 안팎)이 되게, 문장·구절이 끝나는 곳에서만 줄바꿈.`,
-    '- 광고투 금지: "강력 추천"·"인생템"·"꼭 사세요"·"지금 바로"·"놓치지 마세요" 같은 재촉·명령, 최상급 단정, 해시태그 남발.',
-    '- 본문 어디에도 댓글 얘기 금지("댓글 봐"·"정보는 댓글에"·"아래 링크"·"👇").',
-    '- 확인되지 않은 효능·성능·가격·할인은 쓰지 않기. 과장은 "~할 듯"처럼 농담으로만.',
-    `- 마무리는 ${humanize.endingExamples(per.tone)} 같은 결로 자연스럽게(설정한 말투로).`,
+    `[작성자] 말투 ${per.tone}${per.age !== '무관' ? ` · ${per.age}` : ''}${per.gender !== '무관' ? ` · ${per.gender}` : ''}${per.job !== '무관' ? ` · ${per.job}` : ''}`,
+    ...humanize.tonePrompt(per.tone),
+    actually_used
+      ? '[실사용 — 작성자가 이 상품을 실제로 써 봤어요] 1인칭 사용 경험으로 써도 돼요. 리뷰·강조 포인트에 나온 장면을 내 경험처럼 살려도 되지만, 기간·횟수 같은 숫자는 강조 포인트에 적힌 것만 쓰세요.'
+      : `[작성자는 이 상품을 써 보지 않았어요 — 공정위 추천·보증 심사지침] 산 것·써 본 것처럼 쓰지 마세요("샀는데"·"사고 나서"·"산 거"·"써보니"·"몇 주째" 금지). 대신 ① 그 불편을 겪는 사람의 1인칭 공감(예: "애 혼자 30분만 놀아 줬으면"), ${bestReviews ? '② 리뷰에 나온 장면을 "후기 보니까 ~"처럼 리뷰에서 본 것으로 생생하게, ③' : '②'} 상품을 본 반응("이거 보자마자 ~")으로 쓰세요.`,
     '',
-    '[필수 규칙 — AI가 쓴 티가 나지 않게]',
-    ...humanize.rulesFor(per.tone).map((x) => `- ${x}`),
+    ...linkPrompt(p),
+    creative ? `[같이 올라가는 이미지] ${creative.scene_ko || creative.scene} — 본문이 이 장면과 어긋나지 않게(콘셉트: ${creative.label})` : '',
+    forced ? `[이번 글 포맷 — 사용자가 직접 고름: ${PATTERNS[forced].label}] ${PATTERNS[forced].how} 예) ${PATTERNS[forced].ex.map((e) => `"${e}"`).join(' / ')} (예시 문장은 쓰지 말고 결만)` : '',
+    recentFirst.length ? `[이 계정 최근 글 첫 줄 — 비슷하게 시작하지 않기] ${recentFirst.slice(0, 6).map((x) => `"${x}"`).join(' / ')}` : '',
+    usedFrames.length && !forced ? `[최근 연달아 쓴 첫 줄 틀 — 이번엔 쓰지 않기] ${usedFrames.map((x) => `"${x}"`).join(', ')}` : '',
+    perf ? `[내 계정에서 반응 좋았던 첫 줄] ${perf.best.slice(0, 2).map((x) => `"${x.first}"(조회 ${x.views}${x.clicks != null ? ` · 클릭 ${x.clicks}` : ''})`).join(' / ')}` : '',
+    learned?.edits?.length ? `[사용자가 직접 고친 예 — 이 취향대로] ${learned.edits.slice(0, 2).map((x) => `"${x.before}" → "${x.after}"`).join(' / ')}` : '',
+    st !== STYLES.hook ? `[글 방향 — ${st.label}] ${st.prompt}` : '',
     '',
-    ...(recentFirst.length ? ['[이 계정 최근 글의 첫 줄 — 시작 방식·단어·리듬이 겹치지 않게]', ...recentFirst.map((x) => `- ${x}`), ''] : []),
-    ...(usedFrames.length && !forced ? [`[최근 글에서 이미 쓴 첫 줄 틀 — 이번 글에서는 쓰지 않기: ${usedFrames.map((x) => `"${x}"`).join(', ')}] 같은 틀을 연달아 쓰면 계정 글이 다 똑같아 보여요. 이 상품의 상황에서 나온 새 첫 줄을 쓰세요.`, ''] : []),
-    ...(recentLast.length ? ['[이 계정 최근 글의 마무리 — 같은 마무리를 반복하지 않게]', ...recentLast.map((x) => `- ${x}`), ''] : []),
-    ...(perf ? [
-      `[내 계정 성과 — 게시한 글 ${perf.posts}개의 실제 반응${perf.clicks_tracked ? '(쿠팡 클릭·주문 포함)' : ''}. 잘된 글의 원리를 살리고 덜 된 글의 방식은 피하기]`,
-      ...perf.best.map((x) => `- 잘됨: "${x.first}" (조회 ${x.views} · 댓글 ${x.replies} · 좋아요 ${x.likes}${x.clicks != null ? ` · 클릭 ${x.clicks}` : ''}${x.orders ? ` · 주문 ${x.orders}` : ''})`),
-      ...perf.worst.map((x) => `- 덜 됨: "${x.first}" (조회 ${x.views} · 댓글 ${x.replies} · 좋아요 ${x.likes}${x.clicks != null ? ` · 클릭 ${x.clicks}` : ''})`),
-      '',
-    ] : []),
-    ...(learned ? [
-      '[사용자 취향 — 이 사용자가 직접 고르고 고친 것]',
-      ...learned.picks.map((x) => `- AI 1순위 "${x.ai}" 대신 "${x.chosen}"를 고름`),
-      ...learned.edits.map((x) => `- 고침: "${x.before}" → "${x.after}"`),
-      ...(learned.dropped.length ? [`- 다시 만들기로 넘긴 첫 줄(비슷하게 쓰지 않기): ${learned.dropped.map((x) => `"${x}"`).join(', ')}`] : []),
-      ...learned.comments.map((x) => `- 첫 댓글 첫 줄: "${x.ai}" 대신 "${x.chosen}"`),
-      '',
-    ] : []),
-    `[글 방향 — ${st.label}] ${st.prompt}`,
-    ...(forced ? [
-      `[이번 글 포맷 — 사용자가 직접 고름: ${PATTERNS[forced].label}] ${PATTERNS[forced].how}`,
-      `예) ${PATTERNS[forced].ex.map((e) => `"${e}"`).join(' / ')} (예시 문장은 쓰지 말고 이 포맷의 결로, 후보마다 첫 줄을 다르게)`,
-    ] : []),
-    extra ? `추가 요청: ${extra}` : '',
+    '[꼭 지킬 것]',
+    `- ${shape.minLines}~${shape.maxLines}줄(3~4줄 권장), 공백 포함 ${shape.max}자 이내(줄바꿈 제외). 첫 줄 다음에 빈 줄 하나는 괜찮아요.`,
+    '- 상품명·가격·파는 곳·링크·해시태그는 쓰지 않기. "댓글 봐"·"정보는 댓글에"·"👇" 같은 댓글·링크 안내는 본문 어디에도 쓰지 마세요(링크·정보는 첫 댓글에 자동으로 달려요).',
+    `- 광고투("강력 추천"·"인생템"·"꼭 사세요"·"여러분") 금지. 확인 안 된 효능·숫자는 지어내지 않기.${bestReviews ? ' 리뷰 문장을 12자 이상 그대로 옮기지 않기.' : ''}`,
+    bestReviews ? '- 소문처럼 들리는 말투("~다더라"·"~래")는 리뷰를 말할 때만, "후기 보니까"처럼 출처를 붙여서.' : '- 전해 들은 말투("~다더라"·"~래"·"~대"·"~다고 하더라") 금지. 본 것에 대한 반응은 "보니까"·"~더라"로.',
+    `- 마무리 예: ${humanize.endingExamples(per.tone)} 같은 결(설정한 말투 그대로).`,
     '',
-    '[첫 댓글 맨 위 한 줄 — comment_hooks 5개. [광고] 표시·링크·공정위 문구·사진은 서버가 넣어요]',
-    '- 본문을 끝까지 읽은 사람이 바로 아래 링크를 눌러 보고 싶게: 쓸 사람을 콕 집거나, 확인된 장점 두 개를 묶거나, 쓰는 순간을 그리거나, 디자인에 감탄하거나, 선물과 잇기 등 서로 다른 각도로.',
-    `- 좋은 예(다른 상품 · 틀이 아니라 결만): ${Object.values(COMMENT_FORMATS).map((x) => `"${x.ex}"`).join(' / ')}`,
-    `- 한 줄, 25자 안팎(최대 30자), 이모지·해시태그 없이, 본문과 같은 말투(${per.tone}). 본문 문장을 그대로 반복하지 않기. 장점·색·디자인은 확인된 것만.${{ haeyo: ' 해요체 예) "실내에서 탈 거 찾던 집이라면 여기예요", "조카 선물 고민 중이셨다면 여기서 끝날 것 같아요"', plain: ' 정보체 예) "실내용 탈것 찾던 집이라면 여기", "튼튼함+귀여움 둘 다 챙긴 붕붕카"' }[humanize.toneOf(per.tone).register] || ''}`,
+    `[첫 댓글 맨 위 한 줄 — comment_hooks 3개. [광고] 표시·링크·공정위 문구는 서버가 넣어요]`,
+    `- 본문을 읽은 사람이 바로 아래 링크를 눌러 보고 싶게, 한 줄 25자 안팎(최대 30자), 이모지·해시태그 없이, 본문과 같은 말투(${per.tone}). 본문 문장 반복 금지, 장점은 확인된 것만.${{ haeyo: ' 해요체 예) "실내에서 탈 거 찾던 집이라면 여기예요", "조카 선물 고민 중이셨다면 여기서 끝날 것 같아요"', plain: ' 정보체 예) "실내용 탈것 찾던 집이라면 여기", "튼튼함+귀여움 둘 다 챙긴 붕붕카"' }[humanize.toneOf(per.tone).register] || ` 예) ${Object.values(COMMENT_FORMATS).slice(0, 2).map((x) => `"${x.ex}"`).join(' / ')}`}`,
     '',
-    '[출력]',
-    '- analysis: 이 상품이 해결하는 불편·공감할 사람·불편을 느끼는 순간·핵심 셀링포인트·건드릴 감정',
-    '- benchmark: 위 최신 분석·참고 글에서 가져온 원리(첫 문장·전개·말투·마무리). 참고할 글이 없으면 이 글에 적용한 전략',
-    '- strategy: 이 상품에 맞춘 작성 전략 한두 문장',
-    `- candidates: 본문 후보 ${CANDIDATES}개 (angle 에 건드리는 심리·각도, text 에 본문만)`,
-    '- comment_hooks: 첫 댓글 첫 줄 후보 5개 (angle·text)',
-    '- topic: 이 글의 주제 10자 이내',
-  ].filter((x) => x !== null && x !== undefined && x !== false).join('\n');
-  const system = '당신은 Threads에서 반응이 좋은 쇼핑 글을 쓰는 카피라이터입니다. 최신 인기 글이 왜 먹히는지 원리를 읽고, 그 원리를 이 상품에 맞게 새로 응용합니다. 정해진 틀을 반복하지 않고, 실제 사람이 쓴 것 같은 자연스러운 한국어 구어체로 씁니다. 공정거래위원회 추천·보증 심사지침을 준수하고, 확인된 사실만 서술합니다.';
+    '[출력] analysis(불편·공감할 사람·순간·셀링포인트·감정, 짧게) · benchmark(요즘 흐름에서 가져온 원리: 첫 문장·전개·말투·마무리) · strategy(한 문장) · candidates(angle·text) · comment_hooks(angle·text) · topic(10자 이내)',
+  ].filter((x) => x !== null && x !== undefined && x !== false).filter((x, i, arr) => !(x === '' && arr[i - 1] === '')).join('\n');
+  const system = '당신은 요즘 Threads에서 반응 좋은 글을 쓰는 사람입니다. 광고처럼 보이지 않게, 실제 사람이 툭 적은 것 같은 짧고 생생한 한국어로 씁니다. 공정거래위원회 추천·보증 심사지침을 지키고 확인된 사실만 씁니다.';
 
   const costs = [];
   const spent = () => costs.reduce((x, c) => x + (c.cost.krw || 0), 0);
   const remaining = () => budget.productSpent(productId).remaining - spent();
   // 남은 금액이 Claude 1회 비용(약 40원)보다 적으면 저가 모델(Gemini)로 작성
   const writerProvider = left < 40 ? 'gemini' : pickWriter(ownerId);
-  const ctx = { shape, tone: per.tone, actuallyUsed: actually_used, copyRefs, recentFirst, ownBodies, forced };
+  const ctx = { shape, tone: per.tone, actuallyUsed: actually_used, copyRefs, recentFirst, ownBodies, forced, reviews: !!bestReviews };
   const r1 = await callWriter(ownerId, writerProvider, { system, prompt });
   costs.push({ ...r1, note: '후보 작성' });
   const first = rawCandidates(r1.json);
@@ -920,7 +907,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   };
   let all = screenAll(first, 1);
   let hooksAll = rawCommentHooks(r1.json).map((h) => ({ angle: h.angle, ...screenCommentHook(h.text, { tone: per.tone, actuallyUsed: actually_used }) }));
-  // 3) 심사 (90점 기준): 검사를 통과한 후보만. 미달이면 피드백을 주고 1번 더(새 후보 5개)
+  // 3) 심사 (90점 기준): 검사를 통과한 후보만. 미달이면 피드백을 주고 1번 더(새 후보 RETRY_CANDIDATES개)
   const judgeProvider = pickJudge(ownerId);
   const facts = { name: f.name, features: features.slice(0, 8).join(' / '), reviews: bestReviews ? bestReviews.items.slice(0, 5).map((r) => (r.headline || r.text).slice(0, 60)).join(' / ') : '' };
   let judged = false;
@@ -978,9 +965,9 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   const tpl = Number(comment_template) || per.comment_template || 1;
   const commentParts = normalizeCommentParts({ hook: bestHook?.text || '', uses: [], register: humanize.toneOf(per.tone).register });
   const d = assemble({ post: cleaned, comment: buildComment(p, tpl, commentParts), link: aff.shorten_url, hasAi, pub, commentHasLink: true });
-  const v = validateDraft({ ...d, actually_used, link_url: aff.shorten_url, hasAiMedia: hasAi });
+  const v = validateDraft({ ...d, actually_used, link_url: aff.shorten_url, hasAiMedia: hasAi, reviews: !!bestReviews });
   const lastJson = costs.filter((c) => c.json && (c.note || '').startsWith('후보')).map((c) => c.json).filter((j) => j.candidates || j.post_text).pop() || r1.json;
-  const showList = [chosen, ...ok.filter((c) => c !== chosen), ...all.filter((c) => !ok.includes(c) && c !== chosen)].slice(0, 15);
+  const showList = [chosen, ...ok.filter((c) => c !== chosen), ...all.filter((c) => !ok.includes(c) && c !== chosen)].slice(0, CANDIDATES);
   const draft = {
     ...d, generated_text: cleaned, actually_used, style: style || per.style,
     pattern: forced, pattern_label: forced ? PATTERNS[forced].label : null, format_forced: !!forced,
@@ -1015,7 +1002,7 @@ function pickCandidate(ownerId, productId, index) {
   const hasAi = !!db.one("SELECT id FROM media_assets WHERE product_id = ? AND ai_generated = 1 AND include_in_post = 1 AND deleted_at IS NULL LIMIT 1", productId);
   const before = d.generated_text || bodyOnly(d.post_text, pub);
   const out = assemble({ post: c.text, comment: d.comment_text || '', link: aff.shorten_url, hasAi, pub, commentHasLink: true });
-  const v = validateDraft({ post_text: out.post_text, comment_text: d.comment_text, actually_used: !!d.actually_used, link_url: aff.shorten_url, hasAiMedia: hasAi });
+  const v = validateDraft({ post_text: out.post_text, comment_text: d.comment_text, actually_used: !!d.actually_used, link_url: aff.shorten_url, hasAiMedia: hasAi, reviews: d.basis === 'reviews' });
   feedback.record(ownerId, productId, 'pick', { before, after: c.text, score: c.score });
   const draft = { ...d, post_text: out.post_text, generated_text: c.text, chosen_index: Number(index), shape: { ...(d.shape || postShape(pub)), fixed_by: null }, validation: v,
     quality: d.quality ? { ...d.quality, score: c.score ?? null, passed: c.score != null ? c.score >= (d.quality.threshold || PASS_SCORE) && c.ok : d.quality.passed } : d.quality };
@@ -1033,7 +1020,7 @@ function pickCommentHook(ownerId, productId, index) {
   const aff = db.J(p.affiliate, {});
   const comment = buildComment(p, d.comment_template || 1, parts);
   const hasAi = !!db.one("SELECT id FROM media_assets WHERE product_id = ? AND ai_generated = 1 AND include_in_post = 1 AND deleted_at IS NULL LIMIT 1", productId);
-  const v = validateDraft({ post_text: d.post_text, comment_text: comment, actually_used: !!d.actually_used, link_url: aff.shorten_url, hasAiMedia: hasAi });
+  const v = validateDraft({ post_text: d.post_text, comment_text: comment, actually_used: !!d.actually_used, link_url: aff.shorten_url, hasAiMedia: hasAi, reviews: d.basis === 'reviews' });
   feedback.record(ownerId, productId, 'comment_pick', { before: d.comment_parts?.hook || '', after: h.text, score: h.score });
   const draft = { ...d, comment_text: comment, comment_parts: normalizeCommentParts(parts), validation: v };
   products.patch(ownerId, productId, { draft });

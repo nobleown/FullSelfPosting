@@ -529,7 +529,7 @@ test('글 작성: Claude 연결 시 Sonnet 5.5로 작성(구조화 출력·effor
   assert.equal(b.thinking, undefined, '사고는 기본(적응형)');
   const h = sent[0].headers instanceof Headers ? Object.fromEntries(sent[0].headers) : Object.fromEntries(Object.entries(sent[0].headers).map(([k, v]) => [k.toLowerCase(), v]));
   assert.ok(String(h['anthropic-beta']).includes('server-side-fallback-2026-07-01'));
-  assert.ok(b.messages[0].content.includes('[필수 규칙 — AI가 쓴 티가 나지 않게]'), '사람 같은 글 규칙 포함');
+  assert.ok(b.messages[0].content.includes('[꼭 지킬 것]') && b.messages[0].content.includes('[요즘 스레드에서 먹히는 글]'), '단순한 지시문: 요즘 흐름 + 꼭 지킬 것');
   assert.ok(b.output_config.format.schema.required.includes('benchmark'), '벤치마킹 분석 필드');
   assert.equal(draft.generated_by, 'claude-sonnet-5-5');
   // 3000×$2 + 1000×$10 = $0.016 × 1500 = 24원
@@ -571,7 +571,7 @@ test('AI 느낌 검사: 상투어·이모지·느낌표·대시·말투·베끼�
   assert.ok(humanize.detect('아침마다 현관 신발 정리하느라 5분씩 썼거든\n이거 붙이고 나서 그냥 쓱 넣어\n너네 현관은 어때?', { tone: '친근한 반말' }).ok, '자연스러운 글은 통과');
 });
 
-test('글 작성: 최신 인기 글 참고(선택) → 후보 10개 → 서버 검사 → 심사 90점 기준(미달이면 1번 더) → 최고점, 고른 후보·첫 댓글은 학습', async () => {
+test('글 작성: 최신 인기 글 참고(선택) → 후보 5개(포맷 없이 요즘 흐름대로) → 서버 검사 → 심사 90점 기준(미달이면 1번 더) → 최고점, 고른 후보·첫 댓글은 학습', async () => {
   db.run('UPDATE budget_ledger SET product_id = NULL WHERE product_id = ?', productId); // 공유 테스트 상품의 누적 비용 초기화
   const U = OWNER;
   db.run('DELETE FROM hook_insights WHERE owner_id = ?', U);
@@ -647,17 +647,19 @@ test('글 작성: 최신 인기 글 참고(선택) → 후보 10개 → 서버 �
   assert.equal(bodies.length, 2, '90점 미달 → 새 후보로 1번 더');
   assert.equal(judgePrompts.length, 2, '1차·2차 심사');
   const p1 = bodies[0].messages[0].content;
-  assert.ok(p1.startsWith('Threads 쇼핑 게시물 본문 후보 10개'), '후보 10개');
-  assert.ok(p1.includes('[이 상품과 가까운 최근 인기 쇼핑 글 — 사용자가 고른 글') && p1.includes(mine[1].text.split('\n')[0]) && !p1.includes(mine[0].text.split('\n')[0]), '고른 글만 참고');
+  assert.ok(p1.startsWith('Threads 쇼핑 게시물 본문 5개') && p1.includes('정해진 포맷은 없어요'), '후보 5개 · 포맷 없음');
+  assert.ok(p1.includes('[요즘 반응 좋은 쇼핑 글 2개 — 사용자가 고른 글') && p1.includes(mine[1].text.split('\n')[0]) && !p1.includes(mine[0].text.split('\n')[0]), '고른 글만 참고');
   assert.ok(p1.includes('[최신 쇼핑 스레드 분석 —') && p1.includes('불편을 먼저 말하고 해결은 가볍게') && p1.includes('개꿀'), '6시간마다 새로 한 최신 분석(원리)');
-  assert.ok(p1.includes('[좋은 본문 기준') && p1.includes('아니 이런 게 있었는데 나만 몰랐어?') && p1.includes('틀이 아니에요'), '사용자 예시 5개는 기준으로만');
-  assert.ok(p1.includes('[핵심 원칙]') && p1.includes('정해진 유형을 순서대로 채우지 마세요') && p1.includes('2~6줄, 공백 포함 100자 이내') && p1.includes('첫 줄 다음에 빈 줄 하나'), '원칙·유연한 모양');
-  assert.ok(p1.includes('[필수 규칙 — AI가 쓴 티가 나지 않게]') && p1.includes('[작성자는 이 상품을 써 보지 않았어요]') && p1.includes('공정위'), '규칙·경험 조작 금지');
+  assert.ok(p1.includes('[요즘 스레드에서 먹히는 글]') && p1.includes('혼잣말·일기') && p1.includes('장면 하나를 구체적으로'), '요즘 흐름 원칙');
+  assert.ok(!p1.includes('아니 이런 게 있었는데 나만 몰랐어?') && !p1.includes('[핵심 원칙]') && !p1.includes('[필수 규칙'), '예시·규칙 더미는 지시문에서 뺌 (서버 검사가 지킴)');
+  assert.ok(p1.includes('2~6줄(3~4줄 권장), 공백 포함 100자 이내') && p1.includes('첫 줄 다음에 빈 줄 하나'), '유연한 모양');
+  assert.ok(p1.includes('[꼭 지킬 것]') && p1.includes('[작성자는 이 상품을 써 보지 않았어요') && p1.includes('공정위') && p1.includes('"산 거"'), '경험 조작 금지');
+  assert.ok(p1.length < 4000, `지시문 길이 ${p1.length}`);
   assert.ok(!p1.includes('[본문 포맷'), '예전 포맷 돌리기 없음');
   const sch = bodies[0].output_config.format.schema;
   for (const k of ['analysis', 'benchmark', 'strategy', 'candidates', 'comment_hooks']) assert.ok(sch.required.includes(k), k);
   const p2 = bodies[1].messages[0].content;
-  assert.ok(p2.includes('[1차 후보 심사 결과') && p2.includes('85점') && p2.includes('후보 5개만'), '심사 피드백을 주고 다시');
+  assert.ok(p2.includes('[1차 후보 심사 결과') && p2.includes('85점') && p2.includes('후보 3개만'), '심사 피드백을 주고 다시');
   const j1 = judgePrompts[0];
   assert.ok(j1.includes('hook (0~30)') && j1.includes('natural (0~25)') && j1.includes('trend (0~5)') && j1.includes('써 보지 않음'), '심사 기준');
   assert.ok(!j1.includes('강력 추천해요') && !j1.includes('된대') && !j1.includes('써보니') && !j1.includes('거슬리던'), '서버 검사에서 걸린 후보는 심사에 안 보냄');
@@ -668,11 +670,9 @@ test('글 작성: 최신 인기 글 참고(선택) → 후보 10개 → 서버 �
   assert.ok(d.quality.screened_out >= 6, JSON.stringify(d.quality));
   assert.equal(d.candidates[0].score, 93);
   assert.deepEqual(d.candidates[0].scores, { hook: 28, natural: 24, relevance: 15, click: 13, fresh: 9, trend: 4 });
-  const bad = (s) => d.candidates.find((c) => c.text.includes(s));
-  assert.ok(bad('된대').issues.some((m) => m.includes('전해 들은')) && !bad('된대').ok);
-  assert.ok(bad('써보니').issues.some((m) => m.includes('써 보지 않은')));
-  assert.ok(bad('거슬리던').issues.some((m) => m.includes('참고 글과 같은 문장')));
-  assert.equal(bad('살아본 듯').fail, '사용 경험처럼 읽힘', '심사 탈락');
+  assert.equal(d.candidates.length, 5, '화면에는 후보 5개만');
+  assert.ok(d.candidates.every((c) => c.ok), JSON.stringify(d.candidates.map((c) => [c.text.split('\n')[0], c.ok, c.issues])));
+  for (const s of ['된대', '써보니', '거슬리던', '강력 추천', '살아본 듯']) assert.ok(!d.candidates.some((c) => c.text.includes(s)), `검사·심사에서 걸린 후보는 화면에 안 보임: ${s}`);
   assert.ok(!d.candidates.some((c) => c.round === 2 && c.ok && c.text === round1[6].text), '2차에서 1차와 같은 후보는 탈락');
   assert.equal(d.trend.status, 'fresh');
   assert.deepEqual(d.analysis, an);
@@ -4897,7 +4897,7 @@ test('쿠팡 베스트 리뷰: 캡처·붙여넣기 → 리뷰만 저장(중복�
     wp = gem.filter((g) => g.t.includes('Threads 쇼핑 게시물 본문')).at(-1).t;
     assert.ok(wp.includes('[쿠팡 베스트 리뷰 — 이번 본문의 기초') && wp.includes(R2) && wp.includes('★4'), '리뷰 본문을 기초로 전달');
     assert.ok(wp.includes('쿠팡 리뷰 101개 · 별점 "최고" 96%'), '숫자는 확인된 그대로');
-    assert.ok(wp.indexOf('[쿠팡 베스트 리뷰') < wp.indexOf('[좋은 본문 기준'), '리뷰가 다른 참고보다 먼저');
+    assert.ok(wp.indexOf('[쿠팡 베스트 리뷰') < wp.indexOf('[요즘 스레드에서 먹히는 글'), '리뷰가 다른 참고보다 먼저');
     assert.ok(gem.find((g) => g.t.includes('[본문 후보]') && g.t.includes('[쿠팡 베스트 리뷰 요지')), '심사도 리뷰 기준으로');
     const byAngle = Object.fromEntries(d.candidates.map((c) => [c.angle, c]));
     assert.ok(!byAngle['베낌'].ok && byAngle['베낌'].issues.some((m) => /참고 글과 같은 문장/.test(m)), '리뷰 문장 그대로 옮기면 탈락');

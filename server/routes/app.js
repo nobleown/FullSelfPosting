@@ -650,7 +650,7 @@ r.post('/products/:id/draft/validate', (req, res) => {
   const ids = (req.body.media_asset_ids || []).map(Number);
   const hasAi = ids.length ? !!db.one(`SELECT id FROM media_assets WHERE id IN (${ids.map(() => '?').join(',')}) AND ai_generated = 1`, ...ids) : false;
   const comment = writer.stripLegacyCommentLines(req.body.comment_text); // 예전 양식 안내 줄(👇👇 …)은 저장하지 않음
-  const v = writer.validateDraft({ post_text: req.body.post_text, comment_text: comment, actually_used: !!req.body.actually_used, link_url: aff.shorten_url, hasAiMedia: hasAi });
+  const v = writer.validateDraft({ post_text: req.body.post_text, comment_text: comment, actually_used: !!req.body.actually_used, link_url: aff.shorten_url, hasAiMedia: hasAi, reviews: !!require('../services/reviews').forWriting(p) });
   const prevDraft = typeof p.draft === 'string' ? db.J(p.draft, {}) : (p.draft || {});
   // 학습: AI가 쓴 본문을 사용자가 고쳤으면 (고치기 전 → 후) 기록. 한 글감은 마지막 수정만 남김
   if (prevDraft.generated_text) {

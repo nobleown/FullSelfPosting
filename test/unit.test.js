@@ -314,3 +314,21 @@ test('AI 이미지 다양화: 같은 글의 두 장은 구도·빛·느낌이 �
   assert.ok(!analysis.buildImagePrompt({ product_name: '선반' }, null, null, 'plain', usage).includes('VARIATION ('), '안전 재시도는 기본 지시만');
   assert.ok(variety.summary(usage).split(' · ').length === 5);
 });
+
+// 2026-12-10: 써 보지 않은 글의 "산 거·사고 나서·몇 주째"도 경험 조작으로, 리뷰를 넣은 글은 "후기 보니까 ~래" 줄만 출처 있는 말로 허용
+test('글 검사: 산 것·쓴 기간 표현은 경험 조작, 리뷰를 출처로 말한 줄은 허용', () => {
+  const ctx = { shape: { minLines: 2, maxLines: 6, max: 100 }, tone: '다정한 존댓말', actuallyUsed: false, copyRefs: [], recentFirst: [], ownBodies: [], forced: null };
+  const codes = (t, c = ctx) => writer.screenCandidate(t, c).fatal.map((i) => i.code);
+  assert.deepEqual(writer.findFakeReview('설거지 끝났는데 조용해요\n벌써 3주째인데 안 질려요\n이거 산 거 잘한 일'), ['3주째', '산 거']);
+  assert.deepEqual(writer.findFakeReview('사고 나서 애가 조용해졌어요'), ['사고 나서']);
+  assert.deepEqual(writer.findFakeReview('장난감 몇 주째 고민만 하다가\n등산 거리 재 보니'), [], '불편을 말하는 기간·다른 낱말은 괜찮음');
+  const rv = '애 혼자 30분만 놀아 줬으면 싶은 날 있잖아요\n\n후기 보니까 설거지 끝날 때까지 조용하더래요\n몇 주째 안 질린대요';
+  assert.ok(codes(rv).includes('AI_HEARSAY') && codes(rv).includes('FAKE_REVIEW_RISK'), '리뷰 없이 쓰면 전언·기간 모두 걸림');
+  assert.deepEqual(codes(rv, { ...ctx, reviews: true }), [], '리뷰를 넣은 글: 후기를 출처로 전한 줄은 허용');
+  assert.ok(codes('후기 보니까 다들 좋대요\n\n이거 산 거 올해 제일 잘한 일', { ...ctx, reviews: true }).includes('FAKE_REVIEW_RISK'), '출처 없는 줄의 내 경험은 여전히 금지');
+  assert.ok(codes('정리가 금방 된대요\n\n벽에 붙이는 선반이라 편해요', { ...ctx, reviews: true }).includes('AI_HEARSAY'), '출처 없는 전언은 리뷰 모드에서도 금지');
+  assert.deepEqual(codes('설거지 끝났는데 조용해요\n\n벌써 3주째인데 안 질려요', { ...ctx, actuallyUsed: true }), [], '실제로 써 봤으면 허용');
+  const v = writer.validateDraft({ post_text: rv, comment_text: '', actually_used: false, link_url: '', reviews: true });
+  assert.ok(!v.issues.some((i) => i.code === 'FAKE_REVIEW_RISK') && !v.warnings.some((i) => i.code === 'AI_HEARSAY'), JSON.stringify(v));
+  assert.ok(writer.validateDraft({ post_text: rv, comment_text: '', actually_used: false, link_url: '' }).issues.some((i) => i.code === 'FAKE_REVIEW_RISK'), '리뷰 없으면 검사에서 걸림');
+});

@@ -1612,10 +1612,10 @@ async function stepWrite(env) {
     ${p().attributes?.creative ? `<div class="concept-card" style="margin-bottom:14px"><b>🎯 이번 콘셉트 · ${esc(p().attributes.creative.label)}</b><div class="hint" style="margin-top:4px">이미지 장면(${esc(p().attributes.creative.scene_ko || '')})과 어울리게 본문을 써요. 최근 글과 다른 방식으로 시작해요.</div></div>` : ''}
     ${rv ? `<div class="card" id="rvCard"><div class="card-head"><div><h2>쿠팡 베스트 리뷰로 쓰기 <span class="badge">선택</span></h2><div class="hint">쿠팡 상품 페이지의 <b>상품 리뷰(베스트순)</b>를 캡처해 올리거나 글을 복사해 붙여 넣으면, 구매자들이 실제로 말한 장점·쓰는 장면을 기초로 본문을 써요. 리뷰가 없거나 ${rv.min_reviews}개보다 적으면 지금 방식으로 써요. 서버에서는 쿠팡 페이지가 막혀 있어 리뷰를 직접 넣어 주셔야 해요.</div></div>
       ${rv.coupang_url ? `<a class="btn sm" href="${esc(rv.coupang_url)}" target="_blank" rel="noopener">쿠팡 리뷰 열기 ↗</a>` : ''}</div><div id="rvBody"></div></div>` : ''}
-    <div class="card"><div class="card-head"><div><h2>본문 만들기</h2><div class="hint" id="genHint">최신 인기 쇼핑 글의 원리를 이 상품에 맞게 응용해 후보 10개를 쓰고, 100점 기준(후킹 30·자연스러움 25·상품 연관성 15·클릭 유도 15·차별성 10·트렌드 5)으로 심사해 가장 좋은 글을 골라요. 90점에 못 미치면 한 번 더 써요.</div></div></div>
+    <div class="card"><div class="card-head"><div><h2>본문 만들기</h2><div class="hint" id="genHint">정해진 포맷 없이 요즘 스레드 흐름(혼잣말·일기 말투, 구체적인 장면 하나, 짧고 센 첫 줄)대로 후보 5개를 쓰고, 100점 기준으로 심사해 가장 좋은 글을 골라요. 90점에 못 미치면 3개를 더 써요. 강조할 포인트를 적으면 그걸 먼저 살려요.</div></div></div>
       <div class="row" style="gap:8px"><span class="hint">글 방향</span><select class="input" id="fmtPick" style="flex:1;min-width:0;width:auto"><option value="">자동 (최신 트렌드로 새로 쓰기)</option>${formats.map((f) => `<option value="${f.id}" ${d.format_forced && d.pattern === f.id ? 'selected' : ''}>포맷 지정 · ${f.no}. ${esc(f.label)}</option>`).join('')}</select></div>
       <label class="row hint" style="margin-top:10px"><input type="checkbox" id="used" ${st.used ? 'checked' : ''}> 이 상품을 실제로 사용해 봤어요 (체크하면 실사용 후기처럼 써요. 써 본 경험을 아래 추가 요청에 한 줄 적어 주면 살려 써요. 체크하지 않으면 써 본 경험은 지어내지 않아요)</label>
-      <div class="row" style="margin-top:10px"><input class="input" id="extra" placeholder="AI 주제·추가 요청 (선택) 예: 자취방 좁은 공간 강조" style="flex:1;min-width:200px">
+      <div class="row" style="margin-top:10px"><input class="input" id="extra" placeholder="강조할 포인트·추가 요청 (선택) 예: 혼자 논다, 집중력, 질리지 않음" style="flex:1;min-width:200px">
         <button class="btn primary" id="gen" data-busy="후보 쓰고 심사하는 중…">${icon('spark')}${d.post_text ? '다시 만들기' : 'AI로 만들기'}</button></div>
       <div id="genOut"></div></div>
     <div class="card"><div class="card-head"><h2>Threads 본문</h2><span class="counter" id="cnt"></span></div>
@@ -1737,7 +1737,7 @@ async function stepWrite(env) {
       <div id="rvPaste" hidden style="margin-top:8px"><textarea class="input" id="rvText" style="min-height:110px" placeholder="쿠팡 상품 리뷰(베스트순)에서 리뷰 글을 드래그해 복사한 뒤 붙여 넣으세요. 이름·날짜가 섞여 있어도 리뷰 글만 골라 넣어요."></textarea>
         <div class="row" style="margin-top:6px;justify-content:flex-end"><button type="button" class="btn sm primary" id="rvTextGo">리뷰 넣기</button></div></div>`}`;
     const gh = body.querySelector('#genHint');
-    if (gh) { gh.dataset.base = gh.dataset.base || gh.textContent; gh.textContent = rv.enough ? `쿠팡 베스트 리뷰 ${items.length}개에서 구매자들이 공통으로 말한 장점·장면을 기초로 후보 10개를 쓰고(리뷰 문장은 옮기지 않고, 써 본 것처럼 쓰지 않아요), 100점 기준으로 심사해 가장 좋은 글을 골라요. 90점에 못 미치면 한 번 더 써요.` : gh.dataset.base; }
+    if (gh) { gh.dataset.base = gh.dataset.base || gh.textContent; gh.textContent = rv.enough ? `쿠팡 베스트 리뷰 ${items.length}개에서 구매자들이 공통으로 말한 장점·장면을 기초로, 정해진 포맷 없이 요즘 스레드 흐름대로 후보 5개를 써요(리뷰 문장은 옮기지 않고, 실제로 사용해 봤다고 체크하지 않으면 써 본 것처럼 쓰지 않아요). 100점 기준으로 심사해 가장 좋은 글을 골라요.` : gh.dataset.base; }
     box.querySelectorAll('[data-rvdel]').forEach((b) => { b.onclick = async () => { try { rv = await api.del(`/products/${id}/reviews/${b.dataset.rvdel}`); drawRv(); } catch (x) { toast(x.message, 'bad'); } }; });
     box.querySelector('#rvClear')?.addEventListener('click', async () => { if (!(await confirmBox('넣어 둔 리뷰를 모두 지울까요?', { ok: '지우기', danger: true }))) return; try { rv = await api.del(`/products/${id}/reviews`); drawRv(); } catch (x) { toast(x.message, 'bad'); } });
     box.querySelector('#rvPasteOpen')?.addEventListener('click', () => { const el = box.querySelector('#rvPaste'); el.hidden = !el.hidden; if (!el.hidden) box.querySelector('#rvText').focus(); });

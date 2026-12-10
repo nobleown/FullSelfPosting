@@ -71,7 +71,7 @@ function schedule(ownerId, productId, { scheduled_at, media_asset_ids, post_text
   }
   if (ids.length && !config.publicBaseUrl.startsWith('https://')) throw new AppError('MEDIA_URL_NOT_PUBLIC');
   const aff = db.J(p.affiliate, {});
-  const v = writer.validateDraft({ post_text, comment_text, actually_used, link_url: aff.shorten_url, hasAiMedia: hasAi });
+  const v = writer.validateDraft({ post_text, comment_text, actually_used, link_url: aff.shorten_url, hasAiMedia: hasAi, reviews: !!require('./reviews').forWriting(p) });
   if (!v.ok) {
     const first = v.issues[0];
     throw new AppError(first.code, { message: first.message, detail: v.issues.slice(1).map((i) => i.message).join(' / ') || undefined });

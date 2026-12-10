@@ -4924,8 +4924,11 @@ test('쿠팡 베스트 리뷰: 캡처·붙여넣기 → 리뷰만 저장(중복�
     extract = { is_review_page: false, product_name: '', review_count: 0, top_rating_pct: 0, reviews: [] };
     await assert.rejects(() => reviews.addScreen(U, pid, Buffer.from('png'), 'image/jpeg'), /리뷰 화면이 아닌/);
 
-    // 2) 리뷰 1개(부족) → 지금 방식으로 쓰고 이유를 알려줌
+    // 2) "쿠팡 베스트 리뷰로 쓰기"를 안 켜면 리뷰를 쓰지 않음 / 켰는데 리뷰 1개(부족) → 지금 방식으로 쓰고 이유를 알려줌
     let d = await writer.generate(U, pid, {});
+    assert.deepEqual([d.basis, d.basis_note, reviews.optedIn(products.getOwned(pid, U))], ['default', null, false]);
+    d = await writer.generate(U, pid, { use_reviews: true });
+    assert.equal(reviews.optedIn(products.getOwned(pid, U)), true, '체크 상태를 상품에 기억');
     let wp = gem.filter((g) => g.t.includes('Threads 쇼핑 게시물 본문')).at(-1).t;
     assert.ok(!wp.includes('[쿠팡 베스트 리뷰'), '부족하면 리뷰 블록 없음');
     assert.equal(d.basis, 'default'); assert.match(d.basis_note, /리뷰가 1개라 부족해서/);
@@ -4947,6 +4950,12 @@ test('쿠팡 베스트 리뷰: 캡처·붙여넣기 → 리뷰만 저장(중복�
     assert.ok(d.post_text.startsWith(GOOD), d.post_text);
     assert.deepEqual([d.basis, d.reviews_used], ['reviews', 3]);
     assert.match(d.basis_note, /베스트 리뷰 3개를 기초로/);
+    assert.equal(reviews.usedFor(products.getOwned(pid, U)), true, '리뷰로 쓴 글이면 검사에서 "후기 보니까 ~래" 허용');
+    // 체크를 끄면 리뷰가 충분해도 지금 방식
+    d = await writer.generate(U, pid, { use_reviews: false });
+    wp = gem.filter((g) => g.t.includes('Threads 쇼핑 게시물 본문')).at(-1).t;
+    assert.ok(!wp.includes('[쿠팡 베스트 리뷰'), '끄면 리뷰 블록 없음');
+    assert.deepEqual([d.basis, d.basis_note, reviews.optedIn(products.getOwned(pid, U)), reviews.usedFor(products.getOwned(pid, U))], ['default', null, false, false]);
 
     // 4) 리뷰 빼기 → 글자 수가 모자라면 다시 지금 방식 / 다른 쿠팡 상품으로 다시 매칭하면 예전 리뷰는 안 씀
     const v3 = reviews.removeOne(U, pid, 0);
@@ -4974,7 +4983,7 @@ test('예약 고치기: 미디어·본문·댓글·쿠팡 링크 (같은 검사�
 
   // 고치기 화면 정보: 게시할 수 있는 미디어만, 지금 링크
   const info = publisher.editInfo(OWNER, pub.id);
-  assert.deepEqual(info.parts, ['media', 'post', 'comment', 'link']);
+  assert.deepEqual(info.parts, ['media', 'post', 'comment', 'link', 'time', 'account']);
   assert.deepEqual(info.media.map((a) => a.id).sort(), [i1.id, i2.id].sort(), '권리 확인 안 된 사진은 고를 수 없음');
   assert.equal(info.link, 'https://link.coupang.com/a/E1');
 
@@ -5038,4 +5047,120 @@ test('예약 고치기: 미디어·본문·댓글·쿠팡 링크 (같은 검사�
   db.run("UPDATE publication_jobs SET publication_status = 'published' WHERE id = ?", pub.id);
   assert.deepEqual(publisher.editInfo(OWNER, pub.id).parts, []);
   await assert.rejects(publisher.edit(OWNER, pub.id, { comment_text: 'x' }), (e) => e.code === 'CONFLICT');
+});
+
+// 사용자 요청 2026-12-10: 전체 수정은 새 예약을 만들지 않고 그 예약을 바꾼다 (시간·계정 포함) + 미리보기
+test('전체 수정·미리보기: 작업 화면으로 불러와 고친 뒤 같은 예약의 내용·시간·계정이 바뀜 (중복 예약 없음), Threads 미리보기', async () => {
+  const publisher = require('../server/services/publisher');
+  const accounts = require('../server/services/accounts');
+  const OWNER = 884;
+  db.run("INSERT OR IGNORE INTO users (id, email, name, password_hash, role) VALUES (?, 'fe@x.co', 'f', 'x', 'member')", OWNER);
+  const tok = (c) => `TH${c.repeat(60)}`;
+  const users = { [tok('m')]: { id: '881', username: 'first_acc' }, [tok('n')]: { id: '882', username: 'second_acc' } };
+  const mkg = mockFetch([[/graph\.threads\.net/, (u) => json(200, users[new URL(u).searchParams.get('access_token')])]]);
+  await accounts.add(OWNER, { access_token: tok('m') });
+  const acc2 = (await accounts.add(OWNER, { access_token: tok('n'), label: '두번째' })).id;
+  mkg.restore();
+  const pid = Number(db.run("INSERT INTO products (owner_id, title, stage, affiliate) VALUES (?, '전체 수정', 'done', ?)", OWNER,
+    JSON.stringify({ shorten_url: 'https://link.coupang.com/a/F1', coupang_product_id: '6001' })).lastInsertRowid);
+  const img = async (name, color) => assets.saveBuffer({ ownerId: OWNER, productId: pid, buffer: makeImage(dir, name, color), kind: 'original_image', sourceType: 'upload', rights: 'owned' });
+  const i1 = await img('fe1.jpg', 'red');
+  const i2 = await img('fe2.jpg', 'blue');
+  const i3 = await img('fe3.jpg', 'green');
+  const disc = settings.getSection('publishing').disclosure_text;
+  const comment = `[광고]\n이거 찾던 집이면 여기\n\nhttps://link.coupang.com/a/F1\n\n${disc}`;
+  const t1 = new Date(Date.now() + 86400000).toISOString();
+  const job = publisher.schedule(OWNER, pid, { media_asset_ids: [i2.id, i1.id], post_text: '현관이 늘 복잡한 집\n\n벽에 붙이면 바닥이 비어요', comment_text: comment, scheduled_at: t1 });
+  const count = () => db.one('SELECT COUNT(*) AS n FROM publication_jobs WHERE product_id = ?', pid).n;
+
+  // 1) 전체 수정 시작: 예약 글(본문·댓글·미디어 선택·순서·계정)이 작업 화면 초안으로
+  const r0 = publisher.loadIntoProduct(OWNER, job.id);
+  assert.deepEqual([r0.product_id, r0.missing_media], [pid, 0]);
+  let p = products.getOwned(pid, OWNER);
+  const dr = JSON.parse(p.draft);
+  assert.deepEqual([dr.post_text, dr.comment_text, dr.editing_publication_id, dr.validation.ok], [job.post_text, comment, job.id, true]);
+  const inc = db.all('SELECT id FROM media_assets WHERE product_id = ? AND include_in_post = 1 AND deleted_at IS NULL ORDER BY sort_order', pid).map((x) => x.id);
+  assert.deepEqual(inc, [i2.id, i1.id], '예약 글의 미디어·순서 그대로 선택');
+
+  // 2) 작업 화면에서 고친 뒤 "수정 저장": 같은 예약이 바뀜 (본문·미디어·시간·계정), 새 예약 없음
+  const t2 = new Date(Date.now() + 2 * 86400000).toISOString();
+  let r = await publisher.edit(OWNER, job.id, { media_asset_ids: [i3.id], post_text: '현관 바닥이 늘 신발 차지인 집\n\n벽에 붙이면 바닥이 비어요', comment_text: comment, actually_used: false, scheduled_at: t2, account_id: acc2, finish_full_edit: true });
+  assert.equal(count(), 1, '새 예약이 생기지 않음');
+  assert.deepEqual([r.publication.id, r.publication.scheduled_at, r.publication.account_id, r.publication.media_asset_ids], [job.id, t2, acc2, [i3.id]]);
+  assert.ok(r.changed.includes('time') && r.changed.includes('account'));
+  assert.equal(JSON.parse(products.getOwned(pid, OWNER).draft).editing_publication_id, null, '저장하면 "수정 중" 표시 끔');
+  // 시간만 바꿔도 같은 예약 · 잘못된 시간 · 남의 계정은 막음
+  const t3 = new Date(Date.now() + 3 * 86400000).toISOString();
+  r = await publisher.edit(OWNER, job.id, { scheduled_at: t3 });
+  assert.deepEqual([r.publication.scheduled_at, count()], [t3, 1]);
+  await assert.rejects(publisher.edit(OWNER, job.id, { scheduled_at: 'nope' }), (e) => e.code === 'VALIDATION');
+  await assert.rejects(publisher.edit(OWNER, job.id, { account_id: 999999 }), (e) => e.code === 'NOT_FOUND');
+  // 같은 내용을 이미 다른 예약에 넣었으면 막음 (중복 게시 방지)
+  const other = publisher.schedule(OWNER, pid, { media_asset_ids: [i1.id], post_text: '다른 예약 본문이에요\n\n바닥이 비어요', comment_text: comment, scheduled_at: t1 });
+  await assert.rejects(publisher.edit(OWNER, other.id, { media_asset_ids: [i3.id], post_text: '현관 바닥이 늘 신발 차지인 집\n\n벽에 붙이면 바닥이 비어요', account_id: acc2 }), (e) => e.code === 'CONFLICT' && /같은 내용/.test(e.message));
+  publisher.cancel(OWNER, other.id);
+
+  // 3) 게시 실패한 글: 고치면서 시간을 정하면 다시 예약 상태로
+  db.run("UPDATE publication_jobs SET publication_status = 'failed', last_error_code = 'X', last_error_message = '실패' WHERE id = ?", job.id);
+  r = await publisher.edit(OWNER, job.id, { scheduled_at: t2 });
+  assert.deepEqual([r.publication.publication_status, r.publication.last_error_message, r.publication.scheduled_at], ['scheduled', null, t2]);
+
+  // 4) 미리보기: 계정·본문·미디어 순서·첫 댓글(예전 안내 줄 뺌)·댓글에 붙는 사진(본문 첫 사진)
+  await publisher.edit(OWNER, job.id, { media_asset_ids: [i1.id, i2.id], account_id: acc2 });
+  let pv = publisher.previewInfo(OWNER, job.id);
+  assert.deepEqual([pv.username, pv.account_label, pv.media.map((m) => m.id), pv.status], ['second_acc', '두번째', [i1.id, i2.id], 'scheduled']);
+  assert.ok(pv.post_text.startsWith('현관 바닥이') && pv.comment_text.includes('https://link.coupang.com/a/F1'));
+  assert.equal(pv.media[0].url, `/api/assets/${i1.id}/file`);
+  assert.ok(pv.comment_image?.url && /본문 사진/.test(pv.comment_image.note), JSON.stringify(pv.comment_image));
+  db.run('UPDATE media_assets SET is_cover = 1 WHERE id = ?', i2.id);
+  assert.equal(publisher.previewInfo(OWNER, job.id).comment_image.url, publisher.previewInfo(OWNER, job.id).media[1].thumb_url, '표지 사진이 먼저');
+  db.run('UPDATE media_assets SET deleted_at = ? WHERE id = ?', db.now(), i1.id);
+  pv = publisher.previewInfo(OWNER, job.id);
+  assert.deepEqual(pv.media.map((m) => m.deleted), [true, false], '지워진 미디어 표시');
+  // 지워진 미디어는 전체 수정 때 빠지고 알려줌
+  assert.equal(publisher.loadIntoProduct(OWNER, job.id).missing_media, 1);
+  await assert.rejects(Promise.resolve().then(() => publisher.previewInfo(OWNER + 99, job.id)), (e) => e.code === 'NOT_FOUND');
+
+  // 5) 이미 올라간 글은 전체 수정 불가 (미리보기는 됨)
+  db.run("UPDATE publication_jobs SET publication_status = 'published', platform_post_id = 'PF1' WHERE id = ?", job.id);
+  assert.throws(() => publisher.loadIntoProduct(OWNER, job.id), (e) => e.code === 'CONFLICT');
+  assert.equal(publisher.previewInfo(OWNER, job.id).status, 'published');
+});
+
+test('최신 흐름 학습: 새 인기 쇼핑 글이 모이면 1시간만 지나도 다시 분석, 작성자 첫 댓글 흐름도 분석해 첫 댓글 지시에 반영', async () => {
+  const hooks = require('../server/services/hooks');
+  const U = 883;
+  db.run("INSERT OR IGNORE INTO users (id, email, name, password_hash, role) VALUES (?, 'fresh@x.co', 'f', 'x', 'member')", U);
+  creds.save(U, 'gemini', { api_key: 'g-key-fresh-0001' });
+  let seq = 0;
+  const ins = (extra = {}) => {
+    seq += 1;
+    return Number(db.run(`INSERT INTO threads_posts (owner_id, remote_id, username, text, media, posted_at, observed_at, like_count, reply_count, repost_count, quote_count, share_count, is_shopping, shopping_signals, status, reject_reasons, provider, author_reply)
+       VALUES (?,?,?,?,'[]',?,?,?,?,0,0,0,1,'["쿠팡"]','rejected','[]','tikhub',?)`, U, `fr${seq}`, `fu${seq}`, `신발장 정리 ${seq}번째 고민이에요\n둘째 줄도 길게 써요`,
+      new Date(Date.now() - 3 * 3600000).toISOString(), extra.observed || db.now(), 50 + seq, 5, extra.reply || null).lastInsertRowid);
+  };
+  for (let i = 0; i < 10; i++) ins({ reply: i < 3 ? `이거 저도 찾다가 겨우 찾음\n여기서 봤어요 ${i}` : null });
+  const sent = [];
+  const mk = mockFetch([[/generativelanguage\.googleapis\.com/, (u, o) => {
+    sent.push(JSON.parse(o.body).contents[0].parts[0].text);
+    return geminiReply({ summary: `흐름 ${sent.length}`, first_line: ['혼잣말'], triggers: [], tone: '반말', emotion: '공감', humor: [], structure: [], selling: [], click_reason: [], new_expressions: [], ad_tone: [], endings: [],
+      comment_style: ['첫 줄은 본문 이어서 혼잣말', '링크 앞은 짧게'] });
+  }]]);
+  try {
+    const a = await hooks.ensure(U, { maxAgeH: 6, freshH: 1 });
+    assert.ok(sent[0].includes('[작성자 첫 댓글') && sent[0].includes('이거 저도 찾다가 겨우 찾음'), '작성자 첫 댓글을 분석에 넣음');
+    assert.deepEqual([a.comment_style, a.comment_sample], [['첫 줄은 본문 이어서 혼잣말', '링크 앞은 짧게'], 3]);
+    // 1시간 안: 그대로
+    assert.equal((await hooks.ensure(U, { maxAgeH: 6, freshH: 1 })).summary, '흐름 1');
+    // 1시간 지났지만 새 글이 5개 미만: 그대로
+    db.run('UPDATE hook_insights SET updated_at = ? WHERE owner_id = ?', new Date(Date.now() - 2 * 3600000).toISOString(), U);
+    db.run('UPDATE threads_posts SET observed_at = ? WHERE owner_id = ?', new Date(Date.now() - 3 * 3600000).toISOString(), U); // 분석 전에 모인 글
+    for (let i = 0; i < 4; i++) ins();
+    assert.equal((await hooks.ensure(U, { maxAgeH: 6, freshH: 1 })).summary, '흐름 1');
+    assert.equal((await hooks.ensure(U)).summary, '흐름 1', '기본은 6시간 캐시');
+    // 새 글 5개 이상: 다시 분석
+    ins();
+    assert.equal((await hooks.ensure(U, { maxAgeH: 6, freshH: 1 })).summary, '흐름 2');
+    assert.equal(sent.length, 2);
+  } finally { mk.restore(); creds.remove(U, 'gemini'); }
 });

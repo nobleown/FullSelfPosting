@@ -58,7 +58,7 @@ function schedule(ownerId, productId, { scheduled_at, media_asset_ids, post_text
   const ids = videoFirst(ownerId, (media_asset_ids || []).map(Number));
   const hasAi = checkMedia(ownerId, p, ids);
   const aff = db.J(p.affiliate, {});
-  const v = writer.validateDraft({ post_text, comment_text, actually_used, link_url: aff.shorten_url, hasAiMedia: hasAi, reviews: !!require('./reviews').forWriting(p) });
+  const v = writer.validateDraft({ post_text, comment_text, actually_used, link_url: aff.shorten_url, hasAiMedia: hasAi, reviews: require('./reviews').usedFor(p) });
   if (!v.ok) {
     const first = v.issues[0];
     throw new AppError(first.code, { message: first.message, detail: v.issues.slice(1).map((i) => i.message).join(' / ') || undefined });
@@ -384,7 +384,7 @@ function jobLink(job, p) {
 /** 고칠 수 있는 항목: 예약됨·게시 실패 → 전부, 게시 완료·댓글 실패 → 댓글·쿠팡 링크만 */
 function editableParts(job) {
   if (job.platform_post_id) return job.publication_status === 'comment_failed' ? ['comment', 'link'] : [];
-  return EDITABLE.includes(job.publication_status) ? ['media', 'post', 'comment', 'link'] : [];
+  return EDITABLE.includes(job.publication_status) ? ['media', 'post', 'comment', 'link', 'time', 'account'] : [];
 }
 
 /** 이 예약 글을 쓴 사람이 상품을 실제로 써 봤는지 (예약 때 값, 예전 예약은 상품 초안 값) */
@@ -411,7 +411,8 @@ function editInfo(ownerId, id) {
 async function edit(ownerId, id, patch = {}) {
   const job = getOwned(ownerId, id);
   const parts = editableParts(job);
-  const want = [['media', patch.media_asset_ids], ['post', patch.post_text ?? patch.actually_used], ['comment', patch.comment_text], ['link', patch.link_url]].filter(([, v]) => v !== undefined).map(([k]) => k);
+  const want = [['media', patch.media_asset_ids], ['post', patch.post_text ?? patch.actually_used], ['comment', patch.comment_text], ['link', patch.link_url],
+    ['time', patch.scheduled_at], ['account', patch.account_id ?? undefined]].filter(([, v]) => v !== undefined).map(([k]) => k);
   if (!want.length) throw new AppError('VALIDATION', { message: '바꿀 내용이 없어요.' });
   if (!parts.length) throw new AppError('CONFLICT', { message: '이미 게시가 시작된 글은 고칠 수 없어요.' });
   const blocked = want.filter((k) => !parts.includes(k));
@@ -423,6 +424,14 @@ async function edit(ownerId, id, patch = {}) {
   let post = job.post_text;
   let comment = job.comment_text || '';
   let link = jobLink(job, p);
+  let when = null;
+  if (patch.scheduled_at !== undefined) {
+    const t = new Date(patch.scheduled_at);
+    if (!patch.scheduled_at || Number.isNaN(t.getTime())) throw new AppError('VALIDATION', { message: '예약 시간이 올바르지 않아요.' });
+    when = t.toISOString();
+  }
+  let accountId = job.account_id;
+  if (patch.account_id != null && Number(patch.account_id) !== job.account_id) accountId = accounts.getOwned(ownerId, Number(patch.account_id)).id;
   if (patch.media_asset_ids !== undefined) {
     if (!Array.isArray(patch.media_asset_ids)) throw new AppError('VALIDATION', { message: '미디어 목록이 올바르지 않아요.' });
     ids = videoFirst(ownerId, patch.media_asset_ids.map(Number));
@@ -462,7 +471,7 @@ async function edit(ownerId, id, patch = {}) {
     if (cpid && cpid !== String(r.productId)) warnings.push(`이 상품에 연결된 쿠팡 상품(${cpid})과 다른 상품(${r.productId})의 링크예요. 성과 메뉴의 쿠팡 클릭은 상품에 연결된 쿠팡 상품 기준으로 모여요.`);
   }
   const used = patch.actually_used !== undefined ? !!patch.actually_used : usedOf(job, p);
-  const v = writer.validateDraft({ post_text: post, comment_text: comment, actually_used: used, link_url: link, hasAiMedia: hasAi, reviews: !!require('./reviews').forWriting(p) });
+  const v = writer.validateDraft({ post_text: post, comment_text: comment, actually_used: used, link_url: link, hasAiMedia: hasAi, reviews: require('./reviews').usedFor(p) });
   if (!v.ok) {
     const first = v.issues[0];
     throw new AppError(first.code, { message: first.message, detail: v.issues.slice(1).map((i) => i.message).join(' / ') || undefined });
@@ -470,15 +479,20 @@ async function edit(ownerId, id, patch = {}) {
   const changes = {};
   const c = job.platform_container_ids || {};
   const mediaChanged = ids.join(',') !== job.media_asset_ids.join(',');
-  if (mediaChanged || post !== job.post_text) { // 본문 글자가 바뀌면(본문에 링크가 있어 링크만 바꾼 경우 포함) 컨테이너도 새로
-    const dedupe = dedupeKey(ownerId, p.id, ids, post, job.account_id);
+  // 미디어·본문 글자(본문에 링크가 있어 링크만 바꾼 경우 포함)·게시 계정이 바뀌면 컨테이너도 새로
+  if (mediaChanged || post !== job.post_text || accountId !== job.account_id) {
+    const dedupe = dedupeKey(ownerId, p.id, ids, post, accountId);
     const dup = db.one('SELECT * FROM publication_jobs WHERE dedupe_key = ? AND id != ?', dedupe, id);
     if (dup) {
       if (dup.publication_status !== 'cancelled') throw new AppError('CONFLICT', { message: '같은 내용의 예약이 이미 있어요.', detail: `예약 #${dup.id}` });
       db.run('DELETE FROM publication_jobs WHERE id = ?', dup.id);
     }
     Object.assign(changes, { media_asset_ids: db.S(ids), post_text: post, dedupe_key: dedupe, platform_container_ids: {} });
+    if (accountId !== job.account_id) changes.account_id = accountId;
   }
+  if (when && when !== job.scheduled_at) changes.scheduled_at = when;
+  // 게시 실패한 글을 시간까지 정해 고치면 다시 예약 상태로
+  if (when && job.publication_status === 'failed') Object.assign(changes, { scheduled_at: when, publication_status: 'scheduled', last_error_code: null, last_error_message: null });
   if (comment !== (job.comment_text || '')) {
     changes.comment_text = comment || null;
     if (!changes.platform_container_ids) { // 댓글만 바꿈: 만들어 둔 댓글 컨테이너만 버림 (본문 사진은 그대로)
@@ -487,10 +501,65 @@ async function edit(ownerId, id, patch = {}) {
     }
   }
   if (patch.actually_used !== undefined && (job.actually_used == null || !!job.actually_used !== used)) changes.actually_used = used ? 1 : 0;
+  // 전체 수정을 저장하면 상품 작업 화면의 "예약 글 수정 중" 표시를 끈다
+  if (patch.finish_full_edit && Number(db.J(p.draft, {}).editing_publication_id) === job.id) products.patch(ownerId, p.id, { draft: { editing_publication_id: null } });
   if (!Object.keys(changes).length) return { publication: job, warnings, changed: [] };
   setState(id, changes);
   console.log(`[publish] 예약 고침 #${id} (상품 #${p.id}): ${want.join(', ')}`);
   return { publication: decorate(db.one('SELECT * FROM publication_jobs WHERE id = ?', id)), warnings, changed: want };
+}
+
+/**
+ * 전체 수정: 이 예약 글(본문·댓글·미디어·계정·실사용 여부)을 상품 작업 화면으로 불러온다.
+ * 작업 화면에서 고친 뒤 발행 단계의 "수정 저장"은 새 예약을 만들지 않고 이 예약을 바꾼다(edit).
+ */
+function loadIntoProduct(ownerId, id) {
+  const job = getOwned(ownerId, id);
+  if (!editableParts(job).includes('post')) throw new AppError('CONFLICT', { message: '이미 게시가 시작된 글은 전체 수정할 수 없어요.' });
+  const p = products.getOwned(job.product_id, ownerId);
+  const ids = job.media_asset_ids.filter((x) => db.one('SELECT id FROM media_assets WHERE id = ? AND product_id = ? AND deleted_at IS NULL', x, p.id));
+  // 작업 화면의 미디어 선택·순서를 이 예약 글과 같게
+  db.run('UPDATE media_assets SET include_in_post = 0 WHERE product_id = ? AND deleted_at IS NULL', p.id);
+  ids.forEach((x, i) => db.run('UPDATE media_assets SET include_in_post = 1, sort_order = ? WHERE id = ?', -1000 + i, x));
+  const used = usedOf(job, p);
+  const hasAi = ids.some((x) => db.one('SELECT ai_generated FROM media_assets WHERE id = ?', x)?.ai_generated);
+  const v = writer.validateDraft({ post_text: job.post_text, comment_text: job.comment_text || '', actually_used: used, link_url: jobLink(job, p), hasAiMedia: hasAi, reviews: require('./reviews').usedFor(p) });
+  products.patch(ownerId, p.id, {
+    draft: { post_text: job.post_text, comment_text: job.comment_text || '', actually_used: used, validation: v, editing_publication_id: job.id },
+    ...(job.account_id ? { options: { account_id: job.account_id } } : {}),
+  });
+  console.log(`[publish] 예약 #${job.id} 전체 수정 시작 (상품 #${p.id})`);
+  return { product_id: p.id, publication: job, missing_media: job.media_asset_ids.length - ids.length };
+}
+
+/** 미리보기: Threads에 올라갔을 때 모습 (본문·미디어 순서·첫 댓글·댓글에 붙는 사진) */
+function previewInfo(ownerId, id) {
+  const job = getOwned(ownerId, id);
+  const p = products.getOwned(job.product_id, ownerId);
+  // 게시할 계정: 예약에 정한 계정, 없으면 게시할 때 쓰는 기본 계정
+  let acct = job.account_id ? db.one('SELECT username, label FROM threads_accounts WHERE id = ?', job.account_id) : null;
+  const byDefault = !acct;
+  if (!acct) acct = db.one('SELECT username, label FROM threads_accounts WHERE owner_id = ? ORDER BY is_default DESC, id LIMIT 1', ownerId) || null; // accounts.resolve 와 같은 순서
+  const rows = job.media_asset_ids.map((x) => db.one('SELECT * FROM media_assets WHERE id = ? AND owner_id = ?', x, ownerId)).filter(Boolean);
+  const media = rows.map((a) => ({ id: a.id, asset_type: a.asset_type, thumb_url: assets.decorate(a).thumb_url, url: `/api/assets/${a.id}/file`, width: a.width, height: a.height, duration: a.duration, ai_generated: !!a.ai_generated, deleted: !!a.deleted_at }));
+  // 첫 댓글에 붙는 사진 (게시할 때 commentImage 와 같은 순서, 미리보기라 새로 만들지는 않음)
+  let commentImg = null;
+  const made = job.platform_container_ids?.comment_image;
+  const live = rows.filter((a) => !a.deleted_at);
+  const img = live.filter((a) => a.asset_type === 'image').sort((x, y) => (y.is_cover ? 1 : 0) - (x.is_cover ? 1 : 0))[0];
+  const vid = live.find((a) => a.asset_type === 'video');
+  if (made) commentImg = { url: `/api/assets/${made}/file`, note: '첫 댓글 아래에 함께 올라가는 사진' };
+  else if (img) commentImg = { url: assets.decorate(img).thumb_url, note: '본문 사진이 첫 댓글 아래에 함께 올라가요 (링크 미리보기 카드 없이)' };
+  else if (vid) commentImg = { url: assets.decorate(vid).thumb_url, note: '본문 영상의 첫 장면이 첫 댓글 아래에 함께 올라가요 (링크 미리보기 카드 없이)' };
+  else if (!rows.length) {
+    const cand = p.matched_candidate_id ? db.one('SELECT image FROM coupang_candidates WHERE id = ?', p.matched_candidate_id) : null;
+    if (cand?.image) commentImg = { url: cand.image, note: '쿠팡 상품 사진이 첫 댓글 아래에 함께 올라가요' };
+  }
+  return {
+    id: job.id, product_title: p.title, username: acct?.username || null, account_label: acct?.label || null, account_default: byDefault && !!acct,
+    post_text: job.post_text, comment_text: writer.stripLegacyCommentLines(job.comment_text || ''), media, comment_image: commentImg,
+    scheduled_at: job.scheduled_at, status: job.publication_status, status_label: job.status_label, link: jobLink(job, p), permalink: job.permalink || null,
+  };
 }
 
 function getOwned(ownerId, id) {
@@ -519,4 +588,4 @@ async function tick() {
   }
 }
 
-module.exports = { commentImage, COMMENT, videoFirst, schedule, edit, editInfo, editableParts, jobLink, process, retry, resolveVerify, cancel, reschedule, list, getOwned, tick, STATUS_LABEL, decorate };
+module.exports = { commentImage, COMMENT, videoFirst, schedule, edit, editInfo, editableParts, jobLink, loadIntoProduct, previewInfo, process, retry, resolveVerify, cancel, reschedule, list, getOwned, tick, STATUS_LABEL, decorate };

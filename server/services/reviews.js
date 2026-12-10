@@ -63,6 +63,16 @@ function forWriting(p) {
   if (!br) return null;
   return enough(br) ? br : null;
 }
+/** 이 상품 글이 리뷰를 기초로 쓰였나 (리뷰 옵션을 켜고 쓴 초안 + 리뷰가 지금도 충분) → 검사에서 "후기 보니까 ~래" 허용 */
+function usedFor(p) {
+  const d = typeof p?.draft === 'string' ? db.J(p.draft, {}) : (p?.draft || {});
+  return d.basis === 'reviews' && !!forWriting(p);
+}
+/** 리뷰 옵션(본문 만들기의 "쿠팡 베스트 리뷰로 쓰기" 체크)이 켜져 있나 */
+function optedIn(p) {
+  const o = typeof p?.options === 'string' ? db.J(p.options, {}) : (p?.options || {});
+  return !!o.use_reviews;
+}
 function enough(br) { return !!br && br.items.length >= MIN_REVIEWS && chars(br.items) >= MIN_CHARS; }
 
 function view(p) {
@@ -171,4 +181,4 @@ function proof(br) {
   return [`쿠팡 리뷰 ${br.review_count}개${br.top_rating_pct ? ` · 별점 "최고" ${br.top_rating_pct}%` : ''} (사용자가 올린 리뷰 화면 기준)`];
 }
 
-module.exports = { MIN_REVIEWS, MIN_CHARS, SCHEMA, get, current, forWriting, enough, view, merge, addScreen, addText, removeOne, clear, prompt, proof };
+module.exports = { MIN_REVIEWS, MIN_CHARS, SCHEMA, get, current, forWriting, usedFor, optedIn, enough, view, merge, addScreen, addText, removeOne, clear, prompt, proof };

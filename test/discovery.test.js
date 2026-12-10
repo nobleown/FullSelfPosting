@@ -285,11 +285,12 @@ test('댓글 확인 대상: 상품당 이미 확인한 글이 2개면 건너뛰�
   post(7, 9101, true); post(7, 9101, true); post(7, 9101, false); // 이미 2개 확인 → 제외
   post(7, 9102, true); post(7, 9102, false); post(7, 9102, false); // 1개 확인 → 대상
   post(8, 9102, true); post(8, 9102, true); // 다른 사용자의 확인 기록은 세지 않음
-  const mk = mockFetch([[/fetch_post_comments/, () => json(200, { code: 200, data: { comments: [{ pk: 'r1', caption: { text: '어디서 사요?' }, taken_at: 1, user: { username: 'x' } }] } })]]);
+  const mk = mockFetch([[/fetch_post_comments/, () => json(200, { code: 200, data: { comments: [{ pk: 'r1', caption: { text: '어디서 사요?' }, taken_at: 1, user: { username: 'x' } }, { pk: 'r2', caption: { text: '이거 찾던 분들 여기요' }, taken_at: 2, user: { username: 'U' } }] } })]]);
   const stats = { tikhub: 0, comments: 0 };
   await discovery.checkComments(7, {}, stats);
   mk.restore();
-  const done = db.all('SELECT discovery_id, intent_count FROM threads_posts WHERE owner_id = 7 AND comments_checked IS NOT NULL');
+  const done = db.all('SELECT discovery_id, intent_count, comments_checked, author_reply FROM threads_posts WHERE owner_id = 7 AND comments_checked IS NOT NULL');
   assert.deepEqual(done.map((r) => r.discovery_id), [9102, 9102]);
   assert.equal(stats.comments, 2);
+  assert.deepEqual(done.map((r) => [r.intent_count, r.comments_checked, r.author_reply]), [[1, 2, '이거 찾던 분들 여기요'], [1, 2, '이거 찾던 분들 여기요']], '글쓴이(대소문자 무관)가 직접 단 댓글은 첫 댓글 흐름 학습용으로 저장 (추가 호출 없음)');
 });

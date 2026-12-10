@@ -373,7 +373,7 @@ const INTENT_ZH = /(链接|哪里买|在哪买|哪买|求链接|同款|多少钱
 const isIntent = (t) => INTENT_KO.test(String(t || '')) || INTENT_ZH.test(String(t || ''));
 
 async function fetchComments(ownerId, p) {
-  if (p.platform === 'threads') return tikhub.threadsComments(ownerId, p.remote_id);
+  if (p.platform === 'threads') return tikhub.threadsCommentsDetailed(ownerId, p.remote_id); // [{text, username}]
   if (p.platform === 'instagram') return tikhub.igComments(ownerId, p.shortcode || p.url);
   if (p.platform === 'douyin') return tikhub.douyinComments(ownerId, p.shortcode);
   if (p.platform === 'xiaohongshu') return tikhub.xhsComments(ownerId, p.shortcode);
@@ -391,11 +391,14 @@ async function checkComments(ownerId, cfg, stats, { max = 6 } = {}) {
     ORDER BY d.qualified DESC, d.total_score DESC, p.reply_count DESC LIMIT ?`, ownerId, ownerId, max);
   for (const p of rows) {
     try {
-      const list = (await fetchComments(ownerId, p)).slice(0, 60);
+      const raw = (await fetchComments(ownerId, p)).slice(0, 60);
       stats.tikhub += 1;
+      const list = raw.map((c) => (typeof c === 'string' ? c : c?.text)).filter(Boolean);
       const hits = list.filter(isIntent);
-      db.run('UPDATE threads_posts SET comments_checked = ?, intent_count = ?, intent_samples = ?, comments_checked_at = ? WHERE id = ?',
-        list.length, hits.length, db.S(hits.slice(0, 3).map((t) => String(t).replace(/\s+/g, ' ').slice(0, 80))), db.now(), p.id);
+      // 글쓴이가 직접 단 첫 댓글 (첫 댓글 쓰기 흐름 학습용, 추가 호출 없음)
+      const own = p.username ? raw.find((c) => typeof c === 'object' && c?.username && c.username.toLowerCase() === String(p.username).toLowerCase()) : null;
+      db.run('UPDATE threads_posts SET comments_checked = ?, intent_count = ?, intent_samples = ?, comments_checked_at = ?, author_reply = COALESCE(?, author_reply) WHERE id = ?',
+        list.length, hits.length, db.S(hits.slice(0, 3).map((t) => String(t).replace(/\s+/g, ' ').slice(0, 80))), db.now(), own ? String(own.text).slice(0, 400) : null, p.id);
       stats.comments += 1;
     } catch {
       db.run('UPDATE threads_posts SET comments_checked_at = ? WHERE id = ?', db.now(), p.id); // 실패한 글은 다시 시도하지 않음 (대신 비율로 추정)

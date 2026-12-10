@@ -1,6 +1,7 @@
 // 쇼핑 스레드 만들기 — 상품 발견 → 쿠팡 매칭 → 미디어 추가(AI 영상·이미지 제작 또는 미디어 불러오기) → 글 작성 → 발행
 import { api, esc, dt, ago, n, won, errorBox, busy, toast, modal, confirmBox, debounce, empty, icon, statusBadge, toKstInput, fromKstInput } from '../core.js';
 import { watermarkPanel, watermarkNote } from '../watermark.js';
+import { threadsHtml, bindPreviewMedia, openMedia } from '../threadsPreview.js';
 
 const BASE_STEPS = [
   { id: 'discover', label: '상품 발견' },
@@ -44,6 +45,15 @@ export async function render(ctx) {
   const prodAcc = Number(p()?.options?.account_id) || null;
   const acc0 = accounts.find((x) => x.id === prodAcc) || accounts.find((x) => x.id === savedAcc) || accounts.find((x) => x.is_default) || accounts[0] || null;
   const preview = { username: acc0?.username || '내 Threads 계정', account_id: acc0?.id || null, text: p()?.draft?.post_text || '', comment: p()?.draft?.comment_text || '', media: [] };
+  // 예약 글 전체 수정 중 (예약 관리 → 전체 수정): 발행 단계의 "수정 저장"이 새 예약 대신 그 예약을 바꾼다
+  let editJob = null;
+  const eid = Number(p()?.draft?.editing_publication_id) || null;
+  if (eid) {
+    const info = await api.get(`/publications/${eid}/edit`).catch(() => null);
+    if (info?.parts?.includes('post')) editJob = info.publication;
+    else api.patch(`/products/${id}`, { draft: { editing_publication_id: null } }).catch(() => {}); // 이미 올라갔거나 취소된 예약
+    if (!el.isConnected) return undefined;
+  }
 
   el.innerHTML = `
     <div class="hero"><div><div class="hero-kicker">${icon('spark')} Threads × 쿠팡 파트너스</div><h1>쇼핑 스레드 만들기</h1><p>${LINK ? '샤오홍슈·도우인 원본 영상·사진을 가져오고, 쿠팡에서 같은 상품(없으면 가장 비슷한 상품)을 골라 글과 댓글을 만들어요.' : '상품을 찾고, 동일 상품으로 링크를 만들고, AI 실사 이미지와 글까지 한 번에 발행하세요.'}</p></div></div>
@@ -55,6 +65,8 @@ export async function render(ctx) {
       <section class="create-main">
         ${id ? productHead(p(), data.thread_cost) : ''}
         ${id && accounts.length ? `<div class="acc-switch" id="accSwitch"><span class="hint">작성 계정</span><div class="acc-pick">${accounts.map((a) => `<label><input type="radio" name="accsw" value="${a.id}" ${a.id === preview.account_id ? 'checked' : ''}>${esc(a.label || `@${a.username}`)}${a.status !== 'connected' ? ' <span class="badge warn">확인 필요</span>' : ''}</label>`).join('')}</div><a class="hint" href="#/connections">계정 관리</a></div>` : ''}
+        ${editJob ? `<div class="alert info edit-banner" id="editBanner"><div style="min-width:0"><strong>✏️ 예약 글 수정 중</strong> · 원래 예약 ${esc(dt(editJob.scheduled_at))} KST${editJob.publication_status === 'failed' ? ' · 게시 실패한 글' : ''}<div class="hint" style="margin-top:2px">미디어·본문·댓글·계정·시간을 고친 뒤 발행 단계에서 <strong>수정 저장</strong>을 누르면 새 예약이 생기지 않고 이 예약이 바뀌어요.</div></div>
+          <div class="row" style="gap:6px;flex:none">${step !== 'publish' ? `<a class="btn sm primary" href="#/create/${id}/publish">발행 단계로</a>` : ''}<button type="button" class="btn sm" data-stop-edit>수정 그만두기</button></div></div>` : ''}
         ${id ? '<div id="apBanner"></div>' : ''}
         <div id="stepBody"></div>
       </section>
@@ -72,7 +84,7 @@ export async function render(ctx) {
 
   const env = {
     id, p, data: () => data, conn, accounts, body: el.querySelector('#stepBody'), abInfo: el.querySelector('#abInfo'),
-    gate: { ok: () => true, msg: '', reason: null }, preview,
+    gate: { ok: () => true, msg: '', reason: null }, preview, editJob,
     reload: async () => { data = await api.get(`/products/${id}`); return data; },
     drawPreview: () => drawPreview(el.querySelector('#preview'), el.querySelector('#pvCount'), preview),
     drawHead: (opts) => { const h = el.querySelector('#productHead'); if (h && data) h.outerHTML = productHead(data.product, data.thread_cost, opts); },
@@ -90,6 +102,11 @@ export async function render(ctx) {
     },
   };
   el.querySelectorAll('[name=accsw]').forEach((r) => { r.onchange = () => env.setAccount(r.value); });
+  el.addEventListener('click', async (e) => {
+    if (!e.target.closest('[data-stop-edit]')) return;
+    if (!(await confirmBox('예약 글 수정을 그만둘까요? 예약은 원래 내용 그대로 남아요.', { ok: '수정 그만두기' }))) return;
+    try { await api.patch(`/products/${id}`, { draft: { editing_publication_id: null } }); location.hash = '#/schedule'; } catch (x) { toast(x.message, 'bad'); }
+  });
   el.addEventListener('click', (e) => {
     const c = e.target.closest('[data-copy]');
     if (!c) return;
@@ -232,25 +249,10 @@ function commentPic(media = []) {
 
 function drawPreview(box, countEl, pv) {
   if (!box) return;
-  const ci = commentPic(pv.media);
   countEl.textContent = `${pv.media.length}개 미디어`;
-  const text = pv.text || '';
-  box.innerHTML = `<div class="th-phone">
-    <div class="th-top">Threads</div>
-    <div class="th-post"><div class="th-av">${esc((pv.username || 'A')[0].toUpperCase())}</div>
-      <div style="min-width:0;flex:1"><div class="th-user">@${esc(pv.username)} <span class="faint">지금</span></div>
-        <div class="th-text ${text ? '' : 'faint'}">${esc(text || '글 작성 단계에서 본문이 여기에 표시됩니다.')}</div>
-        ${pv.media.length ? `<div class="th-media">${pv.media.map((a) => `<div class="th-m" data-pv="${a.id}" data-type="${a.asset_type}" role="button" tabindex="0" title="크게 보기">${a.thumb_url ? `<img src="${a.thumb_url}" alt="">` : ''}${a.asset_type === 'video' ? '<span class="badge th-vid">▶ 영상</span>' : ''}</div>`).join('')}</div>` : ''}
-        <div class="th-icons">♡ &nbsp; 💬 &nbsp; ↻ &nbsp; ➤</div>
-      </div></div>
-    ${pv.comment ? `<div class="th-post th-reply"><div class="th-av sm">${esc((pv.username || 'A')[0].toUpperCase())}</div><div style="min-width:0;flex:1"><div class="th-user">@${esc(pv.username)} <span class="faint">첫 댓글</span></div><div class="th-text">${esc(pv.comment)}</div>${ci?.url ? `<img src="${esc(ci.url)}" alt="" style="width:96px;height:96px;object-fit:cover;border-radius:10px;margin-top:8px;display:block" loading="lazy"><div class="faint" style="font-size:12px;margin-top:4px">${ci.note}</div>` : ''}</div></div>` : ''}
-  </div>`;
+  box.innerHTML = threadsHtml({ ...pv, commentImg: commentPic(pv.media) });
   // 미리보기 이미지를 누르면 크게 보기 (오른쪽 위 X 또는 바깥을 누르면 닫힘)
-  box.querySelectorAll('[data-pv]').forEach((f) => { f.onclick = () => openMedia(f.dataset.pv, f.dataset.type); });
-}
-
-function openMedia(id, type) {
-  modal(type === 'video' ? `<video src="/api/assets/${id}/file" controls autoplay muted playsinline loop></video>` : `<img src="/api/assets/${id}/file" alt="">`, { cls: 'media-view' });
+  bindPreviewMedia(box);
 }
 
 // ================= 1. 상품 발견 =================
@@ -1581,13 +1583,12 @@ const riskBadge = (r) => ({ low: '<span class="badge ok">낮음</span>', medium:
 // ================= 4. 글 작성 =================
 async function stepWrite(env) {
   const { id, p, body, gate, abInfo, preview } = env;
-  const [{ persona, comment_templates: tpls, account_persona: hasAccPersona, formats = [] }, refsRes, rvRes] = await Promise.all([api.get(`/persona${preview.account_id ? `?account_id=${preview.account_id}` : ''}`), api.get(`/products/${id}/references`).catch(() => ({ items: [] })), api.get(`/products/${id}/reviews`).catch(() => null)]);
+  // 참고할 최신 인기 글은 화면에 보이지 않고 서버가 알아서 고른다 (최근 스레드 본문·첫 댓글 흐름을 자동으로 학습해 반영)
+  const [{ persona, comment_templates: tpls, account_persona: hasAccPersona, formats = [] }, rvRes] = await Promise.all([api.get(`/persona${preview.account_id ? `?account_id=${preview.account_id}` : ''}`), api.get(`/products/${id}/reviews`).catch(() => null)]);
   let rv = rvRes;
   const accLabel = (() => { const a = env.accounts.find((x) => x.id === preview.account_id); return a ? (a.label || `@${a.username}`) : null; })();
-  const refs = refsRes.items || [];
   const d = p().draft || {};
-  const prevRefIds = (d.references || []).map((r) => r.id);
-  const refChecked = new Set(prevRefIds.length ? prevRefIds.filter((x) => refs.some((r) => r.id === x)) : refs.slice(0, 3).map((r) => r.id));
+  let useReviews = !!p().options?.use_reviews;
   const st = { style: d.style || persona.style, tpl: d.comment_template || persona.comment_template, used: !!d.actually_used };
   let validation = d.validation || null;
   gate.ok = () => validation?.ok;
@@ -1602,19 +1603,12 @@ async function stepWrite(env) {
         <div><div class="hint">직업</div><div class="chips">${chips('job', ['직장인', '자영업', '사업', '주부', '학생', '무관'], persona.job)}</div></div>
         <div><div class="hint">말투</div><div class="chips">${chips('tone', ['친근한 반말', '다정한 존댓말', '담백한 정보체', '유머러스'], persona.tone)}</div></div>
       </div></div>
-    <div class="card"><div class="card-head"><div><h2>참고할 최신 인기 글</h2><div class="hint">최근 수집한 쇼핑 스레드 중 반응(댓글·리포스트·좋아요)·최신성·이 상품과의 관련성이 높은 글이에요${refs.find((r) => r.window)?.window ? ` (${esc(refs.find((r) => r.window).window)})` : ''}. 체크한 글은 왜 반응이 좋았는지 원리만 참고하고, 문장은 옮기지 않아요. (최대 5개)</div></div></div>
-      ${refs.length ? `<div class="stack" id="refs" style="gap:8px">${refs.map((r) => `<label class="ref-item ${refChecked.has(r.id) ? 'on' : ''}" style="display:flex;gap:10px;align-items:flex-start;border:1px solid var(--border);border-radius:12px;padding:10px;cursor:pointer">
-        <input type="checkbox" data-ref="${r.id}" ${refChecked.has(r.id) ? 'checked' : ''} style="margin-top:3px">
-        <div style="min-width:0;flex:1"><div class="row" style="gap:6px;font-size:12.5px"><b>@${esc(r.username || '알 수 없음')}</b>${r.source ? '<span class="badge brand">이 상품을 찾은 원본 글</span>' : ''}${r.relevance > 0 ? '<span class="badge ok">이 상품과 가까움</span>' : ''}<span class="faint">💬 ${n(r.reply_count)} · 🔁 ${n((r.repost_count || 0) + (r.quote_count || 0))} · ♥ ${n(r.like_count)}</span>${r.url ? `<a href="${esc(r.url)}" target="_blank" rel="noopener" class="faint" onclick="event.stopPropagation()">원본</a>` : ''}</div>
-          <div style="white-space:pre-line;font-size:13px;margin-top:4px;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden">${esc(r.text)}</div></div></label>`).join('')}</div>`
-    : '<div class="hint">최근 수집된 인기 쇼핑 글이 없어요. 인기 쇼핑 스레드에서 "지금 수집"을 하면 여기 나와요. (없어도 사용자 예시 기준과 AI 느낌 방지 규칙으로 써요)</div>'}
-    </div>
     ${p().attributes?.creative ? `<div class="concept-card" style="margin-bottom:14px"><b>🎯 이번 콘셉트 · ${esc(p().attributes.creative.label)}</b><div class="hint" style="margin-top:4px">이미지 장면(${esc(p().attributes.creative.scene_ko || '')})과 어울리게 본문을 써요. 최근 글과 다른 방식으로 시작해요.</div></div>` : ''}
-    ${rv ? `<div class="card" id="rvCard"><div class="card-head"><div><h2>쿠팡 베스트 리뷰로 쓰기 <span class="badge">선택</span></h2><div class="hint">쿠팡 상품 페이지의 <b>상품 리뷰(베스트순)</b>를 캡처해 올리거나 글을 복사해 붙여 넣으면, 구매자들이 실제로 말한 장점·쓰는 장면을 기초로 본문을 써요. 리뷰가 없거나 ${rv.min_reviews}개보다 적으면 지금 방식으로 써요. 서버에서는 쿠팡 페이지가 막혀 있어 리뷰를 직접 넣어 주셔야 해요.</div></div>
-      ${rv.coupang_url ? `<a class="btn sm" href="${esc(rv.coupang_url)}" target="_blank" rel="noopener">쿠팡 리뷰 열기 ↗</a>` : ''}</div><div id="rvBody"></div></div>` : ''}
-    <div class="card"><div class="card-head"><div><h2>본문 만들기</h2><div class="hint" id="genHint">정해진 포맷 없이 요즘 스레드 흐름(혼잣말·일기 말투, 구체적인 장면 하나, 짧고 센 첫 줄)대로 후보 5개를 쓰고, 100점 기준으로 심사해 가장 좋은 글을 골라요. 90점에 못 미치면 3개를 더 써요. 강조할 포인트를 적으면 그걸 먼저 살려요.</div></div></div>
+    <div class="card"><div class="card-head"><div><h2>본문 만들기</h2><div class="hint" id="genHint"></div></div></div>
       <div class="row" style="gap:8px"><span class="hint">글 방향</span><select class="input" id="fmtPick" style="flex:1;min-width:0;width:auto"><option value="">자동 (최신 트렌드로 새로 쓰기)</option>${formats.map((f) => `<option value="${f.id}" ${d.format_forced && d.pattern === f.id ? 'selected' : ''}>포맷 지정 · ${f.no}. ${esc(f.label)}</option>`).join('')}</select></div>
       <label class="row hint" style="margin-top:10px"><input type="checkbox" id="used" ${st.used ? 'checked' : ''}> 이 상품을 실제로 사용해 봤어요 (체크하면 실사용 후기처럼 써요. 써 본 경험을 아래 추가 요청에 한 줄 적어 주면 살려 써요. 체크하지 않으면 써 본 경험은 지어내지 않아요)</label>
+      ${rv ? `<div class="rv-opt" id="rvCard"><label class="row" style="gap:8px;align-items:center;cursor:pointer"><input type="checkbox" id="useRv" ${useReviews ? 'checked' : ''}><b>쿠팡 베스트 리뷰로 쓰기</b><span class="badge">선택</span>${rv.coupang_url ? `<a class="faint" style="margin-left:auto;font-size:12.5px" href="${esc(rv.coupang_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">쿠팡 리뷰 열기 ↗</a>` : ''}</label>
+        <div id="rvWrap" ${useReviews ? '' : 'hidden'}><div class="hint" style="margin:6px 0 10px">쿠팡 상품 페이지의 <b>상품 리뷰(베스트순)</b>를 캡처해 올리거나 글을 복사해 붙여 넣으면, 구매자들이 실제로 말한 장점·쓰는 장면을 기초로 본문을 써요. 리뷰가 ${rv.min_reviews}개보다 적으면 지금 방식으로 써요. 서버에서는 쿠팡 페이지가 막혀 있어 리뷰를 직접 넣어 주셔야 해요.</div><div id="rvBody"></div></div></div>` : ''}
       <div class="row" style="margin-top:10px"><input class="input" id="extra" placeholder="강조할 포인트·추가 요청 (선택) 예: 혼자 논다, 집중력, 질리지 않음" style="flex:1;min-width:200px">
         <button class="btn primary" id="gen" data-busy="후보 쓰고 심사하는 중…">${icon('spark')}${d.post_text ? '다시 만들기' : 'AI로 만들기'}</button></div>
       <div id="genOut"></div></div>
@@ -1667,13 +1661,6 @@ async function stepWrite(env) {
       cmt.value = (await api.post(`/products/${id}/comment`, { template: st.tpl })).comment_text; sync(); validate();
     };
   });
-  body.querySelectorAll('[data-ref]').forEach((cb) => {
-    cb.onchange = () => {
-      const on = body.querySelectorAll('[data-ref]:checked');
-      if (on.length > 5) { cb.checked = false; toast('참고 글은 최대 5개까지 고를 수 있어요.', 'bad'); }
-      cb.closest('.ref-item').classList.toggle('on', cb.checked);
-    };
-  });
   const scoreBadge = (s, ok = true) => (s == null ? '' : `<span class="badge ${ok && s >= 90 ? 'ok' : ok && s >= 75 ? 'brand' : 'warn'}">${s}점</span>`);
   const ago = (iso) => { const m = Math.round((Date.now() - new Date(iso).getTime()) / 60000); return m < 60 ? `${Math.max(1, m)}분 전` : m < 1440 ? `${Math.round(m / 60)}시간 전` : `${Math.round(m / 1440)}일 전`; };
   // 첫 댓글 첫 줄 후보 (누르면 첫 댓글이 그 문장으로 바뀜)
@@ -1717,7 +1704,16 @@ async function stepWrite(env) {
     });
     drawCmtHooks(dr);
   };
-  // 쿠팡 베스트 리뷰: 캡처·붙여넣기 → 리뷰 목록 · 충분하면 글쓰기의 기초
+  // 본문 만들기 안내: 리뷰 옵션을 켰고 리뷰가 충분하면 리뷰 기초, 아니면 최신 스레드 흐름
+  const drawGenHint = () => {
+    const gh = body.querySelector('#genHint');
+    if (!gh) return;
+    const nrv = rv?.reviews?.items?.length || 0;
+    gh.textContent = useReviews && rv?.enough
+      ? `쿠팡 베스트 리뷰 ${nrv}개에서 구매자들이 공통으로 말한 장점·장면을 기초로, 정해진 포맷 없이 요즘 스레드 흐름대로 후보 5개를 써요(리뷰 문장은 옮기지 않고, 실제로 사용해 봤다고 체크하지 않으면 써 본 것처럼 쓰지 않아요). 100점 기준으로 심사해 가장 좋은 글을 골라요.`
+      : `최근 반응 좋은 스레드의 본문·첫 댓글 흐름을 자동으로 학습해 두었다가, 정해진 포맷 없이 그 흐름대로 후보 5개를 쓰고 100점 기준으로 심사해 가장 좋은 글을 골라요. 90점에 못 미치면 3개를 더 써요. 강조할 포인트를 적으면 그걸 먼저 살려요.${useReviews && rv ? ' (리뷰가 부족하면 지금 방식으로 써요)' : ''}`;
+  };
+  // 쿠팡 베스트 리뷰: 체크하면 캡처·붙여넣기 → 리뷰 목록 · 충분하면 글쓰기의 기초
   let rvBusy = '';
   const drawRv = () => {
     const box = body.querySelector('#rvBody');
@@ -1736,8 +1732,7 @@ async function stepWrite(env) {
         <span class="faint" style="font-size:12px">캡처 1장·붙여넣기 1번에 약 2원 · 최대 10개</span></div>
       <div id="rvPaste" hidden style="margin-top:8px"><textarea class="input" id="rvText" style="min-height:110px" placeholder="쿠팡 상품 리뷰(베스트순)에서 리뷰 글을 드래그해 복사한 뒤 붙여 넣으세요. 이름·날짜가 섞여 있어도 리뷰 글만 골라 넣어요."></textarea>
         <div class="row" style="margin-top:6px;justify-content:flex-end"><button type="button" class="btn sm primary" id="rvTextGo">리뷰 넣기</button></div></div>`}`;
-    const gh = body.querySelector('#genHint');
-    if (gh) { gh.dataset.base = gh.dataset.base || gh.textContent; gh.textContent = rv.enough ? `쿠팡 베스트 리뷰 ${items.length}개에서 구매자들이 공통으로 말한 장점·장면을 기초로, 정해진 포맷 없이 요즘 스레드 흐름대로 후보 5개를 써요(리뷰 문장은 옮기지 않고, 실제로 사용해 봤다고 체크하지 않으면 써 본 것처럼 쓰지 않아요). 100점 기준으로 심사해 가장 좋은 글을 골라요.` : gh.dataset.base; }
+    drawGenHint();
     box.querySelectorAll('[data-rvdel]').forEach((b) => { b.onclick = async () => { try { rv = await api.del(`/products/${id}/reviews/${b.dataset.rvdel}`); drawRv(); } catch (x) { toast(x.message, 'bad'); } }; });
     box.querySelector('#rvClear')?.addEventListener('click', async () => { if (!(await confirmBox('넣어 둔 리뷰를 모두 지울까요?', { ok: '지우기', danger: true }))) return; try { rv = await api.del(`/products/${id}/reviews`); drawRv(); } catch (x) { toast(x.message, 'bad'); } });
     box.querySelector('#rvPasteOpen')?.addEventListener('click', () => { const el = box.querySelector('#rvPaste'); el.hidden = !el.hidden; if (!el.hidden) box.querySelector('#rvText').focus(); });
@@ -1759,11 +1754,17 @@ async function stepWrite(env) {
       if (errs.length) toast(errs.join(' / '), 'bad'); else toast(added ? `리뷰 ${added}개를 넣었어요.` : '새로 넣을 리뷰가 없었어요(이미 넣은 리뷰).');
     });
   };
-  drawRv();
+  drawRv(); drawGenHint();
+  body.querySelector('#useRv')?.addEventListener('change', async (e) => {
+    useReviews = e.currentTarget.checked;
+    body.querySelector('#rvWrap').hidden = !useReviews;
+    drawGenHint();
+    try { await api.patch(`/products/${id}`, { options: { use_reviews: useReviews } }); } catch (x) { toast(x.message, 'bad'); }
+  });
   if (d.post_text && (d.candidates || d.benchmark || d.human_check)) showGen(d);
   body.querySelector('#gen').onclick = (e) => busy(e.currentTarget, async () => {
     try {
-      const r = await api.run(`/products/${id}/write`, { style: st.style, format: body.querySelector('#fmtPick')?.value || undefined, comment_template: st.tpl, persona: personaVal(), actually_used: used.checked, extra: body.querySelector('#extra').value, reference_ids: [...body.querySelectorAll('[data-ref]:checked')].map((x) => Number(x.dataset.ref)) });
+      const r = await api.run(`/products/${id}/write`, { style: st.style, format: body.querySelector('#fmtPick')?.value || undefined, comment_template: st.tpl, persona: personaVal(), actually_used: used.checked, extra: body.querySelector('#extra').value, use_reviews: useReviews });
       post.value = r.draft.post_text; cmt.value = r.draft.comment_text; validation = r.draft.validation; sync(); drawVal();
       showGen(r.draft);
     } catch (x) { body.querySelector('#genOut').innerHTML = errorBox(x); }
@@ -1781,6 +1782,10 @@ async function stepPublish(env) {
   const media = preview.media;
   abInfo.textContent = `미디어 ${media.length}개 · ${media.length > 1 ? '캐러셀' : media.length ? '단일' : '텍스트'} 게시`;
   const ready = d.validation?.ok;
+  const ej = env.editJob; // 전체 수정 중인 예약
+  // 아직 올라가지 않은 이 상품의 예약: 새로 예약하면 같은 상품 글이 하나 더 올라간다
+  const pending = ej ? [] : pubs.filter((x) => ['scheduled', 'failed'].includes(x.publication_status) && !x.platform_post_id);
+  const t0 = ej && Date.parse(ej.scheduled_at) > Date.now() + 60000 ? toKstInput(ej.scheduled_at) : toKstInput();
   body.innerHTML = `
     ${!ready ? `<div class="alert bad" style="margin-bottom:12px"><b>글 검사를 통과하지 않았어요.</b><a href="#/create/${id}/write">글 작성으로 돌아가기</a></div>` : ''}
     <div class="card"><div class="card-head"><h2>발행 전 확인</h2></div>
@@ -1788,20 +1793,32 @@ async function stepPublish(env) {
         : '<div class="alert warn" style="margin-bottom:12px">연결된 Threads 계정이 없어요. <a href="#/connections">API 연결 → Threads 계정</a>에서 추가하세요.</div>'}
       <dl class="kv"><dt>게시 계정</dt><dd id="accName">${esc(accName())}</dd><dt>상품</dt><dd>${esc(p().matched?.name || p().title)}</dd><dt>미디어</dt><dd>${media.length}개 ${media.filter((a) => a.ai_generated).length ? `(AI ${media.filter((a) => a.ai_generated).length}개)` : ''}</dd>
         <dt>첫 댓글</dt><dd>${d.comment_text ? '파트너스 링크·공정위 문구 포함' : '없음'}</dd></dl></div>
-    <div class="card"><div class="card-head"><h2>발행 예정 시각 (KST)</h2></div>
-      <div class="grid grid-2"><div class="field"><label>날짜</label><input class="input" type="date" id="date" value="${toKstInput().slice(0, 10)}"></div>
-        <div class="field"><label>시간</label><input class="input" type="time" id="time" value="${toKstInput().slice(11, 16)}" step="60"></div></div>
+    ${pending.length ? `<div class="alert warn" style="margin-bottom:12px"><b>이 상품은 이미 예약돼 있어요.</b> 여기서 새로 예약하면 같은 상품 글이 하나 더 올라가요. 내용을 바꾸려면 그 예약을 고치세요.
+      <div class="stack" style="gap:6px;margin-top:8px">${pending.map((x) => `<div class="row between" style="gap:8px"><span class="num">${esc(dt(x.scheduled_at))} KST ${statusBadge(x.publication_status, x.status_label)}</span><button type="button" class="btn sm primary" data-edit-job="${x.id}">이 예약을 지금 글로 고치기</button></div>`).join('')}</div></div>` : ''}
+    <div class="card"><div class="card-head"><h2>${ej ? '예약 시각 (KST)' : '발행 예정 시각 (KST)'}</h2></div>
+      ${ej ? `<div class="alert info" style="margin-bottom:10px">원래 예약 <strong>${esc(dt(ej.scheduled_at))} KST</strong>을 고치는 중이에요. <strong>수정 저장</strong>을 누르면 새 예약을 만들지 않고 이 예약의 내용·시간이 바뀌어요.</div>` : ''}
+      <div class="grid grid-2"><div class="field"><label>날짜</label><input class="input" type="date" id="date" value="${t0.slice(0, 10)}"></div>
+        <div class="field"><label>시간</label><input class="input" type="time" id="time" value="${t0.slice(11, 16)}" step="60"></div></div>
       <div id="bestHours" style="margin-top:8px"></div>
-      <div class="row" style="margin-top:14px"><button class="btn primary" id="sched" ${ready ? '' : 'disabled'}>${icon('calendar')}예약 발행</button><button class="btn" id="now" ${ready ? '' : 'disabled'}>지금 올리기</button></div>
+      <div class="row" style="margin-top:14px">${ej
+        ? `<button class="btn primary" id="sched" ${ready ? '' : 'disabled'}>${icon('calendar')}수정 저장</button><button class="btn" id="now" ${ready ? '' : 'disabled'}>고친 글 지금 올리기</button><button type="button" class="btn ghost" data-stop-edit>수정 그만두기</button>`
+        : `<button class="btn primary" id="sched" ${ready ? '' : 'disabled'}>${icon('calendar')}예약 발행</button><button class="btn" id="now" ${ready ? '' : 'disabled'}>지금 올리기</button>`}</div>
       <div id="out" style="margin-top:10px"></div></div>
     ${pubs.length ? `<div class="card"><div class="card-head"><h2>이 상품의 발행 기록</h2><a class="btn sm" href="#/schedule">예약 관리</a></div><div class="stack">${pubs.map((x) => `<div class="row between"><span class="num">${dt(x.scheduled_at)}</span>${statusBadge(x.publication_status, x.status_label)}${x.permalink ? `<a href="${esc(x.permalink)}" target="_blank" rel="noopener">게시물 ↗</a>` : ''}</div>${x.last_error_message ? `<div class="hint" style="color:var(--bad)">${esc(x.last_error_message)}</div>` : ''}`).join('')}</div></div>` : ''}`;
   const go = (whenIso, label) => {
-    const m = modal(`<div class="hint">예약 전 확인</div><h2 style="margin:4px 0 12px">${label === 'now' ? '지금 바로 올릴까요?' : '이 시간으로 예약할까요?'}</h2>
+    const m = modal(`<div class="hint">${ej ? '예약 수정 확인' : '예약 전 확인'}</div><h2 style="margin:4px 0 12px">${ej ? (label === 'now' ? '고친 글을 지금 바로 올릴까요?' : '예약을 이렇게 바꿀까요?') : label === 'now' ? '지금 바로 올릴까요?' : '이 시간으로 예약할까요?'}</h2>${ej ? '<div class="hint" style="margin:-6px 0 10px">새 예약은 만들지 않아요. 원래 예약 1개가 이 내용·시간으로 바뀌어요.</div>' : ''}
       <div class="grid grid-2"><div class="card" style="padding:12px"><div class="hint">계정</div><b>${esc(accName())}</b></div><div class="card" style="padding:12px;margin:0"><div class="hint">발행 예정 시각</div><b>${label === 'now' ? '즉시' : `${dt(whenIso)} KST`}</b></div></div>
       <div class="card" style="padding:12px;margin-top:10px"><div class="hint">요청할 게시글 내용</div><div style="white-space:pre-wrap;font-size:13.5px;max-height:160px;overflow:auto">${esc(d.post_text)}</div></div>
-      <div id="mo"></div><div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn" data-close>계속 수정</button><button class="btn primary" id="ok">${label === 'now' ? '지금 올리기' : '예약하기'}</button></div>`);
+      <div id="mo"></div><div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn" data-close>계속 수정</button><button class="btn primary" id="ok">${ej ? (label === 'now' ? '지금 올리기' : '수정 저장') : label === 'now' ? '지금 올리기' : '예약하기'}</button></div>`);
     m.el.querySelector('#ok').onclick = (e) => busy(e.currentTarget, async () => {
       try {
+        if (ej) {
+          const r = await api.patch(`/publications/${ej.id}`, { media_asset_ids: media.map((a) => a.id), post_text: d.post_text, comment_text: d.comment_text || '', actually_used: !!d.actually_used, scheduled_at: whenIso, account_id: preview.account_id || undefined, finish_full_edit: true });
+          m.close(); toast(label === 'now' ? '고친 글을 바로 올려요.' : '예약을 고쳤어요. 새 예약은 만들지 않았어요.');
+          (r.warnings || []).forEach((w) => toast(w, 'warn', { ms: 9000 }));
+          location.hash = '#/schedule';
+          return;
+        }
         await api.post('/media/publish', { product_id: id, account_id: preview.account_id, media_asset_ids: media.map((a) => a.id), post_text: d.post_text, comment_text: d.comment_text, actually_used: !!d.actually_used, scheduled_at: whenIso });
         m.close(); toast(label === 'now' ? '발행을 시작했어요.' : '예약했어요.'); location.hash = '#/schedule';
       } catch (x) { m.el.querySelector('#mo').innerHTML = errorBox(x); }
@@ -1813,6 +1830,12 @@ async function stepPublish(env) {
     go(when, 'later');
   };
   body.querySelector('#now').onclick = () => go(new Date().toISOString(), 'now');
+  // 이미 있는 예약을 지금 작업 화면의 글로 고치기 (새 예약 대신)
+  body.querySelectorAll('[data-edit-job]').forEach((b) => {
+    b.onclick = () => busy(b, async () => {
+      try { await api.patch(`/products/${id}`, { draft: { editing_publication_id: Number(b.dataset.editJob) } }); window.dispatchEvent(new HashChangeEvent('hashchange')); } catch (x) { toast(x.message, 'bad'); }
+    });
+  });
   // 반응이 좋은 시간 추천: 누르면 가장 가까운 그 시각(오늘 또는 내일)으로
   api.get('/insights/best-hours').then((bh) => {
     const box = body.querySelector('#bestHours');

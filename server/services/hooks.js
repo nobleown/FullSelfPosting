@@ -67,6 +67,7 @@ const SCHEMA = {
     new_expressions: { type: 'ARRAY', items: { type: 'STRING' } },
     ad_tone: { type: 'ARRAY', items: { type: 'STRING' } },
     endings: { type: 'ARRAY', items: { type: 'STRING' } },
+    comment_style: { type: 'ARRAY', items: { type: 'STRING' } },
   },
   required: ['summary', 'first_line', 'triggers', 'tone', 'emotion', 'humor', 'structure', 'selling', 'click_reason', 'new_expressions', 'ad_tone', 'endings'],
 };
@@ -82,6 +83,10 @@ async function analyze(ownerId) {
   const top = pl.posts.slice(0, TOP_N);
   if (top.length < 8) return null;
   const low = pl.posts.slice(-10).filter((r) => !top.some((t) => t.id === r.id));
+  // 인기 쇼핑 글 작성자가 직접 단 첫 댓글 (최근 14일, 반응 순) → 첫 댓글 쓰기 흐름
+  const since = new Date(Date.now() - 14 * 86400000).toISOString();
+  const replies = db.all(`SELECT text, author_reply, like_count, reply_count, repost_count, quote_count, share_count FROM threads_posts
+    WHERE owner_id = ? AND author_reply IS NOT NULL AND author_reply != '' AND posted_at >= ? ORDER BY ${ENGAGE_SQL} DESC LIMIT 15`, ownerId, since);
   const gemini = require('../providers/gemini');
   const line = (r, i) => `[${i + 1}] 좋아요 ${r.like_count || 0} · 댓글 ${r.reply_count || 0} · 리포스트·인용 ${(r.repost_count || 0) + (r.quote_count || 0)}${r.view_count ? ` · 조회 ${r.view_count}` : ''}\n${firstLines(r.text, 5).join(' ⏎ ')}`;
   const text = [
@@ -95,11 +100,13 @@ async function analyze(ownerId) {
     '- selling: 제품 소구 방식 2~3개 / click_reason: 더 알아보고 싶게 만드는 이유 2~3개',
     '- new_expressions: 요즘 글에 자주 보이는 짧은 표현·단어 5~10개 (각 10자 이내, 상품명 제외)',
     '- ad_tone: 반응 낮은 글에 많은 광고투·상투적 표현(피할 것) 2~4개 / endings: 잘된 마무리 방식 2~3개',
+    replies.length ? '- comment_style: [작성자 첫 댓글]에서 본, 링크를 누르고 싶게 만드는 첫 댓글 쓰는 방식 2~4개 (첫 줄·말투·길이·링크 앞 문구)' : '- comment_style: 빈 배열 []',
     '모두 한국어로 짧게.',
     '',
     '[반응 상위]',
     ...top.map(line),
     ...(low.length ? ['', '[반응 하위]', ...low.map((r, i) => line(r, i).replace(/^\[\d+\]/, `[하위 ${i + 1}]`))] : []),
+    ...(replies.length ? ['', '[작성자 첫 댓글 — 인기 쇼핑 글 작성자가 자기 글에 직접 단 첫 댓글]', ...replies.map((r, i) => `[댓글 ${i + 1}] 본문 첫 줄: ${firstLines(r.text, 1)[0] || ''} → 첫 댓글: ${firstLines(r.author_reply, 4).join(' ⏎ ')}`)] : []),
   ].join('\n');
   const r = await gemini.generateJSON({ ownerId, parts: [{ text }], schema: SCHEMA, temperature: 0, system: '당신은 SNS 카피 분석가입니다. 데이터에서 확인되는 것만 씁니다.' });
   const j = r.json || {};
@@ -111,6 +118,7 @@ async function analyze(ownerId) {
     tone: String(j.tone || '').slice(0, 160), emotion: String(j.emotion || '').slice(0, 160),
     humor: arr(j.humor, 4, 100), structure: arr(j.structure, 4, 100), selling: arr(j.selling, 3, 100), click_reason: arr(j.click_reason, 3, 100),
     new_expressions: arr(j.new_expressions, 10, 16), ad_tone: arr(j.ad_tone, 4, 100), endings: arr(j.endings, 3, 80),
+    comment_style: replies.length ? arr(j.comment_style, 4, 100) : [], comment_sample: replies.length,
     window: pl.window, window_label: pl.label, collected: pl.collected, sample: top.length, stats: require('./trends').shapeStats(top),
   };
   db.run(`INSERT INTO hook_insights (owner_id, data, posts, model, updated_at) VALUES (?,?,?,?,?)
@@ -126,10 +134,19 @@ function get(ownerId) {
   return row ? { ...db.J(row.data, {}), updated_at: row.updated_at } : null;
 }
 
-/** 6시간 지난 분석이면 새로 (Gemini 연결·수집 글이 있을 때만, 실패하면 예전 분석 그대로) */
-async function ensure(ownerId, { maxAgeH = 6 } = {}) {
+/**
+ * 6시간 지난 분석이면 새로 (Gemini 연결·수집 글이 있을 때만, 실패하면 예전 분석 그대로).
+ * freshH: 글 작성(AI로 만들기) 때는 분석 뒤 새로 모인 글이 있으면 freshH 시간만 지나도 새로 분석해 최신 흐름을 반영 (사용자 요청 2026-12-10)
+ */
+const FRESH_MIN_NEW = 5;
+async function ensure(ownerId, { maxAgeH = 6, freshH = null } = {}) {
   const cur = get(ownerId);
-  if (cur && Date.now() - new Date(cur.updated_at).getTime() < maxAgeH * 3600000) return cur;
+  const age = cur ? Date.now() - new Date(cur.updated_at).getTime() : Infinity;
+  if (cur && age < maxAgeH * 3600000) {
+    if (!freshH || age < freshH * 3600000) return cur;
+    const newer = db.one('SELECT COUNT(*) AS n FROM threads_posts WHERE owner_id = ? AND is_shopping = 1 AND observed_at > ?', ownerId, cur.updated_at).n;
+    if (newer < FRESH_MIN_NEW) return cur;
+  }
   if (!creds.resolve(ownerId, 'gemini', { required: false })) return cur;
   try { return (await analyze(ownerId)) || cur; } catch (e) { logError(ownerId, 'hooks', e, { step: 'analyze' }); return cur; }
 }

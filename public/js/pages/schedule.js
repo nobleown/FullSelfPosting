@@ -1,8 +1,10 @@
 import { api, esc, dt, errorBox, busy, toast, empty, statusBadge, confirmBox, modal, toKstInput, fromKstInput } from '../core.js';
+import { threadsHtml, bindPreviewMedia } from '../threadsPreview.js';
 
 const EDIT_BTNS = [['media', '미디어 변경'], ['post', '본문 변경'], ['comment', '댓글 변경'], ['link', '쿠팡 링크 변경']];
 /** 고칠 수 있는 항목 (서버 publisher.editableParts 와 같은 기준) */
-const partsOf = (x) => (x.platform_post_id ? (x.publication_status === 'comment_failed' ? ['comment', 'link'] : []) : (['scheduled', 'failed'].includes(x.publication_status) ? ['media', 'post', 'comment', 'link'] : []));
+const partsOf = (x) => (x.platform_post_id ? (x.publication_status === 'comment_failed' ? ['comment', 'link'] : []) : (['scheduled', 'failed'].includes(x.publication_status) ? ['media', 'post', 'comment', 'link', 'time', 'account'] : []));
+const fullEditable = (x) => partsOf(x).includes('post');
 
 export async function render({ el, setTitle }) {
   setTitle('예약 관리');
@@ -23,18 +25,22 @@ export async function render({ el, setTitle }) {
         <button data-f="done" class="${filter === 'done' ? 'active' : ''}">완료·취소 (${groups.done.length})</button></div>
       ${list.length ? `<div class="stack">${list.map(card).join('')}</div>` : empty('해당하는 게시가 없습니다.')}`;
     el.querySelectorAll('[data-f]').forEach((b) => { b.onclick = () => { filter = b.dataset.f; load(); }; });
-    el.querySelectorAll('[data-act]').forEach((b) => { b.onclick = () => act(b); });
+    el.querySelectorAll('[data-act]').forEach((b) => { b.onclick = (e) => { e.preventDefault(); act(b); }; });
     if (groups.active.length && !poll) poll = setInterval(load, 8000);
     if (!groups.active.length && poll) { clearInterval(poll); poll = null; }
   };
   const card = (x) => `<div class="card">
-    <div class="row between"><div style="min-width:0"><a href="#/create/${x.product_id}/publish" style="font-weight:700;color:inherit">${esc(x.product_title)}</a>
+    <div class="row between"><div style="min-width:0">${fullEditable(x)
+      ? `<a href="#/create/${x.product_id}/write" data-act="full" data-id="${x.id}" style="font-weight:700;color:inherit" title="전체 수정">${esc(x.product_title)}</a>`
+      : `<a href="#/create/${x.product_id}/publish" style="font-weight:700;color:inherit">${esc(x.product_title)}</a>`}
       <div class="hint">${dt(x.scheduled_at)}${x.account_username ? ` · ${esc(x.account_label || `@${x.account_username}`)}` : ''} · 미디어 ${x.media_asset_ids.length}개 · 시도 ${x.attempts}회</div></div>${statusBadge(x.publication_status, x.status_label)}</div>
     ${x.media_asset_ids.length ? `<div class="row" style="gap:6px;margin-top:8px;flex-wrap:wrap">${x.media_asset_ids.slice(0, 8).map((m) => `<img src="/api/assets/${m}/thumb" alt="" loading="lazy" style="width:44px;height:44px;object-fit:cover;border-radius:6px;background:var(--border)">`).join('')}${x.media_asset_ids.length > 8 ? `<span class="hint">+${x.media_asset_ids.length - 8}</span>` : ''}</div>` : ''}
     <div style="white-space:pre-wrap;font-size:13.5px;margin-top:8px;max-height:80px;overflow:hidden;color:var(--muted)">${esc(x.post_text)}</div>
     ${x.last_error_message ? `<div class="alert ${x.publication_status === 'verify_needed' ? 'warn' : 'bad'}" style="margin-top:8px">${esc(x.last_error_message)}<div class="code">${esc(x.last_error_code || '')}</div></div>` : ''}
     ${x.platform_post_id ? `<div class="hint" style="margin-top:6px">게시 ID <span class="mono">${esc(x.platform_post_id)}</span>${x.comment_id ? ` · 댓글 ID <span class="mono">${esc(x.comment_id)}</span>` : ''} ${x.permalink ? `· <a href="${esc(x.permalink)}" target="_blank" rel="noopener">게시물 열기 ↗</a>` : ''}</div>` : ''}
     <div class="row" style="margin-top:10px">
+      <button class="btn sm" data-act="preview" data-id="${x.id}">미리보기</button>
+      ${fullEditable(x) ? `<button class="btn sm primary" data-act="full" data-id="${x.id}">전체 수정</button>` : ''}
       ${x.publication_status === 'scheduled' ? `<button class="btn sm" data-act="resched" data-id="${x.id}" data-at="${x.scheduled_at}">시간 변경</button>` : ''}
       ${EDIT_BTNS.filter(([k]) => partsOf(x).includes(k)).map(([k, label]) => `<button class="btn sm" data-act="edit" data-part="${k}" data-id="${x.id}">${label}</button>`).join('')}
       ${['scheduled', 'failed'].includes(x.publication_status) ? `<button class="btn sm danger" data-act="cancel" data-id="${x.id}">예약 취소</button>` : ''}
@@ -49,6 +55,15 @@ export async function render({ el, setTitle }) {
       if (b.dataset.act === 'yes') { const url = prompt('확인한 게시물 주소(선택)') || ''; await api.post(`/publications/${idv}/resolve`, { published: true, post_url: url }); }
       if (b.dataset.act === 'no') { if (!(await confirmBox('Threads 프로필에서 게시되지 않은 것을 확인했나요? 다시 게시합니다.'))) return; await api.post(`/publications/${idv}/resolve`, { published: false }); }
       if (b.dataset.act === 'edit') { await busy(b, () => openEdit(idv, b.dataset.part, load)); return; }
+      if (b.dataset.act === 'preview') { await busy(b, () => openPreview(idv)); return; }
+      if (b.dataset.act === 'full') {
+        // 전체 수정: 이 예약 글을 작업 화면으로 불러오고, 발행 단계의 "수정 저장"이 새 예약 대신 이 예약을 바꾼다
+        const r = await (b.tagName === 'BUTTON' ? busy(b, () => api.post(`/publications/${idv}/open-edit`)) : api.post(`/publications/${idv}/open-edit`));
+        if (!r) return;
+        if (r.missing_media) toast(`예약에 넣었던 미디어 ${r.missing_media}개가 지워져서 빠졌어요.`, 'warn', { ms: 7000 });
+        location.hash = `#/create/${r.product_id}/write`;
+        return;
+      }
       if (b.dataset.act === 'resched') {
         const m = modal(`<h2 style="margin-bottom:12px">게시 시간 변경 (KST)</h2><input class="input" type="datetime-local" id="nt" value="${toKstInput(b.dataset.at)}"><div id="me"></div><div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn" data-close>닫기</button><button class="btn primary" id="sv">저장</button></div>`);
         m.el.querySelector('#sv').onclick = async () => {
@@ -149,4 +164,18 @@ async function openEdit(id, part, reload) {
     if (errs.length) m.el.querySelector('#ee').innerHTML = errorBox({ message: `${errs.length}개 올리지 못했어요`, detail: errs.join('\n') });
   });
   m.el.querySelector('#es').onclick = (e) => busy(e.currentTarget, () => save(m, { media_asset_ids: picked }));
+}
+
+// ── 미리보기: Threads에 올라갔을 때 모습 ──
+async function openPreview(id) {
+  const pv = await api.get(`/publications/${id}/preview`);
+  const w = new Date(pv.scheduled_at);
+  const when = pv.status === 'published' ? '게시됨' : Number.isNaN(w.getTime()) ? '예약' : `${new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }).format(w)} 예약`;
+  const m = modal(`<div class="row between" style="margin-bottom:10px;gap:8px"><div style="min-width:0"><h2 style="margin:0">미리보기</h2><div class="hint">${esc(pv.product_title)} · ${esc(pv.account_label || (pv.username ? `@${pv.username}` : '연결된 Threads 계정 없음'))}${pv.account_default ? ' (기본 계정으로 올라가요)' : ''}</div></div>${statusBadge(pv.status, pv.status_label)}</div>
+    <div id="pvBox"></div>
+    <div class="hint" style="margin-top:10px">실제 Threads 화면과 글꼴·여백은 조금 다를 수 있어요. 사진을 누르면 크게 봐요. 영상은 소리 없이 올라가요.${pv.permalink ? ` · <a href="${esc(pv.permalink)}" target="_blank" rel="noopener">실제 게시물 열기 ↗</a>` : ''}</div>
+    <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn" data-close>닫기</button></div>`, { cls: 'preview-modal' });
+  const box = m.el.querySelector('#pvBox');
+  box.innerHTML = threadsHtml({ username: pv.username, text: pv.post_text, media: pv.media, comment: pv.comment_text, commentImg: pv.comment_image, when, big: true });
+  bindPreviewMedia(box);
 }

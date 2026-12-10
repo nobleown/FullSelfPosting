@@ -781,7 +781,7 @@ function trendState(insight, pl) {
     analyzed_at: insight.updated_at, note: ageH <= 6.5 ? null : `최신 분석을 새로 하지 못해 ${Math.round(ageH)}시간 전 분석을 썼어요` };
 }
 
-async function generate(ownerId, productId, { actually_used = false, extra = '', style, comment_template, persona, reference_ids, format } = {}) {
+async function generate(ownerId, productId, { actually_used = false, extra = '', style, comment_template, persona, reference_ids, format, use_reviews } = {}) {
   const p = products.getOwned(productId, ownerId);
   const aff = db.J(p.affiliate, {});
   if (!aff.shorten_url) throw new AppError('VALIDATION', { message: '파트너스 링크가 아직 생성되지 않았습니다.', hint: '쿠팡 매칭 단계에서 동일 상품을 선택하면 자동으로 생성됩니다.' });
@@ -805,7 +805,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   }
   // 1) 최신 쇼핑 스레드: 6시간마다 원리 분석(약 2원) + 이 상품과 가까운 최근 인기 글
   let insight = null;
-  try { insight = await hooks.ensure(ownerId, { maxAgeH: 6 }); } catch { insight = hooks.get(ownerId); }
+  try { insight = await hooks.ensure(ownerId, { maxAgeH: 6, freshH: 1 }); } catch { insight = hooks.get(ownerId); } // 새 글이 모였으면 1시간만 지나도 다시 분석
   const pl = trends.pool(ownerId, { product: p });
   const trend = trendState(insight, pl);
   const refs = pickReferences(ownerId, productId, reference_ids, pl);
@@ -817,7 +817,10 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   const usedFrames = [...new Set(recentFirst.map((x) => humanize.hookFrame(x)?.label).filter(Boolean))];
   const recentLast = creativeSvc.recentLastLines(ownerId, productId, 8);
   const ownBodies = recentBodies(ownerId, productId, 100);
-  const bestReviews = reviewsSvc.forWriting(p); // 쿠팡 베스트 리뷰가 충분하면 본문의 기초 (없거나 부족하면 지금 방식)
+  // 쿠팡 베스트 리뷰: 본문 만들기에서 "쿠팡 베스트 리뷰로 쓰기"를 체크했고 리뷰가 충분할 때만 본문의 기초 (아니면 지금 방식)
+  const reviewsOn = use_reviews !== undefined ? !!use_reviews : reviewsSvc.optedIn(p);
+  if (use_reviews !== undefined && reviewsOn !== reviewsSvc.optedIn(p)) products.patch(ownerId, productId, { options: { use_reviews: reviewsOn } }); // 체크 상태를 이 상품에 기억
+  const bestReviews = reviewsOn ? reviewsSvc.forWriting(p) : null;
   const someReviews = reviewsSvc.current(p);
   const hookProof = [...hooks.proofFacts(p), ...reviewsSvc.proof(bestReviews)];
   const forced = format && PATTERNS[format] ? format : null;
@@ -878,6 +881,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
     `- 마무리 예: ${humanize.endingExamples(per.tone)} 같은 결(설정한 말투 그대로).`,
     '',
     `[첫 댓글 맨 위 한 줄 — comment_hooks 3개. [광고] 표시·링크·공정위 문구는 서버가 넣어요]`,
+    insight?.comment_style?.length ? `- 요즘 인기 쇼핑 글 작성자의 첫 댓글 흐름(원리만, 문장은 가져오지 않기): ${insight.comment_style.join(' / ')}` : '',
     `- 본문을 읽은 사람이 바로 아래 링크를 눌러 보고 싶게, 한 줄 25자 안팎(최대 30자), 이모지·해시태그 없이, 본문과 같은 말투(${per.tone}). 본문 문장 반복 금지, 장점은 확인된 것만.${{ haeyo: ' 해요체 예) "실내에서 탈 거 찾던 집이라면 여기예요", "조카 선물 고민 중이셨다면 여기서 끝날 것 같아요"', plain: ' 정보체 예) "실내용 탈것 찾던 집이라면 여기", "튼튼함+귀여움 둘 다 챙긴 붕붕카"' }[humanize.toneOf(per.tone).register] || ` 예) ${Object.values(COMMENT_FORMATS).slice(0, 2).map((x) => `"${x.ex}"`).join(' / ')}`}`,
     '',
     '[출력] analysis(불편·공감할 사람·순간·셀링포인트·감정, 짧게) · benchmark(요즘 흐름에서 가져온 원리: 첫 문장·전개·말투·마무리) · strategy(한 문장) · candidates(angle·text) · comment_hooks(angle·text) · topic(10자 이내)',
@@ -979,7 +983,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
     comment_hook_options: hooksAll.filter((h) => h.text).map((h) => ({ text: h.text, angle: h.angle || null, score: h.score ?? null, ok: h.ok && !h.fail })).sort((x, y) => (y.ok - x.ok) || ((y.score ?? -1) - (x.score ?? -1))).slice(0, 5),
     trend, analysis: r1.json.analysis || lastJson.analysis || null, strategy: String(r1.json.strategy || lastJson.strategy || '').slice(0, 300) || null,
     basis: bestReviews ? 'reviews' : 'default', reviews_used: bestReviews ? bestReviews.items.length : 0,
-    basis_note: bestReviews ? `쿠팡 베스트 리뷰 ${bestReviews.items.length}개를 기초로 썼어요` : someReviews?.items?.length ? `리뷰가 ${someReviews.items.length}개라 부족해서(${reviewsSvc.MIN_REVIEWS}개·${reviewsSvc.MIN_CHARS}자 이상 필요) 지금 방식으로 썼어요` : null,
+    basis_note: bestReviews ? `쿠팡 베스트 리뷰 ${bestReviews.items.length}개를 기초로 썼어요` : !reviewsOn ? null : someReviews?.items?.length ? `리뷰가 ${someReviews.items.length}개라 부족해서(${reviewsSvc.MIN_REVIEWS}개·${reviewsSvc.MIN_CHARS}자 이상 필요) 지금 방식으로 썼어요` : '쿠팡 베스트 리뷰로 쓰기를 켰지만 넣은 리뷰가 없어 지금 방식으로 썼어요',
     hook_proof: hookProof, comment_template: tpl, topic: r1.json.topic || lastJson.topic || null, generated_by: r1.model, generated_at: db.now(), cost_krw: totalKrw,
     benchmark: r1.json.benchmark || lastJson.benchmark || null, creative: creative ? { angle_id: creative.angle_id, label: creative.label, reason: creative.reason } : null, comment_parts: commentParts,
     references: refs.map((x) => ({ id: x.id, username: x.username, like_count: x.like_count })), reference_posts: refs.length,

@@ -294,8 +294,12 @@ async function threadsUserPosts(ownerId, userId) {
 }
 /** Threads 글의 댓글 본문 */
 async function threadsComments(ownerId, postId) {
+  return (await threadsCommentsDetailed(ownerId, postId)).map((c) => c.text);
+}
+/** Threads 글의 댓글 (쓴 사람 포함: 글쓴이가 직접 단 첫 댓글을 고르려고) */
+async function threadsCommentsDetailed(ownerId, postId) {
   const body = await get(ownerId, '/api/v1/threads/web/fetch_post_comments', { post_id: postId });
-  return findThreadsPosts(body).filter((p) => p.remote_id !== String(postId)).map((p) => p.text).filter(Boolean);
+  return findThreadsPosts(body).filter((p) => p.remote_id !== String(postId) && p.text).map((p) => ({ text: p.text, username: p.username || null, posted_at: p.posted_at || null }));
 }
 /** Instagram 계정 정보: 팔로워 수 */
 async function igUserInfo(ownerId, username) {
@@ -401,4 +405,4 @@ async function xhsComments(ownerId, noteId) {
   return out;
 }
 
-module.exports = { cnNum, findAwemes, normalizeAweme, findXhsPosts, threadsUserInfo, threadsUserPosts, threadsComments, igUserInfo, igUserPosts, igComments, douyinSearch, douyinLowFan, douyinComments, xhsSearchNotes, xhsComments, searchInstagram, findInstagramPosts, normalizeInstagramPost, test, searchThreads, threadsPostDetail, searchXhs, searchDouyin, findThreadsPosts, normalizeThreadsPost, findXhsNotes, findDouyinVideos, findCursor, toIso };
+module.exports = { cnNum, findAwemes, normalizeAweme, findXhsPosts, threadsUserInfo, threadsUserPosts, threadsComments, threadsCommentsDetailed, igUserInfo, igUserPosts, igComments, douyinSearch, douyinLowFan, douyinComments, xhsSearchNotes, xhsComments, searchInstagram, findInstagramPosts, normalizeInstagramPost, test, searchThreads, threadsPostDetail, searchXhs, searchDouyin, findThreadsPosts, normalizeThreadsPost, findXhsNotes, findDouyinVideos, findCursor, toIso };

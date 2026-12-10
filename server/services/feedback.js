@@ -45,11 +45,12 @@ function perfScore(r) {
 function performance(ownerId, { days = 60 } = {}) {
   const since = new Date(Date.now() - days * 86400000).toISOString();
   const until = new Date(Date.now() - 86400000).toISOString();
-  const rows = db.all(`SELECT pj.post_text, pm.views, pm.likes, pm.replies, pm.reposts, pm.quotes, pm.shares, cm.clicks, cm.orders
+  const cp = require('./metrics').coupangByPost(ownerId);
+  const rows = db.all(`SELECT pj.id, pj.post_text, pm.views, pm.likes, pm.replies, pm.reposts, pm.quotes, pm.shares
       FROM publication_jobs pj JOIN post_metrics pm ON pm.kind = 'shop' AND pm.ref_id = pj.id
-      LEFT JOIN coupang_metrics cm ON cm.owner_id = pj.owner_id AND cm.product_id = pj.product_id
       WHERE pj.owner_id = ? AND pj.platform_post_id IS NOT NULL AND pj.published_at >= ? AND pj.published_at <= ? AND pm.views IS NOT NULL
-      ORDER BY pj.published_at DESC LIMIT 100`, ownerId, since, until);
+      ORDER BY pj.published_at DESC LIMIT 100`, ownerId, since, until)
+    .map((r) => ({ ...r, clicks: cp.get(r.id)?.clicks ?? null, orders: cp.get(r.id)?.orders ?? null }));
   if (rows.length < 5) return null;
   const list = rows.map((r) => ({ first: firstLine(r.post_text), views: r.views, likes: r.likes || 0, replies: r.replies || 0, reposts: (r.reposts || 0) + (r.quotes || 0) + (r.shares || 0),
     clicks: r.clicks ?? null, orders: r.orders ?? null, score: perfScore(r) })).filter((x) => x.first).sort((a, b) => b.score - a.score);

@@ -9,7 +9,7 @@ const { logError } = require('./logs');
 /**
  * 성과 측정 + 학습
  * - Threads 인사이트: 내가 올린 쇼핑글·일상글의 조회·좋아요·댓글·리포스트·인용·공유 (threads_manage_insights 권한 필요)
- * - 쿠팡 리포트: 글(상품)마다 다른 subId 로 만든 파트너스 링크의 클릭·주문·수수료
+ * - 쿠팡 리포트: 날짜·채널 아이디·상품별 클릭·주문·수수료 → 글이 올라간 날부터 그 상품의 다음 글 전까지 그 글에 센다
  * - 요약: 글·콘셉트·계정·시간대별 성과 → 콘셉트 고르기와 예약 시간 추천에 반영
  * 게시 후 3일은 3시간마다, 30일까지는 하루 1번 갱신. 권한이 없으면 계정에 표시하고 다시 시도하지 않음(24시간).
  */
@@ -81,32 +81,115 @@ async function syncThreads(now = Date.now()) {
   return n;
 }
 
-/** 쿠팡 리포트 → subId 별 클릭·주문·수수료 합계 (최근 30일). 채널 아이디(연결 화면) 별, 예전 링크는 ta{상품ID} 별 */
+/** 쿠팡 리포트 → subId 별 클릭·주문·수수료 합계 (최근 30일) + 날짜·subId·상품별 행(글별 클릭용).
+ * 클릭 리포트에는 상품 번호가 ctag 로, 주문 리포트에는 productId 로 들어 있다 (글 단위 정보는 없다) */
 const num = (...v) => { for (const x of v) { const n = Number(x); if (x != null && Number.isFinite(n)) return n; } return 0; };
+const kstYmd = (ms) => new Date(ms + 9 * 3600000).toISOString().slice(0, 10).replace(/-/g, '');
+const subOf = (x) => String(x.subId ?? x.subid ?? '').trim();
+const keyOf = (v) => String(v ?? '').trim();
+const MAX_PAGES = 20;
 async function syncCoupang(ownerId, now = Date.now()) {
-  const ymd = (ms) => new Date(ms + 9 * 3600000).toISOString().slice(0, 10).replace(/-/g, '');
-  const start = ymd(now - 29 * 86400000); const end = ymd(now);
+  const start = kstYmd(now - 29 * 86400000); const end = kstYmd(now);
   const coupang = require('../providers/coupang');
   const agg = new Map();
   const add = (sub, k, v) => { if (!sub) return; const a = agg.get(sub) || { clicks: 0, orders: 0, gmv: 0, commission: 0 }; a[k] += v; agg.set(sub, a); };
+  const day = new Map();
+  const addDay = (x, key, vals) => {
+    const date = String(x.date ?? x.orderDate ?? '').replace(/\D/g, '').slice(0, 8);
+    if (date.length !== 8) return;
+    const sub = subOf(x); const k = keyOf(key); const id = `${sub}\t${k}\t${date}`;
+    const a = day.get(id) || { sub, key: k, date, clicks: 0, orders: 0, gmv: 0, commission: 0 };
+    for (const [f, v] of Object.entries(vals)) a[f] += v;
+    day.set(id, a);
+  };
+  let clickRows = 0; let complete = true;
   for (const [kind, apply] of [
-    ['clicks', (x) => add(x.subId || x.subid, 'clicks', num(x.click, x.clicks, x.clickCount))],
-    ['orders', (x) => { add(x.subId || x.subid, 'orders', num(x.orderCount, x.quantity, x.orders, 1)); add(x.subId || x.subid, 'gmv', num(x.gmv, x.orderPrice, x.saleAmount)); }],
-    ['commission', (x) => add(x.subId || x.subid, 'commission', num(x.commission, x.commissionAmount))],
+    ['clicks', (x) => { clickRows++; const c = num(x.click, x.clicks, x.clickCount); add(subOf(x), 'clicks', c); addDay(x, x.ctag, { clicks: c }); }],
+    ['orders', (x) => {
+      const o = num(x.orderCount, x.quantity, x.orders, 1); const g = num(x.gmv, x.orderPrice, x.saleAmount);
+      add(subOf(x), 'orders', o); add(subOf(x), 'gmv', g);
+      addDay(x, x.productId ?? x.ctag, { orders: o, gmv: g, commission: num(x.commission, x.commissionAmount) });
+    }],
+    ['commission', (x) => add(subOf(x), 'commission', num(x.commission, x.commissionAmount))],
   ]) {
-    for (let page = 0; page < 5; page++) {
+    for (let page = 0; page < MAX_PAGES; page++) {
       const rows = await coupang.report(ownerId, kind, start, end, page);
       rows.forEach(apply);
       if (rows.length < 100) break;
+      if (page === MAX_PAGES - 1 && kind !== 'commission') complete = false;
     }
   }
+  const at = iso(now);
   for (const [sub, a] of agg) {
     const pid = /^ta(\d+)$/.exec(sub)?.[1];
     db.run(`INSERT INTO coupang_metrics (owner_id, sub_id, product_id, clicks, orders, gmv, commission, period, fetched_at) VALUES (?,?,?,?,?,?,?,?,?)
             ON CONFLICT(owner_id, sub_id) DO UPDATE SET clicks = excluded.clicks, orders = excluded.orders, gmv = excluded.gmv, commission = excluded.commission, period = excluded.period, fetched_at = excluded.fetched_at`,
-    ownerId, sub, pid ? Number(pid) : null, Math.round(a.clicks), Math.round(a.orders), Math.round(a.gmv), Math.round(a.commission), `${start}-${end}`, iso(now));
+    ownerId, sub, pid ? Number(pid) : null, Math.round(a.clicks), Math.round(a.orders), Math.round(a.gmv), Math.round(a.commission), `${start}-${end}`, at);
   }
+  // 날짜별 행: 다 받았으면 이 기간을 통째로 바꾸고(쿠팡이 무효 클릭을 빼는 경우), 덜 받았으면 받은 것만 덮어쓴다. 기간 밖 예전 행은 남겨 둔다
+  if (complete) db.run('DELETE FROM coupang_daily WHERE owner_id = ? AND date >= ? AND date <= ?', ownerId, start, end);
+  for (const a of day.values()) {
+    db.run(`INSERT INTO coupang_daily (owner_id, sub_id, product_key, date, clicks, orders, gmv, commission, fetched_at) VALUES (?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(owner_id, sub_id, product_key, date) DO UPDATE SET clicks = excluded.clicks, orders = excluded.orders, gmv = excluded.gmv, commission = excluded.commission, fetched_at = excluded.fetched_at`,
+    ownerId, a.sub, a.key, a.date, Math.round(a.clicks), Math.round(a.orders), Math.round(a.gmv), Math.round(a.commission), at);
+  }
+  const keys = new Set([...day.values()].filter((a) => /^\d+$/.test(a.key)).map((a) => a.key));
+  db.run(`INSERT INTO coupang_sync (owner_id, period, click_rows, product_keys, fetched_at) VALUES (?,?,?,?,?)
+          ON CONFLICT(owner_id) DO UPDATE SET period = excluded.period, click_rows = excluded.click_rows, product_keys = excluded.product_keys, fetched_at = excluded.fetched_at`,
+  ownerId, `${start}-${end}`, clickRows, keys.size, at);
+  const mine = new Set(postLinks(ownerId).map((p) => p.cpid).filter(Boolean));
+  console.log(`[metrics] 쿠팡 리포트 #${ownerId} ${start}~${end}: 클릭 ${clickRows}행 · 상품별 ${keys.size}종 · 내 글 상품과 맞음 ${[...keys].filter((k) => mine.has(k)).length}종${complete ? '' : ' · 일부만 받음'}`);
   return agg.size;
+}
+
+/** 게시한 쇼핑글마다 붙은 쿠팡 링크의 상품 번호·채널 아이디 (최근 1000개) */
+function postLinks(ownerId) {
+  return db.all(`SELECT pj.id, pj.product_id, pj.published_at, json_extract(p.affiliate, '$.coupang_product_id') AS cpid, json_extract(p.affiliate, '$.sub_id') AS sub,
+        json_extract(p.affiliate, '$.original_url') AS url, (SELECT c.coupang_product_id FROM coupang_candidates c WHERE c.id = p.matched_candidate_id) AS cand
+      FROM publication_jobs pj JOIN products p ON p.id = pj.product_id
+      WHERE pj.owner_id = ? AND pj.platform_post_id IS NOT NULL AND pj.published_at IS NOT NULL ORDER BY pj.published_at DESC LIMIT 1000`, ownerId)
+    .map((r) => ({ id: r.id, product_id: r.product_id, published_at: r.published_at, sub: String(r.sub || '').trim(),
+      cpid: keyOf(r.cpid) || /\/vp\/products\/(\d+)/.exec(String(r.url || ''))?.[1] || keyOf(r.cand) || null }));
+}
+
+/**
+ * 글별 쿠팡 클릭·주문. 쿠팡 리포트는 글이 아니라 "날짜 × 채널 아이디 × 상품"으로만 알려주므로,
+ * 같은 상품·같은 채널 아이디 링크의 클릭을 글이 올라간 날(KST)부터 그 상품의 다음 글이 올라가기 전날까지 그 글에 센다.
+ * 같은 날 같은 상품 글이 여러 개면 나눌 수 없어 합계를 함께 보여준다(shared = 글 수). 리포트를 받은 적 없으면 모름(null).
+ */
+function coupangByPost(ownerId) {
+  const out = new Map();
+  if (!db.one('SELECT 1 FROM coupang_sync WHERE owner_id = ?', ownerId)) return out;
+  const groups = new Map();
+  for (const p of postLinks(ownerId)) {
+    if (!p.cpid) continue;
+    const k = `${p.sub}\t${p.cpid}`;
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push({ ...p, day: kstYmd(new Date(p.published_at).getTime()) });
+  }
+  for (const [k, list] of groups) {
+    const [sub, key] = k.split('\t');
+    const rows = db.all('SELECT date, clicks, orders, gmv, commission FROM coupang_daily WHERE owner_id = ? AND sub_id = ? AND product_key = ?', ownerId, sub, key);
+    const dates = [...new Set(list.map((p) => p.day))].sort();
+    dates.forEach((d, i) => {
+      const next = dates[i + 1] || '99999999';
+      const s = { clicks: 0, orders: 0, gmv: 0, commission: 0 };
+      for (const r of rows) if (r.date >= d && r.date < next) for (const f of Object.keys(s)) s[f] += r[f] || 0;
+      const same = list.filter((p) => p.day === d);
+      for (const p of same) out.set(p.id, { ...s, shared: same.length, window: `${k}\t${d}` });
+    });
+  }
+  return out;
+}
+
+/** 쿠팡 리포트 상태: 마지막으로 받은 때 + 이 기간 내 글 링크(같은 채널 아이디) 전체 클릭 */
+function coupangStatus(ownerId, since) {
+  const s = db.one('SELECT period, click_rows, product_keys, fetched_at FROM coupang_sync WHERE owner_id = ?', ownerId);
+  if (!s) return { synced: false, has_key: !!creds.resolve(ownerId, 'coupang', { required: false }) };
+  const subs = [...new Set(postLinks(ownerId).map((p) => p.sub))];
+  const ph = subs.map(() => '?').join(',');
+  const channel = subs.length ? db.one(`SELECT COALESCE(SUM(clicks), 0) AS c FROM coupang_daily WHERE owner_id = ? AND date >= ? AND sub_id IN (${ph})`, ownerId, kstYmd(new Date(since).getTime()), ...subs).c : 0;
+  return { synced: true, fetched_at: s.fetched_at, period: s.period, channel_clicks: channel };
 }
 
 let lastCoupang = new Map();
@@ -131,20 +214,21 @@ async function tick(now = Date.now()) {
 const score = (m) => (m.views || 0) + (m.likes || 0) * 10 + (m.replies || 0) * 20 + (m.reposts || 0) * 25 + (m.quotes || 0) * 20 + (m.shares || 0) * 25;
 
 function shopRows(ownerId, since) {
+  const cp = coupangByPost(ownerId);
   return db.all(`SELECT pj.id, pj.product_id, pj.account_id, pj.published_at, pj.permalink, pj.post_text, p.title, p.attributes, p.affiliate,
         ta.username AS account_username, ta.label AS account_label,
         pm.views, pm.likes, pm.replies, pm.reposts, pm.quotes, pm.shares, pm.error AS metrics_error, pm.fetched_at,
-        cm.clicks, cm.orders, cm.gmv, cm.commission,
         (SELECT COUNT(*) FROM media_assets ma WHERE ma.product_id = pj.product_id AND ma.ai_generated = 1 AND ma.include_in_post = 1 AND ma.deleted_at IS NULL) AS ai_images
       FROM publication_jobs pj JOIN products p ON p.id = pj.product_id
       LEFT JOIN threads_accounts ta ON ta.id = pj.account_id
       LEFT JOIN post_metrics pm ON pm.kind = 'shop' AND pm.ref_id = pj.id
-      LEFT JOIN coupang_metrics cm ON cm.owner_id = pj.owner_id AND cm.product_id = pj.product_id
       WHERE pj.owner_id = ? AND pj.platform_post_id IS NOT NULL AND pj.published_at >= ? ORDER BY pj.published_at DESC LIMIT 200`, ownerId, since)
     .map((r) => {
       const cr = db.J(r.attributes, {}).creative || {};
-      return { ...r, attributes: undefined, affiliate: undefined, post_text: String(r.post_text || '').split('\n')[0].slice(0, 60), angle_id: cr.angle_id || null, angle_label: cr.label || null,
-        hour_kst: r.published_at ? (new Date(r.published_at).getUTCHours() + 9) % 24 : null, score: score(r) };
+      const c = cp.get(r.id);
+      const x = { ...r, clicks: c ? c.clicks : null, orders: c ? c.orders : null, gmv: c ? c.gmv : null, commission: c ? c.commission : null, coupang_shared: c && c.shared > 1 ? c.shared : null };
+      return { ...x, attributes: undefined, affiliate: undefined, post_text: String(r.post_text || '').split('\n')[0].slice(0, 60), angle_id: cr.angle_id || null, angle_label: cr.label || null,
+        hour_kst: r.published_at ? (new Date(r.published_at).getUTCHours() + 9) % 24 : null, score: score(x), coupang_window: c ? c.window : null };
     });
 }
 
@@ -183,17 +267,21 @@ function summary(ownerId, { days = 30 } = {}) {
         WHERE dp.owner_id = ? AND dp.status = 'published' AND dp.published_at >= ? ORDER BY dp.published_at DESC LIMIT 100`, ownerId, since)
     .map((r) => ({ ...r, post_text: String(r.post_text || '').split('\n')[0].slice(0, 60) }));
   const sum = (k, list = rows) => list.reduce((a, r) => a + (r[k] || 0), 0);
+  // 같은 날 같은 상품 글(합계를 함께 보여주는 글)은 쿠팡 수치를 한 번만 더한다
+  const seen = new Set();
+  const once = rows.filter((r) => r.coupang_window && !seen.has(r.coupang_window) && seen.add(r.coupang_window));
   const accs = accounts.list(ownerId);
   return {
     days,
-    totals: { posts: rows.length, views: sum('views'), likes: sum('likes'), replies: sum('replies'), reposts: sum('reposts'), clicks: sum('clicks'), orders: sum('orders'), commission: sum('commission'),
+    totals: { posts: rows.length, views: sum('views'), likes: sum('likes'), replies: sum('replies'), reposts: sum('reposts'), clicks: sum('clicks', once), orders: sum('orders', once), commission: sum('commission', once),
       daily_posts: daily.length, daily_views: sum('views', daily), daily_likes: sum('likes', daily) },
-    posts: rows, daily,
+    daily,
     by_angle: groupBy(rows, 'angle_id', (r) => r.angle_label || r.angle_id),
     by_account: groupBy(rows, 'account_id', (r) => r.account_label || (r.account_username ? `@${r.account_username}` : `계정 #${r.account_id}`)),
     best_hours: bestHours(ownerId, rows),
     permissions: accs.map((a) => ({ id: a.id, display: a.display, insights: db.J(db.one('SELECT meta FROM threads_accounts WHERE id = ?', a.id)?.meta, {}).insights || 'unknown' })),
-    coupang_tracked: !!db.one("SELECT 1 FROM products WHERE owner_id = ? AND json_extract(affiliate, '$.sub_id') IS NOT NULL LIMIT 1", ownerId),
+    coupang: coupangStatus(ownerId, since),
+    posts: rows.map(({ coupang_window, ...r }) => r),
   };
 }
 
@@ -204,4 +292,4 @@ function angleHints(ownerId) {
   return { best: g.slice(0, 2), worst: g.slice(-1) };
 }
 
-module.exports = { parseInsights, syncThreads, syncCoupang, tick, summary, bestHours, angleHints, score, METRICS };
+module.exports = { parseInsights, syncThreads, syncCoupang, coupangByPost, coupangStatus, postLinks, tick, summary, bestHours, angleHints, score, METRICS };

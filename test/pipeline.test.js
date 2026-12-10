@@ -1820,8 +1820,10 @@ test('성과 측정: Threads 인사이트(조회·반응) + 쿠팡 subId 클릭�
   let mk = mockFetch([[/graph\.threads\.net.*\/me/, (u) => json(200, new URL(u).searchParams.get('access_token') === TK ? { id: '901', username: 'perf.one' } : { id: '902', username: 'perf.two' })]]);
   const a1 = await accounts.add(U, { access_token: TK }); const a2 = await accounts.add(U, { access_token: TK2 });
   mk.restore();
-  const mkProduct = (title, angle) => Number(db.run("INSERT INTO products (owner_id, title, affiliate, attributes) VALUES (?, ?, ?, ?)", U, title, JSON.stringify({ sub_id: 'tax', shorten_url: 'x' }), JSON.stringify({ creative: { angle_id: angle, label: angle === 'price_shock' ? '가격 반전' : '일상 장면' } })).lastInsertRowid);
-  const p1 = mkProduct('가습기', 'price_shock'); const p2 = mkProduct('행거', 'daily_scene');
+  const mkProduct = (title, angle, cpid) => Number(db.run("INSERT INTO products (owner_id, title, affiliate, attributes) VALUES (?, ?, ?, ?)", U, title, JSON.stringify({ sub_id: 'Threadss', shorten_url: 'x', coupang_product_id: cpid }), JSON.stringify({ creative: { angle_id: angle, label: angle === 'price_shock' ? '가격 반전' : '일상 장면' } })).lastInsertRowid);
+  const p1 = mkProduct('가습기', 'price_shock', '111'); const p2 = mkProduct('행거', 'daily_scene', '222');
+  const ymd = (ms) => new Date(ms + 9 * 3600000).toISOString().slice(0, 10).replace(/-/g, '');
+  const today = ymd(Date.now()); const early = ymd(Date.now() - 10 * 86400000);
   const pub = (pid, acc, post) => Number(db.run("INSERT INTO publication_jobs (product_id, owner_id, account_id, post_text, scheduled_at, dedupe_key, publication_status, platform_post_id, published_at) VALUES (?,?,?,?,?,?, 'published', ?, ?)",
     pid, U, acc, '글', db.now(), `mt-${pid}-${acc}`, post, new Date(Date.now() - 2 * 3600000).toISOString()).lastInsertRowid);
   pub(p1, a1.id, 'P1'); pub(p2, a2.id, 'P2');
@@ -1829,18 +1831,25 @@ test('성과 측정: Threads 인사이트(조회·반응) + 쿠팡 subId 클릭�
   mk = mockFetch([
     [/graph\.threads\.net\/v1\.0\/P1\/insights/, () => json(200, { data: [{ name: 'views', values: [{ value: 5000 }] }, { name: 'likes', values: [{ value: 120 }] }, { name: 'replies', values: [{ value: 30 }] }] })],
     [/graph\.threads\.net\/v1\.0\/P2\/insights/, () => json(400, { error: { message: '(#10) Application does not have permission for this action', type: 'OAuthException', code: 10 } })],
-    [/reports\/clicks/, () => json(200, { rCode: '0', data: [{ date: '20261201', subId: `ta${p1}`, click: 150 }, { date: '20261201', subId: `ta${p2}`, click: 3 }, { date: '20261201', subId: null, click: 9 }] })],
-    [/reports\/orders/, () => json(200, { rCode: '0', data: [{ subId: `ta${p1}`, orderCount: 4, gmv: 120000 }] })],
-    [/reports\/commission/, () => json(200, { rCode: '0', data: [{ subId: `ta${p1}`, commission: 3600 }] })],
+    // 쿠팡 클릭 리포트: 날짜·채널 아이디·ctag(상품 번호)·클릭 (글 단위 정보 없음), 주문 리포트: productId
+    [/reports\/clicks/, () => json(200, { rCode: '0', data: [{ date: today, trackingCode: 'AF1', subId: 'Threadss', addtag: '400', ctag: '111', click: 150 }, { date: today, subId: 'Threadss', addtag: '400', ctag: '222', click: 3 },
+      { date: early, subId: 'Threadss', addtag: '400', ctag: '111', click: 7 }, { date: today, subId: null, addtag: '400', ctag: 'HOME', click: 9 }] })],
+    [/reports\/orders/, () => json(200, { rCode: '0', data: [{ date: today, subId: 'Threadss', productId: 111, quantity: 4, gmv: 120000, commission: 3600 }] })],
+    [/reports\/commission/, () => json(200, { rCode: '0', data: [{ date: today, subId: 'Threadss', commission: 3600 }] })],
   ]);
   assert.ok(await metrics.syncThreads() >= 2);
   assert.equal(db.one('SELECT COUNT(*) AS c FROM post_metrics WHERE owner_id = ?', U).c, 2);
-  assert.ok(await metrics.syncCoupang(U) >= 2);
+  assert.equal(metrics.summary(U).posts[0].clicks, null, '쿠팡 리포트를 받기 전에는 클릭 모름(—)');
+  assert.equal(metrics.summary(U).coupang.synced, false);
+  assert.ok(await metrics.syncCoupang(U) >= 1);
   mk.restore();
   const s = metrics.summary(U);
-  assert.equal(s.totals.views, 5000); assert.equal(s.totals.clicks, 153); assert.equal(s.totals.orders, 4); assert.equal(s.totals.commission, 3600);
+  assert.equal(s.totals.views, 5000); assert.equal(s.totals.clicks, 153, '글 올리기 전 클릭(7)·글에 없는 링크(9)는 빼고'); assert.equal(s.totals.orders, 4); assert.equal(s.totals.commission, 3600);
   const row = s.posts.find((x) => x.product_id === p1);
-  assert.deepEqual([row.views, row.likes, row.clicks, row.angle_label], [5000, 120, 150, '가격 반전']);
+  assert.deepEqual([row.views, row.likes, row.clicks, row.orders, row.angle_label], [5000, 120, 150, 4, '가격 반전']);
+  assert.equal(s.posts.find((x) => x.product_id === p2).clicks, 3);
+  assert.equal(s.coupang.synced, true); assert.equal(s.coupang.channel_clicks, 160, '같은 채널 아이디 전체 클릭(글 전 클릭 포함)');
+  assert.equal(db.one('SELECT click_rows FROM coupang_sync WHERE owner_id = ?', U).click_rows, 4);
   assert.equal(s.by_angle[0].label, '가격 반전', '성과 좋은 콘셉트가 위로');
   assert.equal(s.permissions.find((p) => p.id === a2.id).insights, 'missing_permission', '권한 없는 계정 표시');
   assert.equal(s.permissions.find((p) => p.id === a1.id).insights, 'granted');
@@ -1850,6 +1859,49 @@ test('성과 측정: Threads 인사이트(조회·반응) + 쿠팡 subId 클릭�
   await metrics.syncThreads();
   mk2.restore();
   assert.deepEqual(db.all('SELECT fetched_at FROM post_metrics WHERE owner_id = ? ORDER BY id', U).map((r) => r.fetched_at), before);
+  creds.remove(U, 'coupang');
+});
+
+test('글별 쿠팡 클릭: 같은 상품을 다시 올리면 그날부터 새 글에 세고, 같은 날 같은 상품 글은 합계 · 다른 채널 아이디 클릭은 빼고 · 다시 받아도 두 번 안 셈', async () => {
+  const metrics = require('../server/services/metrics');
+  const U = 825; const DAY = 86400000;
+  db.run("INSERT OR IGNORE INTO users (id, email, name, password_hash, role) VALUES (?, 'cp@x.co', 'c', 'x', 'member')", U);
+  const ymd = (ms) => new Date(ms + 9 * 3600000).toISOString().slice(0, 10).replace(/-/g, '');
+  const d = (k) => ymd(Date.now() - k * DAY);
+  const prod = (aff) => Number(db.run('INSERT INTO products (owner_id, title, affiliate) VALUES (?, ?, ?)', U, '상품', JSON.stringify(aff)).lastInsertRowid);
+  const pA = prod({ sub_id: 'Ch', shorten_url: 'x', coupang_product_id: '555' });
+  const pB = prod({ sub_id: 'Ch', shorten_url: 'y', original_url: 'https://www.coupang.com/vp/products/777' });
+  const pC = prod({});
+  let n = 0;
+  const pub = (pid, daysAgo) => Number(db.run("INSERT INTO publication_jobs (product_id, owner_id, post_text, scheduled_at, dedupe_key, publication_status, platform_post_id, published_at) VALUES (?,?,?,?,?, 'published', ?, ?)",
+    pid, U, '글', db.now(), `cpw-${++n}`, `CPW${n}`, new Date(Date.now() - daysAgo * DAY).toISOString()).lastInsertRowid);
+  const j1 = pub(pA, 6); const j2 = pub(pA, 3); const j3 = pub(pA, 3); const j4 = pub(pB, 1); const j5 = pub(pC, 1);
+  assert.equal(metrics.coupangByPost(U).size, 0, '리포트를 받기 전에는 모름');
+  creds.save(U, 'coupang', { access_key: 'ak-test', secret_key: 'sk-test' });
+  const clicks = [[7, 'Ch', '555', 5], [6, 'Ch', '555', 10], [4, 'Ch', '555', 20], [3, 'Ch', '555', 30], [1, 'Ch', '555', 40], [3, 'Other', '555', 99], [0, 'Ch', '777', 2]]
+    .map(([k, subId, ctag, click]) => ({ date: d(k), trackingCode: 'AF1', subId, addtag: '400', ctag, click }));
+  const mk = mockFetch([
+    [/reports\/clicks/, () => json(200, { rCode: '0', data: clicks })],
+    [/reports\/orders/, () => json(200, { rCode: '0', data: [{ date: d(1), subId: 'Ch', productId: 555, quantity: 1, gmv: 30000, commission: 900 }] })],
+    [/reports\/commission/, () => json(200, { rCode: '0', data: [] })],
+  ]);
+  await metrics.syncCoupang(U);
+  await metrics.syncCoupang(U);
+  mk.restore();
+  const m = metrics.coupangByPost(U);
+  assert.equal(m.get(j1).clicks, 30, '첫 글: 올린 날부터 다시 올리기 전날까지 (올리기 전 클릭 5·다른 채널 99 제외)');
+  assert.deepEqual([m.get(j2).clicks, m.get(j2).orders, m.get(j2).shared], [70, 1, 2], '같은 날 다시 올린 두 글: 합계를 함께');
+  assert.equal(m.get(j3).clicks, 70);
+  assert.equal(m.get(j4).clicks, 2, '상품 번호가 없으면 원래 상품 주소에서 찾음');
+  assert.equal(m.has(j5), false, '쿠팡 링크 없는 글은 모름');
+  const s = metrics.summary(U);
+  assert.equal(s.totals.clicks, 102, '같은 날 같은 상품 글의 합계는 한 번만 더함');
+  assert.equal(s.totals.orders, 1);
+  assert.equal(s.posts.find((x) => x.id === j2).coupang_shared, 2);
+  assert.equal(s.posts.find((x) => x.id === j1).coupang_shared, null);
+  assert.equal(s.posts.find((x) => x.id === j5).clicks, null);
+  assert.equal(s.posts[0].coupang_window, undefined, '내부 키는 응답에서 뺌');
+  assert.equal(s.coupang.channel_clicks, 107, '채널 Ch 전체 (다른 채널 제외)');
   creds.remove(U, 'coupang');
 });
 
@@ -3744,12 +3796,13 @@ test('최신 쇼핑 스레드: 24시간→72시간→7일로 넓혀 30개 이상
   // 내 계정 성과: 게시한 지 하루 지난 글 5개 이상 → 잘된 3개·덜 된 2개 (쿠팡 클릭·주문 반영)
   assert.equal(fb.performance(U), null);
   for (let i = 0; i < 6; i++) {
-    const pid = Number(db.run("INSERT INTO products (owner_id, title, stage) VALUES (?, ?, 'publish')", U, `성과 ${i}`).lastInsertRowid);
+    const pid = Number(db.run("INSERT INTO products (owner_id, title, stage, affiliate) VALUES (?, ?, 'publish', ?)", U, `성과 ${i}`, JSON.stringify({ sub_id: 'sub0', coupang_product_id: `90${i}` })).lastInsertRowid);
     const jid = Number(db.run("INSERT INTO publication_jobs (product_id, owner_id, post_text, scheduled_at, dedupe_key, publication_status, platform_post_id, published_at) VALUES (?,?,?,?,?, 'published', ?, ?)",
       pid, U, `성과 글 ${i}번 첫 줄\n둘째 줄`, db.now(), `perf-${i}`, `pp${i}`, new Date(Date.now() - 3 * 86400000).toISOString()).lastInsertRowid);
     db.run("INSERT INTO post_metrics (owner_id, kind, ref_id, views, likes, replies, reposts, quotes, shares) VALUES (?, 'shop', ?, ?, ?, ?, 0, 0, 0)", U, jid, 100 * (i + 1), i, i);
-    if (i === 0) db.run("INSERT INTO coupang_metrics (owner_id, sub_id, product_id, clicks, orders) VALUES (?, 'sub0', ?, 40, 2)", U, pid);
+    if (i === 0) db.run("INSERT INTO coupang_daily (owner_id, sub_id, product_key, date, clicks, orders, fetched_at) VALUES (?, 'sub0', '900', ?, 40, 2, ?)", U, new Date(Date.now() - 2 * 86400000 + 9 * 3600000).toISOString().slice(0, 10).replace(/-/g, ''), db.now());
   }
+  db.run('INSERT INTO coupang_sync (owner_id, fetched_at) VALUES (?, ?)', U, db.now());
   const perf = fb.performance(U);
   assert.equal(perf.posts, 6);
   assert.equal(perf.best[0].first, '성과 글 0번 첫 줄', '조회는 적어도 쿠팡 주문이 난 글이 1위');

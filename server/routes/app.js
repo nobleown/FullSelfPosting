@@ -721,6 +721,11 @@ r.get('/publications', (req, res) => res.json({ items: publisher.list(uid(req)) 
 r.post('/media/publish', auth.requireFeature('publish'), (req, res) => res.json({ publication: publisher.schedule(uid(req), int(req.body.product_id), req.body) }));
 r.post('/publications/:id/retry', (req, res) => res.json({ publication: publisher.retry(uid(req), int(req.params.id)) }));
 r.post('/publications/:id/cancel', (req, res) => res.json({ publication: publisher.cancel(uid(req), int(req.params.id)) }));
+r.get('/publications/:id/edit', (req, res) => res.json(publisher.editInfo(uid(req), int(req.params.id))));
+r.patch('/publications/:id', a(async (req, res) => res.json(await publisher.edit(uid(req), int(req.params.id), {
+  media_asset_ids: req.body.media_asset_ids, post_text: req.body.post_text, comment_text: req.body.comment_text, link_url: req.body.link_url,
+  actually_used: typeof req.body.actually_used === 'boolean' ? req.body.actually_used : undefined,
+}))));
 r.post('/publications/:id/reschedule', (req, res) => res.json({ publication: publisher.reschedule(uid(req), int(req.params.id), req.body.scheduled_at) }));
 r.post('/publications/:id/resolve', (req, res) => res.json({ publication: publisher.resolveVerify(uid(req), int(req.params.id), req.body) }));
 

@@ -56,6 +56,30 @@ function schedule(ownerId, productId, { scheduled_at, media_asset_ids, post_text
   const when = scheduled_at ? new Date(scheduled_at) : new Date();
   if (Number.isNaN(when.getTime())) throw new AppError('VALIDATION', { message: '예약 시간이 올바르지 않습니다.' });
   const ids = videoFirst(ownerId, (media_asset_ids || []).map(Number));
+  const hasAi = checkMedia(ownerId, p, ids);
+  const aff = db.J(p.affiliate, {});
+  const v = writer.validateDraft({ post_text, comment_text, actually_used, link_url: aff.shorten_url, hasAiMedia: hasAi, reviews: !!require('./reviews').forWriting(p) });
+  if (!v.ok) {
+    const first = v.issues[0];
+    throw new AppError(first.code, { message: first.message, detail: v.issues.slice(1).map((i) => i.message).join(' / ') || undefined });
+  }
+  const dedupe = dedupeKey(ownerId, productId, ids, post_text, accountId);
+  const dup = db.one('SELECT * FROM publication_jobs WHERE dedupe_key = ?', dedupe);
+  if (dup) {
+    if (dup.publication_status === 'published' || dup.publication_status === 'comment_failed') throw new AppError('ALREADY_PUBLISHED', { detail: dup.permalink || dup.platform_post_id });
+    if (dup.publication_status !== 'cancelled') throw new AppError('CONFLICT', { message: '같은 내용의 예약이 이미 있습니다.', detail: `예약 #${dup.id}` });
+    db.run('DELETE FROM publication_jobs WHERE id = ?', dup.id);
+  }
+  const r = db.run(`INSERT INTO publication_jobs (product_id, owner_id, media_asset_ids, post_text, comment_text, scheduled_at, dedupe_key, account_id, actually_used) VALUES (?,?,?,?,?,?,?,?,?)`,
+    productId, ownerId, db.S(ids), post_text, writer.stripLegacyCommentLines(comment_text) || null, when.toISOString(), dedupe, accountId, actually_used ? 1 : 0);
+  products.patch(ownerId, productId, { stage: 'schedule' });
+  return decorate(db.one('SELECT * FROM publication_jobs WHERE id = ?', r.lastInsertRowid));
+}
+
+const dedupeKey = (ownerId, productId, ids, postText, accountId) => crypto.createHash('sha256').update([ownerId, productId, ids.join(','), postText, accountId || ''].join('|')).digest('hex');
+
+/** 게시할 미디어 확인 (예약·예약 고치기 공통). AI 소재가 있으면 true */
+function checkMedia(ownerId, p, ids) {
   if (ids.length > 20) throw new AppError('CAROUSEL_LIMIT');
   if (new Set(ids).size !== ids.length) throw new AppError('VALIDATION', { message: '같은 소재가 중복 포함되었습니다.' });
   let hasAi = false;
@@ -70,23 +94,7 @@ function schedule(ownerId, productId, { scheduled_at, media_asset_ids, post_text
     }
   }
   if (ids.length && !config.publicBaseUrl.startsWith('https://')) throw new AppError('MEDIA_URL_NOT_PUBLIC');
-  const aff = db.J(p.affiliate, {});
-  const v = writer.validateDraft({ post_text, comment_text, actually_used, link_url: aff.shorten_url, hasAiMedia: hasAi, reviews: !!require('./reviews').forWriting(p) });
-  if (!v.ok) {
-    const first = v.issues[0];
-    throw new AppError(first.code, { message: first.message, detail: v.issues.slice(1).map((i) => i.message).join(' / ') || undefined });
-  }
-  const dedupe = crypto.createHash('sha256').update([ownerId, productId, ids.join(','), post_text, accountId || ''].join('|')).digest('hex');
-  const dup = db.one('SELECT * FROM publication_jobs WHERE dedupe_key = ?', dedupe);
-  if (dup) {
-    if (dup.publication_status === 'published' || dup.publication_status === 'comment_failed') throw new AppError('ALREADY_PUBLISHED', { detail: dup.permalink || dup.platform_post_id });
-    if (dup.publication_status !== 'cancelled') throw new AppError('CONFLICT', { message: '같은 내용의 예약이 이미 있습니다.', detail: `예약 #${dup.id}` });
-    db.run('DELETE FROM publication_jobs WHERE id = ?', dup.id);
-  }
-  const r = db.run(`INSERT INTO publication_jobs (product_id, owner_id, media_asset_ids, post_text, comment_text, scheduled_at, dedupe_key, account_id) VALUES (?,?,?,?,?,?,?,?)`,
-    productId, ownerId, db.S(ids), post_text, writer.stripLegacyCommentLines(comment_text) || null, when.toISOString(), dedupe, accountId);
-  products.patch(ownerId, productId, { stage: 'schedule' });
-  return decorate(db.one('SELECT * FROM publication_jobs WHERE id = ?', r.lastInsertRowid));
+  return hasAi;
 }
 
 function setState(id, patch) {
@@ -366,6 +374,125 @@ function reschedule(ownerId, id, when) {
   return decorate(db.one('SELECT * FROM publication_jobs WHERE id = ?', id));
 }
 
+// ── 예약한 글 고치기 (예약 관리 화면): 미디어·본문·댓글·쿠팡 링크 ──
+const EDITABLE = ['scheduled', 'failed']; // 게시 전 (게시 실패는 고친 뒤 재시도)
+const COUPANG_LINK = /https?:\/\/(?:link\.coupang\.com|coupa\.ng)\/[^\s"'<>)\]]+/g;
+/** 이 예약 글에 들어 있는 쿠팡파트너스 링크 (댓글 → 본문 → 상품 링크 순) */
+function jobLink(job, p) {
+  return String(job.comment_text || '').match(COUPANG_LINK)?.[0] || String(job.post_text || '').match(COUPANG_LINK)?.[0] || db.J(p?.affiliate, {}).shorten_url || null;
+}
+/** 고칠 수 있는 항목: 예약됨·게시 실패 → 전부, 게시 완료·댓글 실패 → 댓글·쿠팡 링크만 */
+function editableParts(job) {
+  if (job.platform_post_id) return job.publication_status === 'comment_failed' ? ['comment', 'link'] : [];
+  return EDITABLE.includes(job.publication_status) ? ['media', 'post', 'comment', 'link'] : [];
+}
+
+/** 이 예약 글을 쓴 사람이 상품을 실제로 써 봤는지 (예약 때 값, 예전 예약은 상품 초안 값) */
+const usedOf = (job, p) => (job.actually_used != null ? !!job.actually_used : !!db.J(p.draft, {}).actually_used);
+
+/** 예약 고치기 화면용: 지금 내용 + 고를 수 있는 이 상품의 미디어 */
+function editInfo(ownerId, id) {
+  const job = getOwned(ownerId, id);
+  const p = products.getOwned(job.product_id, ownerId);
+  const media = assets.listForProduct(p.id, ownerId)
+    .filter((a) => a.kind !== 'scene_ref' && assets.POSTABLE_RIGHTS.includes(a.rights_status) && a.validation_status !== 'fail' && (!a.ai_generated || ['pass', 'approved'].includes(a.validation_status)))
+    .map((a) => ({ id: a.id, asset_type: a.asset_type, kind: a.kind, thumb_url: a.thumb_url, duration: a.duration, ai_generated: !!a.ai_generated, width: a.width, height: a.height, frame_of: a.frame_of || null }));
+  return {
+    publication: job, parts: editableParts(job), product: { id: p.id, title: p.title }, media, link: jobLink(job, p), actually_used: usedOf(job, p),
+    link_mode: require('./linkimport').canImport(p), max_post: writer.MAX_POST,
+  };
+}
+
+/**
+ * 예약한 글 고치기. 바꾼 항목만 보내면 된다 { media_asset_ids, post_text, comment_text, link_url }.
+ * 예약할 때와 같은 검사(미디어 권리·검수, 광고 표시·링크, 써 보지 않은 경험)를 다시 하고,
+ * 미디어·본문을 바꾸면 만들어 둔 Threads 컨테이너를 버리고 게시할 때 새로 만든다.
+ */
+async function edit(ownerId, id, patch = {}) {
+  const job = getOwned(ownerId, id);
+  const parts = editableParts(job);
+  const want = [['media', patch.media_asset_ids], ['post', patch.post_text ?? patch.actually_used], ['comment', patch.comment_text], ['link', patch.link_url]].filter(([, v]) => v !== undefined).map(([k]) => k);
+  if (!want.length) throw new AppError('VALIDATION', { message: '바꿀 내용이 없어요.' });
+  if (!parts.length) throw new AppError('CONFLICT', { message: '이미 게시가 시작된 글은 고칠 수 없어요.' });
+  const blocked = want.filter((k) => !parts.includes(k));
+  if (blocked.length) throw new AppError('CONFLICT', { message: '이미 Threads에 올라간 글이라 댓글·쿠팡 링크만 고칠 수 있어요.' });
+  if (job.lock_until && job.lock_until > db.now()) throw new AppError('CONFLICT', { message: '지금 게시를 처리하는 중이에요. 잠시 후 다시 시도해 주세요.' });
+  const p = products.getOwned(job.product_id, ownerId);
+  const warnings = [];
+  let ids = job.media_asset_ids;
+  let post = job.post_text;
+  let comment = job.comment_text || '';
+  let link = jobLink(job, p);
+  if (patch.media_asset_ids !== undefined) {
+    if (!Array.isArray(patch.media_asset_ids)) throw new AppError('VALIDATION', { message: '미디어 목록이 올바르지 않아요.' });
+    ids = videoFirst(ownerId, patch.media_asset_ids.map(Number));
+  }
+  let hasAi = false;
+  if (!job.platform_post_id) { // 이미 올라간 글(댓글만 고침)은 미디어를 다시 보지 않음
+    const gone = ids.filter((x) => !db.one('SELECT id FROM media_assets WHERE id = ? AND deleted_at IS NULL', x));
+    if (gone.length) throw new AppError('VALIDATION', { message: `예약에 넣은 미디어(#${gone.join(', #')})가 지워졌어요.`, hint: '"미디어 변경"에서 다시 골라 주세요.' });
+    hasAi = checkMedia(ownerId, p, ids);
+  }
+  if (patch.post_text !== undefined) {
+    post = String(patch.post_text || '').replace(/\r\n?/g, '\n').trim();
+    if (!post) throw new AppError('VALIDATION', { message: '본문이 비어 있어요.' });
+  }
+  if (patch.comment_text !== undefined) comment = writer.stripLegacyCommentLines(String(patch.comment_text || '').replace(/\r\n?/g, '\n').trim());
+  if (patch.link_url !== undefined) {
+    const coupang = require('../providers/coupang');
+    let r;
+    try { r = await coupang.readLink(patch.link_url); } catch (e) {
+      throw new AppError('PROVIDER_NETWORK', { provider: 'coupang', message: '쿠팡 링크를 열어 보지 못했어요.', hint: '잠시 후 다시 시도해 주세요.', detail: e.message });
+    }
+    if (!r || !r.partner) throw new AppError('VALIDATION', { message: '쿠팡파트너스에서 만든 링크를 넣어 주세요.', hint: '예: https://link.coupang.com/a/abc123 (쿠팡 상품 주소는 수익이 잡히지 않아요)' });
+    if (!r.productId) throw new AppError('VALIDATION', { message: '이 링크에서 쿠팡 상품 번호를 찾지 못했어요.', hint: '상품 페이지로 가는 링크인지 확인해 주세요. 검색 결과·기획전 링크는 쓸 수 없어요.' });
+    if (!r.lptag) throw new AppError('VALIDATION', { message: '파트너스 태그가 없는 링크예요. 이 링크로는 수익이 잡히지 않아요.', hint: '쿠팡파트너스 사이트에서 만든 상품 링크를 넣어 주세요.' });
+    const old = link;
+    const has = (t) => old && String(t || '').includes(old);
+    if (!has(comment) && !has(post)) throw new AppError('VALIDATION', { message: '글에서 바꿀 쿠팡 링크를 찾지 못했어요.', hint: '"댓글 변경"에서 링크를 직접 넣어 주세요.' });
+    const swap = (t) => String(t || '').split(old).join(r.url);
+    comment = swap(comment);
+    post = swap(post);
+    link = r.url;
+    const li = require('./linkimport');
+    const mine = li.myLptag(ownerId);
+    const theirs = String(r.lptag || '').match(/^AF\d+/i)?.[0]?.toUpperCase() || null;
+    if (mine && theirs && mine !== theirs) warnings.push(`이 링크의 파트너스 태그(${theirs})가 연결된 쿠팡파트너스 API 계정의 태그와 달라요. 다른 계정에서 만든 링크면 수익이 이 계정으로 잡히지 않아요.`);
+    const cpid = String(db.J(p.affiliate, {}).coupang_product_id || db.J(p.affiliate, {}).original_url?.match?.(/\/vp\/products\/(\d+)/)?.[1] || '');
+    if (cpid && cpid !== String(r.productId)) warnings.push(`이 상품에 연결된 쿠팡 상품(${cpid})과 다른 상품(${r.productId})의 링크예요. 성과 메뉴의 쿠팡 클릭은 상품에 연결된 쿠팡 상품 기준으로 모여요.`);
+  }
+  const used = patch.actually_used !== undefined ? !!patch.actually_used : usedOf(job, p);
+  const v = writer.validateDraft({ post_text: post, comment_text: comment, actually_used: used, link_url: link, hasAiMedia: hasAi, reviews: !!require('./reviews').forWriting(p) });
+  if (!v.ok) {
+    const first = v.issues[0];
+    throw new AppError(first.code, { message: first.message, detail: v.issues.slice(1).map((i) => i.message).join(' / ') || undefined });
+  }
+  const changes = {};
+  const c = job.platform_container_ids || {};
+  const mediaChanged = ids.join(',') !== job.media_asset_ids.join(',');
+  if (mediaChanged || post !== job.post_text) { // 본문 글자가 바뀌면(본문에 링크가 있어 링크만 바꾼 경우 포함) 컨테이너도 새로
+    const dedupe = dedupeKey(ownerId, p.id, ids, post, job.account_id);
+    const dup = db.one('SELECT * FROM publication_jobs WHERE dedupe_key = ? AND id != ?', dedupe, id);
+    if (dup) {
+      if (dup.publication_status !== 'cancelled') throw new AppError('CONFLICT', { message: '같은 내용의 예약이 이미 있어요.', detail: `예약 #${dup.id}` });
+      db.run('DELETE FROM publication_jobs WHERE id = ?', dup.id);
+    }
+    Object.assign(changes, { media_asset_ids: db.S(ids), post_text: post, dedupe_key: dedupe, platform_container_ids: {} });
+  }
+  if (comment !== (job.comment_text || '')) {
+    changes.comment_text = comment || null;
+    if (!changes.platform_container_ids) { // 댓글만 바꿈: 만들어 둔 댓글 컨테이너만 버림 (본문 사진은 그대로)
+      delete c.comment; delete c.comment_next; delete c.comment_tries;
+      changes.platform_container_ids = c;
+    }
+  }
+  if (patch.actually_used !== undefined && (job.actually_used == null || !!job.actually_used !== used)) changes.actually_used = used ? 1 : 0;
+  if (!Object.keys(changes).length) return { publication: job, warnings, changed: [] };
+  setState(id, changes);
+  console.log(`[publish] 예약 고침 #${id} (상품 #${p.id}): ${want.join(', ')}`);
+  return { publication: decorate(db.one('SELECT * FROM publication_jobs WHERE id = ?', id)), warnings, changed: want };
+}
+
 function getOwned(ownerId, id) {
   const p = db.one('SELECT * FROM publication_jobs WHERE id = ?', id);
   if (!p || p.owner_id !== ownerId) throw new AppError('NOT_FOUND');
@@ -392,4 +519,4 @@ async function tick() {
   }
 }
 
-module.exports = { commentImage, COMMENT, videoFirst, schedule, process, retry, resolveVerify, cancel, reschedule, list, getOwned, tick, STATUS_LABEL, decorate };
+module.exports = { commentImage, COMMENT, videoFirst, schedule, edit, editInfo, editableParts, jobLink, process, retry, resolveVerify, cancel, reschedule, list, getOwned, tick, STATUS_LABEL, decorate };

@@ -4957,3 +4957,85 @@ test('쿠팡 베스트 리뷰: 캡처·붙여넣기 → 리뷰만 저장(중복�
     assert.equal(reviews.clear(U, pid).reviews, null);
   } finally { mk.restore(); creds.remove(U, 'gemini'); }
 });
+
+// 사용자 요청 2026-12-10: 예약 관리에서 예약한 글의 미디어·본문·댓글·쿠팡 링크를 바로 고치기
+test('예약 고치기: 미디어·본문·댓글·쿠팡 링크 (같은 검사·컨테이너 새로·게시 후엔 댓글·링크만)', async () => {
+  const publisher = require('../server/services/publisher');
+  const pid = Number(db.run("INSERT INTO products (owner_id, title, affiliate, draft) VALUES (?, '예약 고치기', ?, ?)", OWNER,
+    JSON.stringify({ shorten_url: 'https://link.coupang.com/a/E1', coupang_product_id: '5001' }), JSON.stringify({ actually_used: false })).lastInsertRowid);
+  const img = async (name, color, rights = 'owned') => assets.saveBuffer({ ownerId: OWNER, productId: pid, buffer: makeImage(dir, name, color), kind: 'original_image', sourceType: 'upload', rights });
+  const i1 = await img('ed1.jpg', 'red');
+  const i2 = await img('ed2.jpg', 'blue');
+  const bad = await img('ed3.jpg', 'green', 'unverified');
+  const disc = settings.getSection('publishing').disclosure_text;
+  const comment = `[광고]\n이거 찾던 집이면 여기\n\nhttps://link.coupang.com/a/E1\n\n${disc}`;
+  const pub = publisher.schedule(OWNER, pid, { media_asset_ids: [i1.id], post_text: '현관이 늘 복잡한 집\n\n벽에 붙이면 바닥이 비어요', comment_text: comment, scheduled_at: new Date(Date.now() + 86400000).toISOString() });
+  assert.equal(db.one('SELECT actually_used FROM publication_jobs WHERE id = ?', pub.id).actually_used, 0, '예약할 때 실사용 여부를 남김');
+
+  // 고치기 화면 정보: 게시할 수 있는 미디어만, 지금 링크
+  const info = publisher.editInfo(OWNER, pub.id);
+  assert.deepEqual(info.parts, ['media', 'post', 'comment', 'link']);
+  assert.deepEqual(info.media.map((a) => a.id).sort(), [i1.id, i2.id].sort(), '권리 확인 안 된 사진은 고를 수 없음');
+  assert.equal(info.link, 'https://link.coupang.com/a/E1');
+
+  // 미디어: 고른 순서대로 · 만들어 둔 컨테이너는 버림
+  db.run('UPDATE publication_jobs SET platform_container_ids = ? WHERE id = ?', JSON.stringify({ items: { [i1.id]: 'old-container' } }), pub.id);
+  let r = await publisher.edit(OWNER, pub.id, { media_asset_ids: [i2.id, i1.id] });
+  assert.deepEqual(r.publication.media_asset_ids, [i2.id, i1.id]);
+  assert.deepEqual(r.publication.platform_container_ids, {}, '컨테이너 새로');
+  assert.notEqual(r.publication.dedupe_key, pub.dedupe_key);
+  await assert.rejects(publisher.edit(OWNER, pub.id, { media_asset_ids: [bad.id] }), (e) => e.code === 'RIGHTS_UNVERIFIED');
+
+  // 본문: 같은 검사 (써 보지 않았는데 쓴 기간 → 막음)
+  r = await publisher.edit(OWNER, pub.id, { post_text: '현관 바닥이 늘 신발 차지인 집\r\n\r\n벽에 붙이면 바닥이 비어요  ' });
+  assert.equal(r.publication.post_text, '현관 바닥이 늘 신발 차지인 집\n\n벽에 붙이면 바닥이 비어요');
+  await assert.rejects(publisher.edit(OWNER, pub.id, { post_text: '벌써 3주째인데 안 질려요\n\n현관이 넓어졌어요' }), (e) => e.code === 'FAKE_REVIEW_RISK');
+  await assert.rejects(publisher.edit(OWNER, pub.id, { post_text: '   ' }), (e) => e.code === 'VALIDATION');
+  // 실제로 써 봤다고 체크하면 경험 표현도 저장 (예약에 남김) → 다시 끄면 그 본문은 막힘
+  assert.equal(publisher.editInfo(OWNER, pub.id).actually_used, false);
+  r = await publisher.edit(OWNER, pub.id, { post_text: '벌써 3주째인데 안 질려요\n\n현관이 넓어졌어요', actually_used: true });
+  assert.equal(db.one('SELECT actually_used FROM publication_jobs WHERE id = ?', pub.id).actually_used, 1);
+  await assert.rejects(publisher.edit(OWNER, pub.id, { actually_used: false }), (e) => e.code === 'FAKE_REVIEW_RISK');
+  r = await publisher.edit(OWNER, pub.id, { post_text: '현관 바닥이 늘 신발 차지인 집\n\n벽에 붙이면 바닥이 비어요', actually_used: false });
+  assert.equal(publisher.editInfo(OWNER, pub.id).actually_used, false);
+
+  // 댓글: 링크·광고 문구를 지우면 막음
+  r = await publisher.edit(OWNER, pub.id, { comment_text: comment.replace('이거 찾던 집이면 여기', '현관 좁은 집이면 여기') });
+  assert.ok(r.publication.comment_text.includes('현관 좁은 집이면 여기'));
+  await assert.rejects(publisher.edit(OWNER, pub.id, { comment_text: `[광고]\n여기\n\n${disc}` }), (e) => e.code === 'POST_TEXT_INVALID' && /링크/.test(e.message));
+  await assert.rejects(publisher.edit(OWNER, pub.id, { comment_text: '[광고]\nhttps://link.coupang.com/a/E1' }), (e) => e.code === 'DISCLOSURE_MISSING');
+
+  // 쿠팡 링크: 파트너스 링크만, 본문·댓글 속 링크를 모두 바꿈 · 다른 상품이면 안내
+  const mk = mockFetch([
+    [/link\.coupang\.com\/a\/E2/, () => new Response(null, { status: 302, headers: { location: 'https://www.coupang.com/vp/products/5002?itemId=1&lptag=AF5559999&subid=Threadss' } })],
+    [/link\.coupang\.com\/a\/NOTAG/, () => new Response(null, { status: 302, headers: { location: 'https://www.coupang.com/vp/products/5001' } })],
+  ]);
+  try {
+    r = await publisher.edit(OWNER, pub.id, { link_url: ' https://link.coupang.com/a/E2 ' });
+    assert.ok(r.publication.comment_text.includes('https://link.coupang.com/a/E2') && !r.publication.comment_text.includes('/a/E1'), r.publication.comment_text);
+    assert.ok(r.warnings.some((w) => w.includes('다른 상품(5002)')), JSON.stringify(r.warnings));
+    assert.equal(publisher.editInfo(OWNER, pub.id).link, 'https://link.coupang.com/a/E2');
+    await assert.rejects(publisher.edit(OWNER, pub.id, { link_url: 'https://www.coupang.com/vp/products/5001' }), (e) => e.code === 'VALIDATION' && /파트너스/.test(e.message));
+    await assert.rejects(publisher.edit(OWNER, pub.id, { link_url: 'https://link.coupang.com/a/NOTAG' }), (e) => e.code === 'VALIDATION' && /태그/.test(e.message));
+    await assert.rejects(publisher.edit(OWNER, pub.id, { link_url: 'https://example.com/a/1' }), (e) => e.code === 'VALIDATION');
+  } finally { mk.restore(); }
+
+  // 게시 처리 중이면 막음
+  db.run('UPDATE publication_jobs SET lock_until = ? WHERE id = ?', new Date(Date.now() + 60000).toISOString(), pub.id);
+  await assert.rejects(publisher.edit(OWNER, pub.id, { post_text: '다른 본문이에요\n\n바닥이 비어요' }), (e) => e.code === 'CONFLICT' && /처리하는 중/.test(e.message));
+  db.run('UPDATE publication_jobs SET lock_until = NULL WHERE id = ?', pub.id);
+  await assert.rejects(publisher.edit(OWNER, pub.id, {}), (e) => e.code === 'VALIDATION');
+  await assert.rejects(publisher.edit(OWNER + 99, pub.id, { post_text: 'x' }), (e) => e.code === 'NOT_FOUND');
+
+  // 본문은 올라갔는데 댓글 실패: 댓글·링크만, 댓글 컨테이너만 버림(본문 사진은 그대로)
+  db.run("UPDATE publication_jobs SET publication_status = 'comment_failed', platform_post_id = 'P1', platform_container_ids = ? WHERE id = ?", JSON.stringify({ items: { a: 1 }, comment: 'c-old', comment_tries: 3, comment_image: i2.id }), pub.id);
+  assert.deepEqual(publisher.editInfo(OWNER, pub.id).parts, ['comment', 'link']);
+  await assert.rejects(publisher.edit(OWNER, pub.id, { post_text: '고친 본문\n\n바닥이 비어요' }), (e) => e.code === 'CONFLICT' && /댓글·쿠팡 링크만/.test(e.message));
+  db.run('UPDATE media_assets SET deleted_at = ? WHERE id = ?', db.now(), i1.id); // 이미 올라간 글의 미디어가 지워져도 댓글은 고칠 수 있음
+  r = await publisher.edit(OWNER, pub.id, { comment_text: r.publication.comment_text.replace('현관 좁은 집이면 여기', '신발 정리 고민이면 여기') });
+  assert.deepEqual(r.publication.platform_container_ids, { items: { a: 1 }, comment_image: i2.id }, '댓글 컨테이너만 새로');
+  assert.equal(r.publication.publication_status, 'comment_failed', '"댓글만 재시도"는 사용자가 누름');
+  db.run("UPDATE publication_jobs SET publication_status = 'published' WHERE id = ?", pub.id);
+  assert.deepEqual(publisher.editInfo(OWNER, pub.id).parts, []);
+  await assert.rejects(publisher.edit(OWNER, pub.id, { comment_text: 'x' }), (e) => e.code === 'CONFLICT');
+});

@@ -701,6 +701,7 @@ async function judge(ownerId, provider, { posts, comments, facts, tone, actually
     `[작성자 실사용] ${actuallyUsed ? '써 봄(1인칭 사용 경험 가능)' : '써 보지 않음(사용 경험을 지어내면 탈락)'}`,
     insight?.summary ? `[요즘 반응 좋은 글의 공통점] ${insight.summary}` : '',
     '[좋은 글] 정리된 리뷰·광고 같지 않고 사람이 툭 적은 혼잣말·일기 같은 글, 장면 하나(언제·어디서·무슨 행동·한마디 대사)가 구체적인 글, 첫 줄이 짧고 센 글. 무난하게 특징을 나열한 글은 70점대.',
+    `[사용자가 고른 잘 되는 첫 줄 — 이런 결(만든 사람 소환·반어 경고·선물 지정·아는 사람들의 이유·장소 미션·정답 제시·착각 반전·불편 고백 등)을 이 상품에 맞게 살린 첫 줄은 hook 25점 이상, 이 상품과 안 맞는 예시 문장을 통째로 옮긴 첫 줄은 relevance·fresh 를 낮게] ${hooks.FIRST_LINE_EXAMPLES.map((e) => `"${e.replace(/\n/g, ' ')}"`).join(' / ')}`,
     '',
     '[본문 채점 기준]',
     `- hook (0~${RUBRIC.hook}): 첫 문장만 읽고도 멈추는가. 설명보다 감정·불편·궁금증·반응이 먼저인가`,
@@ -709,7 +710,7 @@ async function judge(ownerId, provider, { posts, comments, facts, tone, actually
     `- click (0~${RUBRIC.click}): 끝까지 읽고 이 물건을 더 알아보고 싶어지는가`,
     `- fresh (0~${RUBRIC.fresh}): 흔한 쇼핑 글·다른 후보와 다른 각도와 표현인가`,
     `- trend (0~${RUBRIC.trend}): 요즘 반응 좋은 글의 말투·전개와 맞는가`,
-    '- fail: 다음 중 하나면 이유를 짧게, 아니면 빈 문자열 — 써 보지 않았는데 사용 경험을 지어냄, 확인되지 않은 효능·성능 단정, 가격·할인 단정, 확인된 특징과 다른 내용',
+    '- fail: 다음 중 하나면 이유를 짧게, 아니면 빈 문자열 — 써 보지 않았는데 사용 경험을 지어냄, 확인되지 않은 효능·성능 단정, 가격·할인 단정, 확인된 특징과 다른 내용, 근거 없는 화제성(특정 사람들이 실제로 쓴다·난리 났다)·판매처(특정 매장에서 판다) 단정',
     '- note: 가장 아쉬운 점 20자 이내',
     '',
     '[첫 댓글 첫 줄 채점] score 0~100: 본문을 읽은 사람이 아래 링크를 눌러 보고 싶어지는가 + 자연스러움 + 정확함. fail 은 위와 같은 기준.',
@@ -815,6 +816,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   if (!linkMode) { try { creative = await creativeSvc.ensure(ownerId, productId); } catch { creative = null; } }
   const recentFirst = creativeSvc.recentFirstLines(ownerId, productId, 10);
   const usedFrames = [...new Set(recentFirst.map((x) => humanize.hookFrame(x)?.label).filter(Boolean))];
+  const recentTypes = [...new Set(recentFirst.map((x) => humanize.hookFrame(x)?.id).filter(Boolean))]; // 최근 글에서 쓴 첫 줄 유형 → 이번엔 빼고 보여 줌
   const recentLast = creativeSvc.recentLastLines(ownerId, productId, 8);
   const ownBodies = recentBodies(ownerId, productId, 100);
   // 쿠팡 베스트 리뷰: 본문 만들기에서 "쿠팡 베스트 리뷰로 쓰기"를 체크했고 리뷰가 충분할 때만 본문의 기초 (아니면 지금 방식)
@@ -856,8 +858,10 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
     '- 정리된 리뷰·광고 말고 혼잣말·일기 같은 날것의 말투. 짧은 단독 글이 반응이 제일 좋아요.',
     '- 장면 하나를 구체적으로: 언제·어디서·무슨 행동(예: 설거지하다 돌아봤는데, 커피가 식기 전에)이나 한마디 대사로. 포인트를 다 나열하지 말고 1~2개만 장면으로 보여 주기.',
     '- 첫 줄은 짧고 세게(감정·반전·솔직한 고백·대사). 끝은 짧은 감상 한마디나 진짜 궁금한 질문 하나로, 억지 질문·재촉은 빼기.',
-    `- ${CANDIDATES}개는 서로 다른 각도로(혼잣말·공감·대사로 시작·짧고 세게·솔직한 고백 등 이 상품에 맞는 것). 같은 첫 단어·같은 마무리 반복 금지.`,
+    `- ${CANDIDATES}개는 서로 다른 첫 줄 유형·각도로(아래 [잘 되는 첫 줄 유형] 참고). 같은 첫 단어·같은 마무리 반복 금지.`,
     '',
+    // 사용자가 고른 잘 되는 첫 줄 유형 (포맷을 직접 고른 글은 그 포맷을 따름)
+    ...(forced ? [] : hooks.firstLinePrompt({ actuallyUsed: actually_used, hasProof: hookProof.length > 0, avoid: recentTypes, perfTypes: perf?.types, candidates: CANDIDATES })),
     `[작성자] 말투 ${per.tone}${per.age !== '무관' ? ` · ${per.age}` : ''}${per.gender !== '무관' ? ` · ${per.gender}` : ''}${per.job !== '무관' ? ` · ${per.job}` : ''}`,
     ...humanize.tonePrompt(per.tone),
     actually_used
@@ -876,7 +880,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
     '[꼭 지킬 것]',
     `- ${shape.minLines}~${shape.maxLines}줄(3~4줄 권장), 공백 포함 ${shape.max}자 이내(줄바꿈 제외). 첫 줄 다음에 빈 줄 하나는 괜찮아요.`,
     '- 상품명·가격·파는 곳·링크·해시태그는 쓰지 않기. "댓글 봐"·"정보는 댓글에"·"👇" 같은 댓글·링크 안내는 본문 어디에도 쓰지 마세요(링크·정보는 첫 댓글에 자동으로 달려요).',
-    `- 광고투("강력 추천"·"인생템"·"꼭 사세요"·"여러분") 금지. 확인 안 된 효능·숫자는 지어내지 않기.${bestReviews ? ' 리뷰 문장을 12자 이상 그대로 옮기지 않기.' : ''}`,
+    `- 광고투("강력 추천"·"인생템"·"꼭 사세요"·"여러분") 금지(첫 줄의 장소 미션형 "○○에서 보이면 무조건 집어 오세요"는 괜찮지만, 끝에서 사라고 재촉하지 않기). 확인 안 된 효능·숫자는 지어내지 않기.${bestReviews ? ' 리뷰 문장을 12자 이상 그대로 옮기지 않기.' : ''}`,
     bestReviews ? '- 소문처럼 들리는 말투("~다더라"·"~래")는 리뷰를 말할 때만, "후기 보니까"처럼 출처를 붙여서.' : '- 전해 들은 말투("~다더라"·"~래"·"~대"·"~다고 하더라") 금지. 본 것에 대한 반응은 "보니까"·"~더라"로.',
     `- 마무리 예: ${humanize.endingExamples(per.tone)} 같은 결(설정한 말투 그대로).`,
     '',

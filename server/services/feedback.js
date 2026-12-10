@@ -55,7 +55,20 @@ function performance(ownerId, { days = 60 } = {}) {
   const list = rows.map((r) => ({ first: firstLine(r.post_text), views: r.views, likes: r.likes || 0, replies: r.replies || 0, reposts: (r.reposts || 0) + (r.quotes || 0) + (r.shares || 0),
     clicks: r.clicks ?? null, orders: r.orders ?? null, score: perfScore(r) })).filter((x) => x.first).sort((a, b) => b.score - a.score);
   if (list.length < 5) return null;
-  return { posts: list.length, clicks_tracked: list.some((x) => x.clicks != null), best: list.slice(0, 3), worst: list.slice(-2) };
+  // 첫 줄 유형별 반응 (사용자가 고른 유형·자주 쓰는 틀): 평균 점수 좋은 순
+  const humanize = require('./humanize');
+  const byType = new Map();
+  for (const x of list) {
+    const f = humanize.hookFrame(x.first);
+    x.type = f?.id || null;
+    if (!f) continue;
+    const t = byType.get(f.id) || { id: f.id, label: require('./hooks').typeLabel(f.id) || f.label, n: 0, sum: 0 };
+    t.n += 1; t.sum += x.score;
+    byType.set(f.id, t);
+  }
+  const mean = list.reduce((s, x) => s + x.score, 0) / list.length;
+  const types = [...byType.values()].map((t) => ({ id: t.id, label: t.label, n: t.n, avg: Math.round((t.sum / t.n) * 10) / 10, good: t.sum / t.n > mean })).sort((a, b) => b.avg - a.avg);
+  return { posts: list.length, clicks_tracked: list.some((x) => x.clicks != null), best: list.slice(0, 3), worst: list.slice(-2), types };
 }
 
 module.exports = { KINDS, record, prefs, performance, perfScore, firstLine };

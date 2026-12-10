@@ -47,6 +47,56 @@ const HOOK_TYPES = {
 /** 예시 문장 (베끼기 검사용: 예시 문장을 그대로 쓰지 않게) */
 const EXAMPLE_TEXTS = Object.values(HOOK_TYPES).map((h) => h.ex.replace(/⏎/g, '\n'));
 
+/**
+ * 잘 되는 첫 줄 유형 (사용자가 고른 실제 첫 줄 22개, 2026-12-10).
+ * 예시 문장을 그대로 쓰는 게 아니라 "왜 멈추게 되는지(why)"와 틀(tpl)을 이 상품에 맞게 바꿔 쓰고, 최신 흐름 분석과 함께 고른다.
+ * id 는 humanize.HOOK_FRAMES 와 같음 → 내 계정에서 유형별 반응 집계·최근에 쓴 유형 반복 방지.
+ *  - used: 써 본 경험이 들어가는 틀 → 써 보지 않았으면 alt 처럼 앞으로의 일·상상으로 (공정위 추천·보증 심사지침)
+ *  - proof: 집단이 실제로 쓴다·난리 났다는 주장 → [화제성 근거]가 없으면 alt 처럼 단정하지 않기
+ */
+const FIRST_LINE_HOOKS = [
+  { id: 'maker', label: '만든 사람 소환', why: '제품 대신 만든 사람을 탓하거나 칭찬해 광고 티 없이 감탄', tpl: '이거 만든 사람 잡아와요 ⏎ (이유) / 이거 ○○가 만든 게 분명해요', ex: ['이거 만든 사람 잡아와요 ⏎ 통장 털리게 생겼으니까!', '이거 천재가 만든게 분명해요.'] },
+  { id: 'reverse_warn', label: '반어 경고', why: '말리는 척해서 궁금하게, 실은 너무 좋아하거나 상품이 대신해 줘서', tpl: '○○에게 절대 보여주지 마세요 / ○○ 절대 가지 마세요', ex: ['우리집 강아지에게 절대 보여주지마세요!', '네일샵 절대 가지 마세요'] },
+  { id: 'third_party', label: '주변 사람 반응', why: '가족·집주인 같은 다른 사람의 의외의 반응으로 간접 증명', tpl: '○○가 이거 자꾸 ~래요', ex: ['집주인이 이거 자꾸 팔고 가래요.'], used: true, alt: '"집주인이 보면 팔고 가라고 할 듯"' },
+  { id: 'gift', label: '선물·시즌 지정', why: '시즌이나 받을 사람을 콕 집어 선물 고민에 답', tpl: '산타할아버지 올해는 이거에요 / ○○ 좋아하는 ○○에게 최고의 선물', ex: ['산타할아버지 올해는 이거에요!!', '게임 좋아하는 남편에게 최고의 선물'] },
+  { id: 'insider', label: '아는 사람들의 이유·정체', why: '직업·집사·엄마들처럼 특정 사람들만 아는 이유·정체', tpl: '○○들이 이 ○○만 찾는 이유 / ○○들 사이에서 난리 난 ○○의 정체', ex: ['승무원들이 이 우산만 공구하는 이유', '집사들 사이에서 난리 난 고양이 중독템의 정체'], proof: true, alt: '"하루 종일 서 있는 사람이라면 좋아할 이유"' },
+  { id: 'mission', label: '장소 미션', why: '자주 가는 장소와 할 일을 콕 집어 나한테 하는 말처럼', tpl: '○○에서 이거 보이면 무조건 집어 오세요 / ○○ 가시는 분들 이거 꼭 보세요', ex: ['마트에서 이거 보이면 무조건 사오세요!', '주말에 코스트코 가시는 분들 이거 꼭 보세요'], note: '매장 이름은 거기서 판다는 근거가 있을 때만, 없으면 "장 보러 가기 전에"처럼 상황으로' },
+  { id: 'our_way', label: '우리집 방식·정답 제시', why: '새 방식·정답을 짧게 선언해 따라 하고 싶게', tpl: '요새는 ○○ 대신 이거 / ○○는 이게 정답 / 우리 ○○은 ○○ 이렇게 해요', ex: ['우리 아이들은 책 이렇게 읽어요', '요새는 벨트 대신 이거', '좁은 집 인테리어는 이게 정답!'], used: true, alt: '"요새는 ○○ 대신 이거"·"○○는 이게 정답" 쪽으로("우리 ○○은 이렇게"는 빼기)' },
+  { id: 'found', label: '왜 아무도 안 알려줬어', why: '나만 몰랐다는 억울함', tpl: '이거 왜 아무도 안 알려준 거죠?!', ex: ['이거 왜 아무도 안알려준거죠?!'] },
+  { id: 'pain', label: '불편 고백', why: '누구나 겪는 아깝고 귀찮은 순간을 말줄임으로 꺼내 공감부터', tpl: '○○하는 시간이 제일 아까웠는데..', ex: ['머리 말리는 시간이 제일 아까웠는데..'] },
+  { id: 'misbelief', label: '착각 반전', why: '겉모습과 정체가 달라 "응??" 하게', tpl: '응?? 이 ○○한 게 ○○라고요? / ○○인 줄 알았는데 아니었어요', ex: ['응?? 이 얇은게 자동차 키라고요?', '휴대폰인줄 알았는데 아니었어요'] },
+  { id: 'replace', label: '과감한 정리·갈아타기', why: '쓰던 걸 버렸다는 과감한 선언으로 "뭐길래?"', tpl: '○○ 다 갖다 버렸어요', ex: ['보조배터리 다 갖다 버렸어요'], used: true, alt: '"보조배터리 다 갖다 버리게 생겼어요"' },
+  { id: 'fantasy', label: '순간 변신·상상', why: '쓰는 순간의 기분을 과장된 상상으로 그려 웃기고 갖고 싶게', tpl: '○○하는 순간 내가 ○○가 됨', ex: ['차에서 내리는 순간 내가 디즈니 공주가 됨'], used: true, alt: '"이거면 차에서 내리는 순간 디즈니 공주 될 듯"' },
+  { id: 'new_habit', label: '새로 생긴 재미·습관', why: '상품 덕에 생긴 새 재미·습관', tpl: '이 재미 때문에 ○○ 시작해요', ex: ['이 재미 때문에 지폐 모으기 시작해요'], used: true, alt: '"이 재미면 지폐 모으기 시작하게 될 듯"' },
+  { id: 'simple_easy', label: '한 줄 편해짐', why: '"이거 하나로" 단순한 변화 선언', tpl: '이거 하나로 완전 편해졌어요', ex: ['이거 하나로 완전 편해졌어요'], used: true, alt: '"이거 하나면 완전 편해질 듯"' },
+];
+const FIRST_LINE_EXAMPLES = FIRST_LINE_HOOKS.flatMap((h) => h.ex.map((e) => e.replace(/ ⏎ /g, '\n')));
+
+/**
+ * 본문 지시문의 첫 줄 블록: 사용자가 고른 유형 + 최신 흐름에서 이 상품에 가장 잘 맞는 것 고르기
+ * avoid: 최근 연달아 쓴 유형 id (이번엔 쓰지 않음) · perfTypes: 내 계정 유형별 반응(좋은 순)
+ */
+function firstLinePrompt({ actuallyUsed = false, hasProof = false, avoid = [], perfTypes = null, candidates = 5 } = {}) {
+  const list = FIRST_LINE_HOOKS.filter((h) => !avoid.includes(h.id));
+  const good = (perfTypes || []).filter((t) => t.n >= 2 && t.good !== false && !avoid.includes(t.id) && FIRST_LINE_HOOKS.some((h) => h.id === t.id)).slice(0, 2);
+  const line = (h) => {
+    const conv = (h.used && !actuallyUsed) || (h.proof && !hasProof);
+    return `- ${h.label}(${h.why}) 예) ${h.ex.map((e) => `"${e}"`).join(' / ')}${conv ? ` → 이번엔: ${h.alt}` : ''}${h.note ? ` · ${h.note}` : ''}`;
+  };
+  const many = Math.max(2, candidates - 2);
+  return [
+    '[잘 되는 첫 줄 유형 — 사용자가 고른 실제 첫 줄. 위 최신 흐름과 함께 이 상품에 맞는 유형을 골라 바꿔 쓰기]',
+    ...list.map(line),
+    good.length ? `- 내 계정에서 반응 좋았던 유형: ${good.map((t) => `${t.label}(글 ${t.n}개)`).join(', ')} → 맞으면 우선` : '',
+    avoid.length ? `- 최근 글에서 쓴 유형 ${avoid.length}개는 목록에서 뺐어요(이번엔 쓰지 않기).` : '',
+    `- 후보 ${candidates}개 중 ${many}개 이상은 위 유형으로(후보마다 다른 유형), 나머지는 최신 흐름에서. angle 에 유형 이름(최신 흐름이면 "최신 흐름").`,
+    '- 예시 문장은 그대로 쓰지 말고 이 상품의 대상·장면·디테일로 바꿔 [작성자] 말투로. 다음 줄에서 바로 궁금증을 풀기.',
+    !actuallyUsed ? '- 써 보지 않았으니 경험이 들어가는 틀은 "→ 이번엔"처럼 앞으로의 일·상상으로.' : '',
+    !hasProof ? '- 근거가 없으니 특정 사람들이 실제로 쓴다·난리 났다, 특정 매장에서 판다는 단정 금지.' : '',
+  ].filter(Boolean).concat(['']);
+}
+const typeLabel = (id) => FIRST_LINE_HOOKS.find((h) => h.id === id)?.label || null;
+
 /** 수집한 글의 반응 점수: 댓글·리포스트·인용·공유는 좋아요보다 무겁게 */
 const ENGAGE_SQL = '(COALESCE(like_count,0) + 3*COALESCE(reply_count,0) + 4*COALESCE(repost_count,0) + 4*COALESCE(quote_count,0) + 4*COALESCE(share_count,0))';
 const engageOf = (r) => (r.like_count || 0) + 3 * (r.reply_count || 0) + 4 * (r.repost_count || 0) + 4 * (r.quote_count || 0) + 4 * (r.share_count || 0);
@@ -172,4 +222,4 @@ function proofFacts(p) {
   return out;
 }
 
-module.exports = { HOOK_TYPES, EXAMPLE_TEXTS, ENGAGE_SQL, engageOf, analyze, get, ensure, proofFacts, TOP_N };
+module.exports = { HOOK_TYPES, EXAMPLE_TEXTS, FIRST_LINE_HOOKS, FIRST_LINE_EXAMPLES, firstLinePrompt, typeLabel, ENGAGE_SQL, engageOf, analyze, get, ensure, proofFacts, TOP_N };

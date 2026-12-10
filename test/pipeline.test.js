@@ -651,10 +651,11 @@ test('글 작성: 최신 인기 글 참고(선택) → 후보 5개(포맷 없이
   assert.ok(p1.includes('[요즘 반응 좋은 쇼핑 글 2개 — 사용자가 고른 글') && p1.includes(mine[1].text.split('\n')[0]) && !p1.includes(mine[0].text.split('\n')[0]), '고른 글만 참고');
   assert.ok(p1.includes('[최신 쇼핑 스레드 분석 —') && p1.includes('불편을 먼저 말하고 해결은 가볍게') && p1.includes('개꿀'), '6시간마다 새로 한 최신 분석(원리)');
   assert.ok(p1.includes('[요즘 스레드에서 먹히는 글]') && p1.includes('혼잣말·일기') && p1.includes('장면 하나를 구체적으로'), '요즘 흐름 원칙');
+  assert.ok(p1.indexOf('[잘 되는 첫 줄 유형') > p1.indexOf('[요즘 스레드에서 먹히는 글]') && p1.includes('"머리 말리는 시간이 제일 아까웠는데.."') && p1.includes('→ 이번엔: "보조배터리 다 갖다 버리게 생겼어요"'), '사용자가 고른 첫 줄 유형 (써 보지 않음 → 바꿔 쓰기)');
   assert.ok(!p1.includes('아니 이런 게 있었는데 나만 몰랐어?') && !p1.includes('[핵심 원칙]') && !p1.includes('[필수 규칙'), '예시·규칙 더미는 지시문에서 뺌 (서버 검사가 지킴)');
   assert.ok(p1.includes('2~6줄(3~4줄 권장), 공백 포함 100자 이내') && p1.includes('첫 줄 다음에 빈 줄 하나'), '유연한 모양');
   assert.ok(p1.includes('[꼭 지킬 것]') && p1.includes('[작성자는 이 상품을 써 보지 않았어요') && p1.includes('공정위') && p1.includes('"산 거"'), '경험 조작 금지');
-  assert.ok(p1.length < 4000, `지시문 길이 ${p1.length}`);
+  assert.ok(p1.length < 4600, `지시문 길이 ${p1.length}`); // 사용자가 고른 첫 줄 유형 블록(약 1.4천 자) 포함
   assert.ok(!p1.includes('[본문 포맷'), '예전 포맷 돌리기 없음');
   const sch = bodies[0].output_config.format.schema;
   for (const k of ['analysis', 'benchmark', 'strategy', 'candidates', 'comment_hooks']) assert.ok(sch.required.includes(k), k);
@@ -662,6 +663,7 @@ test('글 작성: 최신 인기 글 참고(선택) → 후보 5개(포맷 없이
   assert.ok(p2.includes('[1차 후보 심사 결과') && p2.includes('85점') && p2.includes('후보 3개만'), '심사 피드백을 주고 다시');
   const j1 = judgePrompts[0];
   assert.ok(j1.includes('hook (0~30)') && j1.includes('natural (0~25)') && j1.includes('trend (0~5)') && j1.includes('써 보지 않음'), '심사 기준');
+  assert.ok(j1.includes('[사용자가 고른 잘 되는 첫 줄') && j1.includes('"승무원들이 이 우산만 공구하는 이유"') && j1.includes('근거 없는 화제성'), '심사도 사용자가 고른 첫 줄 기준');
   assert.ok(!j1.includes('강력 추천해요') && !j1.includes('된대') && !j1.includes('써보니') && !j1.includes('거슬리던'), '서버 검사에서 걸린 후보는 심사에 안 보냄');
   assert.ok(!j1.includes('바닥이 비겠네'), '거의 같은 후보는 하나만');
   // 결과: 2차 93점 후보가 본문 · 탈락 사유와 점수가 남음
@@ -947,6 +949,35 @@ test('후킹 콘셉트: 상품별 콘셉트 선택(최근 콘셉트 회피) → 
   const fr = humanize.detect('고양이 키우는 집 특징\n소파가 늘 털 범벅', { recentFirst: ['설거지 끝나면 수세미가 늘 흥건한 집 특징'] });
   assert.ok(fr.issues.some((i) => i.code === 'AI_REPEAT_FRAME'));
   assert.ok(!humanize.detect('소파에 털이 이렇게 많았나\n이건 굴리기만 하면 됨', { recentFirst: ['설거지 끝나면 수세미가 늘 흥건한 집 특징'] }).issues.some((i) => i.code === 'AI_REPEAT_FRAME'));
+});
+
+test('잘 되는 첫 줄 유형(사용자 예시 22개): 유형 인식 · 작성 지시(써 보지 않았으면 바꿔 쓰기·근거 없으면 단정 금지·최근 쓴 유형 빼기)', () => {
+  const humanize = require('../server/services/humanize');
+  const hooks = require('../server/services/hooks');
+  assert.equal(hooks.FIRST_LINE_EXAMPLES.length, 22);
+  // 사용자가 준 첫 줄은 모두 해당 유형으로 인식 (최근에 쓴 유형 반복 방지·내 계정 유형별 성과 집계에 쓰임)
+  for (const h of hooks.FIRST_LINE_HOOKS) for (const e of h.ex) assert.equal(humanize.hookFrame(e.split(' ⏎ ')[0])?.id, h.id, `${e} → ${h.id}`);
+  // 상품에 맞게 바꾼 첫 줄도 같은 유형
+  for (const [t, id] of [['우리집 고양이한테 절대 보여주면 안 돼요', 'reverse_warn'], ['남편이 이거 자꾸 하나 더 사래요', 'third_party'], ['캠핑 좋아하는 아빠에게 최고의 선물', 'gift'],
+    ['간호사들이 이 신발만 찾는 이유', 'insider'], ['다이소 가시는 분들 이거 꼭 보세요', 'mission'], ['요즘은 빨래집게 대신 이거', 'our_way'], ['설거지하는 시간이 제일 아까웠는데..', 'pain'],
+    ['응?? 이게 우산이라고요?', 'misbelief'], ['수건걸이 다 갖다 버렸어요', 'replace'], ['욕실 문 여는 순간 호텔 온 기분 될 듯', 'fantasy'], ['이거 하나면 아침이 편해져요', 'simple_easy']]) {
+    assert.equal(humanize.hookFrame(t)?.id, id, t);
+  }
+  for (const t of ['애들 방학이 벌써 무섭다', '요즘 우리집 주방 서열 1위임', '와 이건 진짜 신기하다', '현관이 늘 복잡한 집']) assert.equal(humanize.hookFrame(t), null, t);
+  // 선물 유형의 "최고의 선물"은 광고투로 보지 않음 (다른 "최고의 ○○"는 그대로)
+  assert.ok(!humanize.detect('게임 좋아하는 남편에게 최고의 선물\n밤새 패드 쥐고 안 놓더라').issues.some((i) => i.code === 'AI_PHRASE'));
+  assert.ok(humanize.detect('최고의 제품 찾았다\n밤새 패드 쥐고 안 놓더라').issues.some((i) => i.code === 'AI_PHRASE'));
+  // 써 보지 않음 + 화제성 근거 없음 → 경험·화제 단정 틀은 앞으로의 일·상상으로, 매장 이름은 근거 있을 때만
+  const p0 = hooks.firstLinePrompt({ actuallyUsed: false, hasProof: false, avoid: ['maker', 'pain'], candidates: 5 }).join('\n');
+  assert.ok(p0.startsWith('[잘 되는 첫 줄 유형'));
+  assert.ok(p0.includes('"집주인이 이거 자꾸 팔고 가래요." → 이번엔: "집주인이 보면 팔고 가라고 할 듯"') && p0.includes('→ 이번엔: "하루 종일 서 있는 사람이라면 좋아할 이유"'));
+  assert.ok(p0.includes('써 보지 않았으니') && p0.includes('특정 매장에서 판다는 단정 금지') && p0.includes('매장 이름은 거기서 판다는 근거가 있을 때만'));
+  assert.ok(!p0.includes('만든 사람 소환') && !p0.includes('불편 고백') && p0.includes('최근 글에서 쓴 유형 2개는 목록에서 뺐어요'), '최근 쓴 유형은 빼기');
+  assert.ok(p0.includes('후보 5개 중 3개 이상은 위 유형으로') && p0.includes('angle 에 유형 이름'));
+  // 실제로 써 봤고 화제성 근거도 있으면 원래 틀 그대로
+  const p1 = hooks.firstLinePrompt({ actuallyUsed: true, hasProof: true }).join('\n');
+  assert.ok(!p1.includes('→ 이번엔') && !p1.includes('써 보지 않았으니') && !p1.includes('단정 금지') && p1.includes('만든 사람 소환') && p1.includes('"이거 만든 사람 잡아와요 ⏎ 통장 털리게 생겼으니까!"'));
+  assert.equal(hooks.typeLabel('mission'), '장소 미션');
 });
 
 test('이미지 역할: 1장 후킹 장면 / 2장 실사용 느낌 지시, 작업별 모델 선택', () => {
@@ -3809,6 +3840,17 @@ test('최신 쇼핑 스레드: 24시간→72시간→7일로 넓혀 30개 이상
   assert.deepEqual([perf.best[0].clicks, perf.best[0].orders], [40, 2]);
   assert.equal(perf.worst.length, 2);
   assert.ok(perf.clicks_tracked);
+  // 첫 줄 유형별 반응: 사용자가 고른 유형으로 묶어 평균 점수 좋은 순 → 평균보다 좋은 유형만 작성 지시에 "우선"
+  const setFirst = (i, first) => db.run('UPDATE publication_jobs SET post_text = ? WHERE dedupe_key = ?', `${first}\n둘째 줄`, `perf-${i}`);
+  setFirst(4, '머리 말리는 시간이 제일 아까웠는데..'); setFirst(5, '설거지하는 시간이 너무 귀찮았는데..');
+  setFirst(1, '이거 왜 아무도 안 알려준 거죠?!'); setFirst(2, '이거 왜 다들 안 알려줬어요');
+  const pt = fb.performance(U).types;
+  assert.deepEqual(pt.map((t) => [t.id, t.n]), [['pain', 2], ['found', 2]], JSON.stringify(pt));
+  assert.equal(pt[0].label, '불편 고백');
+  assert.ok(pt[0].avg > pt[1].avg && pt[1].good === false, JSON.stringify(pt));
+  const fl = hooks.firstLinePrompt({ perfTypes: pt }).join('\n');
+  assert.ok(!fl.includes('왜 아무도 안 알려줬어(글 2개)'), '평균보다 낮은 유형은 우선 안 함');
+  assert.equal(fl.includes('불편 고백(글 2개)'), pt[0].good, fl);
   // 사용자 취향: 고친 글은 글감마다 마지막 것만
   fb.record(U, 1, 'edit', { before: 'AI 글', after: '내가 고친 글 1' });
   fb.record(U, 1, 'edit', { before: 'AI 글', after: '내가 고친 글 2' });

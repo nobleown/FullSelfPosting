@@ -14,7 +14,7 @@ const av = (name, sm = false) => `<div class="th-av ${sm ? 'sm' : ''}">${esc((na
 
 /**
  * pv: { username, text, media:[{id, asset_type, thumb_url, url?, deleted?}], comment, commentImg:{url, note}|null, when, big }
- * big: 크게 보기(예약 관리 미리보기) — 사진은 원본, 영상은 재생(음소거)
+ * big: 크게 보기(예약 관리 미리보기) — 사진은 원본, 영상은 재생 (영상 파일 자체가 무음)
  */
 export function threadsHtml(pv) {
   const media = pv.media || [];
@@ -22,7 +22,7 @@ export function threadsHtml(pv) {
   const m = (a) => {
     if (a.deleted) return '<div class="th-m th-gone"><span>지워진 미디어</span></div>';
     const inner = pv.big && a.asset_type === 'video' && a.url
-      ? `<video src="${esc(a.url)}" ${a.thumb_url ? `poster="${esc(a.thumb_url)}"` : ''} muted playsinline controls preload="metadata"></video>`
+      ? `<video src="${esc(a.url)}" ${a.thumb_url ? `poster="${esc(a.thumb_url)}"` : ''} playsinline controls preload="metadata"></video>`
       : `${a.thumb_url || (pv.big && a.url) ? `<img src="${esc(pv.big && a.asset_type !== 'video' && a.url ? a.url : a.thumb_url)}" alt="" loading="lazy">` : ''}${a.asset_type === 'video' ? '<span class="badge th-vid">▶ 영상</span>' : ''}`;
     return `<div class="th-m" ${pv.big && a.asset_type === 'video' ? '' : `data-pv="${a.id}" data-type="${a.asset_type}" role="button" tabindex="0" title="크게 보기"`}>${inner}</div>`;
   };
@@ -44,5 +44,5 @@ export function bindPreviewMedia(box) {
   box.querySelectorAll('[data-pv]').forEach((f) => { f.onclick = () => openMedia(f.dataset.pv, f.dataset.type); });
 }
 export function openMedia(id, type) {
-  modal(type === 'video' ? `<video src="/api/assets/${id}/file" controls autoplay muted playsinline loop></video>` : `<img src="/api/assets/${id}/file" alt="">`, { cls: 'media-view' });
+  modal(type === 'video' ? `<video src="/api/assets/${id}/file" controls autoplay playsinline loop></video>` : `<img src="/api/assets/${id}/file" alt="">`, { cls: 'media-view' });
 }

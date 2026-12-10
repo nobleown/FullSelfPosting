@@ -1353,7 +1353,7 @@ async function stepLinkMedia(env, { importMode = false } = {}) {
       ${err ? errorBox(err) : ''}
       <div class="card">
         <div class="card-head"><div><h2>${importMode ? '미디어 불러오기' : `${esc(src)} 원본 영상·사진`}</h2>
-          <div class="hint">${li.username ? `@${esc(li.username)} · ` : ''}${li.url ? `<a href="${esc(li.url)}" target="_blank" rel="noopener">원문 보기 ↗</a> · ` : ''}${importMode ? '고른 쿠팡 상품은 그대로 두고 원본 영상·사진만 가져와요. ' : 'AI 이미지·영상 제작 없이 원본을 그대로 써요. '}워터마크·자막은 손대지 않고, 영상 소리는 없애요(무음).</div></div>
+          <div class="hint">${li.username ? `@${esc(li.username)} · ` : ''}${li.url ? `<a href="${esc(li.url)}" target="_blank" rel="noopener">원문 보기 ↗</a> · ` : ''}${importMode ? '고른 쿠팡 상품은 그대로 두고 원본 영상·사진만 가져와요. ' : 'AI 이미지·영상 제작 없이 원본을 그대로 써요. '}워터마크·자막은 손대지 않고, 영상은 원래 소리를 빼고 무음 영상으로 바꿔요.</div></div>
           <div class="row" style="gap:6px;flex-wrap:wrap;justify-content:flex-end">
             ${li.url && (linkA.length || !running()) ? `<button class="btn sm" id="reimport" data-busy="가져오는 중…" ${running() || busyMsg ? 'disabled' : ''}>원본 다시 가져오기</button>` : ''}
             ${importMode || running() || busyMsg ? '' : `<label class="btn sm" style="cursor:pointer" title="휴대폰·PC에 저장해 둔 원문 영상·사진을 직접 넣어요">📎 파일로 직접 넣기<input type="file" id="linkFiles" multiple accept="${LINK_FILE_ACCEPT}" hidden></label>`}</div></div>
@@ -1366,7 +1366,7 @@ async function stepLinkMedia(env, { importMode = false } = {}) {
           <div class="import-way">
             <span class="lbl">📎 파일 첨부로 넣기</span>
             <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">${busyMsg || running() ? '<button type="button" class="btn" disabled>파일 선택</button>' : `<label class="btn" style="cursor:pointer">파일 선택<input type="file" id="linkFiles" multiple accept="${LINK_FILE_ACCEPT}" hidden></label>`}
-              <span class="hint">저장해 둔 원본 영상(MP4·MOV, 200MB까지)·사진(JPG·PNG·HEIC). 여러 개 한 번에 고를 수 있어요. 영상 소리는 자동으로 없애요.</span></div></div>
+              <span class="hint">저장해 둔 원본 영상(MP4·MOV, 200MB까지)·사진(JPG·PNG·HEIC). 여러 개 한 번에 고를 수 있어요. 영상은 원래 소리를 빼고 무음 영상으로 바꿔 저장해요.</span></div></div>
         </div>` : ''}
         ${running() ? '<div class="alert"><span class="spin" style="width:12px;height:12px"></span> 원본 영상·사진을 가져오는 중이에요. 영상은 길이·화질에 따라 몇 분 걸릴 수 있어요(4K는 Threads 규격으로 줄여요).</div>' : ''}
         ${busyMsg ? `<div class="alert"><span class="spin" style="width:12px;height:12px"></span> ${esc(busyMsg)}</div>` : ''}
@@ -1471,7 +1471,7 @@ async function stepLinkMedia(env, { importMode = false } = {}) {
     let made = 0;
     const m = modal(`<h3 style="margin:0 0 6px">장면 캡처</h3>
       <div class="hint" style="margin-bottom:8px">영상을 재생하거나 막대를 움직여 원하는 장면에 멈춘 뒤 <b>📸 이 장면 캡처</b>를 누르세요. 캡처한 사진은 게시에 바로 들어가요. 여러 장 만들 수 있어요.</div>
-      <video id="capV" src="/api/assets/${a.id}/file" controls muted playsinline preload="auto" style="width:100%;max-height:52vh;background:#000;border-radius:10px;display:block"></video>
+      <video id="capV" src="/api/assets/${a.id}/file" controls playsinline preload="auto" style="width:100%;max-height:52vh;background:#000;border-radius:10px;display:block"></video>
       <div class="row" style="gap:6px;margin-top:8px;flex-wrap:wrap;align-items:center">
         <button type="button" class="btn sm" data-step="-0.1" title="0.1초 앞으로">◀ 0.1초</button>
         <button type="button" class="btn sm" data-step="0.1" title="0.1초 뒤로">0.1초 ▶</button>
@@ -1505,7 +1505,7 @@ async function stepLinkMedia(env, { importMode = false } = {}) {
     const total = Number(a.duration) || 0;
     const m = modal(`<h3 style="margin:0 0 6px">영상 구간 자르기</h3>
       <div class="hint" style="margin-bottom:8px">영상을 보다가 원하는 장면에서 <b>시작으로</b>·<b>끝으로</b>를 누르거나 막대를 움직이세요. 잘라낸 영상은 새로 추가되고, 원래 영상은 지우지 않고 게시에서만 빼요.</div>
-      <video id="cv" src="/api/assets/${a.id}/file" controls muted playsinline preload="auto" style="width:100%;max-height:40vh;background:#000;border-radius:10px;display:block"></video>
+      <video id="cv" src="/api/assets/${a.id}/file" controls playsinline preload="auto" style="width:100%;max-height:40vh;background:#000;border-radius:10px;display:block"></video>
       <div class="row" style="gap:6px;margin-top:8px;flex-wrap:wrap">
         <button type="button" class="btn sm" id="cvS">지금 장면을 시작으로</button>
         <button type="button" class="btn sm" id="cvE">지금 장면을 끝으로</button>

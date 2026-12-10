@@ -122,10 +122,10 @@ async function process(pubId) {
     for (const id of ids) {
       if (c.items[id]) continue;
       const a = db.one('SELECT * FROM media_assets WHERE id = ?', id);
-      // 영상은 무조건 무음으로 게시: 예전에 소리 있는 채로 저장된 영상이면 여기서 소리를 없앤다
+      // 영상은 무조건 무음 영상으로 게시: 예전에 저장된 영상이면 여기서 원래 소리를 빼고 무음 소리 트랙을 넣는다
       if (a.asset_type === 'video') {
-        try { await require('./assets').ensureMuted(id); } catch (e) {
-          throw new AppError('FILE_CORRUPT', { message: `영상 #${id}의 소리를 없애지 못해 게시를 멈췄어요.`, detail: e.detail || e.message });
+        try { await require('./assets').ensureSilent(id); } catch (e) {
+          throw new AppError('FILE_CORRUPT', { message: `영상 #${id}을 무음 영상으로 바꾸지 못해 게시를 멈췄어요.`, detail: e.detail || e.message });
         }
       }
       const params = a.asset_type === 'video'

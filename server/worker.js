@@ -79,6 +79,8 @@ workTick.extras = [];
 if (process.env.NODE_ENV !== 'test') workTick.extras.push(function metricsTick() { return require('./services/metrics').tick(); });
 // 링크로 만든 상품 준비: 원본 소재 → 상품 식별 → 쿠팡 후보 비교 (상품마다 한 단계씩)
 if (process.env.NODE_ENV !== 'test') workTick.extras.push(function linkPrepTick() { return require('./services/linkprep').tick(); });
+// 예전에 저장한 영상을 무음 영상으로 조금씩 바꿈 (1분에 최대 3개)
+if (process.env.NODE_ENV !== 'test') workTick.extras.push(function silentVideoTick() { return require('./services/assets').backfillSilent(); });
 // 상품 발굴: 주기마다 백그라운드로 한 바퀴 (기다리지 않음)
 if (process.env.NODE_ENV !== 'test') workTick.extras.push(function discoveryTick() { return require('./services/discovery').tick(); });
 

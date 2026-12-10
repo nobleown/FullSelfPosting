@@ -61,44 +61,81 @@ async function saveBuffer(opts) {
   const t = sniff(opts.filePath ? readHead(opts.filePath) : opts.buffer);
   if (!t) throw new AppError('ASSET_UNSUPPORTED');
   if (t.type !== 'video') return saveFile(opts);
-  // 영상은 소리를 항상 없애고 저장 (올린 영상·링크로 가져온 영상·자른 영상·AI 영상 모두)
+  // 영상은 항상 무음 영상으로 바꿔 저장 (올린 영상·링크로 가져온 영상·자른 영상·편집한 최종 영상): 원래 소리를 빼고 무음 소리 트랙을 넣음
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ta-mute-'));
   try {
     let src = opts.filePath;
     if (!src) { src = path.join(dir, `in.${t.ext}`); fs.writeFileSync(src, opts.buffer); }
     let info = null;
     try { info = await ffmpeg.probe(src); } catch { info = null; }
-    if (!info?.has_audio) return await saveFile(opts);
-    const out = await ffmpeg.stripAudio(src, dir, t.ext);
-    return await saveFile({ ...opts, buffer: null, filePath: out });
+    if (!info) return await saveFile(opts); // 읽을 수 없는 파일은 saveFile 이 판단
+    if (info.silent_audio) return markAudio(await saveFile(opts), 'silent');
+    // AI 공급자가 만든 원본 그대로인 영상(소리 트랙 없음)은 파일을 건드리지 않음
+    if (keepAsIs(opts.sourceType, info)) return markAudio(await saveFile(opts), 'kept');
+    const out = await ffmpeg.silentAudio(src, dir, t.ext, { duration: info.duration });
+    return markAudio(await saveFile({ ...opts, buffer: null, filePath: out }), 'silent');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }
 
-/** 이미 저장된 영상에 소리가 있으면 없앤 파일로 바꾼다 (예전에 올린 영상을 게시하기 직전에). 바꿨으면 true */
-async function ensureMuted(assetId) {
+const keepAsIs = (sourceType, info) => sourceType === 'ai_generation' && !info.has_audio;
+function markAudio(asset, state) {
+  if (asset?.id) { db.run('UPDATE media_assets SET audio = ? WHERE id = ?', state, asset.id); asset.audio = state; }
+  return asset;
+}
+
+/**
+ * 이미 저장된 영상을 무음 영상으로 바꾼다 (예전에 올린 영상: 게시 직전·일괄 변환). 바꿨으면 true.
+ * encode=false 면 화면을 다시 인코딩해야 하는 파일은 바꾸지 않고 실패 (일괄 변환은 가볍게만)
+ */
+async function ensureSilent(assetId, { encode = true } = {}) {
   const a = db.one('SELECT * FROM media_assets WHERE id = ?', assetId);
   if (!a || a.asset_type !== 'video') return false;
   const file = absPath(a.storage_key);
   const info = await ffmpeg.probe(file);
-  if (!info.has_audio) return false;
+  if (info.silent_audio || keepAsIs(a.source_type, info)) {
+    if (a.audio !== (info.silent_audio ? 'silent' : 'kept')) db.run('UPDATE media_assets SET audio = ? WHERE id = ?', info.silent_audio ? 'silent' : 'kept', a.id);
+    return false;
+  }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ta-mute-'));
   try {
-    const out = await ffmpeg.stripAudio(file, dir, path.extname(a.storage_key).slice(1) || 'mp4');
+    const out = await ffmpeg.silentAudio(file, dir, path.extname(a.storage_key).slice(1) || 'mp4', { duration: info.duration, encode });
     const t = sniff(readHead(out));
-    if (!t || t.type !== 'video') throw new AppError('FILE_CORRUPT', { message: '소리를 없앤 영상 파일을 확인하지 못했어요.' });
+    if (!t || t.type !== 'video') throw new AppError('FILE_CORRUPT', { message: '무음으로 바꾼 영상 파일을 확인하지 못했어요.' });
     const hash = await hashFile(out);
     const key = a.storage_key.replace(/[^/]+$/, `${hash.slice(0, 32)}.${t.ext}`);
     const dest = absPath(key);
     if (!fs.existsSync(dest)) fs.copyFileSync(out, dest);
-    db.run('UPDATE media_assets SET storage_key = ?, file_hash = ?, size_bytes = ?, mime = ? WHERE id = ?', key, hash, fs.statSync(dest).size, t.mime, a.id);
+    db.run('UPDATE media_assets SET storage_key = ?, file_hash = ?, size_bytes = ?, mime = ?, audio = ? WHERE id = ?', key, hash, fs.statSync(dest).size, t.mime, 'silent', a.id);
     if (key !== a.storage_key && !db.one('SELECT id FROM media_assets WHERE storage_key = ?', a.storage_key)) fs.rmSync(file, { force: true });
-    console.log(`[assets] 영상 소리 없앰 #${a.id} (${a.storage_key} → ${key})`);
+    console.log(`[assets] 영상 무음 변환 #${a.id}${info.has_audio ? ' (원래 소리 뺌)' : ''} (${a.storage_key} → ${key})`);
     return true;
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+}
+
+/**
+ * 예전에 저장한 영상을 백그라운드에서 조금씩 무음 영상으로 (1분에 최대 3개, 화면은 다시 인코딩하지 않음).
+ * 게시 중인 영상은 건너뛰고, 실패한 영상은 'failed' 로 표시해 게시 때 다시 시도.
+ */
+let lastBackfill = 0;
+async function backfillSilent({ max = 3, force = false } = {}) {
+  if (!force && Date.now() - lastBackfill < 60000) return 0;
+  lastBackfill = Date.now();
+  const busy = new Set(db.all("SELECT media_asset_ids FROM publication_jobs WHERE publication_status IN ('publishing', 'waiting_media')").flatMap((r) => db.J(r.media_asset_ids, [])).map(Number));
+  const rows = db.all("SELECT id FROM media_assets WHERE asset_type = 'video' AND deleted_at IS NULL AND audio IS NULL ORDER BY id DESC LIMIT ?", max + busy.size);
+  let n = 0;
+  for (const { id } of rows) {
+    if (busy.has(id) || n >= max) continue;
+    n += 1;
+    try { await ensureSilent(id, { encode: false }); } catch (e) {
+      db.run("UPDATE media_assets SET audio = 'failed' WHERE id = ?", id);
+      console.log(`[assets] 영상 무음 변환 실패 #${id} (게시 때 다시 시도): ${String(e.detail || e.message).slice(0, 160)}`);
+    }
+  }
+  return n;
 }
 
 async function saveFile({ ownerId, productId, buffer, filePath = null, kind, sourceType, sourceUrl = null, rights = 'unverified', rightsNote = null,
@@ -249,4 +286,4 @@ function readFile(a) {
   return fs.readFileSync(absPath(a.storage_key));
 }
 
-module.exports = { sniff, saveBuffer, ensureMuted, importFromUrl, nearDuplicates, listForProduct, decorate, clipRange, frameOf, ensureCover, remove, getOwned, readFile, absPath, RIGHTS, USABLE_RIGHTS, POSTABLE_RIGHTS, KINDS, MAX_BYTES };
+module.exports = { sniff, saveBuffer, ensureSilent, ensureMuted: ensureSilent, backfillSilent, importFromUrl, nearDuplicates, listForProduct, decorate, clipRange, frameOf, ensureCover, remove, getOwned, readFile, absPath, RIGHTS, USABLE_RIGHTS, POSTABLE_RIGHTS, KINDS, MAX_BYTES };

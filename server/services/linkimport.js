@@ -771,7 +771,7 @@ async function importMedia(ownerId, productId, { refetch = false, noVideo = fals
           console.log(`[link] 영상 받기 #${productId}: 글을 다시 읽어 새 주소로 받음`);
         }
         const info = await ffmpeg.probe(src);
-        console.log(`[link] 영상 받음 #${productId} ${(bytes / 1048576).toFixed(1)}MB ${info.codec || '?'} ${info.width || '?'}x${info.height || '?'} ${info.fps || '?'}fps ${Math.round(info.duration || 0)}초 ${info.pix_fmt || ''}${info.has_audio ? ' · 소리 없앰' : ''} (${Date.now() - t0}ms, rss ${rssMb()}MB)`);
+        console.log(`[link] 영상 받음 #${productId} ${(bytes / 1048576).toFixed(1)}MB ${info.codec || '?'} ${info.width || '?'}x${info.height || '?'} ${info.fps || '?'}fps ${Math.round(info.duration || 0)}초 ${info.pix_fmt || ''}${info.has_audio ? ' · 원래 소리 빼고 무음 영상으로' : ' · 무음 영상으로'} (${Date.now() - t0}ms, rss ${rssMb()}MB)`);
         if (!info.width) throw new AppError('FILE_CORRUPT', { message: '영상 파일을 읽지 못했어요.' });
         const tv = await threadsVideo(src, info, dir);
         if (tv.transcoded) console.log(`[link] 영상 변환 #${productId} ${tv.transcoded} (rss ${rssMb()}MB)`);
@@ -862,7 +862,7 @@ async function addOwnFile(ownerId, productId, filePath, { name = '' } = {}) {
         const info = await ffmpeg.probe(filePath);
         if (!info.width) throw new AppError('FILE_CORRUPT', { message: '영상 파일을 읽지 못했어요.' });
         const tv = await threadsVideo(filePath, info, dir);
-        console.log(`[link] 영상 직접 올림 #${productId} ${(size / 1048576).toFixed(1)}MB ${info.codec || '?'} ${info.width}x${info.height} ${Math.round(info.duration || 0)}초${tv.transcoded ? ` → 변환(${tv.transcoded})` : ''}${info.has_audio ? ' · 소리 없앰' : ''} (rss ${rssMb()}MB)`);
+        console.log(`[link] 영상 직접 올림 #${productId} ${(size / 1048576).toFixed(1)}MB ${info.codec || '?'} ${info.width}x${info.height} ${Math.round(info.duration || 0)}초${tv.transcoded ? ` → 변환(${tv.transcoded})` : ''}${info.has_audio ? ' · 원래 소리 빼고 무음 영상으로' : ' · 무음 영상으로'} (rss ${rssMb()}MB)`);
         const a = await assets.saveBuffer({ ownerId, productId, filePath: tv.file, kind: 'original_video', sourceType: li.platform, sourceUrl: li.url, rights: 'sns_original',
           rightsNote: note(`원본 영상${tv.transcoded ? ` (Threads 규격 변환: ${tv.transcoded})` : ''}`), allowDuplicate: true });
         const tooLong = (info.duration || 0) > MAX_VIDEO_SECONDS + 0.5;

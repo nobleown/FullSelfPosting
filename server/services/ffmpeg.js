@@ -44,6 +44,7 @@ async function available() {
   }
 }
 
+const SILENT_TAG = 'ta-silent';
 async function probe(file) {
   let json;
   try {
@@ -60,9 +61,12 @@ async function probe(file) {
     fps = d ? Math.round((n / d) * 100) / 100 : null;
   }
   const duration = Number(json.format?.duration || v?.duration) || null;
+  // 이 앱이 넣은 "무음 소리 트랙"인지 (silentAudio 가 표시를 붙임)
+  const silent = !!a && [a.tags?.handler_name, a.tags?.title, a.tags?.HANDLER_NAME, a.tags?.TITLE].some((t) => String(t || '').includes(SILENT_TAG));
   return {
     width: v?.width || null, height: v?.height || null, fps, duration,
     codec: v?.codec_name || null, pix_fmt: v?.pix_fmt || null, has_audio: !!a, audio_codec: a?.codec_name || null,
+    silent_audio: silent, audible: !!a && !silent,
     format: json.format?.format_name || null,
     is_image: /image2|png_pipe|jpeg_pipe|webp_pipe|mjpeg/.test(json.format?.format_name || '') || ['mjpeg', 'png', 'webp'].includes(v?.codec_name) && (!duration || duration < 0.1),
   };
@@ -192,28 +196,39 @@ function validateOutputSpec(info, { minW = 540, minH = 720, minSeconds = 4.9 } =
   if (!(info.duration >= minSeconds && info.duration <= 10.1)) issues.push(`영상 길이 ${Math.round(minSeconds)}~10초 아님 (${info.duration?.toFixed?.(2)}초)`);
   if (info.codec !== 'h264') issues.push(`코덱 H.264 아님 (${info.codec})`);
   if (info.pix_fmt !== 'yuv420p') issues.push(`픽셀 형식 yuv420p 아님 (${info.pix_fmt})`);
-  if (info.has_audio) issues.push('음성 트랙 포함');
+  if (info.audible ?? info.has_audio) issues.push('음성 트랙 포함'); // 무음 소리 트랙은 괜찮음
   return { ok: issues.length === 0, issues };
 }
 
 /**
- * 영상 소리 없애기 (사용자 요청 2026-12-10: 올리거나 가져온 영상은 무조건 무음).
- * 화면은 다시 인코딩하지 않고 그대로 옮기고 음성·자막·데이터 트랙만 뺀다 (빠르고 메모리 적게).
- * 그대로 옮기지 못하는 파일이면 H.264로 다시 인코딩(무음). 만든 파일 경로를 돌려준다.
+ * 영상을 무음 영상으로 바꾸기 (사용자 요청 2026-12-10: 올리거나 가져온 영상은 소리를 "음소거"가 아니라 영상 자체를 무음으로).
+ * 원래 소리 트랙(있으면)을 빼고, 소리가 전혀 없는 진짜 무음 소리 트랙(AAC, 스테레오)을 넣는다.
+ * → 소리 트랙이 아예 없는 영상처럼 "음소거" 표시가 붙지 않고, 소리를 켜도 아무 소리가 나지 않는 영상이 된다.
+ * 화면은 다시 인코딩하지 않고 그대로 옮긴다(빠르고 메모리 적게). 그대로 옮기지 못하는 파일이면 H.264로 다시 인코딩.
+ * encode=false 면 다시 인코딩하지 않고 실패를 돌려준다 (예전 영상 일괄 변환용).
  */
-async function stripAudio(input, dir, ext = 'mp4') {
-  const e = String(ext || 'mp4').toLowerCase();
-  const out = path.join(dir, `muted.${e}`);
+async function silentAudio(input, dir, ext = 'mp4', { duration = null, encode = true } = {}) {
+  let e = String(ext || 'mp4').toLowerCase();
+  if (!['mp4', 'mov', 'm4v', 'webm', 'mkv'].includes(e)) e = 'mp4';
+  const matroska = ['webm', 'mkv'].includes(e);
+  const out = path.join(dir, `silent.${e}`);
+  const t = Number(duration) > 0 ? ['-t', String(Math.ceil(Number(duration) * 100) / 100)] : [];
+  // webm 은 AAC 를 못 담아 Opus 무음으로
+  const silence = ['-f', 'lavfi', ...t, '-i', `anullsrc=channel_layout=stereo:sample_rate=${matroska ? 48000 : 44100}`];
+  const tag = ['-metadata:s:a:0', `handler_name=${SILENT_TAG}`, '-metadata:s:a:0', `title=${SILENT_TAG}`];
   try {
-    await ff(['-i', input, '-map', '0:v:0', '-c:v', 'copy', '-an', '-sn', '-dn', ...(['mp4', 'mov', 'm4v'].includes(e) ? ['-movflags', '+faststart'] : []), out], { timeoutMs: 600000 });
+    await ff(['-i', input, ...silence, '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy', ...(matroska ? ['-c:a', 'libopus', '-b:a', '32k'] : ['-c:a', 'aac', '-b:a', '64k']),
+      '-shortest', '-map_metadata', '0', ...tag, '-sn', '-dn', ...(matroska ? [] : ['-movflags', '+faststart']), out], { timeoutMs: 600000 });
     return out;
-  } catch {
-    const mp4 = path.join(dir, 'muted-enc.mp4');
+  } catch (err) {
+    if (!encode) throw err;
+    const mp4 = path.join(dir, 'silent-enc.mp4');
     // 메모리 512MB 서버: 스레드 1개·짧은 미리보기로 묶음 (linkimport.threadsVideo 와 같은 설정)
-    await ff(['-threads', '1', '-i', input, '-map', '0:v:0', '-filter_threads', '1', '-vf', 'format=yuv420p', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-threads', '1',
-      '-x264-params', 'rc-lookahead=5:mbtree=0:sync-lookahead=0', '-an', '-sn', '-dn', '-movflags', '+faststart', mp4], { timeoutMs: 1800000 });
+    await ff(['-threads', '1', '-i', input, '-f', 'lavfi', ...t, '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100', '-map', '0:v:0', '-map', '1:a:0',
+      '-filter_threads', '1', '-vf', 'format=yuv420p', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-threads', '1',
+      '-x264-params', 'rc-lookahead=5:mbtree=0:sync-lookahead=0', '-c:a', 'aac', '-b:a', '64k', '-shortest', '-map_metadata', '0', ...tag, '-sn', '-dn', '-movflags', '+faststart', mp4], { timeoutMs: 1800000 });
     return mp4;
   }
 }
 
-module.exports = { stripAudio, available, probe, dhash, hamming, thumbnail, decideFraming, framingFilter, normalizeClip, imageMotion, concat, extractFrames, validateOutputSpec, ff, ENC };
+module.exports = { silentAudio, SILENT_TAG, available, probe, dhash, hamming, thumbnail, decideFraming, framingFilter, normalizeClip, imageMotion, concat, extractFrames, validateOutputSpec, ff, ENC };

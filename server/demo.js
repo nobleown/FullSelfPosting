@@ -1455,14 +1455,18 @@ async function runProbeWrite(runId) {
   const old = db.J(p.draft, {});
   log('probewrite 상품', p.id, short(p.title, 80), '| 실사용', !!old.actually_used, '| 예전 작성', old.generated_by || '-', old.cost_krw ?? '-', '원');
   (old.candidates || []).forEach((c, i) => log(`probewrite old${i + 1} ${c.score ?? '-'}점 | ${short(c.text, 300)}`));
-  const left = require('./services/budget').productSpent(p.id).remaining;
-  if (left < 80) { log('probewrite 이 상품의 남은 한도', left, '원 — Claude 작성·다듬기·심사(약 50원)에 모자라 점검을 건너뜀 (한도는 바꾸지 않음)'); return; }
   const fbMax = db.one('SELECT MAX(id) m FROM writer_feedback')?.m || 0;
   try {
-    const d = await writer.generate(p.owner_id, p.id, { actually_used: !!old.actually_used });
-    log('probewrite 작성', d.generated_by, '| 심사', d.quality?.judge, '| 비용', d.cost_krw, '원 | 다듬음', d.quality?.polished, '/', d.quality?.written, '| 서버 줄 맞춤', d.shape?.fixed_by || '없음');
-    d.candidates.forEach((c, i) => log(`probewrite new${i + 1} ${c.score ?? '-'}점 ${c.scores ? JSON.stringify(c.scores) : ''}${c.polished ? ' 다듬음' : ''}${c.ok ? '' : ` 문제: ${[c.fail, ...(c.issues || [])].filter(Boolean).join(' / ')}`} | 장면: ${c.scene || '-'} | ${short(c.text, 300)}`));
-    log('probewrite 첫 댓글 후보', short((d.comment_hook_options || []).map((h) => `${h.text}(${h.score ?? '-'})`).join(' / '), 300));
+    // 이 상품에 저장된 실사용 설정으로 먼저, 비교용으로 반대 설정으로 한 번 더 (점검 비용은 상품 한도와 별도)
+    for (const used of [!!old.actually_used, !old.actually_used]) {
+      const tag = used ? 'used' : 'notused';
+      try {
+        const d = await writer.generate(p.owner_id, p.id, { actually_used: used });
+        log(`probewrite [${tag}] 작성`, d.generated_by, '| 심사', d.quality?.judge, '| 비용', d.cost_krw, '원 | 다듬음', d.quality?.polished, '/', d.quality?.written, '| 서버 줄 맞춤', d.shape?.fixed_by || '없음');
+        d.candidates.forEach((c, i) => log(`probewrite [${tag}] new${i + 1} ${c.score ?? '-'}점 ${c.scores ? JSON.stringify(c.scores) : ''}${c.polished ? ' 다듬음' : ''}${c.ok ? '' : ` 문제: ${[c.fail, ...(c.issues || [])].filter(Boolean).join(' / ')}`} | 장면: ${c.scene || '-'} | ${short(c.text, 300)}`));
+        log(`probewrite [${tag}] 첫 댓글 후보`, short((d.comment_hook_options || []).map((h) => `${h.text}(${h.score ?? '-'})`).join(' / '), 300));
+      } catch (e) { log(`probewrite [${tag}] 오류`, e.code || '', short(e.message, 300)); }
+    }
   } finally {
     db.run('UPDATE products SET draft = ?, stage = ? WHERE id = ?', p.draft, p.stage, p.id);
     db.run("DELETE FROM writer_feedback WHERE id > ? AND product_id = ? AND kind = 'regen'", fbMax, p.id);

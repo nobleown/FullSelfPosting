@@ -588,6 +588,7 @@ function pickReferences(ownerId, productId, ids, pl = null) {
 const CANDIDATES = 3;      // 작성 후보 수 (5개 → 3개)
 const SHOW_CANDIDATES = 3; // 화면에 보여 줄 후보 (첫 줄 유형이 겹치지 않게)
 const PASS_SCORE = 90;
+const PROBE_LEFT_KRW = 150; // 운영 점검 1회 글 작성 여유분 (작성·다듬기·심사 약 50원)
 const RUBRIC = { hook: 20, natural: 35, relevance: 15, click: 15, fresh: 10, trend: 5 };
 // 후보를 바로 빼는 문제 (점수와 상관없이)
 const FATAL = new Set(['POST_SHAPE_LINES', 'POST_SHAPE_LENGTH', 'AI_HEARSAY', 'COMMENT_BAIT', 'AI_COPY', 'AI_PHRASE', 'AI_TONE', 'FAKE_REVIEW_RISK', 'DUP_OWN', 'DUP_CANDIDATE', 'AI_REPEAT_FRAME']);
@@ -811,7 +812,9 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   const per = { ...getPersona(ownerId), ...(require('./accounts').personaOf(ownerId, acctId) || {}), ...(persona || {}) };
   const st = STYLES[style || per.style] || STYLES.hook;
   if (st.requiresUsed && !actually_used) throw new AppError('FAKE_REVIEW_RISK', { message: '실사용 후기형은 실제로 사용한 경우에만 쓸 수 있습니다.', hint: '“실제로 사용해 봤습니다”를 체크하거나 다른 스타일을 선택하세요.' });
-  const left = budget.productSpent(productId).remaining;
+  // 운영 점검(probe) 비용은 상품 한도에 넣지 않으므로(budget.asProbe) 상품 한도 대신 점검용 여유분으로 판단
+  const capLeft = () => (budget.inProbe() ? PROBE_LEFT_KRW : budget.productSpent(productId).remaining);
+  const left = capLeft();
   if (left < 3) throw new AppError('BUDGET_EXCEEDED', { message: `스레드 1개 비용 상한(${budget.productSpent(productId).cap}원)에 도달해 글을 쓸 수 없어요.` });
   const pub = settings.getSection('publishing');
   const a = analysisSvc.latest(productId)?.analysis;
@@ -901,7 +904,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
 
   const costs = [];
   const spent = () => costs.reduce((x, c) => x + (c.cost.krw || 0), 0);
-  const remaining = () => budget.productSpent(productId).remaining - spent();
+  const remaining = () => capLeft() - spent();
   // 남은 금액이 Claude 1회 비용(약 40원)보다 적으면 저가 모델(Gemini)로 작성
   const writerProvider = left < 40 ? 'gemini' : pickWriter(ownerId);
   const ctx = { shape, tone: per.tone, actuallyUsed: actually_used, copyRefs, recentFirst, ownBodies, forced, reviews: !!bestReviews };

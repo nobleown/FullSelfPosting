@@ -1038,7 +1038,7 @@ test('자연스러운 글 (2026-12-11): 안 써 봤을 땐 발견·고민 해결
   // 써 본 뒤의 결과처럼 들리는 말 (안 써 봤으면 탈락) / 찜·장바구니·검색은 괜찮음
   for (const t of ['애한테 해 줬더니 바로 잠듦', '거실에 깔았더니 애가 안 나감', '하나 사 둠 ㅋㅋ', '주말용으로 쟁여 놨음', '현관에 붙였더니 넓어 보임'])
     assert.ok(writer.findFakeReview(t).length, t);
-  for (const t of ['찾아봤더니 이런 게 있네', '장바구니에 넣어 둠', '양치하자 했더니 입 꽉 다묾', '링크 저장해 놨음', '보자마자 찜함', '이걸로 정함'])
+  for (const t of ['찾아봤더니 이런 게 있네', '친구네 백일 선물 뭐 주지 하고 며칠째 검색만 함', '장바구니에 넣어 둠', '양치하자 했더니 입 꽉 다묾', '링크 저장해 놨음', '보자마자 찜함', '이걸로 정함'])
     assert.deepEqual(writer.findFakeReview(t), [], t);
   // 심사 비중: 자연스러움 35 · 후킹 20 (합 100)
   assert.deepEqual(writer.RUBRIC, { hook: 20, natural: 35, relevance: 15, click: 15, fresh: 10, trend: 5 });

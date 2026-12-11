@@ -361,7 +361,7 @@ function findFakeReview(text, { attributed = false } = {}) {
   const lines = String(text || '').split('\n').filter((l, i) => !at.has(i));
   const t = lines.join('\n');
   const hits = FAKE_REVIEW_PATTERNS.filter((p) => t.includes(p));
-  for (const l of lines) for (const { re, duration, cart } of FAKE_REVIEW_RES) { const m = l.match(re); if (m && !(duration && /고민|찾|망설|기다/.test(l)) && !(cart && /찜|장바구니|담아|저장|캡처/.test(l))) hits.push(m[0].trim()); }
+  for (const l of lines) for (const { re, duration, cart } of FAKE_REVIEW_RES) { const m = l.match(re); if (m && !(duration && /고민|찾|망설|기다|검색|알아보|구경|보기만/.test(l)) && !(cart && /찜|장바구니|담아|저장|캡처/.test(l))) hits.push(m[0].trim()); }
   return [...new Set(hits)];
 }
 /** 전해 들은 말투가 리뷰를 출처로 말하는 줄에만 있나 */
@@ -874,8 +874,9 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
     '',
     '[쓰는 순서]',
     `1. 후보마다 장면부터 정하기(scene): 이 물건이 필요한 사람이 언제, 어디서, 무엇 때문에 답답한지. ${CANDIDATES}개는 서로 다른 장면으로.`,
-    '2. 그 장면을 친구한테 말하듯 풀기: 상황 → 불편 → 이거 → 반응 한마디. 특징은 장면 안에서 자연스럽게.',
-    '3. 소리 내 읽어 보고 어색한 단어·억지로 끼운 말·이유 없는 ㅋㅋ·ㅠㅠ는 빼기.',
+    '2. 첫 줄은 그 장면에서 제일 답답하거나 웃기거나 놀란 순간을 짧은 한마디로(배경 설명으로 시작하지 않기). 스크롤하다 멈추게.',
+    '3. 나머지는 친구한테 말하듯: 불편 → 이거 → 반응 한마디. 특징은 장면 안에서 자연스럽게.',
+    '4. 소리 내 읽어 보고 어색한 단어·억지로 끼운 말·이유 없는 ㅋㅋ·ㅠㅠ는 빼기.',
     ...(forced ? [] : hooks.firstLineBrief({ avoid: recentTypes })),
     '',
     `[작성자] ${per.tone}${per.age !== '무관' ? ` · ${per.age}` : ''}${per.gender !== '무관' ? ` · ${per.gender}` : ''}${per.job !== '무관' ? ` · ${per.job}` : ''}`,

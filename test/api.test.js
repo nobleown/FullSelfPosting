@@ -198,3 +198,33 @@ test('글 후보 고르기·첫 댓글 첫 줄 바꾸기·직접 고친 글 학�
   await b.call('POST', `/api/products/${pid}/draft/validate`, { post_text: '두 번째 후보 첫 줄\n\n둘째 줄이에요', comment_text: c.body.draft.comment_text });
   assert.equal(db.all("SELECT * FROM writer_feedback WHERE owner_id = ? AND kind = 'edit'", uid).length, 1, '원래대로 되돌리면 새로 기록하지 않음 (예전 기록만 남음)');
 });
+
+test('안드로이드 앱 설치(PWA): 매니페스트·아이콘·서비스 워커가 실제 파일로 제공되고(로그인 화면으로 덮이지 않음), API는 서비스 워커가 건드리지 않음', async () => {
+  const get = (p) => fetch(base + p);
+  let r = await get('/manifest.webmanifest');
+  assert.equal(r.status, 200);
+  const m = await r.json();
+  assert.equal(m.display, 'standalone');
+  assert.equal(m.start_url.split('?')[0], '/');
+  assert.equal(m.scope, '/');
+  assert.match(m.theme_color, /^#[0-9a-f]{6}$/i);
+  for (const need of [['192x192', 'any'], ['512x512', 'any'], ['512x512', 'maskable']]) {
+    assert.ok(m.icons.some((i) => i.sizes === need[0] && i.purpose === need[1]), `아이콘 ${need.join(' ')}`);
+  }
+  for (const i of m.icons) {
+    const ir = await get(i.src);
+    assert.equal(ir.status, 200, i.src);
+    assert.equal(ir.headers.get('content-type'), 'image/png', i.src);
+    const buf = Buffer.from(await ir.arrayBuffer());
+    assert.equal(buf.readUInt32BE(16), Number(i.sizes.split('x')[0]), `${i.src} 가로 크기`); // PNG IHDR 폭
+  }
+  r = await get('/sw.js');
+  assert.equal(r.status, 200);
+  assert.match(r.headers.get('content-type'), /javascript/);
+  assert.equal(r.headers.get('cache-control'), 'no-cache', '서비스 워커는 항상 최신 확인');
+  const sw = await r.text();
+  assert.ok(sw.includes("url.pathname.startsWith('/api/')") && sw.includes("req.method !== 'GET'"), 'API·쓰기 요청은 가로채지 않음');
+  const html = await (await get('/')).text();
+  assert.ok(html.includes('rel="manifest" href="/manifest.webmanifest"') && html.includes('/icons/apple-touch-icon.png') && html.includes('/js/pwa.js'));
+  assert.equal((await get('/js/pwa.js')).status, 200);
+});

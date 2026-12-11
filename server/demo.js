@@ -1437,9 +1437,21 @@ async function runProbeWrite(runId) {
   db.run(`INSERT INTO settings (key, value, updated_at) VALUES ('demo_run', ?, ?)
     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`, db.S({ id: runId, at: db.now() }), db.now());
   const writer = require('./services/writer');
-  const q = `%${runId.split(':')[1] || '본뜨'}%`;
-  const p = db.one(`SELECT * FROM products WHERE archived = 0 AND (title LIKE ? OR affiliate LIKE ? OR draft LIKE ?) AND json_extract(affiliate, '$.shorten_url') IS NOT NULL ORDER BY updated_at DESC LIMIT 1`, q, q, q);
-  if (!p) { log('probewrite 상품 없음', q); return; }
+  const arg = runId.split(':')[1] || '본뜨,손발,손도장,발도장,핸드프린,핸드캐스팅,석고,손바닥';
+  const ready = "archived = 0 AND json_extract(affiliate, '$.shorten_url') IS NOT NULL";
+  let p = /^#\d+$/.test(arg) ? db.one(`SELECT * FROM products WHERE id = ? AND ${ready}`, Number(arg.slice(1))) : null;
+  for (const k of /^#/.test(arg) ? [] : arg.split(',')) {
+    if (p) break;
+    const q = `%${k}%`;
+    p = db.one(`SELECT * FROM products WHERE ${ready} AND (title LIKE ? OR affiliate LIKE ? OR draft LIKE ? OR attributes LIKE ?) ORDER BY updated_at DESC LIMIT 1`, q, q, q, q);
+    if (p) log('probewrite 찾은 키워드', k);
+  }
+  if (!p) {
+    log('probewrite 상품 없음', arg, '— 최근 글감:');
+    db.all(`SELECT id, title, affiliate, draft FROM products WHERE ${ready} ORDER BY updated_at DESC LIMIT 15`)
+      .forEach((r) => log(`probewrite recent #${r.id} ${short(r.title, 60)} | ${short(db.J(r.affiliate, {}).product_name || db.J(r.affiliate, {}).name || '', 60)} | ${short(db.J(r.draft, {}).generated_text || '', 80)}`));
+    return;
+  }
   const old = db.J(p.draft, {});
   log('probewrite 상품', p.id, short(p.title, 80), '| 실사용', !!old.actually_used, '| 예전 작성', old.generated_by || '-', old.cost_krw ?? '-', '원');
   (old.candidates || []).forEach((c, i) => log(`probewrite old${i + 1} ${c.score ?? '-'}점 | ${short(c.text, 300)}`));

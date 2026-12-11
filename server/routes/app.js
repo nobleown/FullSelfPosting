@@ -162,6 +162,7 @@ r.get('/tasks/:id', (req, res) => {
 r.get('/insights', (req, res) => res.json(require('../services/metrics').summary(uid(req), { days: [7, 30, 90].includes(int(req.query.days)) ? int(req.query.days) : 30 })));
 r.post('/insights/refresh', heavy('insights', () => 'all', async (req) => {
   const m = require('../services/metrics');
+  await m.refreshAccess({ ownerId: uid(req), force: true }); // 내 계정 권한은 지금 다시 확인
   await m.syncThreads();
   if (creds.resolve(uid(req), 'coupang', { required: false })) await m.syncCoupang(uid(req)).catch(() => 0);
   return m.summary(uid(req));

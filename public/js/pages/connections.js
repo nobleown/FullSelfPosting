@@ -39,7 +39,7 @@ export async function render({ el, setTitle, user, query }) {
           <div class="acc-av">${x.picture ? `<img src="${esc(x.picture)}" alt="" referrerpolicy="no-referrer" onerror="this.remove()">` : esc((x.username || '?')[0].toUpperCase())}</div>
           <div style="min-width:0;flex:1">
             <div class="row" style="gap:6px"><b>${esc(x.display)}</b>${x.label && x.username ? `<span class="faint">@${esc(x.username)}</span>` : ''}${x.is_default ? '<span class="badge brand">⭐ 기본</span>' : ''}${statusBadge(x.status, STATUS_LABEL[x.status] || x.status)}</div>
-            <div class="hint">${x.last_tested_at ? `확인 ${dt(x.last_tested_at)}` : '연결 테스트 필요'}${x.token_expires_at ? ` · 토큰 만료 ${dt(x.token_expires_at)} (자동 갱신)` : ''} · 토큰 ${esc(x.masked_token || '')}</div>
+            <div class="hint">${x.last_tested_at ? `확인 ${dt(x.last_tested_at)}` : '연결 테스트 필요'}${x.token_expires_at ? ` · 토큰 만료 ${dt(x.token_expires_at)} (자동 갱신)` : ''} · 토큰 ${esc(x.masked_token || '')}${{ granted: ' · 조회수·반응 권한 있음', missing_permission: ' · <b style="color:#b45309">조회수·반응 권한 없음</b>', token_error: ' · <b style="color:#b45309">토큰 오류</b>' }[x.insights] || ''}</div>
             ${x.persona ? `<div class="hint">말투: ${esc(Object.values(x.persona).join(' · '))}</div>` : ''}${x.memo ? `<div class="hint">메모: ${esc(x.memo)}</div>` : ''}
             ${x.last_error_message ? `<div class="hint" style="color:var(--bad)">${esc(x.last_error_message)}</div>` : ''}
             <div class="row" style="gap:6px;margin-top:6px">
@@ -115,7 +115,16 @@ export async function render({ el, setTitle, user, query }) {
       const body = { label: fd.get('label'), memo: fd.get('memo'), persona: Object.fromEntries(['age', 'gender', 'job', 'tone'].map((k) => [k, fd.get(`p_${k}`)]).filter(([, v]) => v)) };
       if (fd.get('access_token')) body.access_token = fd.get('access_token');
       busy(e.submitter, async () => {
-        try { await api.put(`/threads-accounts/${x.id}`, body); m.close(); toast('계정을 수정했어요.'); load(); } catch (x2) { form.querySelector('.fout').innerHTML = errorBox(x2); }
+        try {
+          const r = await api.put(`/threads-accounts/${x.id}`, body);
+          m.close();
+          const ins = r.account?.insights;
+          // 토큰을 바꾸면 조회수·반응 권한(threads_manage_insights)을 바로 확인한 결과를 알려 줌
+          toast(!body.access_token ? '계정을 수정했어요.' : ins === 'granted' ? '토큰을 바꿨어요. 조회수·반응 권한도 확인됐어요 ✓'
+            : ins === 'missing_permission' ? `토큰은 바꿨지만 이 토큰엔 조회수·반응 권한(threads_manage_insights)이 없어요. 토큰 생성기에서 이 권한을 체크하고 다시 발급해 주세요.${r.account.insights_error ? ` (Meta: ${r.account.insights_error})` : ''}`
+              : ins === 'token_error' ? '토큰은 저장했지만 Meta가 이 토큰을 거부했어요. 새 토큰을 다시 발급해 주세요.' : '토큰을 바꿨어요. 조회수·반응 권한은 잠시 뒤 다시 확인해요.', ins === 'granted' || !body.access_token ? '' : 'warn', { ms: ins === 'granted' || !body.access_token ? 3800 : 12000 });
+          load();
+        } catch (x2) { form.querySelector('.fout').innerHTML = errorBox(x2); }
       });
     };
   }

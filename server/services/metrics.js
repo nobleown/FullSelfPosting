@@ -11,7 +11,9 @@ const { logError } = require('./logs');
  * - Threads 인사이트: 내가 올린 쇼핑글·일상글의 조회·좋아요·댓글·리포스트·인용·공유 (threads_manage_insights 권한 필요)
  * - 쿠팡 리포트: 날짜·채널 아이디·상품별 클릭·주문·수수료 → 글이 올라간 날부터 그 상품의 다음 글 전까지 그 글에 센다
  * - 요약: 글·콘셉트·계정·시간대별 성과 → 콘셉트 고르기와 예약 시간 추천에 반영
- * 게시 후 3일은 3시간마다, 30일까지는 하루 1번 갱신. 권한이 없으면 계정에 표시하고 다시 시도하지 않음(24시간).
+ * 게시 후 3일은 3시간마다, 30일까지는 하루 1번 갱신.
+ * 권한은 계정 단위(/me/threads_insights)로 확인한다. 글 하나의 오류(지운 글 등 "…missing permissions…" 문구가 섞인 #100)는
+ * 그 글에만 기록하고 계정을 "권한 없음"으로 만들지 않는다. 토큰을 바꾸면 바로, 아니면 하루 1번 다시 확인.
  */
 const METRICS = ['views', 'likes', 'replies', 'reposts', 'quotes', 'shares'];
 const graph = () => settings.getSection('endpoints').threads_graph_base;
@@ -34,8 +36,53 @@ async function fetchInsights(ownerId, accountId, postId) {
   return parseInsights(r.body);
 }
 
-function permissionMissing(e) {
-  return ['PROVIDER_FORBIDDEN', 'PROVIDER_AUTH_FAILED'].includes(e.code) || /permission|\(#10\)|\(#200\)|insights/i.test(String(e.detail || e.message));
+const TRANSIENT = ['PROVIDER_TIMEOUT', 'PROVIDER_NETWORK', 'PROVIDER_UNAVAILABLE', 'PROVIDER_RATE_LIMITED'];
+const ACCESS_LABEL = { granted: '있음', missing_permission: '없음(threads_manage_insights 권한 없음)', token_error: '토큰 오류(만료·잘못된 토큰)', check_failed: '확인 실패' };
+const DAY = 24 * 3600000;
+
+/** 계정 권한을 다시 확인할 때인지: 계정 단위로 확인한 적 없음 · 확인 뒤 토큰을 바꿈 · 하루 지남 */
+function needsCheck(m, now = Date.now()) {
+  if (m.insights_via !== 'account' || !m.insights_checked_at) return true;
+  const checked = new Date(m.insights_checked_at).getTime();
+  if (m.token_set_at && new Date(m.token_set_at).getTime() > checked) return true;
+  return now - checked >= DAY;
+}
+
+/**
+ * 계정 단위 인사이트 권한 확인 (threads_manage_insights 가 있어야 /me/threads_insights 가 됨).
+ * 일시 오류는 상태를 바꾸지 않음. 권한이 새로 생기면 실패했던 글을 바로 다시 가져오게 함.
+ */
+async function checkAccess(ownerId, accountId, now = Date.now()) {
+  const row = db.one('SELECT username, meta FROM threads_accounts WHERE id = ?', accountId);
+  if (!row) return 'unknown';
+  const m = db.J(row.meta, {});
+  let insights; let error = null;
+  try {
+    const acct = accounts.resolve(ownerId, accountId);
+    await request('threads', `${graph()}/me/threads_insights?metric=views&access_token=${encodeURIComponent(acct.access_token)}`, { ownerId, endpointLabel: 'threads GET /me/threads_insights' });
+    insights = 'granted';
+  } catch (e) {
+    if (TRANSIENT.includes(e.code)) return m.insights || 'unknown';
+    error = String(e.detail || e.message || e.code || '').slice(0, 300);
+    insights = e.code === 'PROVIDER_AUTH_FAILED' ? 'token_error' : e.code === 'PROVIDER_FORBIDDEN' ? 'missing_permission' : 'check_failed';
+  }
+  db.run('UPDATE threads_accounts SET meta = ? WHERE id = ?', db.S({ ...m, insights, insights_error: error, insights_checked_at: iso(now), insights_via: 'account' }), accountId);
+  if (insights !== m.insights || error !== (m.insights_error || null)) {
+    console.log(`[metrics] @${row.username || accountId} 조회수·반응 권한: ${ACCESS_LABEL[insights]}${error ? ` · Meta 응답: ${error}` : ''}${m.insights && m.insights !== insights ? ` (이전: ${m.insights})` : ''}`);
+  }
+  if (insights === 'granted' && m.insights !== 'granted') db.run('UPDATE post_metrics SET fetched_at = ? WHERE account_id = ? AND error IS NOT NULL', iso(0), accountId);
+  return insights;
+}
+
+/** 연결된 계정 중 확인할 때가 된 것만 확인 (force: 지금 새로 가져오기 → 그 회원 계정은 모두) */
+async function refreshAccess({ ownerId = null, force = false, now = Date.now() } = {}) {
+  const rows = db.all(`SELECT id, owner_id, meta FROM threads_accounts WHERE status = 'connected'${ownerId ? ' AND owner_id = ?' : ''}`, ...(ownerId ? [ownerId] : []));
+  const out = {};
+  for (const r of rows) {
+    if (!force && !needsCheck(db.J(r.meta, {}), now)) continue;
+    out[r.id] = await checkAccess(r.owner_id, r.id, now);
+  }
+  return out;
 }
 
 /** 게시된 글 중 갱신할 때가 된 것 (최근 30일, 한 번에 최대 20개) */
@@ -58,19 +105,29 @@ function dueRows(now = Date.now()) {
 
 async function syncThreads(now = Date.now()) {
   let n = 0;
+  const state = new Map(); // 이번 회차의 계정별 권한
+  const rechecked = new Set();
   for (const r of dueRows(now)) {
     if (!r.account_id) continue;
-    const meta = db.one('SELECT meta FROM threads_accounts WHERE id = ?', r.account_id);
-    const m = db.J(meta?.meta, {});
-    if (m.insights === 'missing_permission' && m.insights_checked_at && now - new Date(m.insights_checked_at).getTime() < 24 * 3600000) continue;
+    if (!state.has(r.account_id)) {
+      const m = db.J(db.one('SELECT meta FROM threads_accounts WHERE id = ?', r.account_id)?.meta, {});
+      state.set(r.account_id, needsCheck(m, now) ? await checkAccess(r.owner_id, r.account_id, now) : m.insights);
+    }
+    if (['missing_permission', 'token_error'].includes(state.get(r.account_id))) continue;
     let vals = {}; let err = null;
     try { vals = await fetchInsights(r.owner_id, r.account_id, r.platform_post_id); } catch (e) {
-      err = `${e.code || 'ERROR'}: ${e.message}`;
-      if (permissionMissing(e)) {
-        db.run('UPDATE threads_accounts SET meta = ? WHERE id = ?', db.S({ ...m, insights: 'missing_permission', insights_checked_at: iso(now) }), r.account_id);
+      err = `${e.code || 'ERROR'}: ${e.message}${e.detail ? ` (${String(e.detail).slice(0, 200)})` : ''}`;
+      // 진짜 권한·토큰 오류(#10·#200~·190)일 때만 계정을 다시 확인 (지운 글의 #100 은 그 글만 오류)
+      if (['PROVIDER_FORBIDDEN', 'PROVIDER_AUTH_FAILED'].includes(e.code) && !rechecked.has(r.account_id)) {
+        rechecked.add(r.account_id);
+        state.set(r.account_id, await checkAccess(r.owner_id, r.account_id, now));
       }
     }
-    if (!err && m.insights !== 'granted') db.run('UPDATE threads_accounts SET meta = ? WHERE id = ?', db.S({ ...m, insights: 'granted', insights_checked_at: iso(now) }), r.account_id);
+    if (!err && state.get(r.account_id) !== 'granted') {
+      const m = db.J(db.one('SELECT meta FROM threads_accounts WHERE id = ?', r.account_id)?.meta, {});
+      db.run('UPDATE threads_accounts SET meta = ? WHERE id = ?', db.S({ ...m, insights: 'granted', insights_error: null }), r.account_id);
+      state.set(r.account_id, 'granted');
+    }
     db.run(`INSERT INTO post_metrics (owner_id, kind, ref_id, account_id, platform_post_id, views, likes, replies, reposts, quotes, shares, error, fetched_at)
             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(kind, ref_id) DO UPDATE SET views = COALESCE(excluded.views, views), likes = COALESCE(excluded.likes, likes), replies = COALESCE(excluded.replies, replies),
@@ -199,6 +256,7 @@ async function tick(now = Date.now()) {
   if (running) return;
   running = true;
   try {
+    await refreshAccess({ now }); // 토큰을 바꿨거나 하루 지난 계정 (올릴 글이 없어도)
     await syncThreads(now);
     const owners = db.all("SELECT DISTINCT owner_id FROM products WHERE json_extract(affiliate, '$.sub_id') IS NOT NULL OR json_extract(affiliate, '$.shorten_url') IS NOT NULL").map((r) => r.owner_id);
     for (const o of owners) {
@@ -279,7 +337,10 @@ function summary(ownerId, { days = 30 } = {}) {
     by_angle: groupBy(rows, 'angle_id', (r) => r.angle_label || r.angle_id),
     by_account: groupBy(rows, 'account_id', (r) => r.account_label || (r.account_username ? `@${r.account_username}` : `계정 #${r.account_id}`)),
     best_hours: bestHours(ownerId, rows),
-    permissions: accs.map((a) => ({ id: a.id, display: a.display, insights: db.J(db.one('SELECT meta FROM threads_accounts WHERE id = ?', a.id)?.meta, {}).insights || 'unknown' })),
+    permissions: accs.map((a) => {
+      const m = db.J(db.one('SELECT meta FROM threads_accounts WHERE id = ?', a.id)?.meta, {});
+      return { id: a.id, display: a.display, insights: m.insights || 'unknown', error: m.insights_error || null, checked_at: m.insights_checked_at || null };
+    }),
     coupang: coupangStatus(ownerId, since),
     posts: rows.map(({ coupang_window, ...r }) => r),
   };
@@ -292,4 +353,4 @@ function angleHints(ownerId) {
   return { best: g.slice(0, 2), worst: g.slice(-1) };
 }
 
-module.exports = { parseInsights, syncThreads, syncCoupang, coupangByPost, coupangStatus, postLinks, tick, summary, bestHours, angleHints, score, METRICS };
+module.exports = { parseInsights, checkAccess, refreshAccess, needsCheck, syncThreads, syncCoupang, coupangByPost, coupangStatus, postLinks, tick, summary, bestHours, angleHints, score, METRICS };

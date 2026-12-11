@@ -25,8 +25,14 @@ function decorate(r) {
     display: r.label || (r.username ? `@${r.username}` : `계정 #${r.id}`),
     status: r.status, is_default: !!r.is_default, last_tested_at: r.last_tested_at, last_error_code: r.last_error_code, last_error_message: r.last_error_message,
     token_expires_at: meta.token_expires_at || null, keyword_search: meta.keyword_search || null, picture: meta.picture || null, masked_token: masked, created_at: r.created_at,
+    insights: meta.insights || 'unknown', insights_error: meta.insights_error || null, insights_checked_at: meta.insights_checked_at || null,
     persona: r.persona ? db.J(r.persona, null) : null, memo: r.memo || null,
   };
+}
+
+/** 새 토큰의 조회수·반응(threads_manage_insights) 권한을 바로 확인 (실패해도 저장은 그대로) */
+async function checkInsights(ownerId, id) {
+  try { await require('./metrics').checkAccess(ownerId, id); } catch (e) { console.warn(`[accounts] 조회수 권한 확인 실패 #${id}: ${e.code || e.message}`); }
 }
 
 function list(ownerId) {
@@ -85,13 +91,14 @@ async function add(ownerId, { access_token, label, expires_in } = {}) {
   let id;
   if (exists) {
     patchRow(exists.id, { enc_secret: enc, username: info.username, status: 'connected', last_tested_at: db.now(), last_error_code: null, last_error_message: null, ...(label ? { label: String(label).slice(0, 40) } : {}) });
-    mergeMeta(exists.id, meta);
+    mergeMeta(exists.id, { ...meta, token_set_at: db.now() });
     id = exists.id;
   } else {
     const first = !db.one('SELECT id FROM threads_accounts WHERE owner_id = ?', ownerId);
     id = Number(db.run(`INSERT INTO threads_accounts (owner_id, label, username, threads_user_id, enc_secret, meta, status, last_tested_at, is_default) VALUES (?,?,?,?,?,?, 'connected', ?, ?)`,
-      ownerId, label ? String(label).slice(0, 40) : null, info.username || null, String(info.id), enc, db.S(meta), db.now(), first ? 1 : 0).lastInsertRowid);
+      ownerId, label ? String(label).slice(0, 40) : null, info.username || null, String(info.id), enc, db.S({ ...meta, token_set_at: db.now() }), db.now(), first ? 1 : 0).lastInsertRowid);
   }
+  await checkInsights(ownerId, id);
   return getOwned(ownerId, id);
 }
 
@@ -153,7 +160,8 @@ async function update(ownerId, id, { label, memo, persona, is_default, access_to
       throw new AppError('VALIDATION', { message: `이 토큰은 다른 계정(@${info.username})의 토큰이에요.`, hint: '다른 계정이면 "계정 추가"로 새로 등록하세요.', fields: ['access_token'] });
     }
     patchRow(id, { enc_secret: sec.encrypt(JSON.stringify({ access_token: token })), username: info.username || r.username, threads_user_id: String(info.id), status: 'connected', last_tested_at: db.now(), last_error_code: null, last_error_message: null });
-    mergeMeta(id, { username: info.username, picture: info.threads_profile_picture_url || null, token_expires_at: null, refreshed_at: db.now() });
+    mergeMeta(id, { username: info.username, picture: info.threads_profile_picture_url || null, token_expires_at: null, refreshed_at: db.now(), token_set_at: db.now() });
+    await checkInsights(ownerId, id);
   }
   if (is_default) {
     db.run('UPDATE threads_accounts SET is_default = 0 WHERE owner_id = ?', ownerId);

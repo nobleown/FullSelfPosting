@@ -1841,7 +1841,7 @@ test('사용기 영상 캡처 같은 역동적 장면: ③④는 같은 영상�
   assert.deepEqual([v4.light, v4.look, v4.interior], [v3.light, v3.look, v3.interior], '같은 영상이라 빛·느낌·인테리어 동일');
 });
 
-test('성과 측정: Threads 인사이트(조회·반응) + 쿠팡 subId 클릭·주문 → 글·콘셉트·계정별 요약, 권한 없으면 표시', async () => {
+test('성과 측정: Threads 인사이트(조회·반응) + 쿠팡 subId 클릭·주문 → 글·콘셉트·계정별 요약, 권한은 계정 단위로 확인(지운 글 오류로 표시 안 함·토큰 바꾸면 바로 다시)', async () => {
   const accounts = require('../server/services/accounts');
   const metrics = require('../server/services/metrics');
   const U = 797;
@@ -1858,8 +1858,15 @@ test('성과 측정: Threads 인사이트(조회·반응) + 쿠팡 subId 클릭�
   const pub = (pid, acc, post) => Number(db.run("INSERT INTO publication_jobs (product_id, owner_id, account_id, post_text, scheduled_at, dedupe_key, publication_status, platform_post_id, published_at) VALUES (?,?,?,?,?,?, 'published', ?, ?)",
     pid, U, acc, '글', db.now(), `mt-${pid}-${acc}`, post, new Date(Date.now() - 2 * 3600000).toISOString()).lastInsertRowid);
   pub(p1, a1.id, 'P1'); pub(p2, a2.id, 'P2');
+  const p3 = mkProduct('지운 글 상품', 'daily_scene', '333'); pub(p3, a1.id, 'P3');
   creds.save(U, 'coupang', { access_key: 'ak-test', secret_key: 'sk-test' });
+  const insightCalls = [];
   mk = mockFetch([
+    // 계정 단위 권한 확인: perf.two 토큰엔 threads_manage_insights 가 없음
+    [/graph\.threads\.net\/v1\.0\/me\/threads_insights/, (u) => { insightCalls.push(u); return new URL(u).searchParams.get('access_token') === TK ? json(200, { data: [{ name: 'views', total_value: { value: 9 } }] })
+      : json(400, { error: { message: '(#10) Application does not have permission for this action', type: 'OAuthException', code: 10 } }); }],
+    // Threads 에서 지운 글: "…missing permissions…" 문구가 섞인 #100 → 그 글만 오류, 계정은 권한 있음
+    [/graph\.threads\.net\/v1\.0\/P3\/insights/, () => json(400, { error: { message: "Unsupported get request. Object with ID 'P3' does not exist, cannot be loaded due to missing permissions, or does not support this operation.", type: 'GraphMethodException', code: 100 } })],
     [/graph\.threads\.net\/v1\.0\/P1\/insights/, () => json(200, { data: [{ name: 'views', values: [{ value: 5000 }] }, { name: 'likes', values: [{ value: 120 }] }, { name: 'replies', values: [{ value: 30 }] }] })],
     [/graph\.threads\.net\/v1\.0\/P2\/insights/, () => json(400, { error: { message: '(#10) Application does not have permission for this action', type: 'OAuthException', code: 10 } })],
     // 쿠팡 클릭 리포트: 날짜·채널 아이디·ctag(상품 번호)·클릭 (글 단위 정보 없음), 주문 리포트: productId
@@ -1868,8 +1875,9 @@ test('성과 측정: Threads 인사이트(조회·반응) + 쿠팡 subId 클릭�
     [/reports\/orders/, () => json(200, { rCode: '0', data: [{ date: today, subId: 'Threadss', productId: 111, quantity: 4, gmv: 120000, commission: 3600 }] })],
     [/reports\/commission/, () => json(200, { rCode: '0', data: [{ date: today, subId: 'Threadss', commission: 3600 }] })],
   ]);
-  assert.ok(await metrics.syncThreads() >= 2);
-  assert.equal(db.one('SELECT COUNT(*) AS c FROM post_metrics WHERE owner_id = ?', U).c, 2);
+  assert.ok(await metrics.syncThreads() >= 3);
+  assert.equal(db.one('SELECT COUNT(*) AS c FROM post_metrics WHERE owner_id = ?', U).c, 3);
+  assert.ok(db.one("SELECT error FROM post_metrics WHERE platform_post_id = 'P3'").error.includes('does not exist'), '지운 글은 그 글에만 오류');
   assert.equal(metrics.summary(U).posts[0].clicks, null, '쿠팡 리포트를 받기 전에는 클릭 모름(—)');
   assert.equal(metrics.summary(U).coupang.synced, false);
   assert.ok(await metrics.syncCoupang(U) >= 1);
@@ -1882,14 +1890,33 @@ test('성과 측정: Threads 인사이트(조회·반응) + 쿠팡 subId 클릭�
   assert.equal(s.coupang.synced, true); assert.equal(s.coupang.channel_clicks, 160, '같은 채널 아이디 전체 클릭(글 전 클릭 포함)');
   assert.equal(db.one('SELECT click_rows FROM coupang_sync WHERE owner_id = ?', U).click_rows, 4);
   assert.equal(s.by_angle[0].label, '가격 반전', '성과 좋은 콘셉트가 위로');
-  assert.equal(s.permissions.find((p) => p.id === a2.id).insights, 'missing_permission', '권한 없는 계정 표시');
-  assert.equal(s.permissions.find((p) => p.id === a1.id).insights, 'granted');
+  const perm2 = s.permissions.find((p) => p.id === a2.id);
+  assert.equal(perm2.insights, 'missing_permission', '권한 없는 계정 표시');
+  assert.ok(perm2.error.includes('(#10)') && perm2.checked_at, 'Meta 응답·확인 시각을 보여 줌');
+  assert.equal(s.permissions.find((p) => p.id === a1.id).insights, 'granted', '지운 글 오류(#100)로 권한 없음 표시하지 않음');
   // 갱신 주기: 방금 가져온 글은 다시 가져오지 않음
   const before = db.all('SELECT fetched_at FROM post_metrics WHERE owner_id = ? ORDER BY id', U).map((r) => r.fetched_at);
   const mk2 = mockFetch([[/graph\.threads\.net/, () => { throw new Error('다시 호출하면 안 됨'); }]]);
   await metrics.syncThreads();
   mk2.restore();
   assert.deepEqual(db.all('SELECT fetched_at FROM post_metrics WHERE owner_id = ? ORDER BY id', U).map((r) => r.fetched_at), before);
+  assert.equal(Object.keys(await metrics.refreshAccess({ ownerId: U })).length, 0, '하루 안에는 계정 권한을 다시 확인하지 않음');
+  // 권한을 추가해 새 토큰으로 바꾸면 그 자리에서 다시 확인 → 표시가 사라지고 실패했던 글을 바로 다시 가져옴
+  const TK3 = `TH${'q'.repeat(60)}`;
+  mk = mockFetch([
+    [/graph\.threads\.net\/v1\.0\/me\/threads_insights/, (u) => (new URL(u).searchParams.get('access_token') === TK3 ? json(200, { data: [] }) : json(400, { error: { message: '(#10) no', type: 'OAuthException', code: 10 } }))],
+    [/graph\.threads\.net\/v1\.0\/me\?/, () => json(200, { id: '902', username: 'perf.two' })],
+    [/graph\.threads\.net\/v1\.0\/P2\/insights/, () => json(200, { data: [{ name: 'views', values: [{ value: 800 }] }] })],
+  ]);
+  const up = await accounts.update(U, a2.id, { access_token: TK3 });
+  assert.equal(up.insights, 'granted', '토큰 교체 즉시 권한 확인');
+  assert.equal(metrics.summary(U).permissions.find((p) => p.id === a2.id).insights, 'granted', '안내 문구 사라짐');
+  await metrics.syncThreads();
+  mk.restore();
+  assert.equal(db.one("SELECT views FROM post_metrics WHERE platform_post_id = 'P2'").views, 800, '권한 생기면 실패했던 글 바로 다시');
+  // 예전 방식으로 "권한 없음"이 찍힌 계정(계정 단위 확인 전)은 다음 회차에 바로 다시 확인
+  db.run('UPDATE threads_accounts SET meta = json_set(meta, \'$.insights\', \'missing_permission\', \'$.insights_via\', NULL) WHERE id = ?', a1.id);
+  assert.equal(metrics.needsCheck(JSON.parse(db.one('SELECT meta FROM threads_accounts WHERE id = ?', a1.id).meta)), true);
   creds.remove(U, 'coupang');
 });
 

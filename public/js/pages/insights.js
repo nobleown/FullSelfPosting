@@ -15,6 +15,8 @@ export async function render({ el, setTitle }) {
     }
     const t = d.totals;
     const noPerm = d.permissions.filter((p) => p.insights === 'missing_permission');
+    const badToken = d.permissions.filter((p) => p.insights === 'token_error');
+    const why = (list) => list.map((p) => `<div class="hint" style="margin-top:6px">${esc(p.display)} · 마지막 확인 ${p.checked_at ? dt(p.checked_at) : '—'}${p.error ? ` · Meta 응답: <span class="mono">${esc(p.error)}</span>` : ''}</div>`).join('');
     const ctr = t.views ? `${Math.round((t.clicks / t.views) * 1000) / 10}%` : '—';
     const cp = d.coupang || {};
     const cpNote = cp.synced ? `<p class="hint" style="margin:10px 0 0">클릭·주문은 쿠팡파트너스 리포트의 상품별 수치예요. 쿠팡은 글 단위로 알려주지 않아서, 같은 상품·같은 채널 아이디 링크의 클릭을 글이 올라간 날부터 그 상품을 다시 올리기 전날까지 그 글에 세요. 리포트는 보통 하루 늦게 반영돼요.
@@ -24,7 +26,8 @@ export async function render({ el, setTitle }) {
       <div class="page-head"><div><h1>성과</h1><p>내가 올린 글의 Threads 반응과 쿠팡 클릭·주문이에요. 잘 된 콘셉트는 다음 글의 콘셉트 고르기에 자동으로 반영되고, 반응이 좋은 시간은 예약할 때 추천돼요.</p></div>
         <div class="row" style="gap:6px"><div class="seg" id="per">${PERIODS.map(([k, l]) => `<button type="button" data-d="${k}" class="${days === k ? 'active' : ''}">${l}</button>`).join('')}</div>
           <button class="btn" id="refresh" data-busy="가져오는 중…">지금 새로 가져오기</button></div></div>
-      ${noPerm.length ? `<div class="alert warn"><b>${noPerm.map((p) => esc(p.display)).join(', ')} 계정은 조회수·반응을 가져올 권한이 없어요.</b>Meta 개발자 앱 → 사용 사례 “Threads API 액세스” → 권한에서 <code>threads_manage_insights</code>를 추가한 뒤, 사용자 토큰 생성기에서 토큰을 다시 발급해 “설정 → Threads 계정 → 수정 → 토큰 교체”로 넣어 주세요.</div>` : ''}
+      ${noPerm.length ? `<div class="alert warn"><b>${noPerm.map((p) => esc(p.display)).join(', ')} 계정은 조회수·반응을 가져올 권한이 없어요.</b>Meta 개발자 앱 → 사용 사례 “Threads API 액세스” → 권한에서 <code>threads_manage_insights</code>를 추가한 뒤, 사용자 토큰 생성기에서 토큰을 다시 발급해 “설정 → Threads 계정 → 수정 → 토큰 교체”로 넣어 주세요. 토큰을 바꾸면 바로 다시 확인해요.${why(noPerm)}</div>` : ''}
+      ${badToken.length ? `<div class="alert warn"><b>${badToken.map((p) => esc(p.display)).join(', ')} 계정의 토큰이 만료됐거나 잘못됐어요.</b>Meta 개발자 앱의 사용자 토큰 생성기에서 새 토큰을 발급해 “설정 → Threads 계정 → 수정 → 토큰 교체”로 넣어 주세요.${why(badToken)}</div>` : ''}
       ${!cp.synced ? `<div class="alert info">${cp.has_key ? '쿠팡 리포트를 아직 받지 않았어요. “지금 새로 가져오기”를 누르면 바로 받아서 글별 쿠팡 클릭·주문을 보여줘요.' : '설정 → 연결에서 쿠팡파트너스 키를 넣으면 글별 쿠팡 클릭·주문을 보여줘요.'}</div>` : ''}
       <div class="kpis">${[
         ['게시한 쇼핑글', n(t.posts)], ['조회', n(t.views)], ['좋아요', n(t.likes)], ['댓글', n(t.replies)],

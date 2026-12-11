@@ -129,6 +129,27 @@ function detect(text, { tone = '', refs = [], remove = [], recentFirst = [] } = 
  * register: banmal(반말) | haeyo(해요체) | plain(정보체: ~다·명사형)
  */
 const TONES = {
+  // 사용자가 고른 잘 되는 쇼핑글 본문 6개의 말투 (2026-12-11 사용자 요청: 쇼핑글 본문은 이 어투·어조·형식으로, 기본 말투)
+  '스레드 썰체': {
+    register: 'banmal',
+    guide: [
+      '스레드에서 친구한테 썰 풀듯 쓰는 반말·음슴체예요. 끝맺음은 ~함·~됨·~임·~음 같은 짧은 음슴체를 중심으로, 반말 질문(~나만 그런 거 아니지...?·~또 있어?·~나뿐임?)과 감탄(~줄이야·~였다니)을 섞어요. ~요·~습니다는 한 번도 쓰지 않기.',
+      '구성: 상황(누가·언제·어디서) → 문제·불편(지침·실랑이) → "이거" → 바로 보인 반응·결과 → 짧은 한마디나 질문. 상품 이름 대신 "이거·여기에".',
+      'ㅋㅋ·ㅠㅠ·;;·...는 감정이 실린 줄 끝에 한두 번. 이모지는 0~1개. 한 줄은 짧게(10~20자 안팎), 4~5줄.',
+    ],
+    example: '방학 3일 차인데 벌써 기 빨림;;\n애들 놀 거리 찾다가 이거 발견\n한쪽은 마커, 한쪽은 자석판이라\n둘이 한 판씩 차지하면 안 싸울 듯ㅋㅋ\n이거 왜 이제 안 거임?',
+  },
+  // 사용자가 고른 잘 되는 첫 줄 22개의 말투 (2026-12-11 사용자 요청: 쇼핑글 본문은 이 어투·어조·형식으로)
+  '발랄한 해요체': {
+    register: 'haeyo',
+    guide: [
+      'SNS에서 친한 언니·친구가 신나서 알려 주듯 톡톡 튀는 해요체예요. 기본은 해요체(~요·~세요·~죠·~거죠?!·~네요), 반말 어미(~야·~잖아·~더라·~거든·~지)와 딱딱한 ~습니다는 쓰지 않아요.',
+      '첫 줄은 감탄·말리는 척·반전·질문처럼 짧고 세게, 느낌표·물음표(!, !!, ?!)로 리듬을 줘요. 가끔 "~됨"·"이게 정답!"·"요새는 ○○ 대신 이거"처럼 짧게 끊는 끝맺음을 섞어도 좋아요.',
+      '설명하지 말고 장면·반응으로. 한 줄은 짧게(15~25자 안팎), 2~4줄. 다음 줄에서 첫 줄의 궁금증을 바로 풀어 주세요.',
+      '명사·조사 뒤에 "요"만 붙인 끝맺음(~식으로요, ~정도요, ~거요)과 전해 들은 말투(~대요, ~다더라고요)는 쓰지 않아요. ㅋㅋ·ㅠ는 쓰더라도 한 번만.',
+    ],
+    example: '방학마다 애들 놀 거리 찾느라 지치셨죠?!\n양면 보드라는 게 있더라고요\n한쪽은 마커, 한쪽은 자석 붙이는 판이에요\n거실 벽 낙서는 이제 안녕~',
+  },
   '친근한 반말': {
     register: 'banmal',
     guide: [
@@ -170,6 +191,8 @@ const TONES = {
 function toneOf(label = '') {
   const t = String(label || '');
   if (TONES[t]) return { label: t, ...TONES[t] };
+  if (/썰/.test(t)) return { label: t, ...TONES['스레드 썰체'], label_base: '스레드 썰체' };
+  if (/발랄|톡톡|후킹/.test(t)) return { label: t, ...TONES['발랄한 해요체'], label_base: '발랄한 해요체' };
   if (/존댓|존대|해요/.test(t)) return { label: t, ...TONES['다정한 존댓말'], label_base: '다정한 존댓말' };
   if (/정보|담백|차분/.test(t)) return { label: t, ...TONES['담백한 정보체'], label_base: '담백한 정보체' };
   if (/유머|위트|웃/.test(t)) return { label: t, ...TONES['유머러스'], label_base: '유머러스' };
@@ -214,8 +237,9 @@ function toneIssues(text, tone) {
   const q = (arr) => arr.slice(0, 2).map((x) => `"${[...x].slice(-14).join('')}"`).join(', ');
   const issues = [];
   if (tn.register === 'haeyo') {
-    const ban = pick('banmal');
-    if (ban.length) issues.push({ code: 'AI_TONE', message: `다정한 존댓말인데 반말 문장이 섞여 있어요: ${q(ban)}. 모든 문장을 해요체로 맞추세요.` });
+    // "~는데.."·"~니까…"처럼 말줄임으로 끝나는 이음말은 해요체 글에서도 자연스러움 (예: "머리 말리는 시간이 제일 아까웠는데..")
+    const ban = kinds.filter((x) => x.k === 'banmal' && !/(는데|던데|은데|니까|라서|어서|아서)\s*(\.{2,}|…+)$/u.test(x.u)).map((x) => x.u);
+    if (ban.length) issues.push({ code: 'AI_TONE', message: `${tn.label_base || tn.label}인데 반말 문장이 섞여 있어요: ${q(ban)}. 모든 문장을 해요체로 맞추세요.` });
     const formal = pick('formal');
     if (formal.length) issues.push({ code: 'AI_TONE', message: `"~습니다"는 딱딱해요: ${q(formal)}. 다정한 해요체로 바꾸세요.` });
     const nounYo = kinds.filter((x) => NOUN_YO.test(x.bare)).map((x) => x.u);

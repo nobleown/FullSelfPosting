@@ -1,6 +1,6 @@
 import { api, esc, dt, errorBox, busy, toast, statusBadge, confirmBox, modal } from '../core.js';
 
-const PERSONA_OPTS = { age: ['20대', '30대', '40대 초반', '40대 후반', '50대+', '무관'], gender: ['남자', '여자', '무관'], job: ['직장인', '자영업', '사업', '주부', '학생', '무관'], tone: ['친근한 반말', '다정한 존댓말', '담백한 정보체', '유머러스'] };
+const PERSONA_OPTS = { age: ['20대', '30대', '40대 초반', '40대 후반', '50대+', '무관'], gender: ['남자', '여자', '무관'], job: ['직장인', '자영업', '사업', '주부', '학생', '무관'], tone: ['스레드 썰체', '발랄한 해요체', '친근한 반말', '다정한 존댓말', '담백한 정보체', '유머러스'] };
 const PERSONA_LABEL = { age: '연령', gender: '성별', job: '직업', tone: '말투' };
 
 const FIELD_LABEL = { api_key: 'API Key', access_token: 'Access Token (장기 토큰)', user_id: 'Threads 사용자 ID', access_key: 'Access Key', secret_key: 'Secret Key', channel_id: '채널 아이디 (선택)' };

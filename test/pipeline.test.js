@@ -653,9 +653,10 @@ test('글 작성: 최신 인기 글 참고(선택) → 후보 5개(포맷 없이
   assert.ok(p1.includes('[요즘 스레드에서 먹히는 글]') && p1.includes('혼잣말·일기') && p1.includes('장면 하나를 구체적으로'), '요즘 흐름 원칙');
   assert.ok(p1.indexOf('[잘 되는 첫 줄 유형') > p1.indexOf('[요즘 스레드에서 먹히는 글]') && p1.includes('"머리 말리는 시간이 제일 아까웠는데.."') && p1.includes('→ 이번엔: "보조배터리 다 갖다 버리게 생겼어요"'), '사용자가 고른 첫 줄 유형 (써 보지 않음 → 바꿔 쓰기)');
   assert.ok(!p1.includes('아니 이런 게 있었는데 나만 몰랐어?') && !p1.includes('[핵심 원칙]') && !p1.includes('[필수 규칙'), '예시·규칙 더미는 지시문에서 뺌 (서버 검사가 지킴)');
-  assert.ok(p1.includes('2~6줄(3~4줄 권장), 공백 포함 100자 이내') && p1.includes('첫 줄 다음에 빈 줄 하나'), '유연한 모양');
+  assert.ok(p1.includes('2~6줄(4~5줄 권장), 공백 포함 100자 이내') && p1.includes('첫 줄 다음에 빈 줄 하나'), '유연한 모양');
   assert.ok(p1.includes('[꼭 지킬 것]') && p1.includes('[작성자는 이 상품을 써 보지 않았어요') && p1.includes('공정위') && p1.includes('"산 거"'), '경험 조작 금지');
-  assert.ok(p1.length < 4600, `지시문 길이 ${p1.length}`); // 사용자가 고른 첫 줄 유형 블록(약 1.4천 자) 포함
+  assert.ok(p1.length < 5400, `지시문 길이 ${p1.length}`); // 사용자가 고른 첫 줄 유형(약 1.4천 자)·본문 예시 3개 포함
+  assert.ok(p1.includes('[잘 되는 본문 예시') && (p1.match(/\[본문 \d\]/g) || []).length === 3 && p1.includes('"이거" 다음은 "이거 보니까 ~할 듯"'), '사용자가 고른 본문 예시 3개 (써 보지 않음 → 앞으로의 일로)');
   assert.ok(!p1.includes('[본문 포맷'), '예전 포맷 돌리기 없음');
   const sch = bodies[0].output_config.format.schema;
   for (const k of ['analysis', 'benchmark', 'strategy', 'candidates', 'comment_hooks']) assert.ok(sch.required.includes(k), k);
@@ -663,6 +664,7 @@ test('글 작성: 최신 인기 글 참고(선택) → 후보 5개(포맷 없이
   assert.ok(p2.includes('[1차 후보 심사 결과') && p2.includes('85점') && p2.includes('후보 3개만'), '심사 피드백을 주고 다시');
   const j1 = judgePrompts[0];
   assert.ok(j1.includes('hook (0~30)') && j1.includes('natural (0~25)') && j1.includes('trend (0~5)') && j1.includes('써 보지 않음'), '심사 기준');
+  assert.ok(j1.includes('[사용자가 고른 잘 되는 본문') && j1.includes('엄지 척'), '심사도 사용자가 고른 본문 기준');
   assert.ok(j1.includes('[사용자가 고른 잘 되는 첫 줄') && j1.includes('"승무원들이 이 우산만 공구하는 이유"') && j1.includes('근거 없는 화제성'), '심사도 사용자가 고른 첫 줄 기준');
   assert.ok(!j1.includes('강력 추천해요') && !j1.includes('된대') && !j1.includes('써보니') && !j1.includes('거슬리던'), '서버 검사에서 걸린 후보는 심사에 안 보냄');
   assert.ok(!j1.includes('바닥이 비겠네'), '거의 같은 후보는 하나만');
@@ -672,7 +674,9 @@ test('글 작성: 최신 인기 글 참고(선택) → 후보 5개(포맷 없이
   assert.ok(d.quality.screened_out >= 6, JSON.stringify(d.quality));
   assert.equal(d.candidates[0].score, 93);
   assert.deepEqual(d.candidates[0].scores, { hook: 28, natural: 24, relevance: 15, click: 13, fresh: 9, trend: 4 });
-  assert.equal(d.candidates.length, 5, '화면에는 후보 5개만');
+  assert.equal(d.candidates.length, 3, '화면에는 엄선한 후보 3개만');
+  const hf = require('../server/services/humanize').hookFrame;
+  assert.equal(new Set(d.candidates.map((c) => hf(c.text)?.id || c.angle || c.text)).size, 3, '첫 줄 유형이 겹치지 않게');
   assert.ok(d.candidates.every((c) => c.ok), JSON.stringify(d.candidates.map((c) => [c.text.split('\n')[0], c.ok, c.issues])));
   for (const s of ['된대', '써보니', '거슬리던', '강력 추천', '살아본 듯']) assert.ok(!d.candidates.some((c) => c.text.includes(s)), `검사·심사에서 걸린 후보는 화면에 안 보임: ${s}`);
   assert.ok(!d.candidates.some((c) => c.round === 2 && c.ok && c.text === round1[6].text), '2차에서 1차와 같은 후보는 탈락');
@@ -978,6 +982,34 @@ test('잘 되는 첫 줄 유형(사용자 예시 22개): 유형 인식 · 작성
   const p1 = hooks.firstLinePrompt({ actuallyUsed: true, hasProof: true }).join('\n');
   assert.ok(!p1.includes('→ 이번엔') && !p1.includes('써 보지 않았으니') && !p1.includes('단정 금지') && p1.includes('만든 사람 소환') && p1.includes('"이거 만든 사람 잡아와요 ⏎ 통장 털리게 생겼으니까!"'));
   assert.equal(hooks.typeLabel('mission'), '장소 미션');
+});
+
+test('쇼핑글 본문 말투: 사용자가 고른 본문 6개 → "스레드 썰체"(기본 말투) · 본문 예시 3개씩 돌려 가며 · 예전 기본 "친근한 반말" 설정은 옮김', () => {
+  const humanize = require('../server/services/humanize');
+  const hooks = require('../server/services/hooks');
+  assert.equal(hooks.BODY_EXAMPLES.length, 6);
+  assert.equal(humanize.toneOf('스레드 썰체').register, 'banmal');
+  assert.equal(humanize.toneOf('발랄한 해요체').register, 'haeyo');
+  // 사용자가 준 본문은 썰체 검사를 그대로 통과 (써 본 경우), 해요체 문장이 섞이면 걸림
+  for (const e of hooks.BODY_EXAMPLES.filter((x) => x.replace(/\n/g, '').length <= 100)) assert.ok(humanize.detect(e, { tone: '스레드 썰체', actuallyUsed: true }).ok, e);
+  assert.ok(humanize.detect('애들 양치 실랑이 나만 그런 거 아니지...?\n이거 끼우면 어금니까지 다 보여요', { tone: '스레드 썰체' }).issues.some((i) => i.code === 'AI_TONE'));
+  // 첫 줄 후크(해요체)도 발랄한 해요체에선 통과, "~는데.." 말줄임은 해요체 글에서도 괜찮음
+  for (const e of hooks.FIRST_LINE_EXAMPLES) assert.ok(humanize.detect(e, { tone: '발랄한 해요체', actuallyUsed: true }).ok, e);
+  assert.ok(humanize.toneIssues('아기 손발 본뜨는 걸 집에서 한다고?\n풀세트라 따로 챙길 게 없어서 편했거든', '발랄한 해요체').length, '해요체에 반말(~거든) 섞임');
+  // 본문 예시: 3개씩, 상품마다 돌려 가며 · 반말 계열 아니면 구성·리듬만 · 써 봤으면 바로 보인 반응 그대로
+  const b0 = hooks.bodyExamplesPrompt({ seed: 0 }).join('\n'); const b1 = hooks.bodyExamplesPrompt({ seed: 1 }).join('\n');
+  assert.equal((b0.match(/\[본문 \d\]/g) || []).length, 3);
+  assert.notEqual(b0, b1, '상품마다 다른 예시');
+  assert.ok(b0.includes('음슴체') && b0.includes('앞으로의 일로'));
+  const bh = hooks.bodyExamplesPrompt({ register: 'haeyo', actuallyUsed: true }).join('\n');
+  assert.ok(bh.includes('구성·리듬만') && !bh.includes('음슴체') && bh.includes('줬더니') && !bh.includes('앞으로의 일로'));
+  // 기본 말투 + 예전 기본값을 저장해 둔 설정 옮기기 (직접 고른 다른 말투는 그대로)
+  const writer = require('../server/services/writer');
+  assert.equal(writer.getPersona(99123).tone, '스레드 썰체');
+  db.run("INSERT OR REPLACE INTO settings (key, value) VALUES ('persona:99124', ?), ('persona:99125', ?)", JSON.stringify({ tone: '친근한 반말', age: '30대' }), JSON.stringify({ tone: '다정한 존댓말' }));
+  const fs = require('fs'); const path = require('path');
+  for (const sql of fs.readFileSync(path.join(__dirname, '../server/migrations/033_persona_tone_sseol.sql'), 'utf8').replace(/^--.*$/gm, '').split(';').map((x) => x.trim()).filter(Boolean)) db.run(sql);
+  assert.deepEqual([writer.getPersona(99124).tone, writer.getPersona(99124).age, writer.getPersona(99125).tone], ['스레드 썰체', '30대', '다정한 존댓말']);
 });
 
 test('이미지 역할: 1장 후킹 장면 / 2장 실사용 느낌 지시, 작업별 모델 선택', () => {

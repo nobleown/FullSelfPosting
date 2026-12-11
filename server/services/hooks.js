@@ -70,6 +70,37 @@ const FIRST_LINE_HOOKS = [
   { id: 'new_habit', label: '새로 생긴 재미·습관', why: '상품 덕에 생긴 새 재미·습관', tpl: '이 재미 때문에 ○○ 시작해요', ex: ['이 재미 때문에 지폐 모으기 시작해요'], used: true, alt: '"이 재미면 지폐 모으기 시작하게 될 듯"' },
   { id: 'simple_easy', label: '한 줄 편해짐', why: '"이거 하나로" 단순한 변화 선언', tpl: '이거 하나로 완전 편해졌어요', ex: ['이거 하나로 완전 편해졌어요'], used: true, alt: '"이거 하나면 완전 편해질 듯"' },
 ];
+/**
+ * 잘 되는 쇼핑글 본문 (사용자가 고른 실제 본문 6개, 2026-12-11).
+ * 말투(반말·음슴체 ~함·~됨·~임 + ㅋㅋ·ㅠㅠ), 구성(상황 → 문제 → "이거" → 바로 보인 반응 → 한마디·질문), 리듬(짧은 줄 4~6개)만 참고.
+ * 문장은 copyRefs 로 막고(12자 이상 그대로 옮기면 탈락), 써 보지 않은 상품은 "이거" 다음을 앞으로의 일로 바꿔 쓴다.
+ */
+const BODY_EXAMPLES = [
+  '시댁 조카들 놀러 왔는데\n남편이 놀아 주다 지쳐서;;\n빨대 끝 잘라 이거 묻혀 줬더니\n애들이 꽃 도장 찍느라 조용해짐\n시어머니가 이거 어디서 샀냐고 물어봄ㅋㅋ\n남편이 나한테 엄지 척',
+  '폰에 살고 폰에 죽던 애가 3시간째 폰 안 찾음 ㅋㅋㅋ\n대체 이 마카펜에 무슨 짓을 해둔 거임?\n육아 퇴근 이렇게 일찍 시켜줘도 되나.\n유튜브 끊기 성공한 사람 또 있어?',
+  '다이소 진짜 절해야 함 ㅠㅠ\n조카 7살짜리한테\n이거 줬더니 잔소리 1도 안 했는데\n할 일 다 끝내고, 양치질도 스스로 함\n심지어 편식도 고침',
+  '애들 양치할 때\n입 벌리라고 하면 더 안 벌리는 거 나만 그런 거 아니지...?\n이거 살짝 끼워주니까\n안 보이던 어금니 안쪽까지 싹 보여서 속이 다 시원함!!\n양치 시간마다 실랑이하던 시간\n반으로 주니까 꼭 써봐 ㅋㅋ',
+  '선물 포장할 때 리본만 묶으면\n갑자기 초딩 작품 되는 사람 나뿐임?ㅋㅋ\n선물용으로 예쁘고 깔끔한 리본 만드는 게\n이렇게 쉬운 거였다니.\n손가락만 있으면 됨! 🎀',
+  '아니 휴지로 양을 키울 줄이야ㅋㅋㅋ\n맨날 굴러다니던 휴지들\n여기에 끼워서 정리했는데\n볼 때마다 너무 귀여움ㅠㅠ\n휴지 쟁여두는 맛까지 생김ㅋㅋㅋ',
+];
+/** 본문 예시 블록: 글마다 3개씩 돌려 가며 (seed = 상품 번호), 말투가 반말 계열이 아니면 구성·리듬만 */
+function bodyExamplesPrompt({ actuallyUsed = false, register = 'banmal', seed = 0, n = 3 } = {}) {
+  const k = BODY_EXAMPLES.length;
+  const start = Math.abs(Number(seed) || 0) % k;
+  const pick = [...new Set(Array.from({ length: Math.min(n, k) }, (_, i) => (start + i * 2) % k))].map((i) => BODY_EXAMPLES[i]);
+  return [
+    '[잘 되는 본문 예시 — 사용자가 고른 실제 쇼핑글. 말투·리듬·구성만 참고하고 문장·상품 내용은 가져오지 않기]',
+    ...pick.map((e, i) => `[본문 ${i + 1}] ${e.split('\n').join(' ⏎ ')}`),
+    '- 구성: 상황(누가·언제) → 문제·불편 → "이거" → 바로 보인 반응·결과 → 짧은 한마디나 질문. 짧은 줄 4~5개.',
+    register === 'banmal'
+      ? '- 끝맺음은 ~함·~됨·~임 같은 짧은 음슴체와 반말 질문(~나만 그런 거 아니지...?·~또 있어?)을 섞고, ㅋㅋ·ㅠㅠ는 감정이 실린 줄 끝에만.'
+      : '- 말투는 [작성자] 설정을 따르고 예시에서는 구성·리듬만 가져오기.',
+    actuallyUsed
+      ? '- 실제로 써 봤으니 예시처럼 "이거 ~해 줬더니 ~함"으로 바로 보인 반응을 써도 돼요(기간·횟수 숫자는 강조 포인트에 적힌 것만).'
+      : '- 예시는 써 본 이야기지만 이번엔 써 보지 않았어요: 상황·불편은 1인칭 공감으로 살리고, "이거" 다음은 "이거 보니까 ~할 듯"·"이거면 ~겠다"처럼 앞으로의 일로.',
+    '',
+  ];
+}
 const FIRST_LINE_EXAMPLES = FIRST_LINE_HOOKS.flatMap((h) => h.ex.map((e) => e.replace(/ ⏎ /g, '\n')));
 
 /**
@@ -222,4 +253,4 @@ function proofFacts(p) {
   return out;
 }
 
-module.exports = { HOOK_TYPES, EXAMPLE_TEXTS, FIRST_LINE_HOOKS, FIRST_LINE_EXAMPLES, firstLinePrompt, typeLabel, ENGAGE_SQL, engageOf, analyze, get, ensure, proofFacts, TOP_N };
+module.exports = { HOOK_TYPES, EXAMPLE_TEXTS, FIRST_LINE_HOOKS, FIRST_LINE_EXAMPLES, firstLinePrompt, typeLabel, BODY_EXAMPLES, bodyExamplesPrompt, ENGAGE_SQL, engageOf, analyze, get, ensure, proofFacts, TOP_N };

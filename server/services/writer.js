@@ -316,7 +316,7 @@ const COMMENT_TEMPLATES = [
   { label: '양식 7 · 가격 강조', body: '💰 {price}\n📦 {product}\n🔗 {link}\n\n{disclosure}' },
 ];
 
-const PERSONA_DEFAULT = { age: '무관', gender: '무관', job: '무관', tone: '친근한 반말', style: 'hook', comment_template: 1, formats: null };
+const PERSONA_DEFAULT = { age: '무관', gender: '무관', job: '무관', tone: '스레드 썰체', style: 'hook', comment_template: 1, formats: null };
 
 function getPersona(userId) {
   const row = db.one('SELECT value FROM settings WHERE key = ?', `persona:${userId}`);
@@ -582,6 +582,7 @@ function pickReferences(ownerId, productId, ids, pl = null) {
 const BENCHMARK_FIELDS = { hook: '잘된 글들의 첫 문장이 멈추게 하는 방식', structure: '전개·제품을 꺼내는 시점·줄바꿈', tone: '말투·감정·어휘 특징', ending: '마무리 방식' };
 const ANALYSIS_FIELDS = { problem: '이 상품이 해결하는 일상 불편', target: '가장 공감할 사람', moment: '그 불편을 느끼는 구체적인 순간', selling: '핵심 셀링포인트(확인된 특징)', emotion: '건드릴 감정(짜증·귀찮음·감탄·아쉬움 등)' };
 const CANDIDATES = 5;    // 1차 후보 수 (사용자 요청 2026-12-10: 10개 → 5개)
+const SHOW_CANDIDATES = 3; // 화면에 보여 줄 후보 (사용자 요청 2026-12-11: 심사한 후보 중 엄선해서 3개만, 첫 줄 유형이 겹치지 않게)
 const RETRY_CANDIDATES = 3; // 기준 점수 미달 시 2차 후보 수
 const PASS_SCORE = 90;
 const RUBRIC = { hook: 30, natural: 25, relevance: 15, click: 15, fresh: 10, trend: 5 };
@@ -701,6 +702,7 @@ async function judge(ownerId, provider, { posts, comments, facts, tone, actually
     `[작성자 실사용] ${actuallyUsed ? '써 봄(1인칭 사용 경험 가능)' : '써 보지 않음(사용 경험을 지어내면 탈락)'}`,
     insight?.summary ? `[요즘 반응 좋은 글의 공통점] ${insight.summary}` : '',
     '[좋은 글] 정리된 리뷰·광고 같지 않고 사람이 툭 적은 혼잣말·일기 같은 글, 장면 하나(언제·어디서·무슨 행동·한마디 대사)가 구체적인 글, 첫 줄이 짧고 센 글. 무난하게 특징을 나열한 글은 70점대.',
+    `[사용자가 고른 잘 되는 본문 — 상황 → 문제 → "이거" → 바로 보인 반응 → 한마디·질문 구성에 짧은 줄로 리듬 있게 쓴 글은 natural·hook 을 높게, 정리된 설명·광고투는 낮게] ${hooks.BODY_EXAMPLES.slice(0, 3).map((e) => `"${e.replace(/\n/g, ' ⏎ ')}"`).join(' / ')}`,
     `[사용자가 고른 잘 되는 첫 줄 — 이런 결(만든 사람 소환·반어 경고·선물 지정·아는 사람들의 이유·장소 미션·정답 제시·착각 반전·불편 고백 등)을 이 상품에 맞게 살린 첫 줄은 hook 25점 이상, 이 상품과 안 맞는 예시 문장을 통째로 옮긴 첫 줄은 relevance·fresh 를 낮게] ${hooks.FIRST_LINE_EXAMPLES.map((e) => `"${e.replace(/\n/g, ' ')}"`).join(' / ')}`,
     '',
     '[본문 채점 기준]',
@@ -829,7 +831,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   const learned = feedback.prefs(ownerId);
   const perf = feedback.performance(ownerId);
   const features = [...(a?.verified_features || []), ...(info?.features || [])];
-  const copyRefs = [...refs.map((r) => r.text), ...pl.posts.slice(0, 40).map((x) => x.text), ...QUALITY_EXAMPLES.map((x) => x.text), ...hooks.EXAMPLE_TEXTS,
+  const copyRefs = [...refs.map((r) => r.text), ...pl.posts.slice(0, 40).map((x) => x.text), ...QUALITY_EXAMPLES.map((x) => x.text), ...hooks.EXAMPLE_TEXTS, ...hooks.BODY_EXAMPLES,
     ...Object.values(PATTERNS).flatMap((x) => x.ex.map((e) => e.replace(/⏎/g, '\n'))), ...(bestReviews ? bestReviews.items.flatMap((r) => [r.headline, r.text]).filter(Boolean) : [])];
   // 본문 지시문 (2026-12-10 사용자 비교: 포맷·예시·규칙을 잔뜩 준 긴 지시문보다 "리뷰·포인트 + 요즘 스레드 흐름 + 꼭 지킬 것 몇 줄"이
   // 훨씬 자연스러운 글을 씀). 규칙은 서버 검사가 지키고, 지시문은 무엇을 쓸지에 집중한다.
@@ -855,13 +857,15 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
       '',
     ] : []),
     '[요즘 스레드에서 먹히는 글]',
-    '- 정리된 리뷰·광고 말고 혼잣말·일기 같은 날것의 말투. 짧은 단독 글이 반응이 제일 좋아요.',
+    '- 정리된 리뷰·광고 말고 친구한테 썰 풀듯 날것의 말투(혼잣말·일기처럼). 짧은 단독 글이 반응이 제일 좋아요.',
     '- 장면 하나를 구체적으로: 언제·어디서·무슨 행동(예: 설거지하다 돌아봤는데, 커피가 식기 전에)이나 한마디 대사로. 포인트를 다 나열하지 말고 1~2개만 장면으로 보여 주기.',
     '- 첫 줄은 짧고 세게(감정·반전·솔직한 고백·대사). 끝은 짧은 감상 한마디나 진짜 궁금한 질문 하나로, 억지 질문·재촉은 빼기.',
     `- ${CANDIDATES}개는 서로 다른 첫 줄 유형·각도로(아래 [잘 되는 첫 줄 유형] 참고). 같은 첫 단어·같은 마무리 반복 금지.`,
     '',
     // 사용자가 고른 잘 되는 첫 줄 유형 (포맷을 직접 고른 글은 그 포맷을 따름)
     ...(forced ? [] : hooks.firstLinePrompt({ actuallyUsed: actually_used, hasProof: hookProof.length > 0, avoid: recentTypes, perfTypes: perf?.types, candidates: CANDIDATES })),
+    // 사용자가 고른 잘 되는 본문 (말투·구성·리듬)
+    ...(forced ? [] : hooks.bodyExamplesPrompt({ actuallyUsed: actually_used, register: humanize.toneOf(per.tone).register, seed: productId })),
     `[작성자] 말투 ${per.tone}${per.age !== '무관' ? ` · ${per.age}` : ''}${per.gender !== '무관' ? ` · ${per.gender}` : ''}${per.job !== '무관' ? ` · ${per.job}` : ''}`,
     ...humanize.tonePrompt(per.tone),
     actually_used
@@ -878,7 +882,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
     st !== STYLES.hook ? `[글 방향 — ${st.label}] ${st.prompt}` : '',
     '',
     '[꼭 지킬 것]',
-    `- ${shape.minLines}~${shape.maxLines}줄(3~4줄 권장), 공백 포함 ${shape.max}자 이내(줄바꿈 제외). 첫 줄 다음에 빈 줄 하나는 괜찮아요.`,
+    `- ${shape.minLines}~${shape.maxLines}줄(4~5줄 권장), 공백 포함 ${shape.max}자 이내(줄바꿈 제외). 첫 줄 다음에 빈 줄 하나는 괜찮아요.`,
     '- 상품명·가격·파는 곳·링크·해시태그는 쓰지 않기. "댓글 봐"·"정보는 댓글에"·"👇" 같은 댓글·링크 안내는 본문 어디에도 쓰지 마세요(링크·정보는 첫 댓글에 자동으로 달려요).',
     `- 광고투("강력 추천"·"인생템"·"꼭 사세요"·"여러분") 금지(첫 줄의 장소 미션형 "○○에서 보이면 무조건 집어 오세요"는 괜찮지만, 끝에서 사라고 재촉하지 않기). 확인 안 된 효능·숫자는 지어내지 않기.${bestReviews ? ' 리뷰 문장을 12자 이상 그대로 옮기지 않기.' : ''}`,
     bestReviews ? '- 소문처럼 들리는 말투("~다더라"·"~래")는 리뷰를 말할 때만, "후기 보니까"처럼 출처를 붙여서.' : '- 전해 들은 말투("~다더라"·"~래"·"~대"·"~다고 하더라") 금지. 본 것에 대한 반응은 "보니까"·"~더라"로.',
@@ -975,7 +979,15 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   const d = assemble({ post: cleaned, comment: buildComment(p, tpl, commentParts), link: aff.shorten_url, hasAi, pub, commentHasLink: true });
   const v = validateDraft({ ...d, actually_used, link_url: aff.shorten_url, hasAiMedia: hasAi, reviews: !!bestReviews });
   const lastJson = costs.filter((c) => c.json && (c.note || '').startsWith('후보')).map((c) => c.json).filter((j) => j.candidates || j.post_text).pop() || r1.json;
-  const showList = [chosen, ...ok.filter((c) => c !== chosen), ...all.filter((c) => !ok.includes(c) && c !== chosen)].slice(0, CANDIDATES);
+  // 화면에는 엄선한 3개만: 최고점 → 첫 줄 유형이 다른 통과 후보 → (모자라면) 남은 통과 후보 → 문제 적은 후보
+  const typeOf = (c) => humanize.hookFrame(c.text)?.id || c.angle || c.text;
+  const showList = [chosen];
+  const addShow = (c, distinct) => {
+    if (showList.length < SHOW_CANDIDATES && !showList.includes(c) && (!distinct || !showList.some((x) => typeOf(x) === typeOf(c)))) showList.push(c);
+  };
+  ok.forEach((c) => addShow(c, true));
+  ok.forEach((c) => addShow(c, false));
+  [...all].sort((x, y) => (x.fatal.length - y.fatal.length) || ((y.score ?? -1) - (x.score ?? -1))).forEach((c) => addShow(c, false));
   const draft = {
     ...d, generated_text: cleaned, actually_used, style: style || per.style,
     pattern: forced, pattern_label: forced ? PATTERNS[forced].label : null, format_forced: !!forced,

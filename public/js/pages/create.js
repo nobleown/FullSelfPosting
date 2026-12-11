@@ -1601,7 +1601,7 @@ async function stepWrite(env) {
         <div><div class="hint">연령</div><div class="chips">${chips('age', ['20대', '30대', '40대 초반', '40대 후반', '50대+', '무관'], persona.age)}</div></div>
         <div><div class="hint">성별</div><div class="chips">${chips('gender', ['남자', '여자', '무관'], persona.gender)}</div></div>
         <div><div class="hint">직업</div><div class="chips">${chips('job', ['직장인', '자영업', '사업', '주부', '학생', '무관'], persona.job)}</div></div>
-        <div><div class="hint">말투</div><div class="chips">${chips('tone', ['친근한 반말', '다정한 존댓말', '담백한 정보체', '유머러스'], persona.tone)}</div></div>
+        <div><div class="hint">말투</div><div class="chips">${chips('tone', ['스레드 썰체', '발랄한 해요체', '친근한 반말', '다정한 존댓말', '담백한 정보체', '유머러스'], persona.tone)}</div></div>
       </div></div>
     ${p().attributes?.creative ? `<div class="concept-card" style="margin-bottom:14px"><b>🎯 이번 콘셉트 · ${esc(p().attributes.creative.label)}</b><div class="hint" style="margin-top:4px">이미지 장면(${esc(p().attributes.creative.scene_ko || '')})과 어울리게 본문을 써요. 최근 글과 다른 방식으로 시작해요.</div></div>` : ''}
     <div class="card"><div class="card-head"><div><h2>본문 만들기</h2><div class="hint" id="genHint"></div></div></div>
@@ -1710,8 +1710,8 @@ async function stepWrite(env) {
     if (!gh) return;
     const nrv = rv?.reviews?.items?.length || 0;
     gh.textContent = useReviews && rv?.enough
-      ? `쿠팡 베스트 리뷰 ${nrv}개에서 구매자들이 공통으로 말한 장점·장면을 기초로, 정해진 포맷 없이 요즘 스레드 흐름대로 후보 5개를 써요(리뷰 문장은 옮기지 않고, 실제로 사용해 봤다고 체크하지 않으면 써 본 것처럼 쓰지 않아요). 100점 기준으로 심사해 가장 좋은 글을 골라요.`
-      : `최근 반응 좋은 스레드의 본문·첫 댓글 흐름을 자동으로 학습해 두었다가, 정해진 포맷 없이 그 흐름대로 후보 5개를 쓰고 100점 기준으로 심사해 가장 좋은 글을 골라요. 90점에 못 미치면 3개를 더 써요. 강조할 포인트를 적으면 그걸 먼저 살려요.${useReviews && rv ? ' (리뷰가 부족하면 지금 방식으로 써요)' : ''}`;
+      ? `쿠팡 베스트 리뷰 ${nrv}개에서 구매자들이 공통으로 말한 장점·장면을 기초로, 정해진 포맷 없이 요즘 스레드 흐름대로 후보 5개를 써요(리뷰 문장은 옮기지 않고, 실제로 사용해 봤다고 체크하지 않으면 써 본 것처럼 쓰지 않아요). 100점 기준으로 심사해 가장 좋은 3개만 보여 줘요.`
+      : `최근 반응 좋은 스레드의 본문·첫 댓글 흐름을 자동으로 학습해 두었다가, 직접 고른 잘 되는 첫 줄·본문 예시의 말투와 구성으로 후보 5개를 쓰고 100점 기준으로 심사해, 첫 줄 유형이 겹치지 않게 가장 좋은 3개만 보여 줘요. 90점에 못 미치면 3개를 더 써서 다시 골라요. 강조할 포인트를 적으면 그걸 먼저 살려요.${useReviews && rv ? ' (리뷰가 부족하면 지금 방식으로 써요)' : ''}`;
   };
   // 쿠팡 베스트 리뷰: 체크하면 캡처·붙여넣기 → 리뷰 목록 · 충분하면 글쓰기의 기초
   let rvBusy = '';

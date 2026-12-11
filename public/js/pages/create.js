@@ -1606,11 +1606,11 @@ async function stepWrite(env) {
     ${p().attributes?.creative ? `<div class="concept-card" style="margin-bottom:14px"><b>🎯 이번 콘셉트 · ${esc(p().attributes.creative.label)}</b><div class="hint" style="margin-top:4px">이미지 장면(${esc(p().attributes.creative.scene_ko || '')})과 어울리게 본문을 써요. 최근 글과 다른 방식으로 시작해요.</div></div>` : ''}
     <div class="card"><div class="card-head"><div><h2>본문 만들기</h2><div class="hint" id="genHint"></div></div></div>
       <div class="row" style="gap:8px"><span class="hint">글 방향</span><select class="input" id="fmtPick" style="flex:1;min-width:0;width:auto"><option value="">자동 (최신 트렌드로 새로 쓰기)</option>${formats.map((f) => `<option value="${f.id}" ${d.format_forced && d.pattern === f.id ? 'selected' : ''}>포맷 지정 · ${f.no}. ${esc(f.label)}</option>`).join('')}</select></div>
-      <label class="row hint" style="margin-top:10px"><input type="checkbox" id="used" ${st.used ? 'checked' : ''}> 이 상품을 실제로 사용해 봤어요 (체크하면 실사용 후기처럼 써요. 써 본 경험을 아래 추가 요청에 한 줄 적어 주면 살려 써요. 체크하지 않으면 써 본 경험은 지어내지 않아요)</label>
+      <label class="row hint" style="margin-top:10px"><input type="checkbox" id="used" ${st.used ? 'checked' : ''}> 이 상품을 실제로 사용해 봤어요 (실제로 써 본 상품만 체크하세요. 체크하면 경험담으로 쓰고, 써 본 경험을 아래 추가 요청에 한 줄 적어 주면 살려 써요. 체크하지 않으면 "이런 게 있었네"·"이걸로 정함"처럼 발견·고민 해결로 자연스럽게 써요)</label>
       ${rv ? `<div class="rv-opt" id="rvCard"><label class="row" style="gap:8px;align-items:center;cursor:pointer"><input type="checkbox" id="useRv" ${useReviews ? 'checked' : ''}><b>쿠팡 베스트 리뷰로 쓰기</b><span class="badge">선택</span>${rv.coupang_url ? `<a class="faint" style="margin-left:auto;font-size:12.5px" href="${esc(rv.coupang_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">쿠팡 리뷰 열기 ↗</a>` : ''}</label>
         <div id="rvWrap" ${useReviews ? '' : 'hidden'}><div class="hint" style="margin:6px 0 10px">쿠팡 상품 페이지의 <b>상품 리뷰(베스트순)</b>를 캡처해 올리거나 글을 복사해 붙여 넣으면, 구매자들이 실제로 말한 장점·쓰는 장면을 기초로 본문을 써요. 리뷰가 ${rv.min_reviews}개보다 적으면 지금 방식으로 써요. 서버에서는 쿠팡 페이지가 막혀 있어 리뷰를 직접 넣어 주셔야 해요.</div><div id="rvBody"></div></div></div>` : ''}
       <div class="row" style="margin-top:10px"><input class="input" id="extra" placeholder="강조할 포인트·추가 요청 (선택) 예: 혼자 논다, 집중력, 질리지 않음" style="flex:1;min-width:200px">
-        <button class="btn primary" id="gen" data-busy="후보 쓰고 심사하는 중…">${icon('spark')}${d.post_text ? '다시 만들기' : 'AI로 만들기'}</button></div>
+        <button class="btn primary" id="gen" data-busy="후보 쓰고 다듬고 심사하는 중…">${icon('spark')}${d.post_text ? '다시 만들기' : 'AI로 만들기'}</button></div>
       <div id="genOut"></div></div>
     <div class="card"><div class="card-head"><h2>Threads 본문</h2><span class="counter" id="cnt"></span></div>
       <textarea class="input" id="post" style="min-height:200px" placeholder="AI로 만들거나 직접 작성하세요">${esc(d.post_text || '')}</textarea></div>
@@ -1683,15 +1683,15 @@ async function stepWrite(env) {
     body.querySelector('#genOut').innerHTML = `
       ${dr.basis_note ? `<div class="hint" style="margin-top:10px">${dr.basis === 'reviews' ? '📝' : 'ℹ️'} ${esc(dr.basis_note)}</div>` : ''}
       ${tr ? `<div class="hint" style="margin-top:10px">📈 ${tr.status === 'none' ? esc(tr.note || '최신 분석 없음') : `최신 분석: ${esc(tr.label || '')} 수집 ${n(tr.collected)}개 중 반응 상위 ${n(tr.sample)}개${tr.analyzed_at ? ` · ${ago(tr.analyzed_at)} 분석` : ''}${tr.note ? ` · ${esc(tr.note)}` : ''}`}</div>` : ''}
-      ${q ? `<div class="row" style="gap:6px;margin-top:8px;align-items:center"><b>품질 점수</b>${q.score != null ? scoreBadge(q.score, q.passed !== false) : '<span class="badge">심사 없음</span>'}<span class="faint" style="font-size:12.5px">기준 ${q.threshold}점 · ${q.passed ? '통과' : q.passed === false ? '기준 미달 (직접 다듬거나 다른 후보를 골라 보세요)' : '서버 검사만'} · 후보 ${q.written}개 중 검사 탈락 ${q.screened_out}개${q.rounds > 1 ? ' · 90점 미달로 한 번 더 씀' : ''}</span></div>
+      ${q ? `<div class="row" style="gap:6px;margin-top:8px;align-items:center"><b>품질 점수</b>${q.score != null ? scoreBadge(q.score, q.passed !== false) : '<span class="badge">심사 없음</span>'}<span class="faint" style="font-size:12.5px">기준 ${q.threshold}점 · ${q.passed ? '통과' : q.passed === false ? '기준 미달 (직접 다듬거나 다른 후보를 골라 보세요)' : '서버 검사만'} · 후보 ${q.written}개${q.polished ? ` 중 ${q.polished}개 다듬음` : ''}${q.screened_out ? ` · 검사 탈락 ${q.screened_out}개` : ''}${q.rounds > 1 ? ' · 90점 미달로 한 번 더 씀' : ''}</span></div>
         ${q.note ? `<div class="hint" style="margin-top:4px">${esc(q.note)}</div>` : ''}` : ''}
       ${an ? `<details class="hook-insight" style="margin-top:8px"><summary>상품 분석 · 작성 전략</summary><ul style="margin:6px 0 0">
         ${an.problem ? `<li>해결하는 불편: ${esc(an.problem)}</li>` : ''}${an.target ? `<li>공감할 사람: ${esc(an.target)}</li>` : ''}${an.moment ? `<li>불편한 순간: ${esc(an.moment)}</li>` : ''}${an.selling ? `<li>셀링포인트: ${esc(an.selling)}</li>` : ''}${an.emotion ? `<li>건드릴 감정: ${esc(an.emotion)}</li>` : ''}</ul>
         ${dr.strategy ? `<div style="margin-top:6px">${esc(dr.strategy)}</div>` : ''}</details>` : ''}
       ${cands.length ? `<details class="hook-insight" style="margin-top:8px" ${cands.length > 1 ? 'open' : ''}><summary>후보 ${cands.length}개 · 점수 높은 순 (누르면 본문이 바뀌어요)</summary>
         <div class="stack" style="gap:8px;margin-top:8px">${cands.map((c, i) => `<div class="cand ${i === ci ? 'on' : ''} ${c.ok ? '' : 'off'}">
-          <div class="cand-head">${scoreBadge(c.score, c.ok)}${c.angle ? `<b>${esc(c.angle)}</b>` : ''}${c.round > 1 ? '<span class="faint">2차</span>' : ''}<span class="sp"></span>${i === ci ? '<span class="badge brand">지금 본문</span>' : `<button type="button" class="btn sm" data-cand="${i}">이걸로</button>`}</div>
-          <div class="cand-text">${esc(c.text)}</div>
+          <div class="cand-head">${scoreBadge(c.score, c.ok)}${c.angle ? `<b>${esc(c.angle)}</b>` : ''}${c.round > 1 ? '<span class="faint">2차</span>' : ''}${c.polished ? '<span class="faint">다듬음</span>' : ''}<span class="sp"></span>${i === ci ? '<span class="badge brand">지금 본문</span>' : `<button type="button" class="btn sm" data-cand="${i}">이걸로</button>`}</div>
+          ${c.scene ? `<div class="faint" style="font-size:12px">장면: ${esc(c.scene)}</div>` : ''}<div class="cand-text">${esc(c.text)}</div>
           ${c.fail ? `<div class="hint" style="color:var(--bad)">탈락: ${esc(c.fail)}</div>` : ''}${c.issues?.length ? `<div class="faint" style="font-size:12px">${c.issues.map(esc).join(' · ')}</div>` : ''}${c.note && !c.fail ? `<div class="faint" style="font-size:12px">아쉬운 점: ${esc(c.note)}</div>` : ''}</div>`).join('')}</div></details>` : ''}
       ${bm ? `<div class="alert info" style="margin-top:10px"><b>가져온 원리${dr.reference_posts ? ` (참고 글 ${dr.reference_posts}개)` : ''}</b><ul style="margin:6px 0 0">
         <li>첫 문장: ${esc(bm.hook)}</li><li>전개: ${esc(bm.structure)}</li><li>말투: ${esc(bm.tone)}</li><li>마무리: ${esc(bm.ending)}</li></ul></div>` : ''}
@@ -1710,8 +1710,8 @@ async function stepWrite(env) {
     if (!gh) return;
     const nrv = rv?.reviews?.items?.length || 0;
     gh.textContent = useReviews && rv?.enough
-      ? `쿠팡 베스트 리뷰 ${nrv}개에서 구매자들이 공통으로 말한 장점·장면을 기초로, 정해진 포맷 없이 요즘 스레드 흐름대로 후보 5개를 써요(리뷰 문장은 옮기지 않고, 실제로 사용해 봤다고 체크하지 않으면 써 본 것처럼 쓰지 않아요). 100점 기준으로 심사해 가장 좋은 3개만 보여 줘요.`
-      : `최근 반응 좋은 스레드의 본문·첫 댓글 흐름을 자동으로 학습해 두었다가, 직접 고른 잘 되는 첫 줄·본문 예시의 말투와 구성으로 후보 5개를 쓰고 100점 기준으로 심사해, 첫 줄 유형이 겹치지 않게 가장 좋은 3개만 보여 줘요. 90점에 못 미치면 3개를 더 써서 다시 골라요. 강조할 포인트를 적으면 그걸 먼저 살려요.${useReviews && rv ? ' (리뷰가 부족하면 지금 방식으로 써요)' : ''}`;
+      ? `쿠팡 베스트 리뷰 ${nrv}개에서 구매자들이 공통으로 말한 장점·장면을 기초로, 장면을 먼저 정하고 친구한테 말하듯 후보 3개를 써요(리뷰 문장은 옮기지 않고, 실제로 사용해 봤다고 체크하지 않으면 써 본 것처럼 쓰지 않아요). 어색한 말을 한 번 더 다듬고, 자연스러움 위주 100점 기준으로 심사해 점수 순으로 보여 줘요.`
+      : `후보마다 장면(누가·언제·무엇이 불편한지)을 먼저 정하고, 직접 고른 잘 되는 글의 말투·리듬으로 친구한테 말하듯 후보 3개를 써요. 상품 설명서 말·억지로 끼운 단어·넘치는 글자 수는 한 번 더 다듬고(줄을 잘라 내지 않고), 자연스러움 위주 100점 기준으로 심사해 점수 순으로 보여 줘요. 강조할 포인트를 적으면 그걸 먼저 살려요.${useReviews && rv ? ' (리뷰가 부족하면 지금 방식으로 써요)' : ''}`;
   };
   // 쿠팡 베스트 리뷰: 체크하면 캡처·붙여넣기 → 리뷰 목록 · 충분하면 글쓰기의 기초
   let rvBusy = '';

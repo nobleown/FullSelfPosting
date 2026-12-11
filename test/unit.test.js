@@ -271,12 +271,12 @@ test('댓글 양식: 공정위 문구·링크·상품명 치환', () => {
 test('심사 점수: 항목별 상한으로 자르고 합계는 서버가, 없는 번호·숫자 아닌 값은 무시', () => {
   const w = require('../server/services/writer');
   assert.equal(w.COMMENT_FORMAT_IDS.length, 8, '첫 댓글 좋은 예 8가지 (기준으로만)');
-  assert.deepEqual(w.RUBRIC, { hook: 30, natural: 25, relevance: 15, click: 15, fresh: 10, trend: 5 });
+  assert.deepEqual(w.RUBRIC, { hook: 20, natural: 35, relevance: 15, click: 15, fresh: 10, trend: 5 }, '자연스러움 비중 ↑ (2026-12-11)');
   assert.equal(Object.values(w.RUBRIC).reduce((a, b) => a + b, 0), 100);
   assert.equal(w.PASS_SCORE, 90);
   const list = [{ text: 'a' }, { text: 'b' }, { text: 'c' }];
   const out = w.applyScores(list, [{ n: 1, hook: 99, natural: 25, relevance: 15, click: 15, fresh: 10, trend: 5, fail: '', note: ' 좋음 ' }, { n: 2, hook: 'x', natural: -5, relevance: 10, click: 10, fresh: 5, trend: 2, fail: '가격 단정', note: '' }, { n: 9, hook: 30 }]);
-  assert.equal(out[0].score, 100, '상한 30으로 자름');
+  assert.equal(out[0].score, 90, '후킹은 상한 20으로 자름');
   assert.equal(out[0].note, '좋음');
   assert.deepEqual([out[1].score, out[1].fail], [27, '가격 단정']);
   assert.equal(out[2], list[2], '점수 없는 후보는 그대로');

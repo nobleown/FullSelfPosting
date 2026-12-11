@@ -1427,4 +1427,35 @@ async function runProbeHooks(runId) {
   log('probehooks 끝');
 }
 
-module.exports = { runProbeHooks, runProbeCap, runProbeLink, runProbeDraw, runProbeSpend, runProbeSpendFix, runProbeSb, runProbeProjClean, runProbeProj2, runProbeProj, runProbeStats, runProbeOptics, runProbeWm, runProbePrompt, runProbeSet, runProbeClip, runProbeCost, runProbeJob, runProbeCp, runProbeImg, runProbeVid, run, run3, runImages, runFix, runProbe, runProbeIg, runProbeIg2, runProbeNaver, runProbeDisc, runProbeDisc2 };
+/**
+ * 본문 작성 점검 (2026-12-11 자연스러운 글 개편): 상품 하나로 새 방식(장면 → 3개 → 다듬기 → Claude 심사)을 돌려 로그로만 보여 주고,
+ * 저장돼 있던 초안·단계·학습 기록은 그대로 되돌린다. Threads 에 게시하지 않는다. DEMO_RUN=probewrite<ID>:<상품명 일부>
+ */
+async function runProbeWrite(runId) {
+  const done = db.one("SELECT value FROM settings WHERE key = 'demo_run'");
+  if (done && db.J(done.value, {}).id === runId) { log('이미 실행한 데모 ID', runId); return; }
+  db.run(`INSERT INTO settings (key, value, updated_at) VALUES ('demo_run', ?, ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`, db.S({ id: runId, at: db.now() }), db.now());
+  const writer = require('./services/writer');
+  const q = `%${runId.split(':')[1] || '본뜨'}%`;
+  const p = db.one(`SELECT * FROM products WHERE archived = 0 AND (title LIKE ? OR affiliate LIKE ? OR draft LIKE ?) AND json_extract(affiliate, '$.shorten_url') IS NOT NULL ORDER BY updated_at DESC LIMIT 1`, q, q, q);
+  if (!p) { log('probewrite 상품 없음', q); return; }
+  const old = db.J(p.draft, {});
+  log('probewrite 상품', p.id, short(p.title, 80), '| 실사용', !!old.actually_used, '| 예전 작성', old.generated_by || '-', old.cost_krw ?? '-', '원');
+  (old.candidates || []).forEach((c, i) => log(`probewrite old${i + 1} ${c.score ?? '-'}점 | ${short(c.text, 300)}`));
+  const left = require('./services/budget').productSpent(p.id).remaining;
+  if (left < 80) { log('probewrite 이 상품의 남은 한도', left, '원 — Claude 작성·다듬기·심사(약 50원)에 모자라 점검을 건너뜀 (한도는 바꾸지 않음)'); return; }
+  const fbMax = db.one('SELECT MAX(id) m FROM writer_feedback')?.m || 0;
+  try {
+    const d = await writer.generate(p.owner_id, p.id, { actually_used: !!old.actually_used });
+    log('probewrite 작성', d.generated_by, '| 심사', d.quality?.judge, '| 비용', d.cost_krw, '원 | 다듬음', d.quality?.polished, '/', d.quality?.written, '| 서버 줄 맞춤', d.shape?.fixed_by || '없음');
+    d.candidates.forEach((c, i) => log(`probewrite new${i + 1} ${c.score ?? '-'}점 ${c.scores ? JSON.stringify(c.scores) : ''}${c.polished ? ' 다듬음' : ''}${c.ok ? '' : ` 문제: ${[c.fail, ...(c.issues || [])].filter(Boolean).join(' / ')}`} | 장면: ${c.scene || '-'} | ${short(c.text, 300)}`));
+    log('probewrite 첫 댓글 후보', short((d.comment_hook_options || []).map((h) => `${h.text}(${h.score ?? '-'})`).join(' / '), 300));
+  } finally {
+    db.run('UPDATE products SET draft = ?, stage = ? WHERE id = ?', p.draft, p.stage, p.id);
+    db.run("DELETE FROM writer_feedback WHERE id > ? AND product_id = ? AND kind = 'regen'", fbMax, p.id);
+    log('probewrite 저장돼 있던 초안으로 되돌림');
+  }
+}
+
+module.exports = { runProbeWrite, runProbeHooks, runProbeCap, runProbeLink, runProbeDraw, runProbeSpend, runProbeSpendFix, runProbeSb, runProbeProjClean, runProbeProj2, runProbeProj, runProbeStats, runProbeOptics, runProbeWm, runProbePrompt, runProbeSet, runProbeClip, runProbeCost, runProbeJob, runProbeCp, runProbeImg, runProbeVid, run, run3, runImages, runFix, runProbe, runProbeIg, runProbeIg2, runProbeNaver, runProbeDisc, runProbeDisc2 };

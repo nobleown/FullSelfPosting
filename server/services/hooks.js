@@ -83,6 +83,45 @@ const BODY_EXAMPLES = [
   '선물 포장할 때 리본만 묶으면\n갑자기 초딩 작품 되는 사람 나뿐임?ㅋㅋ\n선물용으로 예쁘고 깔끔한 리본 만드는 게\n이렇게 쉬운 거였다니.\n손가락만 있으면 됨! 🎀',
   '아니 휴지로 양을 키울 줄이야ㅋㅋㅋ\n맨날 굴러다니던 휴지들\n여기에 끼워서 정리했는데\n볼 때마다 너무 귀여움ㅠㅠ\n휴지 쟁여두는 맛까지 생김ㅋㅋㅋ',
 ];
+/**
+ * 안 써 본 상품용 본문 예시 (사용자 예시의 말투·리듬을 살려 "발견·고민 해결" 입장으로 바꾼 것, 2026-12-11).
+ * 사용자 예시는 모두 써 본 이야기라, 안 써 봤을 때 그대로 보여 주면 경험과 추측이 섞인 어색한 글이 나왔다.
+ */
+const NOT_USED_EXAMPLES = [
+  '시댁 조카들 오는 날만 되면\n남편이 반나절 만에 녹초 됨;;\n빨대로 꽃 도장 찍는 키트 보자마자 찜함\n이번 주말엔 좀 조용하려나',
+  '애들 양치할 때 입 벌리라고 하면\n더 꽉 다무는 거 나만 그런 거 아니지...?\n어금니까지 보이게 입에 살짝 끼우는 게 있었음\n이건 진짜 장바구니 직행',
+  '선물 포장할 때 리본만 묶으면\n초딩 작품 되는 사람 나뿐임?ㅋㅋ\n손가락에 걸고 돌리기만 하면 리본 되는 거 발견\n올해 크리스마스 포장은 이걸로 정함 🎀',
+];
+/**
+ * 작성자 입장 + 본문 예시 (써 봄 → 사용자 예시 2개 / 안 써 봄 → 발견·고민 해결 입장과 그 예시 2개).
+ * 한 글 안에서는 한 입장만: "넣어둠(한 일)" + "볼 듯(할 일)"처럼 섞이면 어색하다.
+ */
+function stancePrompt({ actuallyUsed = false, reviews = false, register = 'banmal', seed = 0 } = {}) {
+  const pool = actuallyUsed ? BODY_EXAMPLES : NOT_USED_EXAMPLES;
+  const start = Math.abs(Number(seed) || 0) % pool.length;
+  const pick = [pool[start], pool[(start + 1) % pool.length]];
+  const ex = [
+    `[${actuallyUsed ? '사용자가 고른 잘 되는 본문' : '안 써 봤을 때 잘 되는 본문'} — ${register === 'banmal' ? '말투·리듬·입장' : '리듬·입장만(말투는 [작성자] 설정대로)'}만 느끼고 문장·표현은 가져오지 않기]`,
+    ...pick.map((e, i) => `[예시 ${i + 1}] ${e.split('\n').join(' ⏎ ')}`),
+  ];
+  if (actuallyUsed) {
+    return ['[작성자가 실제로 써 봤어요] 겪은 일을 친구한테 말하듯 1인칭으로 써요(예: "~해 줬더니 ~함"). 기간·횟수 같은 숫자는 강조 포인트에 적힌 것만.', ...ex, ''];
+  }
+  return [
+    '[작성자는 아직 안 써 봤어요 — 공정위 추천·보증 심사지침] 산 것·써 본 것처럼 쓰지 않아요("샀는데"·"써 보니"·"~해 줬더니"·"~넣어 둠" 금지). 장면에 맞는 입장 하나를 골라 한 글 안에서는 그 입장 그대로:',
+    '- 발견: 내가 겪는 불편 → "이런 게 있었네"·"보자마자 찜함"',
+    '- 고민 해결: 선물·준비 고민 → "이걸로 정함"·"장바구니 직행"',
+    reviews ? '- 후기: "후기 보니까 ~더라"처럼 리뷰를 읽은 반응' : '',
+    '- "~할 듯"·"~겠다" 같은 추측은 한 글에 한 번까지만.',
+    ...ex,
+  ].filter(Boolean).concat(['']);
+}
+/** 첫 줄 결 이름만 (억지로 맞추지 않게, 최근에 쓴 결은 뺌) */
+function firstLineBrief({ avoid = [] } = {}) {
+  const names = FIRST_LINE_HOOKS.filter((h) => !avoid.includes(h.id)).map((h) => h.label);
+  return [`- 첫 줄 결은 장면에서 자연스럽게 나오는 대로. 어울릴 때만 참고: ${names.join(' · ')} (틀에 억지로 맞추지 않기)`];
+}
+
 /** 본문 예시 블록: 글마다 3개씩 돌려 가며 (seed = 상품 번호), 말투가 반말 계열이 아니면 구성·리듬만 */
 function bodyExamplesPrompt({ actuallyUsed = false, register = 'banmal', seed = 0, n = 3 } = {}) {
   const k = BODY_EXAMPLES.length;
@@ -253,4 +292,4 @@ function proofFacts(p) {
   return out;
 }
 
-module.exports = { HOOK_TYPES, EXAMPLE_TEXTS, FIRST_LINE_HOOKS, FIRST_LINE_EXAMPLES, firstLinePrompt, typeLabel, BODY_EXAMPLES, bodyExamplesPrompt, ENGAGE_SQL, engageOf, analyze, get, ensure, proofFacts, TOP_N };
+module.exports = { HOOK_TYPES, EXAMPLE_TEXTS, FIRST_LINE_HOOKS, FIRST_LINE_EXAMPLES, firstLinePrompt, typeLabel, BODY_EXAMPLES, bodyExamplesPrompt, NOT_USED_EXAMPLES, stancePrompt, firstLineBrief, ENGAGE_SQL, engageOf, analyze, get, ensure, proofFacts, TOP_N };

@@ -598,7 +598,7 @@ test('글 작성: 장면 먼저 짧은 지시문 → 후보 3개 → 다듬기(�
   ];
   const polishedTexts = [
     '외출할 때마다 신발 찾느라 바쁜 집\n\n현관 바닥에 다 늘어놓으니까 그렇지\n벽에 붙이는 선반이면 바닥이 비겠네',
-    '외출할 때마다 현관에서 신발 찾는 사람\n바닥에 신발이 다 늘어져서 발 디딜 데가 없음\n벽에 붙이는 선반이 있었네\n바닥이 다 보일 듯\n주말엔 현관부터 정리함',
+    '외출할 때마다 현관에서 신발 찾는 사람\n바닥에 신발이 다 늘어져서 발 디딜 데가 없음\n벽에 붙이는 선반이 있었네\n바닥이 다 보일 듯',
     'ㅋㅋ 여러분 강력 추천 인생템!!\n현관 정리 끝 😍😍',
   ];
   const sc = (t) => (t.includes('바닥이 비겠네') ? [18, 33, 15, 13, 9, 4] : [16, 30, 13, 12, 8, 3]);
@@ -645,7 +645,7 @@ test('글 작성: 장면 먼저 짧은 지시문 → 후보 3개 → 다듬기(�
   assert.ok(p1.includes('[안 써 봤을 때 잘 되는 인물 이야기') && (p1.match(/\[예시 \d\]/g) || []).length === 2 && !p1.includes('인테리어 하는 친구가 놀러'), '안 써 봤을 땐 목격담 예시 대신 인물이 배경인 발견·고민 예시 2개');
   assert.ok(p1.includes('[사용자가 고른 참고 글') && p1.includes(mine[1].text.split('\n')[0]) && !p1.includes(mine[0].text.split('\n')[0]), '고른 글만 참고');
   assert.ok(p1.includes('[요즘 스레드 흐름 — 원리만] 불편을 먼저 말하고 해결은 가볍게') && p1.includes('개꿀'), '최신 분석은 한 줄로');
-  assert.ok(p1.includes('4~5줄(한 줄 25자 안팎') && p1.includes('공백 포함 100자 이내') && p1.includes('[꼭 지킬 것]') && !p1.includes('2~6줄'), '모바일 4~5줄 모양');
+  assert.ok(p1.includes('3~4줄(최대 4줄, 한 줄 25자 안팎') && p1.includes('공백 포함 100자 이내') && p1.includes('[꼭 지킬 것]') && !p1.includes('2~6줄') && !p1.includes('4~5줄'), '모바일 최대 4줄 모양');
   for (const s of ['[요즘 스레드에서 먹히는 글]', '[최신 쇼핑 스레드 분석', '마무리 예:', '[핵심 원칙]', '[필수 규칙', '[본문 포맷']) assert.ok(!p1.includes(s), `긴 규칙 더미는 뺌: ${s}`);
   const sch = calls.write[0].output_config.format.schema;
   assert.deepEqual(sch.required, ['candidates', 'topic'], '분석 필드 없이 바로 후보(첫 댓글 첫 줄은 후보마다)');
@@ -654,7 +654,7 @@ test('글 작성: 장면 먼저 짧은 지시문 → 후보 3개 → 다듬기(�
   // 다듬기: 어색한 말·설명서 말·글자 수(줄을 빼지 않고)
   const pp = calls.polish[0];
   assert.ok(pp.includes('월넛 액자 → 나무 액자') && pp.includes('줄을 통째로 빼지 말고 말을 줄여서') && pp.includes('~해 줬더니') && pp.includes('친근한 반말'), pp);
-  assert.ok(pp.includes('장면·인물·내용·입장') && pp.includes('4~5줄') && pp.includes('"놀러 갔다가"') && pp.includes('다른 사람이 쓰는 걸 직접 본 것처럼'), '다듬기: 인물·장면은 그대로, 줄 나눔은 4~5줄, 목격담은 고침');
+  assert.ok(pp.includes('장면·인물·내용·입장') && pp.includes('3~4줄(최대 4줄') && pp.includes('"놀러 갔다가"') && pp.includes('다른 사람이 쓰는 걸 직접 본 것처럼'), '다듬기: 인물·장면은 그대로, 줄 나눔은 4~5줄, 목격담은 고침');
   assert.ok(pp.includes('전해 들은 투로 옮긴 곳') && pp.includes('허리 아프다고 맨날 그러시거든'), '다듬기: 인물 말을 옮긴 전언투는 말하듯 풀기');
   assert.ok(!pp.includes('넷째 후보는 안 씀'), '후보는 3개까지만');
   // 심사: Claude, 자연스러움 35·후킹 20, 어색함 감점
@@ -674,7 +674,7 @@ test('글 작성: 장면 먼저 짧은 지시문 → 후보 3개 → 다듬기(�
   assert.deepEqual([d.candidates[0].scene, d.candidates[0].polished], ['외출 직전 현관에서 신발 찾는 사람', true]);
   assert.equal(d.candidates.length, 3, '쓴 3개를 다 보여 줌');
   const c2 = d.candidates.find((c) => c.text.startsWith('외출할 때마다 현관에서'));
-  assert.ok(c2 && c2.ok && c2.polished && c2.text.split('\n').length === 5, `줄을 빼지 않고 말을 줄임: ${JSON.stringify(c2)}`);
+  assert.ok(c2 && c2.ok && c2.polished && c2.text.split('\n').length === 4, `5줄 후보를 다듬기에서 4줄로 줄임(최대 4줄): ${JSON.stringify(c2)}`);
   assert.equal(d.shape.fixed_by, null, '서버가 줄을 잘라 내지 않음');
   const bad = d.candidates.find((c) => c.text.includes('강력 추천'));
   assert.ok(bad && !bad.ok && !bad.polished, '다듬은 글이 더 나쁘면 원래 글 유지(문제 표시)');
@@ -709,7 +709,7 @@ test('글 작성: 장면 먼저 짧은 지시문 → 후보 3개 → 다듬기(�
   creds.remove(U, 'anthropic');
 });
 
-test('인물 이야기 끄기·포맷 직접 선택: 끄면 예전 지시문(첫 줄 결·2~6줄), 포맷을 고르면 포맷이 우선, 체크 상태는 상품에 기억', async () => {
+test('인물 이야기 끄기·포맷 직접 선택: 끄면 예전 지시문(첫 줄 결·2~4줄), 포맷을 고르면 포맷이 우선, 체크 상태는 상품에 기억', async () => {
   db.run('UPDATE budget_ledger SET product_id = NULL WHERE product_id = ?', productId);
   const U = OWNER;
   creds.save(U, 'anthropic', { api_key: 'sk-ant-test-key-0123456789' });
@@ -739,7 +739,7 @@ test('인물 이야기 끄기·포맷 직접 선택: 끄면 예전 지시문(첫
   const pOff = prompts[0];
   assert.ok(pOff.includes('[첫 댓글 맨 위 한 줄 — 후보마다 comment]') && pOff.includes('본문에 나온 장면·물건을') && !pOff.includes('본문에 나온 인물·장면·물건을') && pOff.includes('튼튼함+귀여움 둘 다 챙긴 붕붕카'), '인물 이야기를 끄면 댓글 첫 줄은 장면·물건을 이어받기');
   assert.ok(dOff.comment_text.startsWith('[광고]\n') && dOff.comment_text.split('\n').filter((l) => /^https?:\/\//.test(l)).length === 1, dOff.comment_text);
-  assert.ok(pOff.includes('첫 줄 결은 장면에서 자연스럽게') && pOff.includes('2~6줄(4~5줄이 자연스러워요)') && !pOff.includes('[인물 이야기') && !pOff.includes('제품 이름보다 사람이 먼저'), '끄면 예전 지시문');
+  assert.ok(pOff.includes('첫 줄 결은 장면에서 자연스럽게') && pOff.includes('2~4줄(최대 4줄') && !pOff.includes('[인물 이야기') && !pOff.includes('제품 이름보다 사람이 먼저'), '끄면 예전 지시문');
   // 체크 상태를 따로 주지 않으면 기억한 값(끔)을 따름
   const dKeep = await run({});
   assert.equal(dKeep.story, false);
@@ -1111,14 +1111,14 @@ test('자연스러운 글 (2026-12-11): 안 써 봤을 땐 발견·고민 해결
   assert.equal(writer.CANDIDATES, 3);
   // 줄 맞춤: 검사만 할 땐(fit=false) 줄을 잘라 내지 않음 → 다듬기가 말을 줄여서 맞춤
   const long = '외출 준비할 때마다 현관에서 신발 찾느라 한참 서 있는 사람\n바닥에 신발이 다 늘어져 있으니까 발 디딜 데도 없고 매번 짜증 남\n벽에 붙이는 선반이 있었네\n신발이 위로 올라가니까 바닥이 다 보일 듯\n이번 주말엔 현관부터 정리함';
-  const ctx = { shape: { lines: 3, max: 100, minLines: 2, maxLines: 6 }, tone: '스레드 썰체', actuallyUsed: false, copyRefs: [], recentFirst: [], ownBodies: [] };
+  const ctx = { shape: { lines: 3, max: 100, minLines: 2, maxLines: 4 }, tone: '스레드 썰체', actuallyUsed: false, copyRefs: [], recentFirst: [], ownBodies: [] };
   const raw = writer.screenCandidate(long, ctx, { fit: false });
   assert.ok(raw.text === long && raw.shaped === null && raw.fatal.some((i) => i.code === 'POST_SHAPE_LENGTH'), JSON.stringify(raw.fatal));
   const cut = writer.screenCandidate(long, ctx);
   assert.equal(cut.shaped, 'server', '마지막 수단으로만 서버가 줄을 맞춤');
 });
 
-test('인물 이야기 (2026-12-13): 인물을 먼저 · 4~5줄 · 써 봤을 땐 목격담, 안 써 봤을 땐 인물이 배경인 발견·고민 해결 · 목격담 표현 감지', () => {
+test('인물 이야기 (2026-12-13): 인물을 먼저 · 3~4줄(최대 4줄) · 써 봤을 땐 목격담, 안 써 봤을 땐 인물이 배경인 발견·고민 해결 · 목격담 표현 감지', () => {
   const humanize = require('../server/services/humanize');
   const hooks = require('../server/services/hooks');
   const writer = require('../server/services/writer');
@@ -1163,10 +1163,15 @@ test('인물 이야기 (2026-12-13): 인물을 먼저 · 4~5줄 · 써 봤을 �
   assert.ok(not.includes('아직 안 써 봤어요') && not.includes('공정위') && not.includes('"놀러 갔다가"') && not.includes('"물어봤더니"') && not.includes('보자마자 찜함'), not);
   assert.ok(hooks.NOT_USED_STORY_EXAMPLES.filter((e) => not.includes(e.split('\n').join(' ⏎ '))).length === 2 && !hooks.STORY_EXAMPLES.some((e) => not.includes(e.split('\n').join(' ⏎ '))), '안 써 봤을 땐 인물이 배경인 예시만(목격담 예시 금지)');
   assert.notEqual(hooks.storyPrompt({ seed: 0 }).join('\n'), hooks.storyPrompt({ seed: 1 }).join('\n'), '예시는 seed 로 돌려 가며');
-  // 모바일 줄 수: 4~5줄이 아니면 소프트 안내(탈락 아님), 한 줄이 길면 안내
-  const ctx = { shape: { lines: 3, max: 100, minLines: 2, maxLines: 6 }, tone: '스레드 썰체', actuallyUsed: false, copyRefs: [], recentFirst: [], ownBodies: [], story: true };
+  // 모바일 줄 수: 3~4줄이 아니면 소프트 안내(탈락 아님), 한 줄이 길면 안내. 4줄을 넘으면 본문 모양 검사에서 탈락(최대 4줄)
+  const ctx = { shape: { lines: 3, max: 100, minLines: 2, maxLines: 4 }, tone: '스레드 썰체', actuallyUsed: false, copyRefs: [], recentFirst: [], ownBodies: [], story: true };
+  const two = writer.screenCandidate('시어머니 생신이 다음 주인데\n재료 넣고 돌리면 되는 전동 채칼을 발견함', ctx, { fit: false });
+  assert.ok(two.soft.some((i) => i.code === 'LINES_PREF') && !two.fatal.length, JSON.stringify(two));
   const three = writer.screenCandidate('시어머니 생신이 다음 주인데\n채 써는 게 제일 힘들다고 하시거든\n재료 넣고 돌리면 되는 전동 채칼을 발견함', ctx, { fit: false });
-  assert.ok(three.soft.some((i) => i.code === 'LINES_PREF') && !three.fatal.length, JSON.stringify(three));
+  assert.ok(!three.soft.some((i) => i.code === 'LINES_PREF') && !three.fatal.length, '3줄도 보기 좋음: ' + JSON.stringify(three));
+  const five = writer.screenCandidate('시어머니 생신이 다음 주인데\n채 써는 게 제일 힘들다고 하시거든\n재료 넣고 돌리면 되는\n전동 채칼을 발견함\n이건 선물 후보', ctx, { fit: false });
+  assert.ok(five.fatal.some((i) => i.code === 'POST_SHAPE_LINES'), '5줄은 최대 4줄을 넘어 탈락');
+  assert.equal(writer.screenCandidate('시어머니 생신이 다음 주인데\n채 써는 게 제일 힘들다고 하시거든\n재료 넣고 돌리면 되는\n전동 채칼을 발견함\n이건 선물 후보', ctx).text.split('\n').length, 4, '마지막 수단으로 서버가 4줄에 맞춤');
   const four = writer.screenCandidate(hooks.NOT_USED_STORY_EXAMPLES[3], ctx, { fit: false });
   assert.ok(!four.soft.some((i) => i.code === 'LINES_PREF') && !four.fatal.length, JSON.stringify(four));
   const wide = writer.screenCandidate('시어머니 생신이 다음 주인데 채 써는 게 제일 힘들다고 하시거든 매번 그래\n재료 넣고 돌리면 되는\n전동 채칼을 발견함\n이건 선물 후보', ctx, { fit: false });
@@ -3942,16 +3947,22 @@ test('첫 댓글: 본문에 사진·영상이 없을 때만 쿠팡 상품 사진
 });
 
 // 사용자 요청: 본문은 빈 줄 없이 3줄·100자 이내, 클릭을 부르는 5가지 패턴(가격 반전·신기한 발견·불편 해결·고가 대체·사용 결과) 중 하나로
-test('본문 모양(2~6줄·첫 줄 다음 빈 줄 허용·100자) + 서버 검사(말투·전언·댓글 유도·베끼기·경험 조작·최근 글 반복) + 포맷 직접 지정·실사용·심사 실패 시', async () => {
+test('본문 모양(2~4줄·첫 줄 다음 빈 줄 허용·100자) + 서버 검사(말투·전언·댓글 유도·베끼기·경험 조작·최근 글 반복) + 포맷 직접 지정·실사용·심사 실패 시', async () => {
   assert.deepEqual(Object.keys(writer.PATTERNS), ['meme_trait', 'fake_flaw', 'gukrule', 'split_reaction', 'daily_lesson', 'regret_flip', 'jealous', 'reverse_ban', 'foul_play'], '직접 고를 수 있는 포맷 9가지');
   const S = writer.postShape();
-  assert.deepEqual(S, { lines: 3, max: 100, minLines: 2, maxLines: 6 }, '2~6줄 자유 · 100자');
-  for (const x of writer.QUALITY_EXAMPLES) assert.deepEqual(writer.shapeIssues(x.text), [], `사용자 예시는 기준 통과: ${x.text}`);
+  assert.deepEqual(S, { lines: 3, max: 100, minLines: 2, maxLines: 4 }, '2~4줄(최대 4줄) · 100자 (2026-12-13 사용자 요청: 본문이 너무 길어 최대 4줄)');
+  // 사용자 예시: 최대 4줄 이전에 고른 첫 예시만 5줄 (예시는 말투·리듬 기준일 뿐이라 그대로 두고, 새 글은 4줄 안으로)
+  const over = writer.QUALITY_EXAMPLES.filter((x) => writer.shapeIssues(x.text).length);
+  assert.deepEqual(over.map((x) => writer.shapeIssues(x.text).map((i) => i.code)), [['POST_SHAPE_LINES']], over.map((x) => x.text).join(' / '));
+  assert.equal(over[0].text.split('\n').filter(Boolean).length, 5);
   assert.equal(writer.QUALITY_EXAMPLES.length, 5);
   assert.deepEqual(writer.shapeIssues('첫 줄\n둘째 줄\n\n셋째 줄').map((i) => i.code), ['POST_SHAPE_LINES'], '빈 줄은 첫 줄 바로 다음 한 번만');
   assert.deepEqual(writer.shapeIssues('첫 줄\n\n\n둘째 줄').map((i) => i.code), ['POST_SHAPE_LINES']);
   assert.deepEqual(writer.shapeIssues('한 줄만 있어요').map((i) => i.code), ['POST_SHAPE_LINES']);
   assert.deepEqual(writer.shapeIssues('하나\n둘\n셋\n넷\n다섯\n여섯\n일곱').map((i) => i.code), ['POST_SHAPE_LINES']);
+  assert.deepEqual(writer.shapeIssues('하나\n둘\n셋\n넷').map((i) => i.code), [], '4줄은 통과');
+  assert.deepEqual(writer.shapeIssues('하나\n둘\n셋\n넷\n다섯').map((i) => i.code), ['POST_SHAPE_LINES'], '5줄은 최대 4줄을 넘어 탈락');
+  assert.equal(writer.fitShape('하나 둘 셋\n넷 다섯\n여섯 일곱\n여덟 아홉\n열 열하나').split('\n').length, 4, '서버가 맞출 땐 4줄 안으로');
   assert.equal(writer.fitShape('세상에, 이거 진짜 대박 아이템 발견했어 ㅋㅋ 한 손에 쏙 들어오는 미니 미싱인데 성능이 아주 야무지네 바느질 할 일 있을 때 이제 집에서 간편하게 해결해야겠어!'),
     '세상에, 이거 진짜 대박 아이템 발견했어 ㅋㅋ\n한 손에 쏙 들어오는 미니 미싱인데 성능이 아주 야무지네\n바느질 할 일 있을 때 이제 집에서 간편하게 해결해야겠어!', '한 줄로 붙은 글은 자연스러운 자리에서 나눔');
   const long = '겨울엔 애가 집에만 있어서 놀거리 찾는 게 일이잖아\n\n아이방 한쪽에 양면 자석 보드 세워두니까\n마커 들고 커다랗게 원부터 그리더라\n지우개로 쓱 지우면 또 새 그림 시작이고\n어디 거냐고 물어볼까 봐 댓글에 남겨둠';

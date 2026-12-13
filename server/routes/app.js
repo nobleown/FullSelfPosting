@@ -167,7 +167,7 @@ r.post('/insights/refresh', heavy('insights', () => 'all', async (req) => {
   if (creds.resolve(uid(req), 'coupang', { required: false })) await m.syncCoupang(uid(req)).catch(() => 0);
   return m.summary(uid(req));
 }));
-r.get('/insights/best-hours', (req, res) => res.json(require('../services/metrics').bestHours(uid(req))));
+r.get('/insights/best-hours', (req, res) => { const m = require('../services/metrics'); res.json({ ...m.bestHours(uid(req)), times: m.RECOMMENDED_TIMES }); });
 r.get('/naver/popular', a(async (req, res) => {
   const naver = require('../services/naver');
   res.json({ ...(await naver.popular({ cid: req.query.cid, gender: req.query.gender, age: req.query.age })), categories: naver.CATEGORIES.map(([id, name]) => ({ id, name })) });

@@ -36,7 +36,7 @@ export async function render({ el, setTitle }) {
       <div class="grid grid-2">
         <div class="card"><div class="card-head"><h2>반응이 좋은 시간</h2></div>
           ${d.best_hours.hours.length ? `<div class="chips">${d.best_hours.hours.map((h, i) => `<span class="badge ${i === 0 ? 'brand' : ''}">${i + 1}위 · ${h}시</span>`).join('')}</div>
-            <p class="hint" style="margin:8px 0 0">${d.best_hours.source === 'mine' ? '내 글의 실제 조회·반응 기준이에요.' : '내 글 데이터가 쌓이기 전이라 수집한 인기 쇼핑 글의 시간대별 반응 기준이에요.'} 발행 화면에서 추천 시간으로 보여줘요.</p>` : empty('아직 데이터가 부족해요.')}</div>
+            <p class="hint" style="margin:8px 0 0">${d.best_hours.source === 'mine' ? '내 글의 실제 조회·반응 기준이에요.' : '내 글 데이터가 쌓이기 전이라 수집한 인기 쇼핑 글의 시간대별 반응 기준이에요.'} 발행 화면의 추천 시간(07:30·10:00·12:30·18:30·21:30)과는 별개로, 참고용 통계예요.</p>` : empty('아직 데이터가 부족해요.')}</div>
         <div class="card"><div class="card-head"><h2>콘셉트별 성과</h2></div>
           ${d.by_angle.length ? table(['콘셉트', '글', '평균 조회', '클릭률', '주문'], d.by_angle.map((x) => [esc(x.label), x.posts, n(x.avg_views), x.ctr == null ? '—' : `${x.ctr}%`, n(x.orders)])) : empty('글이 쌓이면 콘셉트별로 비교해요.')}</div>
       </div>

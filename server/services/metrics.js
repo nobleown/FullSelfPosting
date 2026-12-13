@@ -303,7 +303,10 @@ function groupBy(rows, key, label) {
     .sort((a, b) => b.avg_score - a.avg_score);
 }
 
-/** 예약 추천 시간: 내 글 데이터가 5개 이상이면 그 기준, 아니면 수집한 인기 글의 시간대별 반응 */
+/** 발행 화면의 예약 추천 시각 (2026-12-13 사용자 지정, KST). 반응이 좋은 시간(아래 bestHours)과 별개로 항상 이 시각을 보여 준다 */
+const RECOMMENDED_TIMES = ['07:30', '10:00', '12:30', '18:30', '21:30'];
+
+/** 반응이 좋은 시간(성과 화면): 내 글 데이터가 5개 이상이면 그 기준, 아니면 수집한 인기 글의 시간대별 반응 */
 function bestHours(ownerId, rows = null) {
   const mine = (rows || shopRows(ownerId, iso(Date.now() - 60 * 86400000))).filter((r) => r.views != null && r.hour_kst != null);
   if (mine.length >= 5) {
@@ -353,4 +356,4 @@ function angleHints(ownerId) {
   return { best: g.slice(0, 2), worst: g.slice(-1) };
 }
 
-module.exports = { parseInsights, checkAccess, refreshAccess, needsCheck, syncThreads, syncCoupang, coupangByPost, coupangStatus, postLinks, tick, summary, bestHours, angleHints, score, METRICS };
+module.exports = { parseInsights, checkAccess, refreshAccess, needsCheck, syncThreads, syncCoupang, coupangByPost, coupangStatus, postLinks, tick, summary, bestHours, RECOMMENDED_TIMES, angleHints, score, METRICS };

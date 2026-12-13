@@ -35,11 +35,12 @@ const STYLES = {
 };
 
 /**
- * 본문 모양 (사용자 설계안 2026-12-08: 줄 수·전개를 획일적으로 묶지 않음): 2~6줄 자유, 첫 줄 바로 다음 빈 줄 한 번은 허용,
+ * 본문 모양 (사용자 설계안 2026-12-08: 전개를 획일적으로 묶지 않음): 2~4줄(2026-12-13 사용자 요청 "최대 4줄", 예전 2~6줄), 첫 줄 바로 다음 빈 줄 한 번은 허용,
  * 공백 포함 글자 수 상한(운영자 설정 publishing.post_max_chars, 줄바꿈 제외)만 지킨다. post_lines 는 권장 줄 수(서버가 다듬을 때 기준).
  */
+const MAX_LINES = 4; // 쇼핑 본문 최대 줄 수 (2026-12-13 사용자 요청: 본문이 너무 길어 최대 4줄)
 function postShape(pub = settings.getSection('publishing')) {
-  return { lines: Math.max(2, Math.min(6, Math.floor(Number(pub.post_lines) || 3))), max: Math.max(30, Math.min(MAX_POST, Math.floor(Number(pub.post_max_chars) || 100))), minLines: 2, maxLines: 6 };
+  return { lines: Math.max(2, Math.min(MAX_LINES, Math.floor(Number(pub.post_lines) || 3))), max: Math.max(30, Math.min(MAX_POST, Math.floor(Number(pub.post_max_chars) || 100))), minLines: 2, maxLines: MAX_LINES };
 }
 const bodyLines = (t) => String(t || '').split('\n').map((l) => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
 /** 빈 줄이 첫 줄 바로 다음 한 번이 아니면 true */
@@ -55,7 +56,7 @@ function shapeIssues(text, shape = postShape()) {
   const blank = badBlank(text);
   const n = [...lines.join('')].length;
   const min = shape.minLines || 2;
-  const max = shape.maxLines || 6;
+  const max = shape.maxLines || MAX_LINES;
   const issues = [];
   if (lines.length < min || lines.length > max || blank) issues.push({ code: 'POST_SHAPE_LINES', message: `본문은 ${min}~${max}줄로 써요(지금 ${lines.length}줄${blank ? ', 빈 줄은 첫 줄 바로 다음에 한 번만' : ''}). 문장·구절이 끝나는 자연스러운 곳에서 줄을 바꾸세요.` });
   if (n > shape.max) issues.push({ code: 'POST_SHAPE_LENGTH', message: `본문은 공백 포함 ${shape.max}자 이내여야 해요(지금 ${n}자). 덜 중요한 말을 빼서 줄이세요.` });
@@ -261,14 +262,14 @@ function trimNatural(s, max) {
   return head.slice(0, cut).trim();
 }
 /**
- * 마지막 안전장치(후보가 모양을 어겼을 때): 글자 수 맞추기 → 줄 수를 2~6줄 안으로.
+ * 마지막 안전장치(후보가 모양을 어겼을 때): 글자 수 맞추기 → 줄 수를 2~4줄 안으로.
  * 첫 줄(훅)과 마지막 줄(마무리)은 살리고 가운데부터 줄이며, 줄이 많으면 짧은 이웃 줄끼리 잇고, 적으면 긴 줄을 자연스러운 자리에서 나눈다.
  * 첫 줄 다음 빈 줄은 있으면 살린다.
  */
 function fitShape(text, shape = postShape()) {
   const gap = gapAfterFirst(text);
   const min = shape.minLines || 2;
-  const max = shape.maxLines || 6;
+  const max = shape.maxLines || MAX_LINES;
   let units = bodyLines(text);
   const len = (u) => [...u].length;
   const total = () => len(units.join(''));
@@ -687,9 +688,9 @@ function screenCandidate(text, ctx, { fit = true } = {}) {
     .filter((i) => !(ctx.forced && i.code === 'AI_REPEAT_FRAME')) // 사용자가 포맷을 직접 고른 경우엔 같은 틀이 의도
     .filter((i) => !(ctx.reviews && i.code === 'AI_HEARSAY' && hearsayOnlyAttributed(t))); // 리뷰를 넣은 글: "후기 보니까 ~래"는 출처가 있는 말
   if (ctx.story) {
-    // 모바일 스레드에서 보기 좋게: 4~5줄, 한 줄은 한 호흡 (바로 빼지는 않고 참고 경고 + 순위)
+    // 모바일 스레드에서 보기 좋게: 3~4줄(최대 4줄), 한 줄은 한 호흡 (바로 빼지는 않고 참고 경고 + 순위)
     const ls = bodyLines(t);
-    if (ls.length < 4 || ls.length > 5) issues.push({ code: 'LINES_PREF', message: `모바일에서는 4~5줄이 보기 좋아요(지금 ${ls.length}줄)` });
+    if (ls.length < 3 || ls.length > MAX_LINES) issues.push({ code: 'LINES_PREF', message: `모바일에서는 3~4줄이 보기 좋아요(지금 ${ls.length}줄)` });
     const longest = Math.max(0, ...ls.map((l) => [...l].length));
     if (longest > 30) issues.push({ code: 'LINE_LONG', message: `한 줄이 길어요(${longest}자) — 한 호흡씩 끊어 주세요` });
   }
@@ -729,7 +730,7 @@ function polishSchema(kind) {
 }
 async function polish(ownerId, provider, { cands, shape, tone, actuallyUsed, reviews, story = false }) {
   const prompt = [
-    `아래 Threads 쇼핑 글 후보를 소리 내 읽듯 하나씩 읽고, 사람이 쓴 것처럼 어색한 곳만 고쳐 주세요. 새로 쓰지 말고 장면·${story ? '인물·' : ''}내용·입장은 그대로 두세요.${story ? ' 줄 나눔은 모바일 스레드에서 보기 좋게 4~5줄(문장·구절이 끝나는 자연스러운 곳에서 끊고, 한 줄은 한 호흡인 25자 안팎)로만 맞추고 그 밖엔 그대로 두세요.' : ' 줄 나눔도 그대로 두세요.'}`,
+    `아래 Threads 쇼핑 글 후보를 소리 내 읽듯 하나씩 읽고, 사람이 쓴 것처럼 어색한 곳만 고쳐 주세요. 새로 쓰지 말고 장면·${story ? '인물·' : ''}내용·입장은 그대로 두세요.${story ? ' 줄 나눔은 모바일 스레드에서 보기 좋게 3~4줄(최대 4줄, 문장·구절이 끝나는 자연스러운 곳에서 끊고, 한 줄은 한 호흡인 25자 안팎)로만 맞추고 그 밖엔 그대로 두세요.' : ' 줄 나눔도 그대로 두세요.'}`,
     '',
     '[고칠 것]',
     '- 상품 설명서 말(스펙·소재·규격 용어)을 그대로 끼워 넣은 곳 → 평소에 쓰는 말로(예: 월넛 액자 → 나무 액자)',
@@ -789,7 +790,7 @@ async function judge(ownerId, provider, { posts, comments, facts, tone, actually
     `[말투 설정] ${tone}`,
     `[작성자 실사용] ${actuallyUsed ? '써 봄(작성자가 실제로 써 봤다고 체크함 — 1인칭 사용 경험은 정상이고 탈락 사유가 아님)' : '써 보지 않음(사용 경험을 지어내면 탈락. 보자마자 반응·고민 해결로 쓴 글이 정상)'}`,
     insight?.summary ? `[요즘 반응 좋은 글의 공통점] ${insight.summary}` : '',
-    story ? '[이번 글은 주변 사람 이야기로 시작하는 형식] 첫 줄에 인물이 나오고 일상 장면이 자연스러운지, 인물이 상품 설명을 대신 읽어 주는 사람처럼 억지스럽지 않은지, 모바일에서 4~5줄로 호흡이 잘 끊기는지 본다. 인물이 어색하거나 설명 대리인 같으면 natural 20점 이하.' : '',
+    story ? '[이번 글은 주변 사람 이야기로 시작하는 형식] 첫 줄에 인물이 나오고 일상 장면이 자연스러운지, 인물이 상품 설명을 대신 읽어 주는 사람처럼 억지스럽지 않은지, 모바일에서 3~4줄(최대 4줄)로 호흡이 잘 끊기는지 본다. 인물이 어색하거나 설명 대리인 같으면 natural 20점 이하.' : '',
     `[자연스러운 글 예 — ${story ? '인물 장면 → 궁금해진 점 → 이거 → 반응 한마디' : '상황 → 불편 → 이거 → 반응 한마디'}가 말하듯 이어짐] ${good.map((e) => `"${e.replace(/\n/g, ' ⏎ ')}"`).join(' / ')}`,
     '',
     '[본문 채점 기준]',
@@ -928,7 +929,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
     ...(useStory ? [
       `1. 후보마다 인물과 장면부터 정하기(scene): 작성자 주변 사람 중 이 상품이 어울리는 사람 한 명 + 그 사람과의 일상 한 장면. ${CANDIDATES}개는 서로 다른 사람으로.`,
       '2. 첫 줄은 그 인물이 나오는 장면 한 줄(제품 이름보다 사람이 먼저). 이어서 궁금해진 점 → 이거 → 반응 한마디. 특징은 장면 안에서 자연스럽게.',
-      '3. 모바일 스레드에서 한눈에 보이게 4~5줄: 한 줄은 한 호흡(25자 안팎)으로, 문장·구절이 끝나는 곳에서 줄을 바꾸기(문장 중간에서 끊지 않기).',
+      '3. 모바일 스레드에서 한눈에 보이게 3~4줄(최대 4줄): 한 줄은 한 호흡(25자 안팎)으로, 문장·구절이 끝나는 곳에서 줄을 바꾸기(문장 중간에서 끊지 않기).',
       '4. 소리 내 읽어 보고 어색한 단어·억지로 끼운 말·이유 없는 ㅋㅋ·ㅠㅠ는 빼기.',
     ] : [
       `1. 후보마다 장면부터 정하기(scene): 이 물건이 필요한 사람이 언제, 어디서, 무엇 때문에 답답한지. ${CANDIDATES}개는 서로 다른 장면으로.`,
@@ -952,8 +953,8 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
     '',
     '[꼭 지킬 것]',
     useStory
-      ? `- 4~5줄(한 줄 25자 안팎, 문장·구절이 끝나는 곳에서 줄바꿈), 공백 포함 ${shape.max}자 이내(줄바꿈 제외). 줄 사이 빈 줄은 넣지 않아요.`
-      : `- ${shape.minLines}~${shape.maxLines}줄(4~5줄이 자연스러워요), 공백 포함 ${shape.max}자 이내(줄바꿈 제외). 첫 줄 다음 빈 줄 하나는 괜찮아요.`,
+      ? `- 3~4줄(최대 ${shape.maxLines}줄, 한 줄 25자 안팎, 문장·구절이 끝나는 곳에서 줄바꿈), 공백 포함 ${shape.max}자 이내(줄바꿈 제외). 줄 사이 빈 줄은 넣지 않아요.`
+      : `- ${shape.minLines}~${shape.maxLines}줄(최대 ${shape.maxLines}줄, 예시가 더 길어도 이 줄 수를 지키기), 공백 포함 ${shape.max}자 이내(줄바꿈 제외). 첫 줄 다음 빈 줄 하나는 괜찮아요.`,
     '- 상품명·가격·파는 곳·링크·해시태그, "댓글 봐"·"👇" 같은 댓글 안내는 쓰지 않기(링크는 첫 댓글에 자동으로 달려요).',
     `- 광고투("강력 추천"·"인생템"·"꼭 사세요"·"여러분")·확인 안 된 효능·숫자 금지. ${bestReviews ? '소문 말투("~래")는 "후기 보니까"처럼 리뷰를 말할 때만, 리뷰 문장을 12자 이상 그대로 옮기지 않기.' : '전해 들은 말투("~다더라"·"~래") 금지.'}`,
     '- 예시·참고 글의 문장과 표현은 가져오지 않기.',

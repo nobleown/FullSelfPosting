@@ -199,6 +199,17 @@ test('글 후보 고르기·첫 댓글 첫 줄 바꾸기·직접 고친 글 학�
   assert.equal(db.all("SELECT * FROM writer_feedback WHERE owner_id = ? AND kind = 'edit'", uid).length, 1, '원래대로 되돌리면 새로 기록하지 않음 (예전 기록만 남음)');
 });
 
+test('예약 추천 시간: 발행 화면에는 07:30·10:00·12:30·18:30·21:30 고정 시각을 내려 주고, 반응 좋은 시간 통계는 그대로', async () => {
+  const m = client();
+  await m.call('POST', '/api/auth/signup', { email: 'times@x.co', name: '시간', password: PW });
+  const r = await m.call('GET', '/api/insights/best-hours');
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body.times, ['07:30', '10:00', '12:30', '18:30', '21:30']);
+  assert.ok(Array.isArray(r.body.hours) && ['mine', 'collected', 'none'].includes(r.body.source), '반응 좋은 시간 통계(성과 화면용)는 그대로');
+  assert.ok(r.body.times.every((t) => /^([01]\d|2[0-3]):[0-5]\d$/.test(t)), 'HH:MM 형식');
+  assert.equal((await client().call('GET', '/api/insights/best-hours')).status, 401, '로그인 필요');
+});
+
 test('안드로이드 앱 설치(PWA): 매니페스트·아이콘·서비스 워커가 실제 파일로 제공되고(로그인 화면으로 덮이지 않음), API는 서비스 워커가 건드리지 않음', async () => {
   const get = (p) => fetch(base + p);
   let r = await get('/manifest.webmanifest');

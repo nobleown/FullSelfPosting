@@ -1607,7 +1607,7 @@ async function stepWrite(env) {
     <div class="card"><div class="card-head"><div><h2>본문 만들기</h2><div class="hint" id="genHint"></div></div></div>
       <div class="row" style="gap:8px"><span class="hint">글 방향</span><select class="input" id="fmtPick" style="flex:1;min-width:0;width:auto"><option value="">자동 (최신 트렌드로 새로 쓰기)</option>${formats.map((f) => `<option value="${f.id}" ${d.format_forced && d.pattern === f.id ? 'selected' : ''}>포맷 지정 · ${f.no}. ${esc(f.label)}</option>`).join('')}</select></div>
       <label class="row hint" style="margin-top:10px"><input type="checkbox" id="used" ${st.used ? 'checked' : ''}> 이 상품을 직접 써 봤거나, 쓰는 걸 직접 봤어요 (실제로 겪은 상품만 체크하세요. 체크하면 겪은 일을 경험담으로 쓰고, 체크하지 않으면 지어낸 경험 없이 "이런 게 있었네"·"이걸로 정함"처럼 발견·고민 해결로 써요)</label>
-      <label class="row hint" style="margin-top:6px"><input type="checkbox" id="story" ${p().options?.story !== false ? 'checked' : ''}> 주변 인물 이야기로 쓰기 (친구·사촌언니·옆집 엄마·시어머니 같은 주변 사람을 먼저 보여 주고, 모바일에서 보기 좋게 4~5줄로 써요)</label>
+      <label class="row hint" style="margin-top:6px"><input type="checkbox" id="story" ${p().options?.story !== false ? 'checked' : ''}> 주변 인물 이야기로 쓰기 (친구·사촌언니·옆집 엄마·시어머니 같은 주변 사람을 먼저 보여 주고, 모바일에서 보기 좋게 최대 4줄로 써요)</label>
       ${rv ? `<div class="rv-opt" id="rvCard"><label class="row" style="gap:8px;align-items:center;cursor:pointer"><input type="checkbox" id="useRv" ${useReviews ? 'checked' : ''}><b>쿠팡 베스트 리뷰로 쓰기</b><span class="badge">선택</span>${rv.coupang_url ? `<a class="faint" style="margin-left:auto;font-size:12.5px" href="${esc(rv.coupang_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">쿠팡 리뷰 열기 ↗</a>` : ''}</label>
         <div id="rvWrap" ${useReviews ? '' : 'hidden'}><div class="hint" style="margin:6px 0 10px">쿠팡 상품 페이지의 <b>상품 리뷰(베스트순)</b>를 캡처해 올리거나 글을 복사해 붙여 넣으면, 구매자들이 실제로 말한 장점·쓰는 장면을 기초로 본문을 써요. 리뷰가 ${rv.min_reviews}개보다 적으면 지금 방식으로 써요. 서버에서는 쿠팡 페이지가 막혀 있어 리뷰를 직접 넣어 주셔야 해요.</div><div id="rvBody"></div></div></div>` : ''}
       <div class="row" style="margin-top:10px"><input class="input" id="extra" placeholder="강조할 포인트·추가 요청 (선택) 예: 혼자 논다, 집중력, 질리지 않음" style="flex:1;min-width:200px">
@@ -1622,8 +1622,8 @@ async function stepWrite(env) {
       <div id="val" style="margin-top:10px"></div></div>`;
   const post = body.querySelector('#post'); const cmt = body.querySelector('#cmt'); const used = body.querySelector('#used');
   const personaVal = () => Object.fromEntries([...body.querySelectorAll('#persona .pchip.on')].map((b) => [b.dataset.p, b.dataset.v]));
-  // 본문 기준: 2~6줄 · 첫 줄 다음 빈 줄 1개까지 · 공백 포함 100자 이내(줄바꿈 제외, 광고 고지 줄 제외)
-  const shape = { min: d.shape?.minLines || 2, max: d.shape?.maxLines || 6, chars: d.shape?.max || 100 };
+  // 본문 기준: 2~4줄(최대 4줄) · 첫 줄 다음 빈 줄 1개까지 · 공백 포함 100자 이내(줄바꿈 제외, 광고 고지 줄 제외)
+  const shape = { min: d.shape?.minLines || 2, max: d.shape?.maxLines || 4, chars: d.shape?.max || 100 };
   const disc = (t) => /파트너스 활동|수수료를 제공|^#광고$|AI로 연출|^https?:\/\//.test(t);
   const sync = () => {
     preview.text = post.value; preview.comment = cmt.value; env.drawPreview();
@@ -1713,7 +1713,7 @@ async function stepWrite(env) {
     const nrv = rv?.reviews?.items?.length || 0;
     gh.textContent = useReviews && rv?.enough
       ? `쿠팡 베스트 리뷰 ${nrv}개에서 구매자들이 공통으로 말한 장점·장면을 기초로, 장면을 먼저 정하고 친구한테 말하듯 후보 3개를 써요(리뷰 문장은 옮기지 않고, 실제로 사용해 봤다고 체크하지 않으면 써 본 것처럼 쓰지 않아요). 어색한 말을 한 번 더 다듬고, 자연스러움 위주 100점 기준으로 심사해 점수 순으로 보여 줘요.`
-      : `후보마다 인물·장면(누가·언제·무엇이 궁금하거나 불편한지)을 먼저 정하고, 주변 사람 이야기로 시작해 제품이 궁금해지게 친구한테 말하듯 모바일에서 보기 좋은 4~5줄 후보 3개를 써요(인물 이야기를 끄면 예전 방식). 상품 설명서 말·억지로 끼운 단어·넘치는 글자 수는 한 번 더 다듬고(줄을 잘라 내지 않고), 자연스러움 위주 100점 기준으로 심사해 점수 순으로 보여 줘요. 강조할 포인트를 적으면 그걸 먼저 살려요.${useReviews && rv ? ' (리뷰가 부족하면 지금 방식으로 써요)' : ''}`;
+      : `후보마다 인물·장면(누가·언제·무엇이 궁금하거나 불편한지)을 먼저 정하고, 주변 사람 이야기로 시작해 제품이 궁금해지게 친구한테 말하듯 모바일에서 보기 좋은 최대 4줄 후보 3개를 써요(인물 이야기를 끄면 예전 방식). 상품 설명서 말·억지로 끼운 단어·넘치는 글자 수는 한 번 더 다듬고(줄을 잘라 내지 않고), 자연스러움 위주 100점 기준으로 심사해 점수 순으로 보여 줘요. 강조할 포인트를 적으면 그걸 먼저 살려요.${useReviews && rv ? ' (리뷰가 부족하면 지금 방식으로 써요)' : ''}`;
   };
   // 쿠팡 베스트 리뷰: 체크하면 캡처·붙여넣기 → 리뷰 목록 · 충분하면 글쓰기의 기초
   let rvBusy = '';
@@ -1838,18 +1838,19 @@ async function stepPublish(env) {
       try { await api.patch(`/products/${id}`, { draft: { editing_publication_id: Number(b.dataset.editJob) } }); window.dispatchEvent(new HashChangeEvent('hashchange')); } catch (x) { toast(x.message, 'bad'); }
     });
   });
-  // 반응이 좋은 시간 추천: 누르면 가장 가까운 그 시각(오늘 또는 내일)으로
+  // 예약 추천 시간(고정 시각): 누르면 가장 가까운 그 시각(오늘 또는 내일)으로
   api.get('/insights/best-hours').then((bh) => {
     const box = body.querySelector('#bestHours');
-    if (!box || !bh.hours?.length) return;
-    box.innerHTML = `<span class="hint">추천 시간 (${bh.source === 'mine' ? '내 글 반응 기준' : '인기 쇼핑 글 반응 기준'}):</span> ${bh.hours.map((h) => `<button type="button" class="btn sm" data-h="${h}">${h}시</button>`).join(' ')}`;
-    box.querySelectorAll('[data-h]').forEach((b) => {
+    const times = (bh.times || []).filter((t) => /^([01]\d|2[0-3]):[0-5]\d$/.test(t));
+    if (!box || !times.length) return;
+    box.innerHTML = `<span class="hint">추천 시간:</span> ${times.map((t) => `<button type="button" class="btn sm" data-t="${t}">${t}</button>`).join(' ')}`;
+    box.querySelectorAll('[data-t]').forEach((b) => {
       b.onclick = () => {
+        const [hh, mm] = b.dataset.t.split(':').map(Number);
         const kst = new Date(Date.now() + 9 * 3600000);
-        const h = Number(b.dataset.h);
-        if (kst.getUTCHours() >= h) kst.setUTCDate(kst.getUTCDate() + 1);
+        if (kst.getUTCHours() * 60 + kst.getUTCMinutes() >= hh * 60 + mm) kst.setUTCDate(kst.getUTCDate() + 1);
         body.querySelector('#date').value = kst.toISOString().slice(0, 10);
-        body.querySelector('#time').value = `${String(h).padStart(2, '0')}:${String(3 + Math.floor(Math.random() * 12)).padStart(2, '0')}`;
+        body.querySelector('#time').value = b.dataset.t;
       };
     });
   }).catch(() => {});

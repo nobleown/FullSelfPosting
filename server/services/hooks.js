@@ -161,6 +161,8 @@ function recentCharacters(lines = []) {
  * 인물 에피소드 지시 블록. 써 봤거나 직접 본 상품 → 겪은 일을 1인칭으로(사용자 예시),
  * 안 써 본 상품 → 인물은 "필요한 사람·선물 줄 사람·고민을 말해 준 사람"으로만, 쓰는 걸 봤다고 쓰지 않음.
  */
+// 인물이 한 말을 "~다고 함"·"~이래"로 옮기면 전해 들은 말투로 걸려 탈락하므로(2026-12-13 점검: 3개 중 2개 탈락) 말하듯 풀어 쓰게 한다
+const SPEECH_TIP = '- 인물이 한 말은 "~다고 함"·"~이래"·"~다더라"로 옮기지 말고 아는 사정을 말하듯 풀어서: "허리 아프다고 맨날 그러시거든"·"빨래 널 데가 없다고 투덜대거든"·"선물 뭐 하냐고 물어봄"';
 function storyPrompt({ actuallyUsed = false, reviews = false, register = 'banmal', seed = 0, avoid = [] } = {}) {
   const pool = actuallyUsed ? STORY_EXAMPLES : NOT_USED_STORY_EXAMPLES;
   const start = Math.abs(Number(seed) || 0) % pool.length;
@@ -175,6 +177,7 @@ function storyPrompt({ actuallyUsed = false, reviews = false, register = 'banmal
       '[인물 이야기 — 작성자가 직접 써 봤거나 쓰는 걸 직접 본 상품이에요] 제품 이름보다 주변 사람을 먼저 보여 줘요.',
       `- ${who}`,
       '- 흐름: 그 사람과 있었던 일상 한 장면 → 눈에 띈 점 → "이거"(물어보니·꺼내길래) → 놀란 반응 한마디. 광고가 아니라 남의 일상을 엿보는 느낌으로. 기간·횟수 숫자는 강조 포인트에 적힌 것만.',
+      SPEECH_TIP,
       ...ex, '',
     ];
   }
@@ -184,6 +187,7 @@ function storyPrompt({ actuallyUsed = false, reviews = false, register = 'banmal
     '- 인물은 이 상품이 필요한 사람·선물 줄 사람·같이 쓸 사람·고민을 말해 준 사람으로. 그 이야기를 하다가 내가 상품을 발견하거나 고민이 풀린 쪽으로: "이런 게 있었네"·"보자마자 찜함"·"이걸로 정함"·"장바구니 직행"',
     reviews ? '- 후기를 넣는다면 "후기 보니까 ~더라"처럼 리뷰를 읽은 반응으로.' : '',
     '- 한 글 안에서는 한 입장만. "~할 듯"·"~겠다" 같은 추측은 한 번까지만.',
+    SPEECH_TIP,
     ...ex,
   ].filter(Boolean).concat(['']);
 }

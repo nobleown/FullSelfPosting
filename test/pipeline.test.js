@@ -661,6 +661,7 @@ test('글 작성: 장면 먼저 짧은 지시문 → 후보 3개 → 다듬기(�
   const pp = calls.polish[0];
   assert.ok(pp.includes('월넛 액자 → 나무 액자') && pp.includes('줄을 통째로 빼지 말고 말을 줄여서') && pp.includes('~해 줬더니') && pp.includes('친근한 반말'), pp);
   assert.ok(pp.includes('장면·인물·내용·입장') && pp.includes('4~5줄') && pp.includes('"놀러 갔다가"') && pp.includes('다른 사람이 쓰는 걸 직접 본 것처럼'), '다듬기: 인물·장면은 그대로, 줄 나눔은 4~5줄, 목격담은 고침');
+  assert.ok(pp.includes('전해 들은 투로 옮긴 곳') && pp.includes('허리 아프다고 맨날 그러시거든'), '다듬기: 인물 말을 옮긴 전언투는 말하듯 풀기');
   assert.ok(!pp.includes('넷째 후보는 안 씀'), '후보는 3개까지만');
   // 심사: Claude, 자연스러움 35·후킹 20, 어색함 감점
   const j1 = calls.judge[0];
@@ -1136,6 +1137,11 @@ test('인물 이야기 (2026-12-13): 인물을 먼저 · 4~5줄 · 써 봤을 �
   assert.equal((used.match(/\[예시 \d\]/g) || []).length, 2);
   assert.ok(hooks.STORY_EXAMPLES.filter((e) => used.includes(e.split('\n').join(' ⏎ '))).length === 2 && !hooks.NOT_USED_STORY_EXAMPLES.some((e) => used.includes(e.split('\n').join(' ⏎ '))), '써 봤을 땐 사용자 예시만');
   assert.ok(!used.includes('"놀러 갔다가"'), '써 봤을 땐 목격담 금지 문구 없음');
+  // 인물이 한 말을 "~다고 함"·"~이래"로 옮기면 전해 들은 말투로 탈락 → 두 모드 모두 말하듯 풀어 쓰라고 안내 (2026-12-13 운영 점검에서 3개 중 2개 탈락)
+  const tip = (t) => t.includes('인물이 한 말은 "~다고 함"·"~이래"·"~다더라"로 옮기지 말고');
+  assert.ok(tip(used) && tip(hooks.storyPrompt({ actuallyUsed: false, seed: 0 }).join('\n')), '인물 말은 풀어서');
+  for (const t of ['허리 아프다고 맨날 그러시거든', '빨래 널 데가 없다고 투덜대거든', '선물 뭐 하냐고 물어봄']) assert.ok(humanize.detect(t, { tone: '스레드 썰체' }).ok, `안내 예시는 검사를 통과: ${t}`);
+  for (const t of ['허리가 아프다고 함', '백일이 코앞이래', '좁아서 힘들다더라']) assert.ok(humanize.detect(t, { tone: '스레드 썰체' }).issues.some((i) => i.code === 'AI_HEARSAY'), `옮겨 적은 말은 계속 감지: ${t}`);
   const not = hooks.storyPrompt({ actuallyUsed: false, seed: 0 }).join('\n');
   assert.ok(not.includes('아직 안 써 봤어요') && not.includes('공정위') && not.includes('"놀러 갔다가"') && not.includes('"물어봤더니"') && not.includes('보자마자 찜함'), not);
   assert.ok(hooks.NOT_USED_STORY_EXAMPLES.filter((e) => not.includes(e.split('\n').join(' ⏎ '))).length === 2 && !hooks.STORY_EXAMPLES.some((e) => not.includes(e.split('\n').join(' ⏎ '))), '안 써 봤을 땐 인물이 배경인 예시만(목격담 예시 금지)');

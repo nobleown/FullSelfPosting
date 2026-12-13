@@ -1606,7 +1606,8 @@ async function stepWrite(env) {
     ${p().attributes?.creative ? `<div class="concept-card" style="margin-bottom:14px"><b>🎯 이번 콘셉트 · ${esc(p().attributes.creative.label)}</b><div class="hint" style="margin-top:4px">이미지 장면(${esc(p().attributes.creative.scene_ko || '')})과 어울리게 본문을 써요. 최근 글과 다른 방식으로 시작해요.</div></div>` : ''}
     <div class="card"><div class="card-head"><div><h2>본문 만들기</h2><div class="hint" id="genHint"></div></div></div>
       <div class="row" style="gap:8px"><span class="hint">글 방향</span><select class="input" id="fmtPick" style="flex:1;min-width:0;width:auto"><option value="">자동 (최신 트렌드로 새로 쓰기)</option>${formats.map((f) => `<option value="${f.id}" ${d.format_forced && d.pattern === f.id ? 'selected' : ''}>포맷 지정 · ${f.no}. ${esc(f.label)}</option>`).join('')}</select></div>
-      <label class="row hint" style="margin-top:10px"><input type="checkbox" id="used" ${st.used ? 'checked' : ''}> 이 상품을 실제로 사용해 봤어요 (실제로 써 본 상품만 체크하세요. 체크하면 경험담으로 쓰고, 써 본 경험을 아래 추가 요청에 한 줄 적어 주면 살려 써요. 체크하지 않으면 "이런 게 있었네"·"이걸로 정함"처럼 발견·고민 해결로 자연스럽게 써요)</label>
+      <label class="row hint" style="margin-top:10px"><input type="checkbox" id="used" ${st.used ? 'checked' : ''}> 이 상품을 직접 써 봤거나, 쓰는 걸 직접 봤어요 (실제로 겪은 상품만 체크하세요. 체크하면 겪은 일을 경험담으로 쓰고, 체크하지 않으면 지어낸 경험 없이 "이런 게 있었네"·"이걸로 정함"처럼 발견·고민 해결로 써요)</label>
+      <label class="row hint" style="margin-top:6px"><input type="checkbox" id="story" ${p().options?.story !== false ? 'checked' : ''}> 주변 인물 이야기로 쓰기 (친구·사촌언니·옆집 엄마·시어머니 같은 주변 사람을 먼저 보여 주고, 모바일에서 보기 좋게 4~5줄로 써요)</label>
       ${rv ? `<div class="rv-opt" id="rvCard"><label class="row" style="gap:8px;align-items:center;cursor:pointer"><input type="checkbox" id="useRv" ${useReviews ? 'checked' : ''}><b>쿠팡 베스트 리뷰로 쓰기</b><span class="badge">선택</span>${rv.coupang_url ? `<a class="faint" style="margin-left:auto;font-size:12.5px" href="${esc(rv.coupang_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">쿠팡 리뷰 열기 ↗</a>` : ''}</label>
         <div id="rvWrap" ${useReviews ? '' : 'hidden'}><div class="hint" style="margin:6px 0 10px">쿠팡 상품 페이지의 <b>상품 리뷰(베스트순)</b>를 캡처해 올리거나 글을 복사해 붙여 넣으면, 구매자들이 실제로 말한 장점·쓰는 장면을 기초로 본문을 써요. 리뷰가 ${rv.min_reviews}개보다 적으면 지금 방식으로 써요. 서버에서는 쿠팡 페이지가 막혀 있어 리뷰를 직접 넣어 주셔야 해요.</div><div id="rvBody"></div></div></div>` : ''}
       <div class="row" style="margin-top:10px"><input class="input" id="extra" placeholder="강조할 포인트·추가 요청 (선택) 예: 혼자 논다, 집중력, 질리지 않음" style="flex:1;min-width:200px">
@@ -1711,7 +1712,7 @@ async function stepWrite(env) {
     const nrv = rv?.reviews?.items?.length || 0;
     gh.textContent = useReviews && rv?.enough
       ? `쿠팡 베스트 리뷰 ${nrv}개에서 구매자들이 공통으로 말한 장점·장면을 기초로, 장면을 먼저 정하고 친구한테 말하듯 후보 3개를 써요(리뷰 문장은 옮기지 않고, 실제로 사용해 봤다고 체크하지 않으면 써 본 것처럼 쓰지 않아요). 어색한 말을 한 번 더 다듬고, 자연스러움 위주 100점 기준으로 심사해 점수 순으로 보여 줘요.`
-      : `후보마다 장면(누가·언제·무엇이 불편한지)을 먼저 정하고, 직접 고른 잘 되는 글의 말투·리듬으로 친구한테 말하듯 후보 3개를 써요. 상품 설명서 말·억지로 끼운 단어·넘치는 글자 수는 한 번 더 다듬고(줄을 잘라 내지 않고), 자연스러움 위주 100점 기준으로 심사해 점수 순으로 보여 줘요. 강조할 포인트를 적으면 그걸 먼저 살려요.${useReviews && rv ? ' (리뷰가 부족하면 지금 방식으로 써요)' : ''}`;
+      : `후보마다 인물·장면(누가·언제·무엇이 궁금하거나 불편한지)을 먼저 정하고, 주변 사람 이야기로 시작해 제품이 궁금해지게 친구한테 말하듯 모바일에서 보기 좋은 4~5줄 후보 3개를 써요(인물 이야기를 끄면 예전 방식). 상품 설명서 말·억지로 끼운 단어·넘치는 글자 수는 한 번 더 다듬고(줄을 잘라 내지 않고), 자연스러움 위주 100점 기준으로 심사해 점수 순으로 보여 줘요. 강조할 포인트를 적으면 그걸 먼저 살려요.${useReviews && rv ? ' (리뷰가 부족하면 지금 방식으로 써요)' : ''}`;
   };
   // 쿠팡 베스트 리뷰: 체크하면 캡처·붙여넣기 → 리뷰 목록 · 충분하면 글쓰기의 기초
   let rvBusy = '';
@@ -1764,7 +1765,7 @@ async function stepWrite(env) {
   if (d.post_text && (d.candidates || d.benchmark || d.human_check)) showGen(d);
   body.querySelector('#gen').onclick = (e) => busy(e.currentTarget, async () => {
     try {
-      const r = await api.run(`/products/${id}/write`, { style: st.style, format: body.querySelector('#fmtPick')?.value || undefined, comment_template: st.tpl, persona: personaVal(), actually_used: used.checked, extra: body.querySelector('#extra').value, use_reviews: useReviews });
+      const r = await api.run(`/products/${id}/write`, { style: st.style, format: body.querySelector('#fmtPick')?.value || undefined, comment_template: st.tpl, persona: personaVal(), actually_used: used.checked, extra: body.querySelector('#extra').value, use_reviews: useReviews, story: body.querySelector('#story').checked });
       post.value = r.draft.post_text; cmt.value = r.draft.comment_text; validation = r.draft.validation; sync(); drawVal();
       showGen(r.draft);
     } catch (x) { body.querySelector('#genOut').innerHTML = errorBox(x); }

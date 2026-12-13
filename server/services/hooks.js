@@ -116,6 +116,78 @@ function stancePrompt({ actuallyUsed = false, reviews = false, register = 'banma
     ...ex,
   ].filter(Boolean).concat(['']);
 }
+/**
+ * 인물 에피소드 (2026-12-13 사용자 요청): 제품보다 주변 사람(친구·사촌언니·옆집 엄마·시어머니…)을 먼저 보여 주고,
+ * 남의 일상을 엿보는 느낌으로 제품에 대한 호기심을 만드는 스토리텔링형. 모바일 스레드에서 보기 좋게 4~5줄.
+ */
+const CHARACTERS = [
+  { id: 'designer', label: '인테리어 하는 친구', re: /인테리어/ },
+  { id: 'cousin', label: '사촌언니', re: /사촌/ },
+  { id: 'neighbor', label: '옆집 엄마', re: /옆집/ },
+  { id: 'inlaw', label: '시어머니', re: /시어머|시댁/ },
+  { id: 'coworker', label: '직장 동료', re: /직장|회사|옆자리|대리님|동료/ },
+  { id: 'mom', label: '친정엄마', re: /친정/ },
+  { id: 'husband_friend', label: '남편 친구', re: /남편 친구/ },
+  { id: 'daycare', label: '어린이집 엄마', re: /어린이집|같은 반/ },
+  { id: 'sibling', label: '자취하는 동생', re: /동생/ },
+  { id: 'housewarming', label: '집들이 온 친구', re: /집들이/ },
+];
+/** 사용자가 준 인물 에피소드 10개 — 직접 써 봤거나 쓰는 걸 직접 본 상품일 때의 예시 */
+const STORY_EXAMPLES = [
+  '인테리어 하는 친구네 집에 놀러 갔는데\n집 분위기가 호텔처럼 고급스러운 거야.\n비결이 뭐냐고 물었더니 이거 보여줌.\n조명 하나로 이렇게 달라진다고?',
+  '사촌언니네 놀러 갔다가 충격받음.\n깨끗해 보이는 이불에 이걸 돌렸는데\n먼지통에 쌓이는 거 보고 소름 돋음.\n눈에 안 보인다고 깨끗한 게 아니었네.',
+  '옆집 엄마랑 애들 데리고 공원 갔는데\n이거 하나 꺼내니까 애들이 다 몰려옴ㅋㅋ\n버튼만 누르면 비눗방울이 쏟아지는데\n어른인 나도 갖고 싶더라.',
+  '시어머니가 주방에서 신기한 걸 쓰시길래\n요즘 이런 것도 있냐고 물어봤거든?\n재료 넣고 돌리니까 순식간에 채 썰림.\n손으로 열심히 썰었던 나는 뭐지ㅋㅋ',
+  '회사 옆자리 대리님 책상이 유독 깨끗해서\n어떻게 관리하냐고 물어봤더니\n서랍에서 조그마한 청소기를 꺼내더라.\n이렇게 작은데 흡입력이 꽤 좋네.',
+  '친정엄마가 요즘 청소하기 편해졌다길래\n뭐 좋은 거라도 샀냐고 물어봤거든?\n허리 안 숙이고 화장실 청소하는데\n이런 건 진작 알려주지 그랬어.',
+  '남편 친구네 부부랑 집들이 갔는데\n갑자기 거실을 영화관으로 만들어버림.\n벽에다 영화 틀어주는데 분위기 미쳤더라.\n우리 집에도 하나 두고 싶어짐.',
+  '어린이집 같은 반 엄마네 놀러 갔는데\n애들이 한참 동안 이것만 가지고 놀더라.\n집도 만들고 자동차도 만들고 난리 남.\n부모들이 왜 이런 장난감 찾는지 알겠네.',
+  '자취하는 동생네 갔는데 집이 은근 넓더라.\n빨래 건조대는 어디 뒀냐고 물었더니\n벽에서 갑자기 건조대를 펼쳐버림ㅋㅋ\n좁은 집에는 이런 게 진짜 필요하겠어.',
+  '집들이 온 친구가 쓰레기 버리려다가\n갑자기 뭐냐면서 깜짝 놀라는 거야ㅋㅋ\n손만 가져다 대면 알아서 열리니까\n어디서 샀냐고 바로 물어보더라.'
+];
+/** 안 써 본 상품용: 인물은 나오되 그 사람이 쓰는 걸 봤다거나 내가 써 봤다고 쓰지 않고, 발견·고민 해결로 이어지는 예시 (공정위) */
+const NOT_USED_STORY_EXAMPLES = [
+  '친정엄마 생신 선물 뭐 드릴지 고민 중인데\n욕실 청소하다 허리 아프다고 맨날 그러시거든\n허리 안 숙이고 쓰는 전동솔이 있었네\n이건 엄마 생각나서 바로 찜함',
+  '옆집 엄마랑 이번 주말에 공원 가기로 했는데\n애들 놀 거리 뭐 챙기지 하다가\n버튼만 누르면 비눗방울 나오는 걸 발견함\n이건 애들이 난리 날 듯ㅋㅋ',
+  '자취하는 동생 집들이 선물 고르는 중인데\n좁아서 빨래 널 데가 없다고 맨날 투덜대거든\n벽에 접어 붙이는 건조대가 있더라\n이걸로 정함',
+  '시어머니 생신이 다음 주인데\n채 써는 게 제일 힘들다고 하시거든\n재료 넣고 돌리면 되는 전동 채칼을 발견함\n이건 선물 후보 1순위'
+];
+/** 최근 글 첫 줄들에서 이미 쓴 인물 (이번엔 다른 사람으로) */
+function recentCharacters(lines = []) {
+  const text = (Array.isArray(lines) ? lines : []).join('\n');
+  return CHARACTERS.filter((c) => c.re.test(text)).map((c) => c.label);
+}
+/**
+ * 인물 에피소드 지시 블록. 써 봤거나 직접 본 상품 → 겪은 일을 1인칭으로(사용자 예시),
+ * 안 써 본 상품 → 인물은 "필요한 사람·선물 줄 사람·고민을 말해 준 사람"으로만, 쓰는 걸 봤다고 쓰지 않음.
+ */
+function storyPrompt({ actuallyUsed = false, reviews = false, register = 'banmal', seed = 0, avoid = [] } = {}) {
+  const pool = actuallyUsed ? STORY_EXAMPLES : NOT_USED_STORY_EXAMPLES;
+  const start = Math.abs(Number(seed) || 0) % pool.length;
+  const pick = [pool[start], pool[(start + 1) % pool.length]];
+  const who = `후보 3개는 서로 다른 사람으로(예: ${CHARACTERS.map((c) => c.label).join('·')} — 이 상품이 어울리는 사람이면 다른 주변 사람도 좋아요).${avoid.length ? ` 최근 글에 쓴 인물(${avoid.join('·')})은 이번엔 빼기.` : ''}`;
+  const ex = [
+    `[${actuallyUsed ? '사용자가 고른 인물 이야기' : '안 써 봤을 때 잘 되는 인물 이야기'} — ${register === 'banmal' ? '말투·리듬·구성' : '리듬·구성만(말투는 [작성자] 설정대로)'}만 느끼고 문장·인물·표현은 가져오지 않기]`,
+    ...pick.map((e, i) => `[예시 ${i + 1}] ${e.split('\n').join(' ⏎ ')}`),
+  ];
+  if (actuallyUsed) {
+    return [
+      '[인물 이야기 — 작성자가 직접 써 봤거나 쓰는 걸 직접 본 상품이에요] 제품 이름보다 주변 사람을 먼저 보여 줘요.',
+      `- ${who}`,
+      '- 흐름: 그 사람과 있었던 일상 한 장면 → 눈에 띈 점 → "이거"(물어보니·꺼내길래) → 놀란 반응 한마디. 광고가 아니라 남의 일상을 엿보는 느낌으로. 기간·횟수 숫자는 강조 포인트에 적힌 것만.',
+      ...ex, '',
+    ];
+  }
+  return [
+    '[인물 이야기 — 작성자는 아직 안 써 봤어요 — 공정위 추천·보증 심사지침] 제품 이름보다 주변 사람을 먼저 보여 주되, 그 사람이 이 상품을 쓰는 걸 봤다거나 내가 써 봤다고는 쓰지 않아요("놀러 갔다가"·"보여줌"·"꺼내니까"·"돌렸는데"·"물어봤더니"·"~해 줬더니" 금지).',
+    `- ${who}`,
+    '- 인물은 이 상품이 필요한 사람·선물 줄 사람·같이 쓸 사람·고민을 말해 준 사람으로. 그 이야기를 하다가 내가 상품을 발견하거나 고민이 풀린 쪽으로: "이런 게 있었네"·"보자마자 찜함"·"이걸로 정함"·"장바구니 직행"',
+    reviews ? '- 후기를 넣는다면 "후기 보니까 ~더라"처럼 리뷰를 읽은 반응으로.' : '',
+    '- 한 글 안에서는 한 입장만. "~할 듯"·"~겠다" 같은 추측은 한 번까지만.',
+    ...ex,
+  ].filter(Boolean).concat(['']);
+}
+
 /** 첫 줄 결 이름만 (억지로 맞추지 않게, 최근에 쓴 결은 뺌) */
 function firstLineBrief({ avoid = [] } = {}) {
   const names = FIRST_LINE_HOOKS.filter((h) => !avoid.includes(h.id)).map((h) => h.label);
@@ -292,4 +364,4 @@ function proofFacts(p) {
   return out;
 }
 
-module.exports = { HOOK_TYPES, EXAMPLE_TEXTS, FIRST_LINE_HOOKS, FIRST_LINE_EXAMPLES, firstLinePrompt, typeLabel, BODY_EXAMPLES, bodyExamplesPrompt, NOT_USED_EXAMPLES, stancePrompt, firstLineBrief, ENGAGE_SQL, engageOf, analyze, get, ensure, proofFacts, TOP_N };
+module.exports = { HOOK_TYPES, EXAMPLE_TEXTS, FIRST_LINE_HOOKS, FIRST_LINE_EXAMPLES, firstLinePrompt, typeLabel, BODY_EXAMPLES, bodyExamplesPrompt, NOT_USED_EXAMPLES, stancePrompt, firstLineBrief, CHARACTERS, STORY_EXAMPLES, NOT_USED_STORY_EXAMPLES, recentCharacters, storyPrompt, ENGAGE_SQL, engageOf, analyze, get, ensure, proofFacts, TOP_N };

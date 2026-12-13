@@ -10,6 +10,8 @@ const server = app.listen(config.port, () => {
   if (!config.disableWorker) worker.start();
   // 이미 저장된 글감·예약 글의 첫 댓글에서 예전 안내 줄(👇👇 영상 속 제품과 비슷한 상품 👇👇 등) 정리
   try { require('./services/writer').cleanLegacyComments(); } catch (e) { console.log('[comment] 예전 댓글 정리 실패', e.message); }
+  // 첫 댓글 링크는 1줄만: 저장된 글감·아직 댓글을 달지 않은 예약 글의 같은 링크 반복 줄 정리
+  try { require('./services/writer').cleanRepeatedLinks(); } catch (e) { console.log('[comment] 링크 반복 정리 실패', e.message); }
   require('./services/lag').start();
   bootDiagnostics();
   // 운영 점검용 1회성 데모 (DEMO_RUN=<ID> 일 때 ID 당 한 번, 게시하지 않음)

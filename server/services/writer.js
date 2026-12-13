@@ -219,6 +219,11 @@ const COMMENT_FORMATS = {
     ex: '애보다 어른이 먼저 반할 디자인', alt: ['고양이보다 집사가 먼저 반할 디자인', '손님보다 집주인이 먼저 반할 디자인'] },
 };
 const COMMENT_FORMAT_IDS = Object.keys(COMMENT_FORMATS);
+/** 본문의 인물을 이어받는 첫 댓글 첫 줄 예시 (2026-12-13 사용자 예시: "사촌언니네서 본 그 받침대 여기 있음"). 안 써 본 상품은 본 경험 대신 고민·발견을 이어받는다 */
+const COMMENT_PAIR_EX = {
+  used: { banmal: '사촌언니네서 본 그 받침대 여기 있음', haeyo: '사촌언니네서 본 그 받침대 여기 있어요', plain: '사촌언니네서 본 받침대는 여기' },
+  notused: { banmal: '친정엄마 생각나서 찾은 그 전동솔 여기 있음', haeyo: '친정엄마 생각나서 찾은 그 전동솔 여기 있어요', plain: '친정엄마 선물로 고른 전동솔은 여기' },
+};
 // 자연스러운 줄바꿈 자리 (앞쪽일수록 우선): 문장 끝 → 쉼표 → 연결 어미 뒤
 const BREAKS = [
   /(?:[.!?…~]+|ㅋ{2,}|ㅎ{2,}|ㅠ{2,}|\p{Extended_Pictographic}\uFE0F?)(?=\s)/gu,
@@ -302,12 +307,12 @@ function fitShape(text, shape = postShape()) {
 
 /**
  * 첫 댓글 양식 (첫 댓글에는 본문 사진 1장이 글 아래에 함께 붙는다 · publisher.commentImage)
- * {ad_disclosure} = "[광고] " + 공정위 문구, {disclosure} = 공정위 문구, {link} {links} (링크 3줄) {product} {price}
+ * {ad_disclosure} = "[광고] " + 공정위 문구, {disclosure} = 공정위 문구, {link} {links} (링크 1줄) {product} {price}
  * {hook} = 댓글 후킹 한 줄(AI), {uses} = "이럴 때 좋아" 상황 2줄(AI), {media} = 영상/사진
  * 비슷한 상품을 골랐어도 댓글에 "영상 속 제품과 비슷한 상품" 같은 안내 줄은 넣지 않는다(사용자 요청). 같은 제품이라고 단정하지 않는 건 글 작성 지시(linkPrompt)로 지킨다.
  */
 const COMMENT_TEMPLATES = [
-  { label: '양식 1 · 기본 ([광고]+후킹+링크 3줄+공정위)', body: '[광고]\n{hook}\n\n{links}\n\n{disclosure}' },
+  { label: '양식 1 · 기본 ([광고]+후킹+링크 1줄+공정위)', body: '[광고]\n{hook}\n\n{links}\n\n{disclosure}' },
   { label: '양식 2 · 링크만', body: '{disclosure}\n\n🔗 {product}\n{link}' },
   { label: '양식 3 · 상품정보', body: '{disclosure}\n━━━━━━━━━━\n✅ 상품 정보 ✅\n{product}\n{price}\n\n👉 {link}' },
   { label: '양식 4 · 짧게', body: '정보는 여기 👉 {link}\n\n{disclosure}' },
@@ -343,7 +348,7 @@ const FAKE_REVIEW_RES = [
   // 써 본 뒤의 결과를 말하는 "~해 줬더니"·"~깔았더니" (찾아봤더니·검색했더니는 괜찮음)
   { re: /(?:해|써|넣어|붙여|끼워|발라|입혀|채워|틀어|돌려)\s?(?:줬|봤)더니|(?:넣었|붙였|끼웠|발랐|입혔|깔았|달았|꽂았|채웠|틀었|돌렸|올려놨|놔뒀)더니/ },
   // 다른 사람이 쓰는 걸 직접 본 것처럼 쓴 에피소드("놀러 갔다가"·"이거 보여줌"·"꺼내니까"·"물어봤더니") — 안 써 본 작성자가 지어낸 목격담
-  { re: /(?:놀러|구경하러|방문하러)\s?(?:갔|왔)|집들이\s?(?:갔|왔|온)|(?:보여|꺼내|펼쳐|틀어|켜)\s?(?:줌|줬|주더라|주길래|주는데|준 )|꺼내(?:니까|더니|더라|길래)|펼쳐\s?버림|물어(?:봤|보|었)(?:더니|더라|는데)|물었더니/ },
+  { re: /(?:놀러|구경하러|방문하러)\s?(?:갔|왔)|집들이\s?(?:갔|왔|온)|네에?서\s?본\s|(?:보여|꺼내|펼쳐|틀어|켜)\s?(?:줌|줬|주더라|주길래|주는데|준 )|꺼내(?:니까|더니|더라|길래)|펼쳐\s?버림|물어(?:봤|보|었)(?:더니|더라|는데)|물었더니/ },
   // 이미 들여놓은 걸 말하는 "~사 둠"·"~넣어 놨음" (찜·장바구니에 넣어 둔 건 괜찮음)
   { re: /(?:(?:^|[\s,.!?~])사|넣어|붙여|깔아|걸어|달아|올려|챙겨|쟁여|들여)\s?(?:둠|뒀|놨|놓음|놓았)/, cart: true },
 ];
@@ -407,7 +412,7 @@ function productFacts(p) {
   return { name: cand?.name || p.title, price: cand?.price ? `${Number(cand.price).toLocaleString('ko-KR')}원${cand.is_rocket ? ' · 로켓배송' : ''}` : '', rocket: !!cand?.is_rocket };
 }
 
-const LINK_REPEAT = 3;
+const LINK_REPEAT = 1; // 첫 댓글의 쿠팡파트너스 링크는 1줄만 (2026-12-13 사용자 요청, 예전엔 3줄 반복)
 const EMOJI_RE = /\p{Extended_Pictographic}\uFE0F?/gu;
 
 /** AI가 쓴 댓글 문장 정리: 이모지·글머리표 제거, 길이 제한 */
@@ -510,6 +515,35 @@ function cleanLegacyComments() {
   return { drafts, rebuilt, jobs };
 }
 
+/**
+ * 첫 댓글의 쿠팡파트너스 링크는 1줄만 (2026-12-13 사용자 요청). 예전 양식이 같은 링크를 연달아 3줄 넣었으므로,
+ * 이미 저장된 글감·아직 댓글을 달지 않은 예약 글에서 바로 앞 줄과 같은 링크만 있는 줄을 뺀다.
+ */
+function collapseLinkLines(text) {
+  if (text == null) return text;
+  const lines = String(text).split('\n');
+  const out = lines.filter((l, i) => !(i > 0 && /^https?:\/\/\S+$/.test(l.trim()) && lines[i - 1].trim() === l.trim()));
+  return out.length === lines.length ? String(text) : out.join('\n');
+}
+function cleanRepeatedLinks() {
+  let drafts = 0; let jobs = 0;
+  for (const p of db.all("SELECT id, draft FROM products WHERE draft IS NOT NULL AND draft LIKE '%http%'")) {
+    const d = db.J(p.draft, {});
+    const c = collapseLinkLines(d.comment_text);
+    if (typeof d.comment_text !== 'string' || c === d.comment_text) continue;
+    db.run('UPDATE products SET draft = ? WHERE id = ?', db.S({ ...d, comment_text: c }), p.id);
+    drafts++;
+  }
+  for (const j of db.all("SELECT id, comment_text FROM publication_jobs WHERE comment_id IS NULL AND comment_text LIKE '%http%'")) {
+    const c = collapseLinkLines(j.comment_text);
+    if (c === j.comment_text) continue;
+    db.run('UPDATE publication_jobs SET comment_text = ? WHERE id = ?', c, j.id);
+    jobs++;
+  }
+  if (drafts || jobs) console.log(`[comment] 같은 링크 반복 줄 정리: 글감 ${drafts}개 · 예약 ${jobs}개`);
+  return { drafts, jobs };
+}
+
 /** 링크로 만든 상품에서 쿠팡 상품이 원본과 '비슷한 상품'으로 골라졌는지 */
 function similarMatch(p) {
   const attrs = typeof p?.attributes === 'string' ? db.J(p.attributes, {}) : (p?.attributes || {});
@@ -596,26 +630,24 @@ const RUBRIC = { hook: 20, natural: 35, relevance: 15, click: 15, fresh: 10, tre
 const FATAL = new Set(['POST_SHAPE_LINES', 'POST_SHAPE_LENGTH', 'AI_HEARSAY', 'COMMENT_BAIT', 'AI_COPY', 'AI_PHRASE', 'AI_TONE', 'FAKE_REVIEW_RISK', 'DUP_OWN', 'DUP_CANDIDATE', 'AI_REPEAT_FRAME']);
 
 function writerSchema(kind) {
-  const item = kind === 'claude'
-    ? { type: 'object', additionalProperties: false, required: ['angle', 'text'], properties: { angle: { type: 'string', description: '이 후보가 건드리는 심리·각도 (10자 이내)' }, text: { type: 'string' } } }
-    : { type: 'OBJECT', required: ['angle', 'text'], properties: { angle: { type: 'STRING' }, text: { type: 'STRING' } } };
   // 본문 후보는 장면을 먼저 정하고 쓴다 (장면 → 본문 순서로 나오게 scene 을 앞에)
   const cand = kind === 'claude'
-    ? { type: 'object', additionalProperties: false, required: ['scene', 'angle', 'text'], properties: {
-      scene: { type: 'string', description: '먼저 정한 장면: 누가·언제·어떤 불편 (한 문장)' }, angle: { type: 'string', description: '이 후보의 입장·각도 (10자 이내)' }, text: { type: 'string' } } }
-    : { type: 'OBJECT', required: ['scene', 'angle', 'text'], properties: { scene: { type: 'STRING' }, angle: { type: 'STRING' }, text: { type: 'STRING' } } };
+    ? { type: 'object', additionalProperties: false, required: ['scene', 'angle', 'text', 'comment'], properties: {
+      scene: { type: 'string', description: '먼저 정한 장면: 누가·언제·어떤 불편 (한 문장)' }, angle: { type: 'string', description: '이 후보의 입장·각도 (10자 이내)' }, text: { type: 'string' },
+      comment: { type: 'string', description: '이 본문 바로 아래 첫 댓글 맨 위 한 줄 (본문의 인물·장면·물건을 이어받기)' } } }
+    : { type: 'OBJECT', required: ['scene', 'angle', 'text', 'comment'], properties: { scene: { type: 'STRING' }, angle: { type: 'STRING' }, text: { type: 'STRING' }, comment: { type: 'STRING' } } };
+  // 첫 댓글 첫 줄은 본문 후보마다 함께 쓴다(candidates[].comment) — 본문과 댓글이 이어지게 (2026-12-13). 예전 응답의 comment_hooks 는 읽기만 함
   if (kind === 'claude') {
     return {
-      type: 'object', additionalProperties: false, required: ['candidates', 'comment_hooks', 'topic'],
+      type: 'object', additionalProperties: false, required: ['candidates', 'topic'],
       properties: {
-        candidates: { type: 'array', description: '서로 다른 장면의 본문 후보', items: cand },
-        comment_hooks: { type: 'array', description: '첫 댓글 맨 위 한 줄 후보', items: item },
+        candidates: { type: 'array', description: '서로 다른 장면의 본문 후보(각자 짝이 되는 첫 댓글 한 줄 포함)', items: cand },
         topic: { type: 'string' },
       },
     };
   }
-  return { type: 'OBJECT', required: ['candidates', 'comment_hooks', 'topic'],
-    properties: { candidates: { type: 'ARRAY', items: cand }, comment_hooks: { type: 'ARRAY', items: item }, topic: { type: 'STRING' } } };
+  return { type: 'OBJECT', required: ['candidates', 'topic'],
+    properties: { candidates: { type: 'ARRAY', items: cand }, topic: { type: 'STRING' } } };
 }
 
 /** 모델 호출 (Claude 우선, 미연결 시 Gemini) — 비용을 함께 돌려준다 */
@@ -631,7 +663,7 @@ async function callWriter(ownerId, provider, { system, prompt }) {
 /** 모델이 준 후보 목록 정리 (예전 응답처럼 post_text 하나만 와도 후보 1개로) */
 function rawCandidates(j) {
   const list = Array.isArray(j?.candidates) ? j.candidates : [];
-  const out = list.map((c) => ({ angle: String(c?.angle || '').replace(/\s+/g, ' ').trim().slice(0, 20), scene: String(c?.scene || '').replace(/\s+/g, ' ').trim().slice(0, 80), text: String(c?.text || '').trim() })).filter((c) => c.text);
+  const out = list.map((c) => ({ angle: String(c?.angle || '').replace(/\s+/g, ' ').trim().slice(0, 20), scene: String(c?.scene || '').replace(/\s+/g, ' ').trim().slice(0, 80), text: String(c?.text || '').trim(), comment: String(c?.comment || '').split('\n')[0].trim() })).filter((c) => c.text);
   if (!out.length && typeof j?.post_text === 'string' && j.post_text.trim()) out.push({ angle: '', text: j.post_text.trim() });
   return out;
 }
@@ -770,13 +802,13 @@ async function judge(ownerId, provider, { posts, comments, facts, tone, actually
     `- fail: 다음 중 하나면 이유를 짧게, 아니면 빈 문자열 — ${actuallyUsed ? '' : '써 보지 않았는데 사용 경험을 지어냄(주변 사람이 쓰는 걸 직접 봤다는 목격담 포함), '}확인되지 않은 효능·성능 단정, 가격·할인 단정, 확인된 특징과 다른 내용, 근거 없는 화제성(특정 사람들이 실제로 쓴다·난리 났다)·판매처(특정 매장에서 판다) 단정`,
     '- note: 가장 아쉬운 점 20자 이내',
     '',
-    '[첫 댓글 첫 줄 채점] score 0~100: 본문을 읽은 사람이 아래 링크를 눌러 보고 싶어지는가 + 자연스러움 + 정확함. fail 은 위와 같은 기준.',
+    `[첫 댓글 첫 줄 채점] score 0~100: 본문을 읽은 사람이 아래 링크를 눌러 보고 싶어지는가 + 자연스러움 + 정확함. 짝이 되는 본문(괄호 안 번호)의 인물·장면·물건을 이어받아 한 글처럼 읽히면 높게, 본문과 따로 놀거나 다른 이야기를 새로 꺼내면 60점 이하. fail 은 위와 같은 기준${actuallyUsed ? '' : '(안 써 본 글인데 "~네서 본"·"써 본"처럼 본 경험을 말하면 fail)'}.`,
     '',
     '[본문 후보] (⏎ = 줄바꿈)',
     ...posts.map((c, i) => `${i + 1}) ${c.text.replace(/\n/g, ' ⏎ ')}`),
     '',
     '[첫 댓글 첫 줄 후보]',
-    ...(comments.length ? comments.map((c, i) => `${i + 1}) ${c.text}`) : ['(없음)']),
+    ...(comments.length ? comments.map((c, i) => `${i + 1}) ${c.text}${c.pair ? ` (본문 ${c.pair}번에 달릴 댓글)` : ''}`) : ['(없음)']),
   ].filter((x) => x !== '').join('\n');
   const system = '당신은 Threads 쇼핑 글을 심사하는 깐깐한 편집장입니다. 점수를 후하게 주지 않고, 사실과 다르거나 지어낸 경험은 반드시 걸러냅니다.';
   if (provider === 'gemini') {
@@ -873,6 +905,9 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   // 무엇을 쓸지(상품·포인트 1~2개·장면·입장)만 말하고, 첫 줄 유형 목록·끝맺음 규칙·트렌드 목록은 뺐다. 규칙은 서버 검사·다듬기·심사가 지킨다.
   const keyPoints = String(extra || '').trim();
   const register = humanize.toneOf(per.tone).register;
+  // 첫 댓글 첫 줄 예시: 인물 이야기면 인물을 이어받는 문장(써 봤을 땐 본 걸, 안 써 봤을 땐 고민·발견을), 아니면 좋은 예 한 가지
+  const commentEx = useStory ? COMMENT_PAIR_EX[actually_used ? 'used' : 'notused'][register] || COMMENT_PAIR_EX[actually_used ? 'used' : 'notused'].banmal
+    : ({ haeyo: '조카 선물 고민 중이셨다면 여기서 끝날 것 같아요', plain: '실내용 탈것 찾던 집이라면 여기' }[register] || Object.values(COMMENT_FORMATS)[0].ex);
   const chosenRefs = refs.filter((r) => r.chosen).slice(0, 2);
   const firstLines = (t, n) => String(t).split('\n').map((l) => l.trim()).filter(Boolean).slice(0, n).join(' ⏎ ');
   const prompt = [
@@ -923,9 +958,9 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
     `- 광고투("강력 추천"·"인생템"·"꼭 사세요"·"여러분")·확인 안 된 효능·숫자 금지. ${bestReviews ? '소문 말투("~래")는 "후기 보니까"처럼 리뷰를 말할 때만, 리뷰 문장을 12자 이상 그대로 옮기지 않기.' : '전해 들은 말투("~다더라"·"~래") 금지.'}`,
     '- 예시·참고 글의 문장과 표현은 가져오지 않기.',
     '',
-    `[첫 댓글 맨 위 한 줄 — comment_hooks 3개] 본문을 읽은 사람이 아래 링크를 눌러 보고 싶게, 25자 안팎(최대 30자), 이모지·해시태그 없이, 본문과 같은 말투(${per.tone}). 장점은 확인된 것만. ([광고] 표시·링크는 서버가 넣어요)${{ haeyo: ' 예) "조카 선물 고민 중이셨다면 여기서 끝날 것 같아요"', plain: ' 예) "실내용 탈것 찾던 집이라면 여기"' }[register] || ` 예) "${Object.values(COMMENT_FORMATS)[0].ex}"`}`,
+    `[첫 댓글 맨 위 한 줄 — 후보마다 comment] 그 본문 바로 아래 첫 댓글의 맨 위 한 줄. 본문에 나온 ${useStory ? '인물·' : ''}장면·물건을 그대로 이어받아 "그거 여기 있음"처럼 아래 링크를 가리키기(새 이야기 금지). 25자 안팎, 이모지·해시태그 없이, 본문과 같은 말투(${per.tone}). ${actually_used ? '본 걸 이어받아도 돼요.' : '"~네서 본"·"써 본" 같은 본 경험은 쓰지 않기(공정위).'} ([광고]·링크는 서버가 넣어요) 예) "${commentEx}"(문장은 가져오지 않기)`,
     '',
-    `[출력] candidates(scene·angle·text — ${useStory ? '인물과 장면' : '장면'}을 먼저 정하고 그 장면으로 본문) · comment_hooks(angle·text) · topic(10자 이내)`,
+    `[출력] candidates(scene·angle·text·comment — ${useStory ? '인물과 장면' : '장면'}을 먼저 정하고 그 장면으로 본문, 그 본문에 이어지는 첫 댓글 한 줄) · topic(10자 이내)`,
   ].filter((x) => x !== null && x !== undefined && x !== false).filter((x, i, arr) => !(x === '' && arr[i - 1] === '')).join('\n');
   const system = '당신은 Threads에 일상 이야기를 쓰는 사람입니다. 친구한테 말하듯 자연스럽게, 설명서 말이나 억지로 끼운 단어 없이 소리 내 읽어도 어색하지 않은 한국어로 씁니다. 공정거래위원회 추천·보증 심사지침을 지키고 확인된 사실만 씁니다.';
 
@@ -967,7 +1002,10 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
     if (twin) s.fatal.push({ code: 'DUP_CANDIDATE', message: '다른 후보와 거의 같아요' });
     all.push({ angle: c.angle, scene: c.scene, polished: polished[i], round: 1, ...s });
   });
-  let hooksAll = rawCommentHooks(r1.json).map((h) => ({ angle: h.angle, ...screenCommentHook(h.text, { tone: per.tone, actuallyUsed: actually_used }) }));
+  // 첫 댓글 첫 줄: 본문 후보마다 함께 쓴 줄(post = 짝이 되는 본문 후보 번호). 예전 응답 형식(comment_hooks)이면 짝 없이 읽음
+  const hookCtx = { tone: per.tone, actuallyUsed: actually_used };
+  let hooksAll = first.map((c, i) => (c.comment ? { post: i, angle: c.angle, ...screenCommentHook(c.comment, hookCtx) } : null)).filter((h) => h && h.text);
+  if (!hooksAll.length) hooksAll = rawCommentHooks(r1.json).map((h) => ({ post: null, angle: h.angle, ...screenCommentHook(h.text, hookCtx) }));
   // 4) 심사 (Claude 우선): 검사를 통과한 후보만
   const judgeProvider = pickJudge(ownerId);
   const facts = { name: f.name, features: features.slice(0, 8).join(' / '), reviews: bestReviews ? bestReviews.items.slice(0, 5).map((r) => (r.headline || r.text).slice(0, 60)).join(' / ') : '' };
@@ -975,10 +1013,11 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   let judgeModel = null;
   const posts = all.filter((c) => !c.fatal.length);
   const cms = hooksAll.filter((h) => h.ok);
+  const cmsJudge = cms.map((h) => ({ ...h, pair: h.post != null && all[h.post] ? posts.indexOf(all[h.post]) + 1 : 0 })); // 심사에 "본문 N번의 댓글"로 알려 줌
   const judgeNeed = judgeProvider === 'gemini' ? (settings.getSection('budget').gemini_call_krw || 0) : 25;
   if (posts.length && judgeProvider && remaining() >= judgeNeed) {
     try {
-      const j = await judge(ownerId, judgeProvider, { posts, comments: cms, facts, tone: per.tone, actuallyUsed: actually_used, insight, story: useStory });
+      const j = await judge(ownerId, judgeProvider, { posts, comments: cmsJudge, facts, tone: per.tone, actuallyUsed: actually_used, insight, story: useStory });
       costs.push({ ...j, note: '후보 심사' });
       judgeModel = j.model; judged = true;
       const scored = applyScores(posts, j.json?.posts);
@@ -994,18 +1033,25 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   const cleaned = chosen.text;
   const aiIssues = chosen.issues.filter((i) => i.code !== 'LINES_PREF' && i.code !== 'LINE_LONG'); // 줄 수·줄 길이는 보기 좋게 하는 참고 안내(AI 느낌 검사와 별개)
   const check = { ok: !aiIssues.length, issues: aiIssues };
-  const bestHook = [...hooksAll].filter((h) => h.ok && !h.fail).sort((x, y) => (y.score ?? -1) - (x.score ?? -1))[0] || hooksAll.find((h) => h.text) || null;
+  // 첫 댓글 첫 줄: 고른 본문과 짝으로 쓴 줄(본문과 이어져야 하므로). 짝이 검사를 못 넘으면 상품명으로(다른 본문의 줄을 가져오면 본문과 따로 놀아서). 예전 응답 형식이면 점수 높은 줄
+  const chosenIdx = all.indexOf(chosen);
+  const pairedHook = hooksAll.find((h) => h.post === chosenIdx && h.text) || null;
+  const bestHook = hooksAll.some((h) => h.post != null)
+    ? (pairedHook && pairedHook.ok && !pairedHook.fail ? pairedHook : null)
+    : ([...hooksAll].filter((h) => h.ok && !h.fail).sort((x, y) => (y.score ?? -1) - (x.score ?? -1))[0] || hooksAll.find((h) => h.text) || null);
   const totalKrw = spent();
   for (const c of costs) {
     if (c.cost.krw > 0) budget.recordSpent({ ownerId, productId, provider: c.cost.provider, modelId: c.model, krw: c.cost.krw, status: c.cost.status, note: `글 작성 (${c.note}) · 상품 #${productId}` });
   }
   const tpl = Number(comment_template) || per.comment_template || 1;
-  const commentParts = normalizeCommentParts({ hook: bestHook?.text || '', uses: [], register: humanize.toneOf(per.tone).register });
+  // 짝 댓글이 없으면 상품 소개 줄로 (parts 가 비면 buildComment 가 직전 초안의 예전 첫 줄을 되살리므로 여기서 직접 채움)
+  const commentParts = normalizeCommentParts({ hook: bestHook?.text || '', uses: [], register: humanize.toneOf(per.tone).register }) || { ...fallbackCommentParts(p), register: humanize.toneOf(per.tone).register };
   const d = assemble({ post: cleaned, comment: buildComment(p, tpl, commentParts), link: aff.shorten_url, hasAi, pub, commentHasLink: true });
   const v = validateDraft({ ...d, actually_used, link_url: aff.shorten_url, hasAiMedia: hasAi, reviews: !!bestReviews });
   // 화면에는 엄선한 3개만: 최고점 → 첫 줄 유형이 다른 통과 후보 → (모자라면) 남은 통과 후보 → 문제 적은 후보
   const typeOf = (c) => humanize.hookFrame(c.text)?.id || c.angle || c.text;
   const showList = [chosen];
+  const pairOf = (c) => hooksAll.find((h) => h.post === all.indexOf(c) && h.text) || null;
   const addShow = (c, distinct) => {
     if (showList.length < SHOW_CANDIDATES && !showList.includes(c) && (!distinct || !showList.some((x) => typeOf(x) === typeOf(c)))) showList.push(c);
   };
@@ -1015,12 +1061,13 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   const draft = {
     ...d, generated_text: cleaned, actually_used, story: useStory, style: style || per.style,
     pattern: forced, pattern_label: forced ? PATTERNS[forced].label : null, format_forced: !!forced,
-    candidates: showList.map((c) => ({ text: c.text, angle: c.angle || null, scene: c.scene || null, polished: !!c.polished, score: c.score ?? null, scores: c.scores || null, note: c.note || null, fail: c.fail || null,
+    candidates: showList.map((c) => ({ text: c.text, comment: pairOf(c)?.text || null, comment_ok: !!(pairOf(c) && pairOf(c).ok && !pairOf(c).fail), angle: c.angle || null, scene: c.scene || null, polished: !!c.polished, score: c.score ?? null, scores: c.scores || null, note: c.note || null, fail: c.fail || null,
       issues: [...c.fatal, ...c.soft].map((i) => i.message).slice(0, 3), ok: !c.fatal.length && !c.fail, round: c.round })),
     chosen_index: 0,
     quality: { score: chosen.score ?? null, passed: judged ? (chosen.score ?? 0) >= PASS_SCORE && !chosen.fatal.length && !chosen.fail : null, threshold: PASS_SCORE, rounds: 1, judge: judged ? judgeModel : null,
       written: all.length, polished: all.filter((c) => c.polished).length, screened_out: all.filter((c) => c.fatal.length).length, note: !judged ? (judgeProvider ? '심사 모델 호출에 실패해 서버 검사만 통과한 후보 중 첫 번째를 골랐어요' : '심사 모델(Claude·Gemini)이 연결되어 있지 않아 서버 검사만 했어요') : (!ok.length ? '기준을 통과한 후보가 없어 문제가 가장 적은 후보를 골랐어요. 직접 다듬어 주세요' : null) },
-    comment_hook_options: hooksAll.filter((h) => h.text).map((h) => ({ text: h.text, angle: h.angle || null, score: h.score ?? null, ok: h.ok && !h.fail })).sort((x, y) => (y.ok - x.ok) || ((y.score ?? -1) - (x.score ?? -1))).slice(0, 5),
+    comment_hook_options: hooksAll.filter((h) => h.text).map((h) => ({ text: h.text, angle: h.angle || null, score: h.score ?? null, ok: h.ok && !h.fail, cand_idx: h.post != null ? showList.findIndex((c) => all.indexOf(c) === h.post) : -1 }))
+      .map((o) => ({ ...o, paired: o.cand_idx === 0 })).sort((x, y) => (y.paired - x.paired) || (y.ok - x.ok) || ((y.score ?? -1) - (x.score ?? -1))).slice(0, 5),
     trend,
     basis: bestReviews ? 'reviews' : 'default', reviews_used: bestReviews ? bestReviews.items.length : 0,
     basis_note: bestReviews ? `쿠팡 베스트 리뷰 ${bestReviews.items.length}개를 기초로 썼어요` : !reviewsOn ? null : someReviews?.items?.length ? `리뷰가 ${someReviews.items.length}개라 부족해서(${reviewsSvc.MIN_REVIEWS}개·${reviewsSvc.MIN_CHARS}자 이상 필요) 지금 방식으로 썼어요` : '쿠팡 베스트 리뷰로 쓰기를 켰지만 넣은 리뷰가 없어 지금 방식으로 썼어요',
@@ -1045,10 +1092,15 @@ function pickCandidate(ownerId, productId, index) {
   const pub = settings.getSection('publishing');
   const hasAi = !!db.one("SELECT id FROM media_assets WHERE product_id = ? AND ai_generated = 1 AND include_in_post = 1 AND deleted_at IS NULL LIMIT 1", productId);
   const before = d.generated_text || bodyOnly(d.post_text, pub);
-  const out = assemble({ post: c.text, comment: d.comment_text || '', link: aff.shorten_url, hasAi, pub, commentHasLink: true });
-  const v = validateDraft({ post_text: out.post_text, comment_text: d.comment_text, actually_used: !!d.actually_used, link_url: aff.shorten_url, hasAiMedia: hasAi, reviews: d.basis === 'reviews' });
+  // 본문을 바꾸면 첫 댓글 첫 줄도 그 본문과 짝으로 쓴 줄로 (본문과 댓글이 따로 놀지 않게). 짝이 없거나 검사를 못 넘었으면 지금 댓글을 그대로 둠
+  const swap = c.comment && c.comment_ok !== false;
+  const parts = swap ? { ...(d.comment_parts || {}), hook: c.comment, uses: d.comment_parts?.uses || [] } : null;
+  const commentText = swap ? buildComment(p, d.comment_template || 1, parts) : (d.comment_text || '');
+  const out = assemble({ post: c.text, comment: commentText, link: aff.shorten_url, hasAi, pub, commentHasLink: true });
+  const v = validateDraft({ post_text: out.post_text, comment_text: out.comment_text, actually_used: !!d.actually_used, link_url: aff.shorten_url, hasAiMedia: hasAi, reviews: d.basis === 'reviews' });
   feedback.record(ownerId, productId, 'pick', { before, after: c.text, score: c.score });
-  const draft = { ...d, post_text: out.post_text, generated_text: c.text, chosen_index: Number(index), shape: { ...(d.shape || postShape(pub)), fixed_by: null }, validation: v,
+  const options = Array.isArray(d.comment_hook_options) ? d.comment_hook_options.map((o) => ({ ...o, paired: o.cand_idx === Number(index) })).sort((x, y) => (y.paired - x.paired)) : d.comment_hook_options;
+  const draft = { ...d, post_text: out.post_text, ...(swap ? { comment_text: out.comment_text, comment_parts: normalizeCommentParts(parts) } : {}), comment_hook_options: options, generated_text: c.text, chosen_index: Number(index), shape: { ...(d.shape || postShape(pub)), fixed_by: null }, validation: v,
     quality: d.quality ? { ...d.quality, score: c.score ?? null, passed: c.score != null ? c.score >= (d.quality.threshold || PASS_SCORE) && c.ok : d.quality.passed } : d.quality };
   products.patch(ownerId, productId, { draft });
   return draft;
@@ -1088,4 +1140,4 @@ function assemble({ post, comment, link, hasAi, pub = settings.getSection('publi
   return { post_text: body, comment_text: cmt };
 }
 
-module.exports = { usesSourceMedia, linkPrompt, QUALITY_EXAMPLES, PASS_SCORE, RUBRIC, CANDIDATES, similarity, bodyOnly, recentBodies, screenCandidate, screenCommentHook, applyScores, pickCandidate, pickCommentHook, COMMENT_FORMATS, COMMENT_FORMAT_IDS, stripLegacyCommentLines, refreshLegacyComment, cleanLegacyComments, PATTERNS, FORMAT_IDS, enabledFormats, postShape, shapeIssues, fitShape, splitNatural, generate, references, assemble, validateDraft, findFakeReview, hasDisclosure, buildComment, getPersona, savePersona, STYLES, COMMENT_TEMPLATES, MAX_POST };
+module.exports = { usesSourceMedia, linkPrompt, QUALITY_EXAMPLES, PASS_SCORE, RUBRIC, CANDIDATES, similarity, bodyOnly, recentBodies, screenCandidate, screenCommentHook, applyScores, pickCandidate, pickCommentHook, COMMENT_FORMATS, COMMENT_FORMAT_IDS, stripLegacyCommentLines, refreshLegacyComment, cleanLegacyComments, cleanRepeatedLinks, collapseLinkLines, COMMENT_PAIR_EX, PATTERNS, FORMAT_IDS, enabledFormats, postShape, shapeIssues, fitShape, splitNatural, generate, references, assemble, validateDraft, findFakeReview, hasDisclosure, buildComment, getPersona, savePersona, STYLES, COMMENT_TEMPLATES, MAX_POST };

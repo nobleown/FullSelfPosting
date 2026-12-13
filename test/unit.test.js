@@ -251,10 +251,10 @@ test('댓글 양식: 공정위 문구·링크·상품명 치환', () => {
     assert.ok(c.includes(disc) && c.includes('https://link.coupang.com/a/X'), `양식 ${i}`);
     assert.ok(!/\{\w+\}/.test(c));
   }
-  // 기본 양식(1번): [광고] → 댓글 후킹 한 줄 → 빈 줄 → 링크 3줄 → 빈 줄 → 공정위 문구 (사진은 게시할 때 댓글 아래에 붙음)
+  // 기본 양식(1번): [광고] → 댓글 후킹 한 줄 → 빈 줄 → 링크 1줄 → 빈 줄 → 공정위 문구 (사진은 게시할 때 댓글 아래에 붙음)
   // 강조 느낌표는 "!!"까지 그대로 두고, 그보다 길면 "!!"로 줄인다. 상황 목록(uses)은 이 양식에 넣지 않음
   const c1 = writer2.buildComment(p, 1, { hook: '📌 방충망 구석에 낀 묵은 때 밀어내는 솔이야!!!', uses: ['- 베란다 방충망에 먼지 쌓였을 때', '창문 열기 전에 한 번 싹 밀고 싶을 때', '세 번째는 버림'] });
-  assert.equal(c1, `[광고]\n방충망 구석에 낀 묵은 때 밀어내는 솔이야!!\n\nhttps://link.coupang.com/a/X\nhttps://link.coupang.com/a/X\nhttps://link.coupang.com/a/X\n\n${disc}`);
+  assert.equal(c1, `[광고]\n방충망 구석에 낀 묵은 때 밀어내는 솔이야!!\n\nhttps://link.coupang.com/a/X\n\n${disc}`);
   // AI 문장이 없으면 상품명으로 소개
   const c2 = writer2.buildComment(p, 1);
   assert.ok(c2.startsWith('[광고]\n테스트 상품\n\n') && !c2.includes('이럴 때 좋아'));

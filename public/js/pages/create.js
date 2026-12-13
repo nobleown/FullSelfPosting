@@ -1615,7 +1615,7 @@ async function stepWrite(env) {
       <div id="genOut"></div></div>
     <div class="card"><div class="card-head"><h2>Threads 본문</h2><span class="counter" id="cnt"></span></div>
       <textarea class="input" id="post" style="min-height:200px" placeholder="AI로 만들거나 직접 작성하세요">${esc(d.post_text || '')}</textarea></div>
-    <div class="card"><div class="card-head"><div><h2>본문 발행 후 등록할 첫 댓글</h2><div class="hint">[광고] 표시·파트너스 링크 3줄·공정위 문구가 자동으로 들어가요. 본문 사진 1장을 댓글 아래에 함께 붙여서 링크 미리보기 카드는 생기지 않아요.</div></div></div>
+    <div class="card"><div class="card-head"><div><h2>본문 발행 후 등록할 첫 댓글</h2><div class="hint">[광고] 표시·파트너스 링크 1줄·공정위 문구가 자동으로 들어가요. 첫 줄은 본문과 이어지게 본문 후보마다 함께 써요. 본문 사진 1장을 댓글 아래에 함께 붙여서 링크 미리보기 카드는 생기지 않아요.</div></div></div>
       <div class="chips" id="tpls">${tpls.map((t) => `<button type="button" class="pchip ${Number(st.tpl) === t.id ? 'on' : ''}" data-tpl="${t.id}">${Number(st.tpl) === t.id ? '✓ ' : ''}${esc(t.label)}</button>`).join('')}</div>
       <div id="cmtHooks"></div>
       <textarea class="input" id="cmt" style="min-height:120px;margin-top:10px">${esc(d.comment_text || '')}</textarea>
@@ -1670,7 +1670,7 @@ async function stepWrite(env) {
     const list = dr.comment_hook_options || [];
     const cur = dr.comment_parts?.hook || '';
     box.innerHTML = list.length ? `<div class="hook-box" style="margin-top:10px"><b style="font-size:13px">첫 댓글 첫 줄 후보</b><span class="faint" style="font-size:12px"> · 누르면 바꿔요</span>
-      <div class="stack" style="gap:6px;margin-top:6px">${list.map((h, i) => `<button type="button" class="hook-opt" data-ch="${i}" ${h.text === cur ? 'disabled style="border-style:solid;border-color:#e2602b"' : ''}><small>${h.text === cur ? '✓ 지금 쓰는 문장 · ' : ''}${esc(h.angle || '')}${h.score != null ? ` · ${h.score}점` : ''}${h.ok ? '' : ' · 검사 경고'}</small><span>${esc(h.text)}</span></button>`).join('')}</div></div>` : '';
+      <div class="stack" style="gap:6px;margin-top:6px">${list.map((h, i) => `<button type="button" class="hook-opt" data-ch="${i}" ${h.text === cur ? 'disabled style="border-style:solid;border-color:#e2602b"' : ''}><small>${h.text === cur ? '✓ 지금 쓰는 문장 · ' : ''}${h.paired ? '본문과 짝 · ' : ''}${esc(h.angle || '')}${h.score != null ? ` · ${h.score}점` : ''}${h.ok ? '' : ' · 검사 경고'}</small><span>${esc(h.text)}</span></button>`).join('')}</div></div>` : '';
     box.querySelectorAll('[data-ch]').forEach((b) => {
       b.onclick = () => busy(b, async () => {
         try { const r = await api.post(`/products/${id}/draft/comment-hook`, { index: Number(b.dataset.ch) }); cmt.value = r.draft.comment_text; validation = r.draft.validation; sync(); drawVal(); drawCmtHooks(r.draft); } catch (x) { toast(x.message || '바꾸지 못했어요.', 'bad'); }
@@ -1693,6 +1693,7 @@ async function stepWrite(env) {
         <div class="stack" style="gap:8px;margin-top:8px">${cands.map((c, i) => `<div class="cand ${i === ci ? 'on' : ''} ${c.ok ? '' : 'off'}">
           <div class="cand-head">${scoreBadge(c.score, c.ok)}${c.angle ? `<b>${esc(c.angle)}</b>` : ''}${c.round > 1 ? '<span class="faint">2차</span>' : ''}${c.polished ? '<span class="faint">다듬음</span>' : ''}<span class="sp"></span>${i === ci ? '<span class="badge brand">지금 본문</span>' : `<button type="button" class="btn sm" data-cand="${i}">이걸로</button>`}</div>
           ${c.scene ? `<div class="faint" style="font-size:12px">장면: ${esc(c.scene)}</div>` : ''}<div class="cand-text">${esc(c.text)}</div>
+          ${c.comment ? `<div class="faint" style="font-size:12px">첫 댓글 첫 줄: ${esc(c.comment)}${c.comment_ok === false ? ' · 검사 경고' : ''}</div>` : ''}
           ${c.fail ? `<div class="hint" style="color:var(--bad)">탈락: ${esc(c.fail)}</div>` : ''}${c.issues?.length ? `<div class="faint" style="font-size:12px">${c.issues.map(esc).join(' · ')}</div>` : ''}${c.note && !c.fail ? `<div class="faint" style="font-size:12px">아쉬운 점: ${esc(c.note)}</div>` : ''}</div>`).join('')}</div></details>` : ''}
       ${bm ? `<div class="alert info" style="margin-top:10px"><b>가져온 원리${dr.reference_posts ? ` (참고 글 ${dr.reference_posts}개)` : ''}</b><ul style="margin:6px 0 0">
         <li>첫 문장: ${esc(bm.hook)}</li><li>전개: ${esc(bm.structure)}</li><li>말투: ${esc(bm.tone)}</li><li>마무리: ${esc(bm.ending)}</li></ul></div>` : ''}
@@ -1700,7 +1701,7 @@ async function stepWrite(env) {
       <div class="hint" style="margin-top:4px">${dr.pattern_label ? `포맷 지정 ${esc(dr.pattern_label)} · ` : ''}작성 ${esc(dr.generated_by || '')}${q?.judge ? ` · 심사 ${esc(q.judge)}` : ''}${dr.cost_krw != null ? ` · 비용 약 ${dr.cost_krw}원` : ''}</div>`;
     body.querySelectorAll('[data-cand]').forEach((b) => {
       b.onclick = () => busy(b, async () => {
-        try { const r = await api.post(`/products/${id}/draft/pick`, { index: Number(b.dataset.cand) }); post.value = r.draft.post_text; validation = r.draft.validation; sync(); drawVal(); showGen(r.draft); } catch (x) { toast(x.message || '바꾸지 못했어요.', 'bad'); }
+        try { const r = await api.post(`/products/${id}/draft/pick`, { index: Number(b.dataset.cand) }); post.value = r.draft.post_text; if (typeof r.draft.comment_text === 'string') cmt.value = r.draft.comment_text; validation = r.draft.validation; sync(); drawVal(); showGen(r.draft); } catch (x) { toast(x.message || '바꾸지 못했어요.', 'bad'); }
       });
     });
     drawCmtHooks(dr);

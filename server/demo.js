@@ -1463,7 +1463,7 @@ async function runProbeWrite(runId) {
       try {
         const d = await writer.generate(p.owner_id, p.id, { actually_used: used });
         log(`probewrite [${tag}] 작성`, d.generated_by, '| 심사', d.quality?.judge, '| 비용', d.cost_krw, '원 | 다듬음', d.quality?.polished, '/', d.quality?.written, '| 서버 줄 맞춤', d.shape?.fixed_by || '없음');
-        d.candidates.forEach((c, i) => log(`probewrite [${tag}] new${i + 1} ${c.score ?? '-'}점 ${c.scores ? JSON.stringify(c.scores) : ''}${c.polished ? ' 다듬음' : ''}${c.ok ? '' : ` 문제: ${[c.fail, ...(c.issues || [])].filter(Boolean).join(' / ')}`} | 장면: ${c.scene || '-'} | ${short(c.text, 300)}`));
+        d.candidates.forEach((c, i) => log(`probewrite [${tag}] new${i + 1} ${c.score ?? '-'}점 ${c.scores ? JSON.stringify(c.scores) : ''}${c.polished ? ' 다듬음' : ''}${c.ok ? '' : ` 문제: ${[c.fail, ...(c.issues || [])].filter(Boolean).join(' / ')}`} | 장면: ${c.scene || '-'} | ${short(c.text, 300)} | 댓글줄: ${c.comment || '-'}${c.comment_ok === false ? '(경고)' : ''}`));
         log(`probewrite [${tag}] 첫 댓글 후보`, short((d.comment_hook_options || []).map((h) => `${h.text}(${h.score ?? '-'})`).join(' / '), 300));
       } catch (e) { log(`probewrite [${tag}] 오류`, e.code || '', short(e.message, 300)); }
     }

@@ -105,6 +105,96 @@ export function toKstInput(iso) {
 }
 export const fromKstInput = (v) => new Date(`${v}:00+09:00`).toISOString();
 
+/**
+ * 시각 다이얼 (2026-12-14 사용자 요청): 오전·오후 없이 0~23시, 분 0~59.
+ * 끝이 이어지지 않아요 — 맨 위는 0, 맨 아래는 23시(분은 59)에서 멈춰요. 밀어서·눌러서·키보드(↑↓·Home·End)로 고르고,
+ * 마우스는 끌어서도 돼요. get() 은 'HH:MM', set('HH:MM') 은 바로 그 시각으로 맞춰요.
+ */
+export function timeDial(host, { value = '00:00', onChange } = {}) {
+  const H = 36; // 한 칸 높이(px) — app.css 의 .dial-item 높이와 같아야 해요
+  const cols = [{ n: 24, unit: '시', page: 6 }, { n: 60, unit: '분', page: 10 }];
+  const clamp = (i, n) => Math.max(0, Math.min(n - 1, Math.round(Number(i) || 0)));
+  const parse = (v) => { const m = /^(\d{1,2}):(\d{1,2})/.exec(String(v || '')); return m ? [clamp(m[1], 24), clamp(m[2], 60)] : [0, 0]; };
+  host.innerHTML = `<div class="dial" role="group" aria-label="시각 선택">${cols.map((c, ci) => `<div class="dial-col" tabindex="0" role="listbox" aria-label="${ci ? '분' : '시'}">${
+    Array.from({ length: c.n }, (_, i) => `<div class="dial-item" role="option" data-i="${i}">${String(i).padStart(2, '0')}${c.unit}</div>`).join('')}</div>`).join('')}</div>`;
+  const els = [...host.querySelectorAll('.dial-col')];
+  const want = parse(value);
+  const shown = [-1, -1];
+  const pad = (k) => String(k).padStart(2, '0');
+  const idxOf = (ci) => (els[ci].clientHeight ? clamp(els[ci].scrollTop / H, cols[ci].n) : want[ci]); // 화면에 없으면(크기 0) 마지막으로 맞춘 값
+  const mark = (ci, k) => {
+    if (shown[ci] === k) return false;
+    const items = els[ci].children;
+    if (items[shown[ci]]) items[shown[ci]].classList.remove('on');
+    items[k].classList.add('on');
+    items[k].setAttribute('aria-selected', 'true');
+    if (items[shown[ci]]) items[shown[ci]].removeAttribute('aria-selected');
+    shown[ci] = k;
+    return true;
+  };
+  const get = () => `${pad(idxOf(0))}:${pad(idxOf(1))}`;
+  const to = (ci, k) => { want[ci] = clamp(k, cols[ci].n); els[ci].scrollTop = want[ci] * H; mark(ci, want[ci]); };
+  const apply = () => { to(0, want[0]); to(1, want[1]); };
+  const changed = () => { if (onChange) onChange(get()); };
+  els.forEach((col, ci) => {
+    col.addEventListener('scroll', () => { const k = idxOf(ci); want[ci] = k; if (mark(ci, k)) changed(); }, { passive: true });
+    col.addEventListener('click', (e) => { const it = e.target.closest('.dial-item'); if (it) { to(ci, Number(it.dataset.i)); changed(); } });
+    col.addEventListener('keydown', (e) => {
+      const k = idxOf(ci);
+      const next = { ArrowUp: k - 1, ArrowDown: k + 1, PageUp: k - cols[ci].page, PageDown: k + cols[ci].page, Home: 0, End: cols[ci].n - 1 }[e.key];
+      if (next === undefined) return;
+      e.preventDefault();
+      to(ci, next); changed();
+    });
+    // 마우스는 끌어서 돌리기 (손가락은 기본 스크롤이 처리). 끌 때만 포인터를 잡아서 그냥 누르면 그 칸이 골라져요
+    let drag = null;
+    col.addEventListener('pointerdown', (e) => { if (e.pointerType === 'mouse' && e.button === 0) drag = { y: e.clientY, top: col.scrollTop, on: false }; });
+    col.addEventListener('pointermove', (e) => {
+      if (!drag) return;
+      const dy = e.clientY - drag.y;
+      if (!drag.on && Math.abs(dy) > 4) { drag.on = true; col.setPointerCapture(e.pointerId); col.style.scrollSnapType = 'none'; }
+      if (drag.on) col.scrollTop = drag.top - dy;
+    });
+    const end = () => { if (!drag) return; const was = drag.on; drag = null; if (was) { col.style.scrollSnapType = ''; to(ci, col.scrollTop / H); changed(); } };
+    col.addEventListener('pointerup', end);
+    col.addEventListener('pointercancel', end);
+  });
+  apply();
+  requestAnimationFrame(apply); // 아직 화면 크기가 잡히기 전에 만들었어도 제자리로
+  return {
+    el: host,
+    get,
+    set(v) { const [h, m] = parse(v); want[0] = h; want[1] = m; apply(); changed(); },
+  };
+}
+
+/** 지금 이후로 가장 가까운 그 시각(HH:MM, KST)이 오늘이면 오늘, 이미 지났으면 내일 날짜 (YYYY-MM-DD) */
+export function kstDateFor(hhmm) {
+  const [hh, mm] = String(hhmm).split(':').map(Number);
+  const kst = new Date(Date.now() + 9 * 3600000);
+  if (kst.getUTCHours() * 60 + kst.getUTCMinutes() >= hh * 60 + mm) kst.setUTCDate(kst.getUTCDate() + 1);
+  return kst.toISOString().slice(0, 10);
+}
+/**
+ * 예약 시각 고르기 도우미 (2026-12-14): 위 줄은 고정 추천 시간, 아래 줄은 성과의 '반응이 좋은 시간'(쌓인 데이터로 그때그때 새로 분석한 순위).
+ * 누르면 onPick('HH:MM', 'YYYY-MM-DD') — 지금 이후로 가장 가까운 그 시각.
+ */
+export async function timeSuggestions(box, onPick) {
+  try {
+    const bh = await api.get('/insights/best-hours');
+    if (!box.isConnected) return;
+    const times = (bh.times || []).filter((t) => /^([01]\d|2[0-3]):[0-5]\d$/.test(t));
+    const hours = (bh.hours || []).map(Number).filter((h) => Number.isInteger(h) && h >= 0 && h <= 23);
+    const note = bh.source === 'mine' ? `내 글 ${bh.sample}개의 실제 조회·반응 기준` : bh.source === 'collected' ? '내 글 데이터가 쌓이기 전이라 수집한 인기 쇼핑 글의 시간대별 반응 기준' : '';
+    box.innerHTML = `${times.length ? `<div class="row" style="gap:6px;flex-wrap:wrap"><span class="hint">추천 시간</span>${times.map((t) => `<button type="button" class="btn sm" data-t="${t}">${t}</button>`).join('')}</div>` : ''}
+      <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:8px"><span class="hint">반응이 좋은 시간</span>${hours.length
+        ? hours.map((h, i) => `<button type="button" class="btn sm ${i === 0 ? 'primary' : ''}" data-t="${String(h).padStart(2, '0')}:00" title="${String(h).padStart(2, '0')}:00으로 설정">${i + 1}위 · ${h}시</button>`).join('')
+        : '<span class="hint">아직 데이터가 부족해요. 글이 쌓이면 여기에 보여요.</span>'}</div>
+      ${hours.length && note ? `<div class="hint" style="margin-top:4px">${note} · 새 데이터가 들어오면 순위가 바뀌어요.</div>` : ''}`;
+    box.querySelectorAll('[data-t]').forEach((b) => { b.onclick = () => onPick(b.dataset.t, kstDateFor(b.dataset.t)); });
+  } catch { /* 추천은 없어도 예약할 수 있어요 */ }
+}
+
 /** 알림. href 를 주면 눌러서 그 화면으로 이동 */
 export function toast(msg, kind = '', { href, ms = 3800 } = {}) {
   let box = $('.toasts');

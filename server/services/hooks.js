@@ -152,6 +152,82 @@ const NOT_USED_STORY_EXAMPLES = [
   '자취하는 동생 집들이 선물 고르는 중인데\n좁아서 빨래 널 데가 없다고 맨날 투덜대거든\n벽에 접어 붙이는 건조대가 있더라\n이걸로 정함',
   '시어머니 생신이 다음 주인데\n채 써는 게 제일 힘들다고 하시거든\n재료 넣고 돌리면 되는 전동 채칼을 발견함\n이건 선물 후보 1순위'
 ];
+/**
+ * 마지막 줄(클로징) 후킹 (2026-12-14 사용자 요청): "우리 집 끈적한 선반이 갑자기 떠오름"처럼 감상·상황 설명으로 끝나면 후킹이 약하다.
+ * 마지막 줄은 읽은 사람이 갖고 싶거나 어디서 사는지 궁금해지게 — 7가지 심리 중 상품에 맞는 하나를 짧고 강한 일상 반말로.
+ * 광고성 표현·구매 강요·꾸며낸 체험담·근거 없는 과장은 금지, 앞 줄 장면과 이어지게, 매번 같은 표현·끝말 반복 금지.
+ */
+const CLOSING_TYPES = [
+  { id: 'own', label: '소유욕', how: '나도 당장 갖고 싶다' },
+  { id: 'late', label: '뒤늦은 발견', how: '왜 이제야 알았나 아쉽다' },
+  { id: 'social', label: '사회적 비교', how: '다들 이미 알고 있었던 것 같다' },
+  { id: 'relief', label: '불편함 해소', how: '지금 방식을 바꾸고 싶다' },
+  { id: 'wow', label: '감탄과 반전', how: '예상 못 한 쓸모에 놀람' },
+  { id: 'reason', label: '자기합리화', how: '살 이유가 충분하다' },
+  { id: 'curious', label: '궁금증', how: '어디서 파는지 알고 싶다' },
+];
+/** 사용자가 준 마지막 줄 예시 10개 (장면: 옆집 엄마네 냉장고 선반 매트) — 쓰는 걸 직접 봤거나 써 본 글의 예시 */
+const CLOSING_EXAMPLES = [
+  { type: 'own', ex: '저거 보니까 우리 집 냉장고도 싹 바꾸고 싶네ㅋㅋ' },
+  { type: 'late', ex: '여태 선반 꺼내서 닦았던 나는 뭐냐고ㅋㅋ' },
+  { type: 'social', ex: '이런 살림 꿀템은 대체 다들 어디서 알아오는 거야?' },
+  { type: 'relief', ex: '저거 깔면 끈적한 선반이랑 씨름할 일 줄겠네.' },
+  { type: 'wow', ex: '살림 잘하는 사람들은 이런 디테일부터 다르구나.' },
+  { type: 'own', ex: '다른 건 몰라도 이건 우리 집에도 깔아야겠음.' },
+  { type: 'curious', ex: '이런 건 대체 어디서 찾아내는 거임?' },
+  { type: 'late', ex: '나는 왜 매번 선반을 통째로 꺼내서 닦았지?' },
+  { type: 'reason', ex: '냉장고 청소 한 번만 덜 힘들어도 살 이유 충분함.' },
+  { type: 'own', ex: '아 이거 보니까 냉장고부터 싹 정리하고 싶다ㅋㅋ' },
+];
+/** 안 써 본 상품용: "저거 보니까"처럼 쓰는 걸 본 말 없이, 바람·궁금함·아쉬움으로 끝내는 예시 (공정위) */
+const NOT_USED_CLOSING_EXAMPLES = [
+  { type: 'own', ex: '이건 우리 집에도 당장 하나 두고 싶음ㅋㅋ' },
+  { type: 'late', ex: '여태 손으로 하던 나는 뭐냐고ㅋㅋ' },
+  { type: 'social', ex: '이런 건 다들 대체 어디서 알아오는 거임?' },
+  { type: 'relief', ex: '이거면 매번 씨름하던 그 일 좀 덜 하겠네.' },
+  { type: 'wow', ex: '이런 게 있었다니, 살림은 결국 아이디어 싸움이구나.' },
+  { type: 'reason', ex: '그 귀찮음 한 번만 덜어도 살 이유는 충분함.' },
+  { type: 'curious', ex: '이건 대체 어디서 파는 건지 궁금해짐.' },
+];
+/**
+ * 마지막 줄 지시 블록. 상품마다(seed) 시작 위치를 돌려 서로 다른 심리 3가지의 예시를 보여 주고,
+ * recent(최근 글 마지막 줄)와 같은 표현·끝말은 피하게 한다.
+ */
+function closingPrompt({ actuallyUsed = false, register = 'banmal', seed = 0, recent = [] } = {}) {
+  const pool = actuallyUsed ? CLOSING_EXAMPLES : NOT_USED_CLOSING_EXAMPLES;
+  const start = (Math.abs(Number(seed) || 0) * 3) % pool.length;
+  const picks = [];
+  for (let i = 0; i < pool.length && picks.length < 3; i++) {
+    const e = pool[(start + i) % pool.length];
+    if (!picks.some((x) => x.type === e.type)) picks.push(e);
+  }
+  const label = (id) => CLOSING_TYPES.find((t) => t.id === id)?.label || id;
+  return [
+    '[마지막 줄 = 클로징 후킹] 마지막 줄을 단순한 감상·상황 설명·제품 특징 요약으로 끝내지 않아요(나쁜 예: "~가 갑자기 떠오름"·"~가 꽤 좋네"). 읽은 사람이 갖고 싶어지거나 어디서 살 수 있는지 궁금해지게 써요.',
+    `- 심리 7가지 중 이 상품에 가장 맞는 하나를 골라요(후보 3개는 서로 다른 방식으로): ${CLOSING_TYPES.map((t) => `${t.label}(${t.how})`).join(' · ')}`,
+    `- 짧고 강한 일상 반말 한 줄로, 바로 앞 줄의 장면과 자연스럽게 이어지게. 광고성 말·구매 강요("꼭 사"·"사세요")·꾸며낸 체험담·근거 없는 과장은 쓰지 않아요${actuallyUsed ? '' : '(안 써 봤으니 "써 보니"·"샀더니" 없이 바람·궁금함·아쉬움으로)'}.`,
+    register === 'banmal' ? '' : '- 말투는 [작성자] 설정을 따르고, 아래 예시에서는 방식만 가져오기.',
+    recent.length ? `- 최근 글 마지막 줄과 같은 표현·끝말은 반복하지 않기: ${recent.slice(0, 3).map((x) => `"${x}"`).join(' / ')}` : '',
+    `[마지막 줄 예시 — 방식만 느끼고 문장·소재는 가져오지 않기] ${picks.map((e) => `(${label(e.type)}) "${e.ex}"`).join(' / ')}`,
+  ].filter(Boolean).concat(['']);
+}
+/** 감상·상황 설명으로 끝나는 마지막 줄 (예: "~가 갑자기 떠오름", "~가 꽤 좋네") */
+const CLOSING_WEAK_END = /(떠오름|떠올랐|떠오르네|떠오르더라|생각남|생각났|생각나네|생각나더라|좋더라|좋네|좋았음|좋음|괜찮네|괜찮더라|괜찮음|신기하네|신기함|신기하더라|예쁘네|이쁘네|깔끔하네|깔끔함|(깔끔해|예뻐|이뻐|편해|좋아|괜찮아)\s?(보이네|보임|보이더라))[\s…~.!?ㅋㅎㅠㅜ]*$/;
+/** 갖고 싶음·아쉬움·비교·궁금증·합리화 같은 후킹 신호 (있으면 약한 마무리로 보지 않음) */
+const CLOSING_CUE = /(갖고\s?싶|가지고\s?싶|사고\s?싶|두고\s?싶|깔고\s?싶|싶어짐|싶어졌|싶네|싶다|싶음|당장|바로\s?(찜|장바구니|담)|장바구니|찜|야겠|살\s?이유|이유\s?충분|진작|이제야|여태|왜\s?이제|뭐냐고|뭐지|어디서|어디\s?(거|꺼)|알아오|다들|나만\s?몰|\?|궁금|구나|였네|이었네|싸움|디테일)/;
+function closingLine(text) {
+  const ls = String(text || '').split('\n').map((l) => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  return ls[ls.length - 1] || '';
+}
+function closingWeak(textOrLine) {
+  const l = closingLine(textOrLine);
+  return !!l && CLOSING_WEAK_END.test(l) && !CLOSING_CUE.test(l);
+}
+/** 마지막 줄 끝말 (ㅋㅋ·문장부호·이모지 뺀 마지막 3글자) — 연달아 같은 끝말을 쓰는지 볼 때 */
+function closingKey(textOrLine) {
+  return closingLine(textOrLine).replace(/\p{Extended_Pictographic}/gu, '').replace(/[ㅋㅎㅠㅜ\s…~.!?,"'”“]+/gu, '').slice(-3);
+}
+
 /** 최근 글 첫 줄들에서 이미 쓴 인물 (이번엔 다른 사람으로) */
 function recentCharacters(lines = []) {
   const text = (Array.isArray(lines) ? lines : []).join('\n');
@@ -176,7 +252,7 @@ function storyPrompt({ actuallyUsed = false, reviews = false, register = 'banmal
     return [
       '[인물 이야기 — 작성자가 직접 써 봤거나 쓰는 걸 직접 본 상품이에요] 제품 이름보다 주변 사람을 먼저 보여 줘요.',
       `- ${who}`,
-      '- 흐름: 그 사람과 있었던 일상 한 장면 → 눈에 띈 점 → "이거"(물어보니·꺼내길래) → 놀란 반응 한마디. 광고가 아니라 남의 일상을 엿보는 느낌으로. 기간·횟수 숫자는 강조 포인트에 적힌 것만.',
+      '- 흐름: 그 사람과 있었던 일상 한 장면 → 눈에 띈 점 → "이거"(물어보니·꺼내길래) → 마지막 줄은 클로징 후킹(아래 규칙). 광고가 아니라 남의 일상을 엿보는 느낌으로. 기간·횟수 숫자는 강조 포인트에 적힌 것만.',
       SPEECH_TIP,
       ...ex, '',
     ];
@@ -184,7 +260,7 @@ function storyPrompt({ actuallyUsed = false, reviews = false, register = 'banmal
   return [
     '[인물 이야기 — 작성자는 아직 안 써 봤어요 — 공정위 추천·보증 심사지침] 제품 이름보다 주변 사람을 먼저 보여 주되, 그 사람이 이 상품을 쓰는 걸 봤다거나 내가 써 봤다고는 쓰지 않아요("놀러 갔다가"·"보여줌"·"꺼내니까"·"돌렸는데"·"물어봤더니"·"~해 줬더니" 금지).',
     `- ${who}`,
-    '- 인물은 이 상품이 필요한 사람·선물 줄 사람·같이 쓸 사람·고민을 말해 준 사람으로. 그 이야기를 하다가 내가 상품을 발견하거나 고민이 풀린 쪽으로: "이런 게 있었네"·"보자마자 찜함"·"이걸로 정함"·"장바구니 직행"',
+    '- 인물은 이 상품이 필요한 사람·선물 줄 사람·같이 쓸 사람·고민을 말해 준 사람으로. 그 이야기를 하다가 내가 상품을 발견하거나 고민이 풀린 쪽으로: "이런 게 있었네"·"보자마자 찜함"·"이걸로 정함"·"장바구니 직행" — 마지막 줄은 클로징 후킹(아래 규칙)',
     reviews ? '- 후기를 넣는다면 "후기 보니까 ~더라"처럼 리뷰를 읽은 반응으로.' : '',
     '- 한 글 안에서는 한 입장만. "~할 듯"·"~겠다" 같은 추측은 한 번까지만.',
     SPEECH_TIP,
@@ -368,4 +444,4 @@ function proofFacts(p) {
   return out;
 }
 
-module.exports = { HOOK_TYPES, EXAMPLE_TEXTS, FIRST_LINE_HOOKS, FIRST_LINE_EXAMPLES, firstLinePrompt, typeLabel, BODY_EXAMPLES, bodyExamplesPrompt, NOT_USED_EXAMPLES, stancePrompt, firstLineBrief, CHARACTERS, STORY_EXAMPLES, NOT_USED_STORY_EXAMPLES, recentCharacters, storyPrompt, ENGAGE_SQL, engageOf, analyze, get, ensure, proofFacts, TOP_N };
+module.exports = { HOOK_TYPES, EXAMPLE_TEXTS, FIRST_LINE_HOOKS, FIRST_LINE_EXAMPLES, firstLinePrompt, typeLabel, BODY_EXAMPLES, bodyExamplesPrompt, NOT_USED_EXAMPLES, stancePrompt, firstLineBrief, CHARACTERS, STORY_EXAMPLES, NOT_USED_STORY_EXAMPLES, recentCharacters, storyPrompt, CLOSING_TYPES, CLOSING_EXAMPLES, NOT_USED_CLOSING_EXAMPLES, closingPrompt, closingWeak, closingKey, closingLine, ENGAGE_SQL, engageOf, analyze, get, ensure, proofFacts, TOP_N };

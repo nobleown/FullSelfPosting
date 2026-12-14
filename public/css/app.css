@@ -110,6 +110,16 @@ small, .muted { color: var(--muted); }
 textarea.input { min-height: 120px; resize: vertical; line-height: 1.6; }
 .input:focus { border-color: var(--brand); box-shadow: 0 0 0 3px var(--brand-soft); }
 .hint { font-size: 12.5px; color: var(--muted); }
+/* 시각 다이얼: 오전·오후 없이 0~23시·0~59분, 끝에서 멈춤 (한 칸 36px — core.js timeDial 의 H 와 같아야 해요) */
+.dial { position: relative; display: flex; width: min(100%, 220px); height: 110px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); overflow: hidden; }
+.dial::before { content: ""; position: absolute; left: 6px; right: 6px; top: 36px; height: 36px; border-radius: var(--radius-sm); background: var(--brand-soft); pointer-events: none; }
+.dial::after { content: ""; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(var(--surface), transparent 34%, transparent 66%, var(--surface)); opacity: .8; }
+.dial-col { position: relative; z-index: 1; flex: 1; height: 100%; padding: 36px 0; overflow-y: auto; overscroll-behavior: contain; scroll-snap-type: y mandatory; scrollbar-width: none; text-align: center; outline: none; cursor: grab; touch-action: pan-y; }
+.dial-col::-webkit-scrollbar { display: none; }
+.dial-col:focus-visible { box-shadow: inset 0 0 0 2px var(--brand); border-radius: var(--radius); }
+.dial-item { height: 36px; line-height: 36px; scroll-snap-align: center; font-size: 17px; color: var(--faint); font-variant-numeric: tabular-nums; user-select: none; -webkit-user-select: none; }
+.dial-item.on { color: var(--text); font-weight: 700; }
+
 .counter { font-size: 12px; color: var(--faint); text-align: right; }
 
 .badge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--surface-2); color: var(--muted); white-space: nowrap; }

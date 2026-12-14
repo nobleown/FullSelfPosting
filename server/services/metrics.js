@@ -306,17 +306,20 @@ function groupBy(rows, key, label) {
 /** 발행 화면의 예약 추천 시각 (2026-12-13 사용자 지정, KST). 반응이 좋은 시간(아래 bestHours)과 별개로 항상 이 시각을 보여 준다 */
 const RECOMMENDED_TIMES = ['07:30', '10:00', '12:30', '18:30', '21:30'];
 
-/** 반응이 좋은 시간(성과 화면): 내 글 데이터가 5개 이상이면 그 기준, 아니면 수집한 인기 글의 시간대별 반응 */
+/**
+ * 반응이 좋은 시간(성과 화면·예약 화면): 내 글 데이터가 5개 이상이면 그 기준, 아니면 수집한 인기 글의 시간대별 반응.
+ * 부를 때마다 그때까지 쌓인 지표(metrics.tick 이 계속 가져옴)로 새로 계산해서 데이터가 늘면 순위도 바로 바뀐다. sample = 계산에 쓴 글 수.
+ */
 function bestHours(ownerId, rows = null) {
   const mine = (rows || shopRows(ownerId, iso(Date.now() - 60 * 86400000))).filter((r) => r.views != null && r.hour_kst != null);
   if (mine.length >= 5) {
-    return { source: 'mine', hours: groupBy(mine, 'hour_kst', (r) => `${r.hour_kst}시`).slice(0, 3).map((x) => x.key) };
+    return { source: 'mine', sample: mine.length, hours: groupBy(mine, 'hour_kst', (r) => `${r.hour_kst}시`).slice(0, 3).map((x) => x.key) };
   }
   try {
     const st = require('./collector').mediaStats(ownerId).by_hour_kst || {};
     const hours = Object.entries(st).filter(([, v]) => v.n >= 2).sort((a, b) => b[1].med_eng - a[1].med_eng).slice(0, 3).map(([h]) => Number(h));
-    return { source: 'collected', hours };
-  } catch { return { source: 'none', hours: [] }; }
+    return { source: 'collected', sample: Object.values(st).reduce((a, v) => a + (v.n || 0), 0), hours };
+  } catch { return { source: 'none', sample: 0, hours: [] }; }
 }
 
 function summary(ownerId, { days = 30 } = {}) {

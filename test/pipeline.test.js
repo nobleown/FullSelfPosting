@@ -636,7 +636,7 @@ test('글 작성: 장면 먼저 짧은 지시문 → 후보 3개 → 다듬기(�
   // 지시문: 짧게, 장면 먼저, 입장(안 써 봄), 특징은 사람 말로
   const p1 = calls.write[0].messages[0].content;
   assert.ok(p1.startsWith('Threads 쇼핑 게시물 본문 3개'), '후보 3개');
-  assert.ok(p1.length < 2700, `지시문 길이 ${p1.length}`); // 후보마다 짝 댓글 한 줄 안내(2026-12-13)가 늘어 2600 → 2700
+  assert.ok(p1.length < 3400, `지시문 길이 ${p1.length}`); // 짝 댓글 한 줄 안내(2026-12-13)로 2700, 마지막 줄 클로징 후킹 규칙(2026-12-14, 약 560자)으로 3400
   assert.ok(p1.includes('[쓰는 순서]') && p1.includes('장면부터 정하기(scene)') && p1.includes('친구한테 말하듯'), '장면 먼저');
   assert.ok(p1.includes('평소 쓰는 말로') && p1.includes('월넛 → 나무'), '특징은 사람 말로');
   assert.ok(p1.includes('제품 이름보다 사람이 먼저') && p1.includes('서로 다른 사람으로') && !p1.includes('[잘 되는 첫 줄 유형') && !p1.includes('→ 이번엔'), '인물 이야기 형식: 첫 줄 유형 지시 대신 인물 먼저');
@@ -651,11 +651,20 @@ test('글 작성: 장면 먼저 짧은 지시문 → 후보 3개 → 다듬기(�
   assert.deepEqual(sch.required, ['candidates', 'topic'], '분석 필드 없이 바로 후보(첫 댓글 첫 줄은 후보마다)');
   assert.deepEqual(sch.properties.candidates.items.required, ['scene', 'angle', 'text', 'comment'], '장면을 먼저 정하고 본문, 그 본문과 짝인 첫 댓글 한 줄');
   assert.ok(p1.includes('[첫 댓글 맨 위 한 줄 — 후보마다 comment]') && p1.includes('그대로 이어받아') && p1.includes('친정엄마 생각나서 찾은 그 전동솔 여기 있음') && p1.includes('"~네서 본"') && !p1.includes('comment_hooks'), '댓글 첫 줄: 본문 인물·장면 이어받기, 안 써 봤으면 본 경험 금지');
+  // 마지막 줄 클로징 후킹 (2026-12-14): 감상·설명으로 끝내지 않고 7가지 심리 중 하나, 안 써 본 글이라 본 척하는 예시는 없음
+  assert.ok(p1.includes('[마지막 줄 = 클로징 후킹]') && p1.includes('"~가 갑자기 떠오름"') && p1.includes('소유욕(나도 당장 갖고 싶다)') && p1.includes('궁금증(어디서 파는지 알고 싶다)') && p1.includes('마지막 줄은 클로징 후킹(아래 [마지막 줄] 규칙)'), '마지막 줄 규칙: 7가지 심리·나쁜 예');
+  for (const need of ['구매 강요', '꾸며낸 체험담', '"써 보니"·"샀더니" 없이', '[마지막 줄 예시 — 방식만 느끼고']) assert.ok(p1.includes(need), `안 써 봤을 땐 광고·강요·꾸며낸 체험담·써 본 척 금지: ${need}`);
+  const hk = require('../server/services/hooks');
+  assert.equal(hk.CLOSING_EXAMPLES.filter((e) => p1.includes(e.ex)).length, 0, '목격형 마지막 줄 예시(저거 보니까…)는 안 써 본 글에 없음');
+  assert.equal(hk.NOT_USED_CLOSING_EXAMPLES.filter((e) => p1.includes(e.ex)).length, 3, '안 써 본 글에는 바람·궁금함으로 끝내는 예시 3개(서로 다른 심리)');
+  assert.ok(p1.includes('댓글이 그 답이 되게'), '마지막 줄이 궁금하게 끝나면 첫 댓글이 답');
+  assert.ok(!p1.includes('→ 반응 한마디'), '마지막 줄은 반응 한마디가 아니라 클로징 후킹');
   // 다듬기: 어색한 말·설명서 말·글자 수(줄을 빼지 않고)
   const pp = calls.polish[0];
   assert.ok(pp.includes('월넛 액자 → 나무 액자') && pp.includes('줄을 통째로 빼지 말고 말을 줄여서') && pp.includes('~해 줬더니') && pp.includes('친근한 반말'), pp);
   assert.ok(pp.includes('장면·인물·내용·입장') && pp.includes('3~4줄(최대 4줄') && pp.includes('"놀러 갔다가"') && pp.includes('다른 사람이 쓰는 걸 직접 본 것처럼'), '다듬기: 인물·장면은 그대로, 줄 나눔은 4~5줄, 목격담은 고침');
   assert.ok(pp.includes('전해 들은 투로 옮긴 곳') && pp.includes('허리 아프다고 맨날 그러시거든'), '다듬기: 인물 말을 옮긴 전언투는 말하듯 풀기');
+  assert.ok(pp.includes('마지막 줄이 단순 감상·상황 설명·특징 요약') && pp.includes('마지막 줄 한 줄만') && pp.includes('써 본 척 금지') && pp.includes('이미 그런 줄이면 그대로'), '다듬기: 약한 마지막 줄만 후킹 한 줄로 고침(이미 좋으면 그대로)');
   assert.ok(!pp.includes('넷째 후보는 안 씀'), '후보는 3개까지만');
   // 심사: Claude, 자연스러움 35·후킹 20, 어색함 감점
   const j1 = calls.judge[0];
@@ -664,6 +673,7 @@ test('글 작성: 장면 먼저 짧은 지시문 → 후보 3개 → 다듬기(�
   assert.ok(j1.includes('상품 설명서 말') && j1.includes('첫 줄을 틀에 억지로 맞춤') && j1.includes('추측("~할 듯")이 섞임') && j1.includes('이유 없는 ㅋㅋ'), '어색함 감점');
   assert.ok(j1.includes('[이번 글은 주변 사람 이야기로 시작하는 형식]') && j1.includes('친정엄마 생신') && j1.includes('옆집 엄마랑') && !j1.includes('인테리어 하는 친구') && !j1.includes('엄지 척') && j1.includes('근거 없는 화제성'), '안 써 봤을 땐 인물이 배경인 발견·고민 예시를 기준으로');
   assert.ok(j1.includes('주변 사람이 쓰는 걸 직접 봤다는 목격담'), '심사: 목격담도 탈락');
+  assert.ok(j1.includes('마지막 줄이 클로징 후킹인가') && j1.includes('click 6점 이하') && j1.includes('마지막 줄의 광고성 말·구매 강요'), '심사: 마지막 줄이 감상·설명이면 click 감점, 광고·강요는 탈락');
   assert.ok(!j1.includes('강력 추천') && !j1.includes('달았더니'), '검사에서 걸린 글·다듬기 전 글은 심사에 안 보냄');
   // 결과: 다듬은 후보가 92점으로 본문, 긴 후보는 줄을 자르지 않고 말을 줄여서 통과
   assert.ok(d.post_text.startsWith(polishedTexts[0]), d.post_text);
@@ -740,6 +750,7 @@ test('인물 이야기 끄기·포맷 직접 선택: 끄면 예전 지시문(첫
   assert.ok(pOff.includes('[첫 댓글 맨 위 한 줄 — 후보마다 comment]') && pOff.includes('본문에 나온 장면·물건을') && !pOff.includes('본문에 나온 인물·장면·물건을') && pOff.includes('튼튼함+귀여움 둘 다 챙긴 붕붕카'), '인물 이야기를 끄면 댓글 첫 줄은 장면·물건을 이어받기');
   assert.ok(dOff.comment_text.startsWith('[광고]\n') && dOff.comment_text.split('\n').filter((l) => /^https?:\/\//.test(l)).length === 1, dOff.comment_text);
   assert.ok(pOff.includes('첫 줄 결은 장면에서 자연스럽게') && pOff.includes('2~4줄(최대 4줄') && !pOff.includes('[인물 이야기') && !pOff.includes('제품 이름보다 사람이 먼저'), '끄면 예전 지시문');
+  assert.ok(pOff.includes('[마지막 줄 = 클로징 후킹]') && pOff.includes('불편 → 이거 → 마지막 줄은 클로징 후킹'), '인물 이야기를 꺼도 마지막 줄 후킹 규칙은 그대로(모든 쇼핑 본문)');
   // 체크 상태를 따로 주지 않으면 기억한 값(끔)을 따름
   const dKeep = await run({});
   assert.equal(dKeep.story, false);
@@ -752,6 +763,7 @@ test('인물 이야기 끄기·포맷 직접 선택: 끄면 예전 지시문(첫
   const dFmt = await run({ format: 'fake_flaw', story: true, actually_used: true });
   assert.equal(dFmt.story, false, '포맷 우선');
   assert.ok(!prompts[3].includes('[인물 이야기'), '포맷 선택 시 인물 이야기 지시문 없음');
+  assert.ok(!prompts[3].includes('[마지막 줄 = 클로징 후킹]') && !prompts[3].includes('클로징 후킹(아래 [마지막 줄] 규칙)'), '포맷을 직접 고르면 그 포맷의 맺음이 우선(마지막 줄 규칙 안 섞음)');
   // 짝 댓글: 첫 댓글 첫 줄은 "고른 본문과 짝으로 쓴 줄" 이거나(검사 통과 시) 상품 소개 줄이고, 다른 본문의 줄이나 직전 초안의 예전 줄은 아님
   const dGood = await run({ story: false });
   const hookOf = (d) => d.comment_text.split('\n')[1];
@@ -1178,6 +1190,57 @@ test('인물 이야기 (2026-12-13): 인물을 먼저 · 3~4줄(최대 4줄) · 
   assert.ok(wide.soft.some((i) => i.code === 'LINE_LONG'), JSON.stringify(wide.soft));
   const off = writer.screenCandidate('시어머니 생신이 다음 주인데\n채 써는 게 힘들다고 하시거든\n전동 채칼을 발견함', { ...ctx, story: false }, { fit: false });
   assert.ok(!off.soft.some((i) => i.code === 'LINES_PREF'), '인물 이야기 형식이 아니면 줄 수 안내 없음');
+});
+
+test('마지막 줄 클로징 후킹 (2026-12-14): 감상·설명으로 끝나면 약함 · 7가지 심리 · 써 본/안 써 본 예시 분리 · 반복 끝말 감지 · 참고 경고만(탈락 아님)', () => {
+  const humanize = require('../server/services/humanize');
+  const hooks = require('../server/services/hooks');
+  const writer = require('../server/services/writer');
+  const story = '옆집 엄마가 반찬 넣어 준다고 냉장고를 열었는데\n선반 바닥이 반짝반짝한 거야.\n뭘 깔아 놨나 봤더니 4개입 매트였음\n';
+  // 사용자가 지적한 약한 마지막 줄(감상) · 특징 요약 vs 사용자가 준 개선 예시 10개
+  assert.equal(hooks.closingWeak(`${story}우리 집 끈적한 선반이 갑자기 떠오름`), true);
+  assert.equal(hooks.closingWeak('이렇게 작은데\n흡입력이 꽤 좋네.'), true);
+  assert.equal(hooks.closingWeak('깔끔해 보이네'), true);
+  assert.equal(hooks.closingLine(`${story}우리 집 끈적한 선반이 갑자기 떠오름`), '우리 집 끈적한 선반이 갑자기 떠오름');
+  assert.equal(hooks.CLOSING_EXAMPLES.length, 10);
+  for (const e of hooks.CLOSING_EXAMPLES) assert.equal(hooks.closingWeak(`${story}${e.ex}`), false, e.ex);
+  for (const e of hooks.NOT_USED_CLOSING_EXAMPLES) assert.equal(hooks.closingWeak(`${story}${e.ex}`), false, e.ex);
+  // 7가지 심리가 모두 있고, 두 예시 묶음이 7가지를 다 덮음
+  assert.deepEqual(hooks.CLOSING_TYPES.map((t) => t.label), ['소유욕', '뒤늦은 발견', '사회적 비교', '불편함 해소', '감탄과 반전', '자기합리화', '궁금증']);
+  for (const pool of [hooks.CLOSING_EXAMPLES, hooks.NOT_USED_CLOSING_EXAMPLES]) assert.deepEqual([...new Set(pool.map((e) => e.type))].sort(), hooks.CLOSING_TYPES.map((t) => t.id).sort());
+  // 예시 자체도 우리 검사를 통과: 광고투·AI 상투어 없음, 안 써 본 예시는 써 본 척이 아님
+  for (const e of [...hooks.CLOSING_EXAMPLES, ...hooks.NOT_USED_CLOSING_EXAMPLES]) assert.ok(humanize.detect(e.ex, { tone: '스레드 썰체' }).ok, `${e.ex}: ${JSON.stringify(humanize.detect(e.ex, { tone: '스레드 썰체' }).issues)}`);
+  for (const e of hooks.NOT_USED_CLOSING_EXAMPLES) assert.deepEqual(writer.findFakeReview(e.ex), [], e.ex);
+  // 지시문: 써 봤을 땐 목격형 예시, 안 써 봤을 땐 바람·궁금함 예시 + 써 본 척 금지, 서로 다른 심리 3가지, 최근 마지막 줄 피하기
+  const used = hooks.closingPrompt({ actuallyUsed: true, seed: 0 }).join('\n');
+  const not = hooks.closingPrompt({ actuallyUsed: false, seed: 0, recent: ['여태 손으로 하던 나는 뭐냐고ㅋㅋ'] }).join('\n');
+  const labelsIn = (t) => [...t.matchAll(/\((소유욕|뒤늦은 발견|사회적 비교|불편함 해소|감탄과 반전|자기합리화|궁금증)\) "/g)].map((m) => m[1]);
+  assert.ok(used.includes('[마지막 줄 = 클로징 후킹]') && used.includes('나쁜 예: "~가 갑자기 떠오름"') && used.includes('꾸며낸 체험담') && !used.includes('"써 보니"·"샀더니" 없이'), used);
+  assert.equal(hooks.CLOSING_EXAMPLES.filter((e) => used.includes(e.ex)).length, 3);
+  assert.equal(new Set(labelsIn(used)).size, 3, '서로 다른 심리 3가지');
+  assert.ok(not.includes('"써 보니"·"샀더니" 없이 바람·궁금함·아쉬움으로') && hooks.NOT_USED_CLOSING_EXAMPLES.filter((e) => not.includes(e.ex)).length === 3 && !hooks.CLOSING_EXAMPLES.some((e) => not.includes(e.ex)), not);
+  assert.equal(new Set(labelsIn(not)).size, 3);
+  assert.ok(not.includes('최근 글 마지막 줄과 같은 표현·끝말은 반복하지 않기: "여태 손으로 하던 나는 뭐냐고ㅋㅋ"') && !used.includes('최근 글 마지막 줄'), '최근 마지막 줄은 있을 때만');
+  assert.notEqual(hooks.closingPrompt({ seed: 0 }).join('\n'), hooks.closingPrompt({ seed: 1 }).join('\n'), '예시는 상품마다 돌려 가며');
+  assert.ok(hooks.closingPrompt({ register: 'haeyo' }).join('\n').includes('말투는 [작성자] 설정을 따르고'), '존댓말 설정이면 예시는 방식만');
+  for (const sd of [0, 1, 2, 3, 4, 5, 6]) assert.equal(new Set(labelsIn(hooks.closingPrompt({ actuallyUsed: sd % 2 === 0, seed: sd }).join('\n'))).size, 3, `seed ${sd}`);
+  // 서버 검사: 약한 마지막 줄은 참고 경고(CLOSING_WEAK)만 — 탈락시키지 않고 순위에서 뒤로. 포맷을 직접 고른 글(closing 꺼짐)엔 적용 안 함
+  const ctx = { shape: { lines: 3, max: 100, minLines: 2, maxLines: 4 }, tone: '스레드 썰체', actuallyUsed: true, copyRefs: [], recentFirst: [], ownBodies: [], story: true, closing: true, recentClosings: [] };
+  const weak = writer.screenCandidate(`${story}우리 집 끈적한 선반이 갑자기 떠오름`, ctx, { fit: false });
+  assert.ok(weak.soft.some((i) => i.code === 'CLOSING_WEAK') && !weak.fatal.length, JSON.stringify(weak));
+  const good = writer.screenCandidate(`${story}여태 선반 꺼내서 닦았던 나는 뭐냐고ㅋㅋ`, { ...ctx, copyRefs: [] }, { fit: false });
+  assert.ok(!good.soft.some((i) => i.code === 'CLOSING_WEAK') && !good.fatal.length, JSON.stringify(good));
+  assert.ok(!writer.screenCandidate(`${story}우리 집 끈적한 선반이 갑자기 떠오름`, { ...ctx, closing: false }, { fit: false }).soft.some((i) => i.code === 'CLOSING_WEAK'), '포맷 직접 선택 시 적용 안 함');
+  // 예시 문장을 그대로 옮기면 베끼기(AI_COPY)로 탈락
+  const refs = [...hooks.CLOSING_EXAMPLES, ...hooks.NOT_USED_CLOSING_EXAMPLES].map((e) => e.ex);
+  assert.ok(writer.screenCandidate(`${story}다른 건 몰라도 이건 우리 집에도 깔아야겠음.`, { ...ctx, copyRefs: refs }, { fit: false }).fatal.some((i) => i.code === 'AI_COPY'), '예시 문장 그대로는 탈락');
+  // 같은 끝말·비슷한 마지막 줄 반복: 최근 글 마지막 줄과 비슷하거나, 최근 3개 중 2개와 같은 끝말이면 참고 경고
+  const rep = (recent, line) => writer.screenCandidate(`${story}${line}`, { ...ctx, recentClosings: recent }, { fit: false }).soft.some((i) => i.code === 'CLOSING_REPEAT');
+  assert.equal(rep(['여태 선반 꺼내서 닦았던 나는 뭐냐고ㅋㅋ'], '여태 선반 꺼내서 닦았던 나는 뭐냐고ㅋㅋ'), true, '같은 줄');
+  assert.equal(rep(['이건 우리 집에도 당장 하나 두고 싶음', '냉장고 칸마다 깔고 싶음ㅋㅋ', '오늘 저녁은 뭐 먹지'], '이 매트는 진짜 갖고 싶음!'), true, '최근 3개 중 2개가 같은 끝말(~고 싶음)');
+  assert.equal(rep(['이건 우리 집에도 당장 하나 두고 싶음', '오늘 저녁은 뭐 먹지', '주말엔 비 온대'], '이 매트는 진짜 갖고 싶음!'), false, '끝말이 한 번만 겹치면 괜찮음');
+  assert.equal(rep(['오늘 저녁은 뭐 먹지'], '이런 건 대체 어디서 찾아내는 거임?'), false, '다른 마지막 줄');
+  assert.equal(hooks.closingKey('이 매트는 진짜 갖고 싶음ㅋㅋ!'), '고싶음', 'ㅋㅋ·문장부호는 빼고 끝말');
 });
 
 test('첫 댓글 링크는 1줄만 · 본문과 이어지는 댓글: 예전 3줄 링크 정리, "~네서 본" 목격 표현 감지, 예시 댓글 줄', () => {
@@ -2079,6 +2142,32 @@ test('사용기 영상 캡처 같은 역동적 장면: ③④는 같은 영상�
   const v3 = JSON.parse(db.one('SELECT extra FROM generation_scenes WHERE id = ?', s3).extra).variety;
   const v4 = JSON.parse(db.one('SELECT extra FROM generation_scenes WHERE id = ?', s4).extra).variety;
   assert.deepEqual([v4.light, v4.look, v4.interior], [v3.light, v3.look, v3.interior], '같은 영상이라 빛·느낌·인테리어 동일');
+});
+
+test('반응이 좋은 시간 (2026-12-14): 예약 화면에서도 쓰는 순위는 쌓인 지표로 그때그때 새로 계산 — 데이터가 늘면 순위·표본 수가 바로 바뀜', () => {
+  const metrics = require('../server/services/metrics');
+  const U = 798;
+  db.run("INSERT OR IGNORE INTO users (id, email, name, password_hash, role) VALUES (?, 'bh@x.co', 'b', 'x', 'member')", U);
+  const day = Date.now() - 3 * 86400000;
+  let seq = 0;
+  // KST hour 시에 올린 쇼핑글 1개 + 조회수 (published_at 은 UTC 로 저장)
+  const post = (hourKst, views) => {
+    const n = ++seq;
+    const pid = Number(db.run("INSERT INTO products (owner_id, title, affiliate, attributes) VALUES (?, ?, '{}', '{}')", U, `시간대 상품 ${n}`).lastInsertRowid);
+    const at = new Date(Math.floor(day / 86400000) * 86400000 + ((hourKst - 9 + 24) % 24) * 3600000).toISOString();
+    const jid = Number(db.run("INSERT INTO publication_jobs (product_id, owner_id, post_text, scheduled_at, dedupe_key, publication_status, platform_post_id, published_at) VALUES (?,?,?,?,?, 'published', ?, ?)", pid, U, '글', db.now(), `bh-${n}`, `BH${n}`, at).lastInsertRowid);
+    db.run("INSERT INTO post_metrics (owner_id, kind, ref_id, platform_post_id, views, likes, replies, reposts) VALUES (?, 'shop', ?, ?, ?, 0, 0, 0)", U, jid, `BH${n}`, views);
+  };
+  assert.deepEqual([metrics.bestHours(U).source === 'mine'], [false], '내 글이 5개 미만이면 내 글 기준이 아님(수집한 인기 글·없음)');
+  for (const [h, v] of [[7, 1000], [7, 900], [7, 1100], [21, 300], [21, 250], [12, 100]]) post(h, v);
+  let bh = metrics.bestHours(U);
+  assert.deepEqual([bh.source, bh.sample, bh.hours], ['mine', 6, [7, 21, 12]], '내 글 6개: 조회가 높은 7시가 1위');
+  // 새 데이터(18시 글 3개, 조회 5000)가 들어오면 다음에 부를 때 순위가 바뀜 — 따로 갱신 작업 없이
+  for (const v of [5000, 4800, 5200]) post(18, v);
+  bh = metrics.bestHours(U);
+  assert.deepEqual([bh.source, bh.sample, bh.hours[0], bh.hours.length], ['mine', 9, 18, 3], '새 데이터 반영: 18시가 1위, 표본 9개');
+  assert.ok(bh.hours.every((h) => Number.isInteger(h) && h >= 0 && h <= 23), '예약 화면 버튼은 0~23시 정수');
+  assert.deepEqual(metrics.summary(U).best_hours, bh, '성과 화면과 예약 화면이 같은 순위를 씀');
 });
 
 test('성과 측정: Threads 인사이트(조회·반응) + 쿠팡 subId 클릭·주문 → 글·콘셉트·계정별 요약, 권한은 계정 단위로 확인(지운 글 오류로 표시 안 함·토큰 바꾸면 바로 다시)', async () => {

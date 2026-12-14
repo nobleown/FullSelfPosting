@@ -206,6 +206,8 @@ test('예약 추천 시간: 발행 화면에는 07:30·10:00·12:30·18:30·21:3
   assert.equal(r.status, 200);
   assert.deepEqual(r.body.times, ['07:30', '10:00', '12:30', '18:30', '21:30']);
   assert.ok(Array.isArray(r.body.hours) && ['mine', 'collected', 'none'].includes(r.body.source), '반응 좋은 시간 통계(성과 화면용)는 그대로');
+  assert.equal(typeof r.body.sample, 'number', '예약 화면에 "내 글 N개 기준"을 보여 주려고 표본 수도 내려 줌');
+  assert.ok(r.body.hours.every((h) => Number.isInteger(h) && h >= 0 && h <= 23), '0~23시 정수');
   assert.ok(r.body.times.every((t) => /^([01]\d|2[0-3]):[0-5]\d$/.test(t)), 'HH:MM 형식');
   assert.equal((await client().call('GET', '/api/insights/best-hours')).status, 401, '로그인 필요');
 });

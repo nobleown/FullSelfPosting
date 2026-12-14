@@ -1,5 +1,5 @@
 // 쇼핑 스레드 만들기 — 상품 발견 → 쿠팡 매칭 → 미디어 추가(AI 영상·이미지 제작 또는 미디어 불러오기) → 글 작성 → 발행
-import { api, esc, dt, ago, n, won, errorBox, busy, toast, modal, confirmBox, debounce, empty, icon, statusBadge, toKstInput, fromKstInput } from '../core.js';
+import { api, esc, dt, ago, n, won, errorBox, busy, toast, modal, confirmBox, debounce, empty, icon, statusBadge, toKstInput, fromKstInput, timeDial, timeSuggestions } from '../core.js';
 import { watermarkPanel, watermarkNote } from '../watermark.js';
 import { threadsHtml, bindPreviewMedia, openMedia } from '../threadsPreview.js';
 
@@ -1800,13 +1800,14 @@ async function stepPublish(env) {
     <div class="card"><div class="card-head"><h2>${ej ? '예약 시각 (KST)' : '발행 예정 시각 (KST)'}</h2></div>
       ${ej ? `<div class="alert info" style="margin-bottom:10px">원래 예약 <strong>${esc(dt(ej.scheduled_at))} KST</strong>을 고치는 중이에요. <strong>수정 저장</strong>을 누르면 새 예약을 만들지 않고 이 예약의 내용·시간이 바뀌어요.</div>` : ''}
       <div class="grid grid-2"><div class="field"><label>날짜</label><input class="input" type="date" id="date" value="${t0.slice(0, 10)}"></div>
-        <div class="field"><label>시간</label><input class="input" type="time" id="time" value="${t0.slice(11, 16)}" step="60"></div></div>
-      <div id="bestHours" style="margin-top:8px"></div>
+        <div class="field"><label>시간 (0~23시)</label><div id="timeDial"></div></div></div>
+      <div id="bestHours" style="margin-top:10px"></div>
       <div class="row" style="margin-top:14px">${ej
         ? `<button class="btn primary" id="sched" ${ready ? '' : 'disabled'}>${icon('calendar')}수정 저장</button><button class="btn" id="now" ${ready ? '' : 'disabled'}>고친 글 지금 올리기</button><button type="button" class="btn ghost" data-stop-edit>수정 그만두기</button>`
         : `<button class="btn primary" id="sched" ${ready ? '' : 'disabled'}>${icon('calendar')}예약 발행</button><button class="btn" id="now" ${ready ? '' : 'disabled'}>지금 올리기</button>`}</div>
       <div id="out" style="margin-top:10px"></div></div>
     ${pubs.length ? `<div class="card"><div class="card-head"><h2>이 상품의 발행 기록</h2><a class="btn sm" href="#/schedule">예약 관리</a></div><div class="stack">${pubs.map((x) => `<div class="row between"><span class="num">${dt(x.scheduled_at)}</span>${statusBadge(x.publication_status, x.status_label)}${x.permalink ? `<a href="${esc(x.permalink)}" target="_blank" rel="noopener">게시물 ↗</a>` : ''}</div>${x.last_error_message ? `<div class="hint" style="color:var(--bad)">${esc(x.last_error_message)}</div>` : ''}`).join('')}</div></div>` : ''}`;
+  const dial = timeDial(body.querySelector('#timeDial'), { value: t0.slice(11, 16) }); // 오전·오후 없이 0~23시, 맨 위 0·맨 아래 23에서 멈춤
   const go = (whenIso, label) => {
     const m = modal(`<div class="hint">${ej ? '예약 수정 확인' : '예약 전 확인'}</div><h2 style="margin:4px 0 12px">${ej ? (label === 'now' ? '고친 글을 지금 바로 올릴까요?' : '예약을 이렇게 바꿀까요?') : label === 'now' ? '지금 바로 올릴까요?' : '이 시간으로 예약할까요?'}</h2>${ej ? '<div class="hint" style="margin:-6px 0 10px">새 예약은 만들지 않아요. 원래 예약 1개가 이 내용·시간으로 바뀌어요.</div>' : ''}
       <div class="grid grid-2"><div class="card" style="padding:12px"><div class="hint">계정</div><b>${esc(accName())}</b></div><div class="card" style="padding:12px;margin:0"><div class="hint">발행 예정 시각</div><b>${label === 'now' ? '즉시' : `${dt(whenIso)} KST`}</b></div></div>
@@ -1827,7 +1828,7 @@ async function stepPublish(env) {
     });
   };
   body.querySelector('#sched').onclick = () => {
-    const when = fromKstInput(`${body.querySelector('#date').value}T${body.querySelector('#time').value}`);
+    const when = fromKstInput(`${body.querySelector('#date').value}T${dial.get()}`);
     if (new Date(when) < new Date(Date.now() - 60000)) { body.querySelector('#out').innerHTML = errorBox({ message: '지난 시각으로는 예약할 수 없어요.' }); return; }
     go(when, 'later');
   };
@@ -1838,22 +1839,8 @@ async function stepPublish(env) {
       try { await api.patch(`/products/${id}`, { draft: { editing_publication_id: Number(b.dataset.editJob) } }); window.dispatchEvent(new HashChangeEvent('hashchange')); } catch (x) { toast(x.message, 'bad'); }
     });
   });
-  // 예약 추천 시간(고정 시각): 누르면 가장 가까운 그 시각(오늘 또는 내일)으로
-  api.get('/insights/best-hours').then((bh) => {
-    const box = body.querySelector('#bestHours');
-    const times = (bh.times || []).filter((t) => /^([01]\d|2[0-3]):[0-5]\d$/.test(t));
-    if (!box || !times.length) return;
-    box.innerHTML = `<span class="hint">추천 시간:</span> ${times.map((t) => `<button type="button" class="btn sm" data-t="${t}">${t}</button>`).join(' ')}`;
-    box.querySelectorAll('[data-t]').forEach((b) => {
-      b.onclick = () => {
-        const [hh, mm] = b.dataset.t.split(':').map(Number);
-        const kst = new Date(Date.now() + 9 * 3600000);
-        if (kst.getUTCHours() * 60 + kst.getUTCMinutes() >= hh * 60 + mm) kst.setUTCDate(kst.getUTCDate() + 1);
-        body.querySelector('#date').value = kst.toISOString().slice(0, 10);
-        body.querySelector('#time').value = b.dataset.t;
-      };
-    });
-  }).catch(() => {});
+  // 위쪽 줄: 고정 추천 시간 · 아래 줄: 성과의 '반응이 좋은 시간' — 누르면 날짜·다이얼이 그 시각으로
+  timeSuggestions(body.querySelector('#bestHours'), (hhmm, date) => { body.querySelector('#date').value = date; dial.set(hhmm); });
   body.querySelectorAll('[name=acc]').forEach((r) => {
     r.onchange = async () => {
       await env.setAccount(r.value, { rerender: false });

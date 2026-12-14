@@ -1,4 +1,4 @@
-import { api, esc, dt, errorBox, busy, toast, empty, statusBadge, confirmBox, modal, toKstInput, fromKstInput } from '../core.js';
+import { api, esc, dt, errorBox, busy, toast, empty, statusBadge, confirmBox, modal, toKstInput, fromKstInput, timeDial, timeSuggestions } from '../core.js';
 import { threadsHtml, bindPreviewMedia } from '../threadsPreview.js';
 
 const EDIT_BTNS = [['media', '미디어 변경'], ['post', '본문 변경'], ['comment', '댓글 변경'], ['link', '쿠팡 링크 변경']];
@@ -65,9 +65,12 @@ export async function render({ el, setTitle }) {
         return;
       }
       if (b.dataset.act === 'resched') {
-        const m = modal(`<h2 style="margin-bottom:12px">게시 시간 변경 (KST)</h2><input class="input" type="datetime-local" id="nt" value="${toKstInput(b.dataset.at)}"><div id="me"></div><div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn" data-close>닫기</button><button class="btn primary" id="sv">저장</button></div>`);
+        const at = toKstInput(b.dataset.at);
+        const m = modal(`<h2 style="margin-bottom:12px">게시 시간 변경 (KST)</h2><div class="grid grid-2"><div class="field"><label>날짜</label><input class="input" type="date" id="nd" value="${at.slice(0, 10)}"></div><div class="field"><label>시간 (0~23시)</label><div id="nt"></div></div></div><div id="nb" style="margin-top:10px"></div><div id="me"></div><div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn" data-close>닫기</button><button class="btn primary" id="sv">저장</button></div>`);
+        const dial = timeDial(m.el.querySelector('#nt'), { value: at.slice(11, 16) }); // 오전·오후 없이 0~23시, 끝에서 멈춤
+        timeSuggestions(m.el.querySelector('#nb'), (hhmm, date) => { m.el.querySelector('#nd').value = date; dial.set(hhmm); });
         m.el.querySelector('#sv').onclick = async () => {
-          try { await api.post(`/publications/${idv}/reschedule`, { scheduled_at: fromKstInput(m.el.querySelector('#nt').value) }); m.close(); load(); } catch (x) { m.el.querySelector('#me').innerHTML = errorBox(x); }
+          try { await api.post(`/publications/${idv}/reschedule`, { scheduled_at: fromKstInput(`${m.el.querySelector('#nd').value}T${dial.get()}`) }); m.close(); load(); } catch (x) { m.el.querySelector('#me').innerHTML = errorBox(x); }
         };
         return;
       }

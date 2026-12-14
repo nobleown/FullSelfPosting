@@ -81,6 +81,8 @@ if (process.env.NODE_ENV !== 'test') workTick.extras.push(function metricsTick()
 if (process.env.NODE_ENV !== 'test') workTick.extras.push(function linkPrepTick() { return require('./services/linkprep').tick(); });
 // 예전에 저장한 영상을 무음 영상으로 조금씩 바꿈 (1분에 최대 3개)
 if (process.env.NODE_ENV !== 'test') workTick.extras.push(function silentVideoTick() { return require('./services/assets').backfillSilent(); });
+// 잠재고객 소통: 켜 둔 계정만 — 게시물 찾기·댓글 초안·한도 안에서 등록 (1분에 계정당 최대 댓글 1개)
+if (process.env.NODE_ENV !== 'test') workTick.extras.push(function engageTick() { return require('./services/engage').tick(); });
 // 상품 발굴: 주기마다 백그라운드로 한 바퀴 (기다리지 않음)
 if (process.env.NODE_ENV !== 'test') workTick.extras.push(function discoveryTick() { return require('./services/discovery').tick(); });
 

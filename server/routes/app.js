@@ -724,6 +724,19 @@ r.post('/daily/posts/:id/approve', auth.requireFeature('publish'), (req, res) =>
 r.post('/daily/posts/:id/cancel', (req, res) => res.json({ post: daily.cancelPost(uid(req), int(req.params.id)) }));
 r.post('/daily/posts/:id/resolve', (req, res) => res.json({ post: daily.resolveVerify(uid(req), int(req.params.id), req.body || {}) }));
 
+// 잠재고객 소통: 생활 고민·추천 요청 글을 찾아 맞춤 댓글 초안 → 승인/자동 등록 (하루 한도는 공식 한도의 70% 이내)
+const engage = require('../services/engage');
+r.get('/engage', (req, res) => res.json(engage.overview(uid(req))));
+r.put('/engage/:accountId', auth.requireFeature('publish'), (req, res) => res.json({ settings: engage.saveSettings(uid(req), int(req.params.accountId), req.body || {}), overview: engage.overview(uid(req)) }));
+r.post('/engage/:accountId/resume', auth.requireFeature('publish'), (req, res) => res.json({ settings: engage.resume(uid(req), int(req.params.accountId)) }));
+r.get('/engage/:accountId/items', (req, res) => res.json({ items: engage.items(uid(req), int(req.params.accountId)), usage: engage.usage(uid(req), int(req.params.accountId)) }));
+r.post('/engage/:accountId/find', auth.requireFeature('publish'), heavy('engage_find', (req) => req.params.accountId, async (req) => engage.find(uid(req), int(req.params.accountId))));
+r.post('/engage/items/:id/approve', auth.requireFeature('publish'), (req, res) => res.json({ item: engage.approve(uid(req), int(req.params.id), req.body || {}) }));
+r.post('/engage/items/:id/skip', (req, res) => res.json({ item: engage.skip(uid(req), int(req.params.id)) }));
+r.post('/engage/items/:id/done', (req, res) => res.json({ item: engage.markDone(uid(req), int(req.params.id)) }));
+r.post('/engage/items/:id/regen', auth.requireFeature('publish'), a(async (req, res) => res.json({ item: await engage.regen(uid(req), int(req.params.id)) })));
+r.post('/engage/items/:id/post', auth.requireFeature('publish'), a(async (req, res) => res.json(await engage.postItem(uid(req), int(req.params.id), { force: true }))));
+
 r.get('/publications', (req, res) => res.json({ items: publisher.list(uid(req)) }));
 r.post('/media/publish', auth.requireFeature('publish'), (req, res) => res.json({ publication: publisher.schedule(uid(req), int(req.body.product_id), req.body) }));
 r.post('/publications/:id/retry', (req, res) => res.json({ publication: publisher.retry(uid(req), int(req.params.id)) }));

@@ -10,7 +10,6 @@ const NAV = [
   { href: '#/drafts', icon: 'pen', label: '작업 목록' },
   { href: '#/schedule', icon: 'calendar', label: '예약 관리' },
   { href: '#/daily', icon: 'pen', label: '자동 일상글' },
-  { href: '#/engage', icon: 'user', label: '잠재고객 소통' },
   { href: '#/insights', icon: 'chart', label: '성과' },
   { group: '설정' },
   { href: '#/connections', icon: 'plug', label: 'API 연결' },
@@ -21,7 +20,7 @@ const BOTTOM = [
   { href: '#/', icon: 'home', label: '홈', match: /^#\/?$/ },
   { href: '#/create', icon: 'spark', label: '만들기', match: /^#\/(create|work)/ },
   { href: '#/discover', icon: 'fire', label: '발굴', match: /^#\/(discover|threads)$/ },
-  { href: '#/schedule', icon: 'calendar', label: '예약', match: /^#\/(schedule|daily|engage)/ },
+  { href: '#/schedule', icon: 'calendar', label: '예약', match: /^#\/(schedule|daily)/ },
   { href: '#/connections', icon: 'plug', label: '설정', match: /^#\/(connections|me|admin)/ },
 ];
 
@@ -33,7 +32,6 @@ const ROUTES = [
   [/^#\/(?:work\/(\d+)(?:\/\w+)?|stage\/\w+)$/, () => import('./pages/redirect.js'), ['id']],
   [/^#\/schedule$/, () => import('./pages/schedule.js')],
   [/^#\/daily$/, () => import('./pages/daily.js')],
-  [/^#\/engage$/, () => import('./pages/engage.js')],
   [/^#\/insights$/, () => import('./pages/insights.js')],
   [/^#\/connections$/, () => import('./pages/connections.js')],
   [/^#\/me$/, () => import('./pages/me.js')],

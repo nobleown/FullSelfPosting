@@ -1429,7 +1429,8 @@ async function runProbeHooks(runId) {
 
 /**
  * 본문 작성 점검 (2026-12-11 자연스러운 글 개편): 상품 하나로 새 방식(장면 → 3개 → 다듬기 → Claude 심사)을 돌려 로그로만 보여 주고,
- * 저장돼 있던 초안·단계·학습 기록은 그대로 되돌린다. Threads 에 게시하지 않는다. DEMO_RUN=probewrite<ID>:<상품명 일부>
+ * 저장돼 있던 초안·단계·학습 기록은 그대로 되돌린다. Threads 에 게시하지 않는다. DEMO_RUN=probewrite<ID>:<상품명 일부>[:<강조할 포인트>]
+ * 강조할 포인트를 주면 그 말을 넣어 "안 써 본" 설정으로 한 번만 돌린다(비용 절약).
  */
 async function runProbeWrite(runId) {
   const done = db.one("SELECT value FROM settings WHERE key = 'demo_run'");
@@ -1438,6 +1439,7 @@ async function runProbeWrite(runId) {
     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`, db.S({ id: runId, at: db.now() }), db.now());
   const writer = require('./services/writer');
   const arg = runId.split(':')[1] || '본뜨,손발,손도장,발도장,핸드프린,핸드캐스팅,석고,손바닥';
+  const extra = runId.split(':').slice(2).join(':').trim();
   const ready = "archived = 0 AND json_extract(affiliate, '$.shorten_url') IS NOT NULL";
   let p = /^#\d+$/.test(arg) ? db.one(`SELECT * FROM products WHERE id = ? AND ${ready}`, Number(arg.slice(1))) : null;
   for (const k of /^#/.test(arg) ? [] : arg.split(',')) {
@@ -1458,10 +1460,11 @@ async function runProbeWrite(runId) {
   const fbMax = db.one('SELECT MAX(id) m FROM writer_feedback')?.m || 0;
   try {
     // 이 상품에 저장된 실사용 설정으로 먼저, 비교용으로 반대 설정으로 한 번 더 (점검 비용은 상품 한도와 별도)
-    for (const used of [!!old.actually_used, !old.actually_used]) {
+    for (const used of extra ? [false] : [!!old.actually_used, !old.actually_used]) {
       const tag = used ? 'used' : 'notused';
       try {
-        const d = await writer.generate(p.owner_id, p.id, { actually_used: used });
+        const d = await writer.generate(p.owner_id, p.id, { actually_used: used, ...(extra ? { extra } : {}) });
+        if (extra) log(`probewrite [${tag}] 강조할 포인트`, extra, '| 핵심어', writer.keyTerms(extra).join('·'), '| 보정 후 후보 중 핵심 표현이 든 수', d.candidates.filter((c) => !c.issues.some((m) => m.includes('강조할 포인트가 빠졌어요'))).length, '/', d.candidates.length);
         log(`probewrite [${tag}] 작성`, d.generated_by, '| 심사', d.quality?.judge, '| 비용', d.cost_krw, '원 | 다듬음', d.quality?.polished, '/', d.quality?.written, '| 서버 줄 맞춤', d.shape?.fixed_by || '없음');
         d.candidates.forEach((c, i) => log(`probewrite [${tag}] new${i + 1} ${c.score ?? '-'}점 ${c.scores ? JSON.stringify(c.scores) : ''}${c.polished ? ' 다듬음' : ''}${c.ok ? '' : ` 문제: ${[c.fail, ...(c.issues || [])].filter(Boolean).join(' / ')}`} | 장면: ${c.scene || '-'} | ${short(c.text, 300)} | 댓글줄: ${c.comment || '-'}${c.comment_ok === false ? '(경고)' : ''}`));
         log(`probewrite [${tag}] 첫 댓글 후보`, short((d.comment_hook_options || []).map((h) => `${h.text}(${h.score ?? '-'})`).join(' / '), 300));

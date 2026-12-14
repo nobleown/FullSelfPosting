@@ -1243,6 +1243,90 @@ test('마지막 줄 클로징 후킹 (2026-12-14): 감상·설명으로 끝나�
   assert.equal(hooks.closingKey('이 매트는 진짜 갖고 싶음ㅋㅋ!'), '고싶음', 'ㅋㅋ·문장부호는 빼고 끝말');
 });
 
+test('강조할 포인트 (2026-12-14): 적은 말의 핵심 표현이 후보마다 들어가게 — 지시문 필수 조건 · 빠진 후보는 한 번 더 고쳐 넣기 · 그래도 빠지면 경고와 감점 · 그 줄의 전해 들은 투는 허용', async () => {
+  const U = OWNER;
+  // 핵심어 뽑기: 조사·서술어는 떼고 명사 위주 (사용자가 적은 실제 문장)
+  assert.deepEqual(writer.keyTerms('재난 전문가가 가방에 꼭 넣어둔다는 이 것'), ['재난', '전문가', '가방']);
+  assert.deepEqual(writer.keyTerms('혼자 논다, 집중력, 질리지 않음'), ['혼자', '집중력']);
+  assert.deepEqual(writer.keyTerms(''), []);
+  assert.deepEqual(writer.keyTerms('이 것 꼭'), []);
+  // 빠짐 확인: 3개 이하면 전부 있어야 통과, 3글자 이상은 끝 글자 하나 빼고도 인정(집중력→집중)
+  assert.deepEqual(writer.keyMissing('재난 전문가들은 가방에 이걸 넣어둔대', ['재난', '전문가', '가방']), []);
+  assert.deepEqual(writer.keyMissing('전문가들은 가방에 이걸 넣어둔대', ['재난', '전문가', '가방']), ['재난']);
+  assert.deepEqual(writer.keyMissing('혼자서도 집중이 잘 돼', ['혼자', '집중력']), []);
+  assert.deepEqual(writer.keyMissing('아무 말', []), []);
+  // 서버 검사: 빠지면 참고 경고(KEYPOINT_MISSING, 탈락 아님) · 사용자가 적은 말이 든 줄의 전해 들은 투는 허용, 다른 줄의 전해 들은 투는 그대로 탈락
+  const ctx = { shape: { lines: 3, max: 100, minLines: 2, maxLines: 4 }, tone: '친근한 반말', actuallyUsed: false, copyRefs: [], recentFirst: [], ownBodies: [], story: true, closing: false, keyTerms: ['재난', '전문가', '가방'] };
+  const hear = '재난 전문가들은 가방에 꼭 넣어둔대\n나는 손전등 건전지가 항상 걱정이었음\n이런 건 하나쯤 있으면 마음이 놓일 듯';
+  const withKey = writer.screenCandidate(hear, ctx, { fit: false });
+  assert.ok(!withKey.fatal.some((i) => i.code === 'AI_HEARSAY') && !withKey.soft.some((i) => i.code === 'KEYPOINT_MISSING'), JSON.stringify(withKey));
+  assert.ok(writer.screenCandidate(hear, { ...ctx, keyTerms: [] }, { fit: false }).fatal.some((i) => i.code === 'AI_HEARSAY'), '강조 포인트가 없으면 전해 들은 투는 그대로 탈락');
+  assert.ok(writer.screenCandidate(`${hear}\n주방 선반도 좋대`, ctx, { fit: false }).fatal.some((i) => i.code === 'AI_HEARSAY'), '사용자 말이 없는 줄의 전해 들은 투는 탈락');
+  const lost = writer.screenCandidate('손전등 건전지가 항상 걱정이었음\n비상용 라디오가 하나 있으면 좋겠다 싶음\n집에 하나 두면 마음이 놓일 듯', ctx, { fit: false });
+  assert.ok(lost.soft.some((i) => i.code === 'KEYPOINT_MISSING' && i.message.includes('재난·전문가·가방')) && !lost.fatal.some((i) => i.code === 'KEYPOINT_MISSING'), JSON.stringify(lost));
+
+  // 글 작성: 사용자가 적은 말이 지시문·다듬기·심사에 전달되고, 빠진 후보는 한 번 더 고쳐 넣음
+  db.run('UPDATE budget_ledger SET product_id = NULL WHERE product_id = ?', productId);
+  creds.save(U, 'anthropic', { api_key: 'sk-ant-test-key-0123456789' });
+  const EXTRA = '재난 전문가가 가방에 꼭 넣어둔다는 이 것';
+  const reply = (obj) => json(200, { id: 'm', type: 'message', role: 'assistant', model: 'claude-sonnet-5-5', stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify(obj) }], usage: { input_tokens: 2000, output_tokens: 500 } });
+  const without = ['정전 나면 제일 무서운 게 깜깜한 거래서 걱정이었음\n손전등은 꼭 필요할 때 건전지가 없더라\n전기 없이 도는 라디오가 있다니 신기함', '캠핑 간다는 친구가 짐이 많아 고민이라 했음\n손으로 돌려 쓰는 비상 라디오가 있다니까\n불 켜지는 거면 나도 갖고 싶음', '등산 가는 엄마가 가방 무겁다고 맨날 투덜댐\n랜턴이랑 라디오를 따로 챙기느라 더 그런 거거든\n작은 거 하나로 끝나면 나도 갖고 싶음'];
+  const withKey2 = ['재난 전문가 가방에 꼭 들어 있다는 그거 있잖아\n손으로 돌려서 충전하는 라디오라는데\n이건 우리 집에도 하나 있어야 할 듯', '재난 전문가가 가방에 꼭 넣는 게 뭔가 했더니\n돌려서 불도 켜지는 비상 라디오였음\n이런 건 하나쯤 두고 싶음', '재난 전문가들 가방에 이게 들어 있다니까\n전기 없어도 라디오가 나온다는 거지\n나도 현관에 하나 두고 싶네'];
+  const run = async (polishFixes, writeTexts = without) => {
+    const calls = { write: [], polish: [], judge: [] };
+    const mk = mockFetch([
+      [/api\.anthropic\.com\/v1\/messages/, (u, o) => {
+        const text = JSON.parse(o.body).messages[0].content;
+        if (text.startsWith('Threads 쇼핑 게시물 본문')) { calls.write.push(text); return reply({ candidates: writeTexts.map((t, i) => ({ scene: `장면${i}`, angle: '각도', text: t, comment: '재난 대비 라디오 여기 있음' })), topic: '비상 라디오' }); }
+        if (text.includes('[다듬을 후보]')) {
+          calls.polish.push(text);
+          const fix = polishFixes && text.includes('[꼭]');
+          const rows = [...text.split('[다듬을 후보]')[1].matchAll(/^(\d+)\) (.*) \(\d+자\)$/gm)]; // 받은 후보만큼 돌려줌 (보정 단계는 빠진 후보만 옴)
+          return reply({ items: rows.map((m) => ({ n: Number(m[1]), text: fix ? withKey2[Number(m[1]) - 1] : m[2].replace(/ ⏎ /g, '\n') })) });
+        }
+        if (text.includes('[본문 후보]')) {
+          calls.judge.push(text);
+          const block = text.split('[본문 후보]')[1].split('[첫 댓글 첫 줄 후보]');
+          return reply({ posts: [...block[0].matchAll(/^(\d+)\) (.*)$/gm)].map((m) => ({ n: Number(m[1]), hook: 16, natural: 30, relevance: 13, click: 12, fresh: 8, trend: 3, fail: '', note: '' })), comments: [] });
+        }
+        return json(400, { type: 'error', error: { type: 'invalid_request_error', message: 'unexpected' } });
+      }],
+      [/generativelanguage\.googleapis\.com/, () => json(400, { error: { message: 'unexpected' } })],
+    ]);
+    try { return { d: await writer.generate(U, productId, { persona: { tone: '친근한 반말' }, extra: EXTRA }), calls }; } finally { mk.restore(); }
+  };
+  // 1) 처음엔 3개 다 빠졌지만 보정 한 번으로 모두 들어감
+  const a = await run(true);
+  const wp = a.calls.write[0];
+  assert.ok(wp.includes(`[사용자 요청 — 3개 후보 모두 반드시 반영] "${EXTRA}"`) && wp.includes('핵심 표현(재난·전문가·가방)을 본문 안에 사용자가 적은 그대로 넣기'), wp);
+  assert.ok(wp.includes('이 말이 든 줄은 "~다는"·"~대" 같은 전해 들은 투여도 괜찮아요(그 줄만 예외)'), '그 줄만 전해 들은 투 예외');
+  assert.deepEqual([a.calls.write.length, a.calls.polish.length, a.calls.judge.length], [1, 2, 1], '작성 → 다듬기 → 강조 포인트 보정 → 심사');
+  assert.ok(!a.calls.polish[0].includes('[꼭]') && a.calls.polish[0].includes('핵심 표현(재난·전문가·가방)이 빠진 후보'), '다듬기에도 알려 줌');
+  assert.ok(a.calls.polish[1].includes('[꼭] 사용자가 적은 강조 포인트'), '보정 단계는 꼭');
+  assert.ok(a.calls.judge[0].includes('[사용자가 직접 적은 강조 포인트') && a.calls.judge[0].includes('재난·전문가·가방') && a.calls.judge[0].includes('강조 포인트 빠짐'), '심사에도 알려 줌');
+  assert.equal(a.d.candidates.length, 3);
+  for (const c of a.d.candidates) assert.ok(c.text.includes('재난 전문가') && c.text.includes('가방') && !c.issues.some((m) => m.includes('강조할 포인트')), c.text + JSON.stringify(c.issues));
+  assert.ok(a.d.post_text.includes('재난 전문가'), '고른 본문에도 들어 있음');
+  // 2) 강조 포인트를 안 적으면 아무것도 바뀌지 않음 (지시문·다듬기 1번)
+  const mk0 = mockFetch([
+    [/api\.anthropic\.com\/v1\/messages/, (u, o) => { const text = JSON.parse(o.body).messages[0].content; return text.startsWith('Threads 쇼핑 게시물 본문') ? (mk0.p = text, reply({ candidates: without.map((t, i) => ({ scene: `장면${i}`, angle: '각도', text: t, comment: '여기 있음' })), topic: 'x' })) : json(400, { type: 'error', error: { type: 'invalid_request_error', message: 'stop' } }); }],
+    [/generativelanguage\.googleapis\.com/, () => json(400, { error: { message: 'unexpected' } })],
+  ]);
+  try { await writer.generate(U, productId, { persona: { tone: '친근한 반말' } }); } finally { mk0.restore(); }
+  assert.ok(!mk0.p.includes('[사용자 요청') && !mk0.p.includes('강조할 포인트'), '적지 않으면 지시문에 안 들어감');
+  // 3) 보정으로도 못 고치면: 핵심 표현이 든 후보가 먼저 보이고, 빠진 후보는 경고 + 감점
+  db.run('UPDATE budget_ledger SET product_id = NULL WHERE product_id = ?', productId);
+  const mixed = [without[0], withKey2[1].replace('재난 전문가가', '재난 전문가들이'), without[2]];
+  const b = await run(false, mixed);
+  assert.equal(b.d.candidates[0].text.includes('재난 전문가'), true, '핵심 표현이 든 후보가 첫째');
+  const miss = b.d.candidates.filter((c) => !c.text.includes('재난 전문가'));
+  assert.equal(miss.length, 2, JSON.stringify(b.d.candidates.map((c) => [c.text, c.score, c.issues, c.ok])));
+  for (const c of miss) assert.ok(c.issues.some((m) => m.includes('강조할 포인트가 빠졌어요: 재난·전문가')) && c.score === 82 - writer.KEY_PENALTY, JSON.stringify(c)); // 심사 점수 합계 82
+  assert.equal(b.d.candidates[0].score, 82, '들어간 후보는 감점 없음');
+  assert.ok(b.d.human_check.issues.every((i) => i.code !== 'KEYPOINT_MISSING'), 'AI 느낌 검사 목록에는 섞지 않음');
+  creds.remove(U, 'anthropic');
+});
+
 test('첫 댓글 링크는 1줄만 · 본문과 이어지는 댓글: 예전 3줄 링크 정리, "~네서 본" 목격 표현 감지, 예시 댓글 줄', () => {
   const writer = require('../server/services/writer');
   const link = 'https://link.coupang.com/a/jrIMB8a3jw';

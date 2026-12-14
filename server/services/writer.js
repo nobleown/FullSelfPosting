@@ -375,6 +375,36 @@ function findFakeReview(text, { attributed = false } = {}) {
 /** 전해 들은 말투가 리뷰를 출처로 말하는 줄에만 있나 */
 const hearsayOnlyAttributed = (text) => { const at = reviewLines(text); return String(text || '').split('\n').every((l, i) => !humanize.hearsay(l) || at.has(i)); };
 
+/**
+ * 사용자가 "강조할 포인트·추가 요청"에 적은 말의 핵심어 (2026-12-14: '재난 전문가가 가방에 꼭 넣어둔다는 이 것'을 적었는데 후보 3개에 '재난 전문가'가 하나도 안 들어간 문제).
+ * 조사·서술어를 떼고 명사 위주로 뽑아, 후보 본문에 실제로 들어 있는지 서버가 확인한다. 예) '재난 전문가가 가방에 꼭 넣어둔다는 이 것' → 재난·전문가·가방
+ */
+const KEY_STOP = new Set(['이것', '그것', '저것', '이거', '그거', '저거', '이건', '그건', '이런', '그런', '저런', '정말', '진짜', '너무', '아주', '제일', '가장', '같은', '있는', '하는', '되는', '위한', '대한', '통해', '그냥', '약간', '조금', '많이', '항상', '우리', '나도', '내가']);
+const KEY_PARTICLE = /(?:에서는|에서도|으로는|으로도|에서|으로|에게|한테|이라는|라는|이라고|라고|까지|부터|보다|처럼|만큼|에는|에도|이나|이랑|은|는|이|가|을|를|에|의|도|로|와|과|만|랑)$/u;
+const KEY_PREDICATE = /(?:다|요|죠|네|지|않음|없음|있음|같음|싫음)$/u;
+function keyTerms(extra) {
+  const out = [];
+  for (const raw of String(extra || '').match(/[가-힣A-Za-z0-9]{2,}/gu) || []) {
+    let t = raw;
+    const stripped = t.replace(KEY_PARTICLE, '');
+    if ([...stripped].length >= 2) t = stripped;
+    if (KEY_STOP.has(t) || KEY_PREDICATE.test(t) || /^\d+$/.test(t)) continue;
+    if (!out.includes(t)) out.push(t);
+    if (out.length >= 5) break;
+  }
+  return out;
+}
+/** 본문에 이 핵심어가 있는가 (3글자 이상은 끝 글자를 빼고도 인정: 집중력→집중, 전문가→전문) */
+const hasKeyTerm = (text, term) => { const t = String(text || ''); const n = [...term].length; return t.includes(term) || (n >= 3 && t.includes([...term].slice(0, n - 1).join(''))); };
+/** 빠진 핵심어 목록. 핵심어가 3개 이하면 전부, 더 많으면 70% 이상 있어야 통과 */
+function keyMissing(text, terms) {
+  if (!terms?.length) return [];
+  const miss = terms.filter((x) => !hasKeyTerm(text, x));
+  return miss.length <= (terms.length <= 3 ? 0 : Math.floor(terms.length * 0.3)) ? [] : miss;
+}
+/** 전해 들은 말투가 사용자가 적은 말이 든 줄에만 있으면 허용 (그 말을 쓰라고 한 건 사용자이므로) */
+const hearsayOnlyInKeyLines = (text, terms) => String(text || '').split('\n').every((l) => !humanize.hearsay(l) || terms.some((x) => hasKeyTerm(l, x)));
+
 function hasDisclosure(text, disclosure) {
   const t = String(text || '');
   return t.includes(disclosure) || (/쿠팡\s*파트너스/.test(t) && /수수료/.test(t));
@@ -625,6 +655,7 @@ function pickReferences(ownerId, productId, ids, pl = null) {
 const CANDIDATES = 3;      // 작성 후보 수 (5개 → 3개)
 const SHOW_CANDIDATES = 3; // 화면에 보여 줄 후보 (첫 줄 유형이 겹치지 않게)
 const PASS_SCORE = 90;
+const KEY_PENALTY = 25;    // 사용자가 적은 강조 포인트가 빠진 후보 감점
 const PROBE_LEFT_KRW = 150; // 운영 점검 1회 글 작성 여유분 (작성·다듬기·심사 약 50원)
 const RUBRIC = { hook: 20, natural: 35, relevance: 15, click: 15, fresh: 10, trend: 5 };
 // 후보를 바로 빼는 문제 (점수와 상관없이)
@@ -686,7 +717,10 @@ function screenCandidate(text, ctx, { fit = true } = {}) {
   if (fit && shapeIssues(t, ctx.shape).length) { t = fitShape(t, ctx.shape); shaped = 'server'; }
   const issues = [...shapeIssues(t, ctx.shape), ...humanize.detect(t, { tone: ctx.tone, refs: ctx.copyRefs, recentFirst: ctx.recentFirst }).issues]
     .filter((i) => !(ctx.forced && i.code === 'AI_REPEAT_FRAME')) // 사용자가 포맷을 직접 고른 경우엔 같은 틀이 의도
-    .filter((i) => !(ctx.reviews && i.code === 'AI_HEARSAY' && hearsayOnlyAttributed(t))); // 리뷰를 넣은 글: "후기 보니까 ~래"는 출처가 있는 말
+    .filter((i) => !(ctx.reviews && i.code === 'AI_HEARSAY' && hearsayOnlyAttributed(t))) // 리뷰를 넣은 글: "후기 보니까 ~래"는 출처가 있는 말
+    .filter((i) => !(ctx.keyTerms?.length && i.code === 'AI_HEARSAY' && hearsayOnlyInKeyLines(t, ctx.keyTerms))); // 사용자가 적은 강조 포인트가 든 줄
+  const lost = keyMissing(t, ctx.keyTerms);
+  if (lost.length) issues.push({ code: 'KEYPOINT_MISSING', message: `강조할 포인트가 빠졌어요: ${lost.join('·')}` }); // 참고 경고 + 점수 감점(순위에서 뒤로)
   if (ctx.story) {
     // 모바일 스레드에서 보기 좋게: 3~4줄(최대 4줄), 한 줄은 한 호흡 (바로 빼지는 않고 참고 경고 + 순위)
     const ls = bodyLines(t);
@@ -738,7 +772,7 @@ function polishSchema(kind) {
   }
   return { type: 'OBJECT', required: ['items'], properties: { items: { type: 'ARRAY', items: { type: 'OBJECT', required: ['n', 'text'], properties: { n: { type: 'INTEGER' }, text: { type: 'STRING' } } } } } };
 }
-async function polish(ownerId, provider, { cands, shape, tone, actuallyUsed, reviews, story = false, closing = false }) {
+async function polish(ownerId, provider, { cands, shape, tone, actuallyUsed, reviews, story = false, closing = false, keyPoints = '', keyWords = [], mustKey = false }) {
   const prompt = [
     `아래 Threads 쇼핑 글 후보를 소리 내 읽듯 하나씩 읽고, 사람이 쓴 것처럼 어색한 곳만 고쳐 주세요. 새로 쓰지 말고 장면·${story ? '인물·' : ''}내용·입장은 그대로 두세요.${story ? ' 줄 나눔은 모바일 스레드에서 보기 좋게 3~4줄(최대 4줄, 문장·구절이 끝나는 자연스러운 곳에서 끊고, 한 줄은 한 호흡인 25자 안팎)로만 맞추고 그 밖엔 그대로 두세요.' : ' 줄 나눔도 그대로 두세요.'}`,
     '',
@@ -747,6 +781,7 @@ async function polish(ownerId, provider, { cands, shape, tone, actuallyUsed, rev
     '- 억지로 끼운 단어·유행어, 앞뒤 줄이 안 이어지는 곳, 번역투',
     ...(story ? ['- 인물이 한 말을 "~다고 함"·"~이래"·"~다더라"처럼 전해 들은 투로 옮긴 곳 → 아는 사정을 말하듯("허리 아프다고 맨날 그러시거든"·"투덜대거든"·"물어봄")'] : []),
     ...(closing ? [`- 마지막 줄이 단순 감상·상황 설명·특징 요약(예: "~가 갑자기 떠오름"·"~가 꽤 좋네")이면 → 마지막 줄 한 줄만, 읽은 사람이 갖고 싶거나 어디서 살 수 있는지 궁금해지게 짧은 일상 반말로(소유욕·뒤늦은 발견·사회적 비교·불편함 해소·감탄과 반전·자기합리화·궁금증 중 장면에 맞는 하나. 광고성 말·구매 강요·꾸며낸 체험담 금지${actuallyUsed ? '' : ', 써 본 척 금지'}). 이미 그런 줄이면 그대로`] : []),
+    ...(keyWords.length ? [`- ${mustKey ? '[꼭] ' : ''}사용자가 적은 강조 포인트 "${keyPoints}"의 핵심 표현(${keyWords.join('·')})이 빠진 후보 → 장면·인물·줄 수는 그대로 두고, 그 표현을 사용자가 적은 그대로 본문에 자연스럽게 넣기(한 줄을 바꾸거나 첫 줄로). 그 표현이 든 줄은 "~다는"·"~대" 같은 전해 들은 투여도 그대로 두기(사용자가 직접 적은 말). 이미 들어 있으면 그대로`] : []),
     '- 이유 없이 붙은 ㅋㅋ·ㅠㅠ·이모지 → 빼기',
     actuallyUsed
       ? '- 시점이 오락가락하는 곳 → 한 시점으로'
@@ -798,6 +833,7 @@ async function judge(ownerId, provider, { posts, comments, facts, tone, actually
     `[상품] ${facts.name}`,
     `[확인된 특징] ${facts.features || '(상품명 범위만)'}`,
     facts.reviews ? `[쿠팡 베스트 리뷰 요지 — 본문은 이 리뷰를 기초로 써야 해요. 리뷰와 상관없는 내용 위주면 상품 연관성 감점. "후기 보니까 ~래요"처럼 리뷰를 출처로 전한 구매자 경험은 지어낸 경험이 아니에요] ${facts.reviews}` : '',
+    facts.keyPoints ? `[사용자가 직접 적은 강조 포인트 — 본문에 이 말의 핵심 표현${facts.keyWords.length ? `(${facts.keyWords.join('·')})` : ''}이 드러나야 해요. 빠졌거나 다른 이야기면 relevance 5점 이하, note 에 "강조 포인트 빠짐". 이 말이 든 줄의 전해 들은 투("~다는"·"~대")는 사용자가 쓴 말이라 감점·탈락 사유가 아니에요] ${facts.keyPoints}` : '',
     `[말투 설정] ${tone}`,
     `[작성자 실사용] ${actuallyUsed ? '써 봄(작성자가 실제로 써 봤다고 체크함 — 1인칭 사용 경험은 정상이고 탈락 사유가 아님)' : '써 보지 않음(사용 경험을 지어내면 탈락. 보자마자 반응·고민 해결로 쓴 글이 정상)'}`,
     insight?.summary ? `[요즘 반응 좋은 글의 공통점] ${insight.summary}` : '',
@@ -918,7 +954,8 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
     ...Object.values(PATTERNS).flatMap((x) => x.ex.map((e) => e.replace(/⏎/g, '\n'))), ...(bestReviews ? bestReviews.items.flatMap((r) => [r.headline, r.text]).filter(Boolean) : [])];
   // 본문 지시문 (2026-12-11 사용자 피드백 "어색하고 억지로 단어를 끼워 넣은 듯" → 짧게 다시 씀).
   // 무엇을 쓸지(상품·포인트 1~2개·장면·입장)만 말하고, 첫 줄 유형 목록·끝맺음 규칙·트렌드 목록은 뺐다. 규칙은 서버 검사·다듬기·심사가 지킨다.
-  const keyPoints = String(extra || '').trim();
+  const keyPoints = String(extra || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+  const keyWords = keyTerms(keyPoints); // 후보 본문에 꼭 들어가야 할 핵심어 (2026-12-14)
   const register = humanize.toneOf(per.tone).register;
   // 첫 댓글 첫 줄 예시: 인물 이야기면 인물을 이어받는 문장(써 봤을 땐 본 걸, 안 써 봤을 땐 고민·발견을), 아니면 좋은 예 한 가지
   const commentEx = useStory ? COMMENT_PAIR_EX[actually_used ? 'used' : 'notused'][register] || COMMENT_PAIR_EX[actually_used ? 'used' : 'notused'].banmal
@@ -929,7 +966,8 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
     `Threads 쇼핑 게시물 본문 ${CANDIDATES}개를 한국어로 써 주세요. ${useStory ? '주변 사람과 있었던 일상 이야기로 시작해 제품이 궁금해지게 만드는, 친구한테 말하듯 쓴 짧은 글이요.' : '친구한테 말하듯 사람이 툭 적은 짧은 글이요.'}`,
     '',
     `[상품] ${f.name}`,
-    keyPoints ? `[강조할 포인트 — 사용자가 직접 적음, 가장 먼저 반영] ${keyPoints}` : '',
+    keyPoints ? `[사용자 요청 — ${CANDIDATES}개 후보 모두 반드시 반영] "${keyPoints}"` : '',
+    keyPoints ? `- 이 말의 핵심 표현${keyWords.length ? `(${keyWords.join('·')})` : ''}을 본문 안에 사용자가 적은 그대로 넣기. 다른 말로 바꾸거나 빼지 않기. 장면·인물도 이 말에 맞춰 정하기(말에 사람·출처가 나오면 그 이야기로).\n- 사용자가 직접 적은 표현이라, 이 말이 든 줄은 "~다는"·"~대" 같은 전해 들은 투여도 괜찮아요(그 줄만 예외).` : '',
     ...(bestReviews ? reviewsSvc.prompt(bestReviews, { actuallyUsed: actually_used }) : [
       features.length ? `[특징] ${features.slice(0, 5).join(' / ')} — 이 중 1~2개만, 평소 쓰는 말로 바꿔서(예: 월넛 → 나무, 접이식 → 접히는). 설명서 말을 그대로 옮기지 않기` : '[특징] 상품명에서 알 수 있는 범위만, 평소 쓰는 말로(예: 월넛 → 나무, 접이식 → 접히는)',
       info?.target_users?.length ? `[잘 맞는 사람] ${info.target_users.slice(0, 3).join(' / ')}` : '',
@@ -985,7 +1023,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   const remaining = () => capLeft() - spent();
   // 남은 금액이 Claude 1회 비용(약 40원)보다 적으면 저가 모델(Gemini)로 작성
   const writerProvider = left < 40 ? 'gemini' : pickWriter(ownerId);
-  const ctx = { shape, tone: per.tone, actuallyUsed: actually_used, copyRefs, recentFirst, ownBodies, forced, reviews: !!bestReviews, story: useStory, closing, recentClosings };
+  const ctx = { shape, tone: per.tone, actuallyUsed: actually_used, copyRefs, recentFirst, ownBodies, forced, reviews: !!bestReviews, story: useStory, closing, recentClosings, keyTerms: keyWords };
   const r1 = await callWriter(ownerId, writerProvider, { system, prompt });
   costs.push({ ...r1, note: '후보 작성' });
   const first = rawCandidates(r1.json).slice(0, CANDIDATES);
@@ -997,7 +1035,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   const polishNeed = writerProvider === 'claude' ? 15 : (settings.getSection('budget').gemini_call_krw || 0);
   if (remaining() >= polishNeed) {
     try {
-      const pr = await polish(ownerId, writerProvider, { cands: first, shape, tone: per.tone, actuallyUsed: actually_used, reviews: !!bestReviews, story: useStory, closing });
+      const pr = await polish(ownerId, writerProvider, { cands: first, shape, tone: per.tone, actuallyUsed: actually_used, reviews: !!bestReviews, story: useStory, closing, keyPoints, keyWords });
       costs.push({ ...pr, note: '후보 다듬기' });
       texts = texts.map((t, i) => {
         const nt = pr.texts[i];
@@ -1009,6 +1047,23 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
         return nt;
       });
     } catch (e) { console.warn(`[writer] 후보 다듬기 실패 #${productId}: ${e.code || e.message}`); }
+  }
+  // 2-2) 강조 포인트 보정: 적은 말의 핵심 표현이 빠진 후보만 한 번 더 고쳐 넣는다 (장면·줄 수는 그대로)
+  if (keyWords.length) {
+    const idx = texts.map((t, i) => (keyMissing(screenCandidate(t, ctx, { fit: false }).text, keyWords).length ? i : -1)).filter((i) => i >= 0);
+    if (idx.length && remaining() >= polishNeed) {
+      try {
+        const kr = await polish(ownerId, writerProvider, { cands: idx.map((i) => ({ ...first[i], text: texts[i] })), shape, tone: per.tone, actuallyUsed: actually_used, reviews: !!bestReviews, story: useStory, closing, keyPoints, keyWords, mustKey: true });
+        costs.push({ ...kr, note: '강조 포인트 보정' });
+        idx.forEach((i, k) => {
+          const nt = kr.texts[k];
+          if (!nt || nt === texts[i]) return;
+          const was = screenCandidate(texts[i], ctx, { fit: false });
+          const now = screenCandidate(nt, ctx, { fit: false });
+          if (keyMissing(now.text, keyWords).length < keyMissing(was.text, keyWords).length && now.fatal.length <= was.fatal.length) { texts[i] = nt; polished[i] = true; }
+        });
+      } catch (e) { console.warn(`[writer] 강조 포인트 보정 실패 #${productId}: ${e.code || e.message}`); }
+    }
   }
   // 3) 최종 검사: 모양·전언·댓글 유도·베끼기·AI 상투어·경험 조작·최근 100개 글과 중복 → 후보끼리 중복
   let all = [];
@@ -1030,7 +1085,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   if (!hooksAll.length) hooksAll = rawCommentHooks(r1.json).map((h) => ({ post: null, angle: h.angle, ...screenCommentHook(h.text, hookCtx) }));
   // 4) 심사 (Claude 우선): 검사를 통과한 후보만
   const judgeProvider = pickJudge(ownerId);
-  const facts = { name: f.name, features: features.slice(0, 8).join(' / '), reviews: bestReviews ? bestReviews.items.slice(0, 5).map((r) => (r.headline || r.text).slice(0, 60)).join(' / ') : '' };
+  const facts = { name: f.name, keyPoints, keyWords, features: features.slice(0, 8).join(' / '), reviews: bestReviews ? bestReviews.items.slice(0, 5).map((r) => (r.headline || r.text).slice(0, 60)).join(' / ') : '' };
   let judged = false;
   let judgeModel = null;
   const posts = all.filter((c) => !c.fatal.length);
@@ -1044,6 +1099,8 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
       judgeModel = j.model; judged = true;
       const scored = applyScores(posts, j.json?.posts);
       all = all.map((c) => scored[posts.indexOf(c)] || c);
+      // 강조 포인트가 빠진 후보는 점수를 깎아 순위에서 뒤로 (사용자가 적은 말이 들어간 후보가 먼저 보이게)
+      all = all.map((c) => (c.score != null && c.soft.some((x) => x.code === 'KEYPOINT_MISSING') ? { ...c, score: Math.max(0, c.score - KEY_PENALTY) } : c));
       if (cms.length) { const sc = applyCommentScores(cms, j.json?.comments); hooksAll = hooksAll.map((h) => sc[cms.indexOf(h)] || h); }
     } catch (e) { console.warn(`[writer] 후보 심사 실패 #${productId}: ${e.code || e.message}`); }
   }
@@ -1053,7 +1110,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   const fallbackPick = [...all].sort((x, y) => (x.fatal.length - y.fatal.length) || ((y.score ?? -1) - (x.score ?? -1)))[0];
   const chosen = ok[0] || fallbackPick;
   const cleaned = chosen.text;
-  const aiIssues = chosen.issues.filter((i) => !['LINES_PREF', 'LINE_LONG', 'CLOSING_WEAK', 'CLOSING_REPEAT'].includes(i.code)); // 줄 수·줄 길이·마지막 줄은 보기 좋게 하는 참고 안내(AI 느낌 검사와 별개)
+  const aiIssues = chosen.issues.filter((i) => !['LINES_PREF', 'LINE_LONG', 'CLOSING_WEAK', 'CLOSING_REPEAT', 'KEYPOINT_MISSING'].includes(i.code)); // 줄 수·줄 길이·마지막 줄·강조 포인트는 보기 좋게 하는 참고 안내(AI 느낌 검사와 별개)
   const check = { ok: !aiIssues.length, issues: aiIssues };
   // 첫 댓글 첫 줄: 고른 본문과 짝으로 쓴 줄(본문과 이어져야 하므로). 짝이 검사를 못 넘으면 상품명으로(다른 본문의 줄을 가져오면 본문과 따로 놀아서). 예전 응답 형식이면 점수 높은 줄
   const chosenIdx = all.indexOf(chosen);
@@ -1162,4 +1219,4 @@ function assemble({ post, comment, link, hasAi, pub = settings.getSection('publi
   return { post_text: body, comment_text: cmt };
 }
 
-module.exports = { usesSourceMedia, linkPrompt, QUALITY_EXAMPLES, PASS_SCORE, RUBRIC, CANDIDATES, similarity, bodyOnly, recentBodies, screenCandidate, screenCommentHook, applyScores, pickCandidate, pickCommentHook, COMMENT_FORMATS, COMMENT_FORMAT_IDS, stripLegacyCommentLines, refreshLegacyComment, cleanLegacyComments, cleanRepeatedLinks, collapseLinkLines, COMMENT_PAIR_EX, PATTERNS, FORMAT_IDS, enabledFormats, postShape, shapeIssues, fitShape, splitNatural, generate, references, assemble, validateDraft, findFakeReview, hasDisclosure, buildComment, getPersona, savePersona, STYLES, COMMENT_TEMPLATES, MAX_POST };
+module.exports = { keyTerms, keyMissing, KEY_PENALTY, usesSourceMedia, linkPrompt, QUALITY_EXAMPLES, PASS_SCORE, RUBRIC, CANDIDATES, similarity, bodyOnly, recentBodies, screenCandidate, screenCommentHook, applyScores, pickCandidate, pickCommentHook, COMMENT_FORMATS, COMMENT_FORMAT_IDS, stripLegacyCommentLines, refreshLegacyComment, cleanLegacyComments, cleanRepeatedLinks, collapseLinkLines, COMMENT_PAIR_EX, PATTERNS, FORMAT_IDS, enabledFormats, postShape, shapeIssues, fitShape, splitNatural, generate, references, assemble, validateDraft, findFakeReview, hasDisclosure, buildComment, getPersona, savePersona, STYLES, COMMENT_TEMPLATES, MAX_POST };

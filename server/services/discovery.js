@@ -827,6 +827,8 @@ async function start(ownerId, id) {
         product_name: d.name, brand: d.brand || '', model: d.model || '', category: d.category || '', spec: '', color: '', shape: '',
         search_queries: matching.cleanQueries([d.search_query, [d.brand, d.category].filter(Boolean).join(' '), d.category]),
         extracted_at: db.now(), extracted_by: 'discovery', discovery_id: d.id,
+        // 샤오홍슈 검색어도 함께 넘겨, 쿠팡 매칭·미디어 단계에서 상품 카드 아래에 계속 보이게 한다
+        xhs_keywords: cleanXhsKeywords(db.J(d.xhs_keywords, [])), xhs_keywords_by: 'discovery', xhs_keywords_at: db.now(),
       },
     });
     const c = db.J(d.coupang, {});
@@ -874,7 +876,7 @@ function removeWatch(ownerId, id) {
   return listWatch(ownerId);
 }
 
-module.exports = { cleanXhsKeywords, fillXhsKeywords,
+module.exports = { cleanXhsKeywords, fillXhsKeywords, XHS_KEYWORD_RULE,
   cycle, tick, view, top, dismiss, reset, start, getOwnerSettings, saveOwnerSettings, listWatch, addWatch, removeWatch, parseHandle,
   computeScores, isIntent, nameKey, eng, kstDate, seedWatchlist, fetchWatch, fetchOverseas, identify, applyIdentity, checkComments, scoreAll,
   coupangMatch, coupangBudget, refreshToday, refreshBest, IDENTIFY_SCHEMA, timing,

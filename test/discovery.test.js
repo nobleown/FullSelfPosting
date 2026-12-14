@@ -193,6 +193,13 @@ test('발굴 상품으로 만들기: 상품·식별 정보·쿠팡 동일 상품
   assert.deepEqual([c.coupang_product_id, c.verdict, c.image_view], ['4242', 'same', 'visible']);
   assert.equal(p.matched_candidate_id, c.id, '발굴에서 확인한 동일 상품을 골라 둠');
   assert.equal(db.one('SELECT status FROM discovery_products WHERE id = ?', d.id).status, 'picked');
+  // 샤오홍슈 검색어도 상품으로 이어받음 (상품 카드 아래에 미디어 찾기까지 계속 보여 주기 위해)
+  assert.deepEqual(attrs.xhs_keywords, ['折叠电热水壶', '硅胶烧水壶', '旅行电水壶']);
+  assert.equal(attrs.xhs_keywords_by, 'discovery');
+  const none = mockFetch([]); // 이미 있으므로 Gemini 호출 없이 그대로
+  const got = await require('../server/services/xhskeywords').ensure(U, p.id);
+  none.restore();
+  assert.deepEqual([got.keywords, got.source, got.generated, got.cost_krw, none.calls.length], [['折叠电热水壶', '硅胶烧水壶', '旅行电水壶'], 'discovery', false, 0, 0]);
 });
 
 test('발굴 카드: 사진·제목은 원문 게시물로 연결, 초기화하면 만들던 작업을 지우고 다시 고를 수 있음 (발행한 작업은 남김)', async () => {
@@ -293,4 +300,101 @@ test('댓글 확인 대상: 상품당 이미 확인한 글이 2개면 건너뛰�
   assert.deepEqual(done.map((r) => r.discovery_id), [9102, 9102]);
   assert.equal(stats.comments, 2);
   assert.deepEqual(done.map((r) => [r.intent_count, r.comments_checked, r.author_reply]), [[1, 2, '이거 찾던 분들 여기요'], [1, 2, '이거 찾던 분들 여기요']], '글쓴이(대소문자 무관)가 직접 단 댓글은 첫 댓글 흐름 학습용으로 저장 (추가 호출 없음)');
+});
+
+test('샤오홍슈 검색어 (2026-12-14): 쿠팡 링크·상품명으로 시작한 상품은 고른 쿠팡 상품명으로 한 번 만들어 저장하고, 같은 상품은 다시 묻지 않음', async () => {
+  const xhs = require('../server/services/xhskeywords');
+  const products = require('../server/services/products');
+  const budget = require('../server/services/budget');
+  const O = 79;
+  db.run("INSERT INTO users (id, email, name, password_hash, role) VALUES (79, 'x79@x.co', 'x79', 'x', 'member')");
+  creds.save(O, 'gemini', { api_key: 'g-key-797979797' });
+  const krw = settings.getSection('budget').gemini_call_krw || 0;
+  const calls = [];
+  let reply = { keywords: ['便携折叠水壶', '#硅胶电热水壶', 'foldable kettle', '접이식 포트', '旅行烧水壶', '电水壶 便携'] };
+  const mk = mockFetch([[/generateContent/, (u, o) => { calls.push(JSON.parse(o.body).contents[0].parts.map((x) => x.text || '').join(' ')); return geminiReply(reply); }]]);
+  const cand = (pid, name) => db.run(`INSERT INTO coupang_candidates (product_id, coupang_product_id, name, price, image, url, is_rocket, score, verdict, evidence, image_view)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?)`, pid, String(5000 + pid + name.length), name, 9900, 'https://img/c.jpg', 'https://link.coupang.com/x', 0, 90, 'same', '[]', 'visible').lastInsertRowid;
+  const matched = (title, name) => { const pid = products.createManual(O, title).id; db.run('UPDATE products SET matched_candidate_id = ? WHERE id = ?', cand(pid, name), pid); return pid; };
+  const attrsOf = (pid) => JSON.parse(db.one('SELECT attributes FROM products WHERE id = ?', pid).attributes);
+  const spent = (pid) => db.one("SELECT COALESCE(SUM(actual_krw),0) AS s, COUNT(*) AS c FROM budget_ledger WHERE product_id = ? AND provider = 'gemini'", pid);
+
+  // 1) 처음: 쿠팡 상품명으로 만들고 정리(한자만·#제거·최대 3개), 비용을 이 스레드에 기록
+  const pid = matched('접이식 포트', '접이식 실리콘 전기포트 0.6L');
+  const r1 = await xhs.ensure(O, pid);
+  assert.deepEqual(r1.keywords, ['便携折叠水壶', '硅胶电热水壶', '旅行烧水壶']);
+  assert.deepEqual([r1.source, r1.generated, r1.cost_krw, calls.length], ['ai', true, krw, 1]);
+  assert.ok(calls[0].includes('접이식 실리콘 전기포트 0.6L'), '쿠팡 상품명이 지시문에 들어감');
+  assert.deepEqual([spent(pid).s, spent(pid).c], [krw, krw > 0 ? 1 : 0], '비용은 이 상품(스레드)에 기록');
+  const a1 = attrsOf(pid);
+  assert.deepEqual([a1.xhs_keywords, a1.xhs_keywords_by, a1.xhs_keywords_for], [r1.keywords, 'ai', '접이식 실리콘 전기포트 0.6L']);
+  assert.ok(a1.xhs_keywords_at);
+  assert.equal(products.decorate(products.getOwned(pid, O)).attributes.xhs_keywords.length, 3, '상품 조회(decorate)로 화면에 전달됨');
+
+  // 2) 두 번째부터는 저장된 것을 그대로 (Gemini·비용 없음)
+  const r2 = await xhs.ensure(O, pid);
+  assert.deepEqual([r2.keywords, r2.source, r2.generated, r2.cost_krw, calls.length, spent(pid).s], [r1.keywords, 'ai', false, 0, 1, krw]);
+
+  // 3) 다시 만들기(force): 새로 묻고 바꿈
+  reply = { keywords: ['电热水壶折叠', '硅胶烧水壶'] };
+  const r3 = await xhs.ensure(O, pid, { force: true });
+  assert.deepEqual([r3.keywords, r3.generated, calls.length, spent(pid).s], [['电热水壶折叠', '硅胶烧水壶'], true, 2, krw * 2]);
+
+  // 4) 쿠팡 상품을 다른 것으로 바꾸면 한 번 더 만듦
+  db.run('UPDATE products SET matched_candidate_id = ? WHERE id = ?', cand(pid, '다른 쿠팡 상품 캠핑 포트'), pid);
+  reply = { keywords: ['露营电热水壶'] };
+  const r4 = await xhs.ensure(O, pid);
+  assert.deepEqual([r4.keywords, r4.generated, calls.length], [['露营电热水壶'], true, 3]);
+  assert.ok(calls[2].includes('다른 쿠팡 상품 캠핑 포트'));
+
+  // 5) 한자 검색어가 하나도 안 나오면 '못 찾음'으로 저장하고, 같은 상품은 다시 묻지 않음 (다시 만들기로만)
+  reply = { keywords: ['kettle', '포트'] };
+  const pid5 = matched('빈 결과', '아무 상품');
+  const r5 = await xhs.ensure(O, pid5);
+  assert.deepEqual([r5.keywords, r5.reason, r5.generated, calls.length], [[], 'EMPTY', true, 4]);
+  const r5b = await xhs.ensure(O, pid5);
+  assert.deepEqual([r5b.keywords, r5b.generated, calls.length], [[], false, 4]);
+
+  // 6) 쿠팡 상품을 아직 안 골랐으면 상품명(제목)으로 만듦 (화면은 쿠팡 상품을 고른 뒤에 요청하지만, 서버는 상품명이 있으면 만들 수 있음)
+  reply = { keywords: ['收纳架'] };
+  const pid6 = products.createManual(O, '아직 매칭 전').id;
+  const r6 = await xhs.ensure(O, pid6);
+  assert.deepEqual([r6.keywords, r6.generated, calls.length], [['收纳架'], true, 5]);
+  assert.ok(calls[4].includes('아직 매칭 전'));
+
+  // 7) 이 스레드 비용 상한에 닿았으면 만들지 않고 알림
+  const pid7 = matched('상한 도달', '상한 상품');
+  const cap = budget.productSpent(pid7).cap;
+  budget.recordSpent({ ownerId: O, productId: pid7, provider: 'fal', modelId: 'x', krw: cap, note: '상한 채우기' });
+  const r7 = await xhs.ensure(O, pid7);
+  assert.deepEqual([r7.keywords, r7.reason, calls.length], [[], 'BUDGET', 5]);
+  assert.equal(attrsOf(pid7).xhs_keywords_at, undefined, '못 만든 경우는 시도한 것으로 표시하지 않음 (한도가 풀리면 다시 만들 수 있음)');
+
+  // 8) Gemini 호출이 실패하면 FAILED 로 알리고 시도 표시·비용 없음
+  const pid8 = matched('호출 실패', '실패 상품');
+  mk.restore();
+  const bad = mockFetch([[/generateContent/, () => json(500, { error: { message: 'boom' } })]]);
+  const r8 = await xhs.ensure(O, pid8);
+  bad.restore();
+  assert.deepEqual([r8.keywords, r8.reason, spent(pid8).c, attrsOf(pid8).xhs_keywords_at], [[], 'FAILED', 0, undefined]);
+
+  // 9) Gemini 키가 없으면 NO_GEMINI (호출·비용 없음)
+  db.run("INSERT INTO users (id, email, name, password_hash, role) VALUES (80, 'x80@x.co', 'x80', 'x', 'member')");
+  const pid9 = products.createManual(80, '키 없음').id;
+  db.run('UPDATE products SET matched_candidate_id = ? WHERE id = ?', cand(pid9, '키 없는 상품'), pid9);
+  const none = mockFetch([]);
+  const r9 = await xhs.ensure(80, pid9);
+  none.restore();
+  assert.deepEqual([r9.keywords, r9.reason, none.calls.length, spent(pid9).c], [[], 'NO_GEMINI', 0, 0]);
+
+  // 10) 다른 사용자의 상품은 열 수 없음
+  await assert.rejects(() => xhs.ensure(80, pid), (e) => e.code === 'NOT_FOUND');
+
+  // 11) 예전에 발굴에서 만든 상품(상품에 검색어 없음)은 발굴 카드의 검색어를 무료로 이어받음
+  const pid11 = matched('옛 발굴 상품', '옛 발굴 쿠팡 상품');
+  db.run("INSERT INTO discovery_products (owner_id, name, name_key, product_id, xhs_keywords, first_seen_at, last_seen_at) VALUES (?, '옛 발굴 상품', 'oldk', ?, ?, ?, ?)", O, pid11, db.S(['收纳盒', '桌面收纳']), db.now(), db.now());
+  const before = calls.length;
+  const r11 = await xhs.ensure(O, pid11);
+  assert.deepEqual([r11.keywords, r11.source, r11.generated, r11.cost_krw, calls.length], [['收纳盒', '桌面收纳'], 'discovery', false, 0, before]);
+  assert.equal(attrsOf(pid11).xhs_keywords_by, 'discovery');
 });

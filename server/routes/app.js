@@ -260,6 +260,12 @@ r.post('/products/:id/coupang/own-link', auth.requireFeature('match'), heavy('co
   products.getOwned(pid, uid(req));
   return linkimport.useOwnLink(uid(req), pid, { url: String(req.body?.url || ''), name: String(req.body?.name || ''), kind: req.body?.kind === 'similar' ? 'similar' : 'same' });
 }));
+// 샤오홍슈 검색어: 쿠팡 링크·상품명으로 시작한 상품도 미디어 단계까지 검색어를 보여 줌 (발굴 카드의 검색어를 이어받거나 AI 로 한 번 만들어 저장)
+r.post('/products/:id/xhs-keywords', auth.requireFeature('match'), a(async (req, res) => {
+  const pid = int(req.params.id);
+  products.getOwned(pid, uid(req));
+  res.json(await require('../services/xhskeywords').ensure(uid(req), pid, { force: !!req.body?.force }));
+}));
 r.post('/products/:id/coupang/rescore', (req, res) => res.json({ candidates: matching.rescore(uid(req), int(req.params.id)) }));
 r.post('/products/:id/coupang/:cid/visual', a(async (req, res) => res.json({ candidates: await matching.visualCompare(uid(req), int(req.params.id), int(req.params.cid)) })));
 r.post('/products/:id/coupang/:cid/confirm', a(async (req, res) => {

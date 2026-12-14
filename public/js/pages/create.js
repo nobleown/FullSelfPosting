@@ -35,6 +35,8 @@ export async function render(ctx) {
   let step = params.step && STEPS.some((s) => s.id === params.step) ? params.step : (id ? STAGE_TO_STEP[p().stage] || 'match' : 'discover');
   if (id && step === 'discover') step = 'match';
   const curIdx = STEPS.findIndex((s) => s.id === step);
+  // 샤오홍슈 검색어: 쿠팡 매칭·미디어 찾기 단계 내내 상품 카드 아래에 보여 준다
+  const xhsShow = !!id && (step === 'match' || step === 'media');
   const reachedIdx = id ? STEPS.findIndex((s) => s.id === (STAGE_TO_STEP[p().stage] || 'match')) : 0;
   document.body.classList.add('has-actionbar');
   document.body.classList.toggle('in-product', !!id); // 모바일: 상품 작업 중에는 하단 탭 대신 단계 버튼만
@@ -63,7 +65,7 @@ export async function render(ctx) {
   }).join('')}</nav>
     <div class="create-grid">
       <section class="create-main">
-        ${id ? productHead(p(), data.thread_cost) : ''}
+        ${id ? productHead(p(), data.thread_cost, { xhs: xhsShow }) : ''}
         ${id && accounts.length ? `<div class="acc-switch" id="accSwitch"><span class="hint">작성 계정</span><div class="acc-pick">${accounts.map((a) => `<label><input type="radio" name="accsw" value="${a.id}" ${a.id === preview.account_id ? 'checked' : ''}>${esc(a.label || `@${a.username}`)}${a.status !== 'connected' ? ' <span class="badge warn">확인 필요</span>' : ''}</label>`).join('')}</div><a class="hint" href="#/connections">계정 관리</a></div>` : ''}
         ${editJob ? `<div class="alert info edit-banner" id="editBanner"><div style="min-width:0"><strong>✏️ 예약 글 수정 중</strong> · 원래 예약 ${esc(dt(editJob.scheduled_at))} KST${editJob.publication_status === 'failed' ? ' · 게시 실패한 글' : ''}<div class="hint" style="margin-top:2px">미디어·본문·댓글·계정·시간을 고친 뒤 발행 단계에서 <strong>수정 저장</strong>을 누르면 새 예약이 생기지 않고 이 예약이 바뀌어요.</div></div>
           <div class="row" style="gap:6px;flex:none">${step !== 'publish' ? `<a class="btn sm primary" href="#/create/${id}/publish">발행 단계로</a>` : ''}<button type="button" class="btn sm" data-stop-edit>수정 그만두기</button></div></div>` : ''}
@@ -82,12 +84,34 @@ export async function render(ctx) {
       ${curIdx > 0 && curIdx < STEPS.length - 1 ? `<button class="btn primary" id="nextBtn">다음: ${STEPS[curIdx + 1].label}</button>` : ''}
     </div>`;
 
+  const drawHeadRaw = (opts) => { const h = el.querySelector('#productHead'); if (h && data) h.outerHTML = productHead(data.product, data.thread_cost, { xhs: xhsShow, ...opts }); };
   const env = {
     id, p, data: () => data, conn, accounts, body: el.querySelector('#stepBody'), abInfo: el.querySelector('#abInfo'),
     gate: { ok: () => true, msg: '', reason: null }, preview, editJob,
     reload: async () => { data = await api.get(`/products/${id}`); return data; },
     drawPreview: () => drawPreview(el.querySelector('#preview'), el.querySelector('#pvCount'), preview),
-    drawHead: (opts) => { const h = el.querySelector('#productHead'); if (h && data) h.outerHTML = productHead(data.product, data.thread_cost, opts); },
+    drawHead: (opts) => { drawHeadRaw(opts); env.ensureXhs(); },
+    /** 샤오홍슈 검색어 확보: 발굴에서 온 검색어를 이어받거나 쿠팡 상품명으로 한 번 만들어 저장 (force=다시 만들기) */
+    ensureXhs: ({ force = false } = {}) => {
+      const pr = p();
+      const name = xhsName(pr);
+      if (!xhsShow || !pr || !name) return;
+      if (!force && (LINK || !xhsNeeded(pr) || XHS_UI.failed.get(id)?.name === name)) return;
+      if (force) XHS_UI.failed.delete(id);
+      const job = xhsRequest(id, force);
+      drawHeadRaw();
+      job.then((out) => {
+        if (out.r) {
+          if (out.r.reason) XHS_UI.failed.set(id, { name, message: out.r.message || '샤오홍슈 검색어를 만들지 못했어요.' });
+          if (out.r.generated && !out.told) { out.told = true; toast(out.r.keywords?.length ? `샤오홍슈 검색어를 만들었어요${out.r.cost_krw ? ` (약 ${out.r.cost_krw}원)` : ''}.` : '샤오홍슈 검색어를 찾지 못했어요.'); }
+        } else XHS_UI.failed.set(id, { name, message: out.e?.message || '샤오홍슈 검색어를 만들지 못했어요.' });
+        if (!el.isConnected || !data?.product) return;
+        if (out.r) data.product.attributes = { ...data.product.attributes, xhs_keywords: out.r.keywords || [], xhs_keywords_by: out.r.source || null, xhs_keywords_for: name, ...(out.r.reason ? {} : { xhs_keywords_at: new Date().toISOString() }) };
+        drawHeadRaw();
+        // 새로 만들었으면 이 스레드 비용 표시도 함께 갱신
+        if (out.r?.generated) env.reload().then(() => { if (el.isConnected) drawHeadRaw(); }).catch(() => {});
+      });
+    },
     /** 작성 계정 전환: 이 글의 계정으로 저장 → 말투·미리보기·발행 계정이 함께 바뀐다 */
     setAccount: async (accId, { rerender = true } = {}) => {
       const a = accounts.find((x) => x.id === Number(accId));
@@ -108,6 +132,12 @@ export async function render(ctx) {
     try { await api.patch(`/products/${id}`, { draft: { editing_publication_id: null } }); location.hash = '#/schedule'; } catch (x) { toast(x.message, 'bad'); }
   });
   el.addEventListener('click', (e) => {
+    const kw = e.target.closest('[data-xhs]');
+    if (kw) {
+      navigator.clipboard.writeText(kw.dataset.xhs).then(() => toast(`"${kw.dataset.xhs}" 복사했어요. 샤오홍슈 검색창에 붙여 넣으세요.`), () => toast('복사하지 못했어요. 글자를 길게 눌러 복사하세요.', 'bad'));
+      return;
+    }
+    if (e.target.closest('[data-xhs-redo]')) { env.ensureXhs({ force: true }); return; }
     const c = e.target.closest('[data-copy]');
     if (!c) return;
     navigator.clipboard.writeText(c.dataset.copy).then(() => toast('파트너스 링크를 복사했어요.'), () => toast('복사하지 못했어요. 링크를 길게 눌러 복사하세요.', 'bad'));
@@ -131,6 +161,7 @@ export async function render(ctx) {
     if (order.indexOf(p().stage) < order.indexOf(STEP_TO_STAGE[ns])) await api.patch(`/products/${id}`, { stage: STEP_TO_STAGE[ns] });
     location.hash = `#/create/${id}/${ns}`;
   };
+  if (id) env.ensureXhs();
   if (id) await loadPreviewMedia(env);
   if (!el.isConnected) { if (gateTimer) clearInterval(gateTimer); return undefined; }
   env.drawPreview();
@@ -208,7 +239,50 @@ function mountPrep(el, env, step) {
 }
 
 /** 맨 위 상품 카드: 선택한 쿠팡 상품과 파트너스 링크를 한 곳에서 보여준다 (매칭 단계에서 따로 반복하지 않음) */
-function productHead(p, cost, { linkBusy = false } = {}) {
+const XHS_UI = { pending: new Map(), failed: new Map() };
+const xhsSearch = (k) => `https://www.xiaohongshu.com/search_result?keyword=${encodeURIComponent(k)}`;
+const xhsName = (p) => String(p?.matched?.name || '').replace(/\s+/g, ' ').trim();
+const xhsList = (p) => (Array.isArray(p?.attributes?.xhs_keywords) ? p.attributes.xhs_keywords.filter(Boolean) : []);
+/** 이 상품에 검색어를 새로 확보해야 하는지: 쿠팡 상품이 정해졌고, 발굴에서 온 검색어가 없고, 같은 상품명으로 이미 만든 적이 없을 때 */
+function xhsNeeded(p) {
+  const a = p?.attributes || {};
+  const name = xhsName(p);
+  if (!name) return false;
+  if (a.xhs_keywords_by === 'discovery' && xhsList(p).length) return false;
+  if (a.xhs_keywords_at && (a.xhs_keywords_for || '') === name) return false;
+  return true;
+}
+/** 같은 상품에 대한 요청은 화면을 옮겨도 한 번만 보냄 */
+function xhsRequest(id, force) {
+  let t = XHS_UI.pending.get(id);
+  if (!t) {
+    t = api.post(`/products/${id}/xhs-keywords`, { force }).then((r) => ({ r }), (e) => ({ e })).finally(() => XHS_UI.pending.delete(id));
+    XHS_UI.pending.set(id, t);
+  }
+  return t;
+}
+/** 상품 카드 아래 '샤오홍슈 검색어' 줄: 눌러서 복사, ↗는 샤오홍슈 웹 검색. 쿠팡 상품이 정해진 뒤 미디어 찾기 단계까지 계속 보인다 */
+function xhsHead(p, on) {
+  if (!on || !p) return '';
+  const lbl = '<span class="lbl" title="샤오홍슈(小红书)에서 같은 상품의 영상·사진을 찾을 때 쓰는 중국어 검색어예요">샤오홍슈 검색어</span>';
+  const redo = (txt, tip) => `<button type="button" class="xhs-redo" data-xhs-redo title="${tip}">${txt}</button>`;
+  const ks = xhsList(p);
+  if (XHS_UI.pending.has(p.id) && xhsName(p)) return `<div class="disc-xhs" id="xhsLine">${lbl}<span class="faint"><span class="spin" style="width:10px;height:10px"></span> 만드는 중…</span></div>`;
+  if (ks.length) {
+    return `<div class="disc-xhs" id="xhsLine">${lbl}${ks.map((k) => `<span class="xhs-kw"><button type="button" data-xhs="${esc(k)}" title="눌러서 복사">${esc(k)}</button><a href="${esc(xhsSearch(k))}" target="_blank" rel="noopener" title="샤오홍슈에서 검색">↗</a></span>`).join('')}${redo('↻', '검색어 다시 만들기 (약 2원)')}</div>`;
+  }
+  const name = xhsName(p);
+  if (!name) return '';
+  const fail = XHS_UI.failed.get(p.id);
+  if (fail && fail.name === name) return `<div class="disc-xhs" id="xhsLine">${lbl}<span class="faint">${esc(fail.message)}</span>${redo('다시 만들기', '검색어 다시 만들기 (약 2원)')}</div>`;
+  // 같은 상품명으로 이미 시도했지만 비어 있음
+  if (p.options?.source_mode !== 'link' && p.attributes?.xhs_keywords_at && (p.attributes.xhs_keywords_for || '') === name) {
+    return `<div class="disc-xhs" id="xhsLine">${lbl}<span class="faint">이 상품에 맞는 검색어를 찾지 못했어요.</span>${redo('다시 만들기', '검색어 다시 만들기 (약 2원)')}</div>`;
+  }
+  return '';
+}
+
+function productHead(p, cost, { linkBusy = false, xhs = false } = {}) {
   const link = p.affiliate?.shorten_url;
   const matched = p.match_status && p.match_status !== 'none';
   // 매칭된 쿠팡 상품 페이지 (파트너스 링크가 가리키는 상품). 매칭 전에는 원본 게시물
@@ -227,7 +301,7 @@ function productHead(p, cost, { linkBusy = false } = {}) {
         ${p.matched?.price ? `<span class="faint num">${won(p.matched.price)}${p.matched.is_rocket ? ' · 로켓' : ''}</span>` : ''}
         ${cpPage ? `<a href="${esc(cpPage)}" target="_blank" rel="noopener" class="faint" title="파트너스 링크가 연결된 쿠팡 상품 페이지 (내 클릭이 파트너스 실적에 섞이지 않게 상품 페이지로 바로 열어요)">쿠팡 상품 페이지 ↗</a>`
     : p.source_post?.url ? `<a href="${esc(p.source_post.url)}" target="_blank" rel="noopener" class="faint">원본 게시물 ↗</a>` : ''}
-      </div></div></div>`;
+      </div>${xhsHead(p, xhs)}</div></div>`;
 }
 
 async function loadPreviewMedia(env) {

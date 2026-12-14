@@ -212,6 +212,32 @@ test('예약 추천 시간: 발행 화면에는 07:30·10:00·12:30·18:30·21:3
   assert.equal((await client().call('GET', '/api/insights/best-hours')).status, 401, '로그인 필요');
 });
 
+test('샤오홍슈 검색어 (2026-12-14): 상품 카드 아래에 계속 보여 주려고 상품 조회에 담아 주고, 없으면 쿠팡 상품명으로 만드는 API (다른 회원은 404, 키 없으면 이유 안내)', async () => {
+  // 가입 횟수 제한(시간당 10회)이 있어 앞 테스트에서 만든 회원으로 로그인해 씀
+  const a = client();
+  assert.equal((await a.call('POST', '/api/auth/login', { email: 'pick-a@x.co', password: PW })).status, 200);
+  const b = client();
+  assert.equal((await b.call('POST', '/api/auth/login', { email: 'pick-b@x.co', password: PW })).status, 200);
+  const pid = (await b.call('POST', '/api/products', { title: '쿠팡 링크로 시작한 상품' })).body.product.id;
+  assert.equal((await client().call('POST', `/api/products/${pid}/xhs-keywords`, {})).status, 401, '로그인 필요');
+  assert.equal((await a.call('POST', `/api/products/${pid}/xhs-keywords`, {})).status, 404, '다른 회원 상품');
+  // 쿠팡 상품을 고른 뒤: Gemini 키가 없으면 가짜 검색어 대신 이유를 알림 (비용 없음)
+  const cid = db.run(`INSERT INTO coupang_candidates (product_id, coupang_product_id, name, price, image, url, is_rocket, score, verdict, evidence, image_view)
+    VALUES (?, '777', '수세미 거치대 싱크대', 5900, 'https://img/c.jpg', 'https://link.coupang.com/x', 0, 90, 'same', '[]', 'visible')`, pid).lastInsertRowid;
+  db.run('UPDATE products SET matched_candidate_id = ? WHERE id = ?', cid, pid);
+  const none = await b.call('POST', `/api/products/${pid}/xhs-keywords`, {});
+  assert.equal(none.status, 200, JSON.stringify(none.body));
+  assert.deepEqual([none.body.keywords, none.body.reason, none.body.generated], [[], 'NO_GEMINI', false]);
+  assert.match(none.body.message, /Gemini/);
+  // 발굴에서 이어받은 검색어가 있으면 그대로 (호출·비용 없음), 상품 조회에도 담겨 화면에 전달됨
+  db.run('UPDATE products SET attributes = ? WHERE id = ?', JSON.stringify({ xhs_keywords: ['水槽置物架', '沥水篮'], xhs_keywords_by: 'discovery' }), pid);
+  const got = await b.call('POST', `/api/products/${pid}/xhs-keywords`, {});
+  assert.deepEqual([got.body.keywords, got.body.source, got.body.generated, got.body.cost_krw], [['水槽置物架', '沥水篮'], 'discovery', false, 0]);
+  const view = await b.call('GET', `/api/products/${pid}`);
+  assert.deepEqual(view.body.product.attributes.xhs_keywords, ['水槽置物架', '沥水篮']);
+  assert.equal(view.body.product.matched.name, '수세미 거치대 싱크대');
+});
+
 test('안드로이드 앱 설치(PWA): 매니페스트·아이콘·서비스 워커가 실제 파일로 제공되고(로그인 화면으로 덮이지 않음), API는 서비스 워커가 건드리지 않음', async () => {
   const get = (p) => fetch(base + p);
   let r = await get('/manifest.webmanifest');

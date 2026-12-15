@@ -729,14 +729,47 @@ r.post('/media/publish', auth.requireFeature('publish'), (req, res) => res.json(
 r.post('/publications/:id/retry', (req, res) => res.json({ publication: publisher.retry(uid(req), int(req.params.id)) }));
 r.post('/publications/:id/cancel', (req, res) => res.json({ publication: publisher.cancel(uid(req), int(req.params.id)) }));
 r.get('/publications/:id/edit', (req, res) => res.json(publisher.editInfo(uid(req), int(req.params.id))));
-r.patch('/publications/:id', a(async (req, res) => res.json(await publisher.edit(uid(req), int(req.params.id), {
-  media_asset_ids: req.body.media_asset_ids, post_text: req.body.post_text, comment_text: req.body.comment_text, link_url: req.body.link_url,
-  actually_used: typeof req.body.actually_used === 'boolean' ? req.body.actually_used : undefined,
-  scheduled_at: req.body.scheduled_at, account_id: req.body.account_id, finish_full_edit: !!req.body.finish_full_edit,
-}))));
+r.patch('/publications/:id', a(async (req, res) => {
+  const out = req.body.targets && !['media_asset_ids', 'post_text', 'comment_text', 'link_url', 'actually_used', 'scheduled_at', 'account_id'].some((k) => req.body[k] !== undefined)
+    ? { publication: publisher.getOwned(uid(req), int(req.params.id)), warnings: [], changed: [] }
+    : await publisher.edit(uid(req), int(req.params.id), {
+      media_asset_ids: req.body.media_asset_ids, post_text: req.body.post_text, comment_text: req.body.comment_text, link_url: req.body.link_url,
+      actually_used: typeof req.body.actually_used === 'boolean' ? req.body.actually_used : undefined,
+      scheduled_at: req.body.scheduled_at, account_id: req.body.account_id, finish_full_edit: !!req.body.finish_full_edit,
+    });
+  // 인스타그램·페이스북 함께 올리기 바꾸기 (전체 수정의 "수정 저장")
+  if (req.body.targets && typeof req.body.targets === 'object') {
+    const job = publisher.getOwned(uid(req), int(req.params.id));
+    out.platforms = require('../services/crosspost').updateFor(uid(req), job.id, req.body.targets, { actually_used: !!job.actually_used });
+  }
+  res.json(out);
+}));
 r.post('/publications/:id/open-edit', (req, res) => res.json(publisher.loadIntoProduct(uid(req), int(req.params.id))));
 r.get('/publications/:id/preview', (req, res) => res.json(publisher.previewInfo(uid(req), int(req.params.id))));
 r.post('/publications/:id/reschedule', (req, res) => res.json({ publication: publisher.reschedule(uid(req), int(req.params.id), req.body.scheduled_at) }));
 r.post('/publications/:id/resolve', (req, res) => res.json({ publication: publisher.resolveVerify(uid(req), int(req.params.id), req.body) }));
+
+// ── 인스타그램·페이스북 (2026-12-15): 계정 연결 · 인스타그램 본문 · 함께 올리기 · 인포크(프로필링크) 등록할 것 ──
+const social = require('../services/social');
+const crosspost = require('../services/crosspost');
+r.get('/social-accounts', (req, res) => res.json({ items: social.list(uid(req)) }));
+r.post('/social-accounts/instagram', a(async (req, res) => res.json({ ...(await social.addInstagram(uid(req), req.body || {})), items: social.list(uid(req)) })));
+r.post('/social-accounts/facebook', a(async (req, res) => res.json({ ...(await social.addFacebook(uid(req), req.body || {})), items: social.list(uid(req)) })));
+r.post('/social-accounts/:id/test', a(async (req, res) => res.json({ account: await social.test(uid(req), int(req.params.id)), items: social.list(uid(req)) })));
+r.put('/social-accounts/:id', a(async (req, res) => res.json({ account: await social.update(uid(req), int(req.params.id), req.body || {}), items: social.list(uid(req)) })));
+r.delete('/social-accounts/:id', (req, res) => res.json({ items: social.remove(uid(req), int(req.params.id)) }));
+r.post('/products/:id/ig-caption', auth.requireFeature('publish'), heavy('ig_caption', (req) => req.params.id, async (req) => require('../services/igcaption').generate(uid(req), int(req.params.id), req.body || {})));
+r.get('/ig-brief', (req, res) => res.json({ brief: require('../services/igcaption').getBrief(uid(req)) }));
+r.patch('/platform-posts/:id', (req, res) => res.json({ post: crosspost.editCaption(uid(req), int(req.params.id), req.body?.caption, req.body || {}) }));
+r.post('/platform-posts/:id/retry', (req, res) => res.json({ post: crosspost.retry(uid(req), int(req.params.id)) }));
+r.post('/platform-posts/:id/cancel', (req, res) => res.json({ post: crosspost.cancel(uid(req), int(req.params.id)) }));
+r.post('/platform-posts/:id/resolve', (req, res) => res.json({ post: crosspost.resolveVerify(uid(req), int(req.params.id), req.body || {}) }));
+r.get('/platform-posts/:id', (req, res) => {
+  const p = crosspost.getOwned(uid(req), int(req.params.id));
+  delete p.containers;
+  res.json({ post: p });
+});
+r.get('/inpock', (req, res) => res.json({ items: crosspost.inpockList(uid(req), { all: req.query.all === '1' }) }));
+r.post('/inpock/:id/done', (req, res) => res.json({ item: crosspost.inpockDone(uid(req), int(req.params.id), req.body?.done !== false) }));
 
 module.exports = r;

@@ -49,7 +49,7 @@ function videoFirst(ownerId, ids) {
   return [...v.filter((x) => x[1]), ...v.filter((x) => !x[1])].map((x) => x[0]);
 }
 
-function schedule(ownerId, productId, { scheduled_at, media_asset_ids, post_text, comment_text, actually_used = false, account_id = null }) {
+function schedule(ownerId, productId, { scheduled_at, media_asset_ids, post_text, comment_text, actually_used = false, account_id = null, targets = null }) {
   const p = products.getOwned(productId, ownerId);
   // 게시 계정: 직접 고른 계정 → 이 글을 쓸 때 고른 작성 계정 → 기본 계정
   const accountId = pickAccount(ownerId, account_id, db.J(p.options, {}).account_id || null);
@@ -63,17 +63,23 @@ function schedule(ownerId, productId, { scheduled_at, media_asset_ids, post_text
     const first = v.issues[0];
     throw new AppError(first.code, { message: first.message, detail: v.issues.slice(1).map((i) => i.message).join(' / ') || undefined });
   }
+  // 인스타그램·페이스북에 함께 올리기: Threads 예약을 만들기 전에 먼저 검사 (2026-12-15)
+  const crosspost = require('./crosspost');
+  const plan = crosspost.prepare(ownerId, p, ids, targets || {}, { actually_used, hasAi });
   const dedupe = dedupeKey(ownerId, productId, ids, post_text, accountId);
   const dup = db.one('SELECT * FROM publication_jobs WHERE dedupe_key = ?', dedupe);
   if (dup) {
     if (dup.publication_status === 'published' || dup.publication_status === 'comment_failed') throw new AppError('ALREADY_PUBLISHED', { detail: dup.permalink || dup.platform_post_id });
     if (dup.publication_status !== 'cancelled') throw new AppError('CONFLICT', { message: '같은 내용의 예약이 이미 있습니다.', detail: `예약 #${dup.id}` });
+    db.run('DELETE FROM platform_posts WHERE publication_id = ?', dup.id);
     db.run('DELETE FROM publication_jobs WHERE id = ?', dup.id);
   }
   const r = db.run(`INSERT INTO publication_jobs (product_id, owner_id, media_asset_ids, post_text, comment_text, scheduled_at, dedupe_key, account_id, actually_used) VALUES (?,?,?,?,?,?,?,?,?)`,
     productId, ownerId, db.S(ids), post_text, writer.stripLegacyCommentLines(comment_text) || null, when.toISOString(), dedupe, accountId, actually_used ? 1 : 0);
   products.patch(ownerId, productId, { stage: 'schedule' });
-  return decorate(db.one('SELECT * FROM publication_jobs WHERE id = ?', r.lastInsertRowid));
+  const job = decorate(db.one('SELECT * FROM publication_jobs WHERE id = ?', r.lastInsertRowid));
+  job.platforms = crosspost.create(ownerId, job, plan);
+  return job;
 }
 
 const dedupeKey = (ownerId, productId, ids, postText, accountId) => crypto.createHash('sha256').update([ownerId, productId, ids.join(','), postText, accountId || ''].join('|')).digest('hex');
@@ -362,6 +368,7 @@ function cancel(ownerId, id) {
   const p = getOwned(ownerId, id);
   if (p.publication_status !== 'scheduled' && p.publication_status !== 'failed') throw new AppError('CONFLICT', { message: '게시가 시작된 예약은 취소할 수 없습니다.' });
   setState(id, { publication_status: 'cancelled' });
+  require('./crosspost').cancelFor(id); // 함께 올릴 인스타그램·페이스북도 취소
   return decorate(db.one('SELECT * FROM publication_jobs WHERE id = ?', id));
 }
 
@@ -397,6 +404,7 @@ function editInfo(ownerId, id) {
   const media = assets.listForProduct(p.id, ownerId)
     .filter((a) => a.kind !== 'scene_ref' && assets.POSTABLE_RIGHTS.includes(a.rights_status) && a.validation_status !== 'fail' && (!a.ai_generated || ['pass', 'approved'].includes(a.validation_status)))
     .map((a) => ({ id: a.id, asset_type: a.asset_type, kind: a.kind, thumb_url: a.thumb_url, duration: a.duration, ai_generated: !!a.ai_generated, width: a.width, height: a.height, frame_of: a.frame_of || null }));
+  job.platforms = require('./crosspost').childrenOf([job.id]).get(job.id) || []; // 함께 올리는 인스타그램·페이스북
   return {
     publication: job, parts: editableParts(job), product: { id: p.id, title: p.title }, media, link: jobLink(job, p), actually_used: usedOf(job, p),
     link_mode: require('./linkimport').canImport(p), max_post: writer.MAX_POST,
@@ -485,6 +493,7 @@ async function edit(ownerId, id, patch = {}) {
     const dup = db.one('SELECT * FROM publication_jobs WHERE dedupe_key = ? AND id != ?', dedupe, id);
     if (dup) {
       if (dup.publication_status !== 'cancelled') throw new AppError('CONFLICT', { message: '같은 내용의 예약이 이미 있어요.', detail: `예약 #${dup.id}` });
+      db.run('DELETE FROM platform_posts WHERE publication_id = ?', dup.id);
       db.run('DELETE FROM publication_jobs WHERE id = ?', dup.id);
     }
     Object.assign(changes, { media_asset_ids: db.S(ids), post_text: post, dedupe_key: dedupe, platform_container_ids: {} });
@@ -505,6 +514,7 @@ async function edit(ownerId, id, patch = {}) {
   if (patch.finish_full_edit && Number(db.J(p.draft, {}).editing_publication_id) === job.id) products.patch(ownerId, p.id, { draft: { editing_publication_id: null } });
   if (!Object.keys(changes).length) return { publication: job, warnings, changed: [] };
   setState(id, changes);
+  if (mediaChanged) require('./crosspost').resetFor(id); // 인스타그램·페이스북도 바뀐 미디어로 새로 만듦
   console.log(`[publish] 예약 고침 #${id} (상품 #${p.id}): ${want.join(', ')}`);
   return { publication: decorate(db.one('SELECT * FROM publication_jobs WHERE id = ?', id)), warnings, changed: want };
 }
@@ -559,6 +569,7 @@ function previewInfo(ownerId, id) {
     id: job.id, product_title: p.title, username: acct?.username || null, account_label: acct?.label || null, account_default: byDefault && !!acct,
     post_text: job.post_text, comment_text: writer.stripLegacyCommentLines(job.comment_text || ''), media, comment_image: commentImg,
     scheduled_at: job.scheduled_at, status: job.publication_status, status_label: job.status_label, link: jobLink(job, p), permalink: job.permalink || null,
+    platforms: require('./crosspost').childrenOf([job.id]).get(job.id) || [],
   };
 }
 
@@ -569,8 +580,12 @@ function getOwned(ownerId, id) {
 }
 
 function list(ownerId) {
-  return db.all(`SELECT pj.*, p.title AS product_title, ta.username AS account_username, ta.label AS account_label FROM publication_jobs pj JOIN products p ON p.id = pj.product_id
+  const rows = db.all(`SELECT pj.*, p.title AS product_title, ta.username AS account_username, ta.label AS account_label FROM publication_jobs pj JOIN products p ON p.id = pj.product_id
       LEFT JOIN threads_accounts ta ON ta.id = pj.account_id WHERE pj.owner_id = ? ORDER BY pj.scheduled_at DESC LIMIT 200`, ownerId).map(decorate);
+  // 함께 올리는 인스타그램·페이스북 상태
+  const kids = require('./crosspost').childrenOf(rows.map((x) => x.id));
+  for (const x of rows) x.platforms = kids.get(x.id) || [];
+  return rows;
 }
 
 let ticking = false;

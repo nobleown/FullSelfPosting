@@ -1,0 +1,301 @@
+'use strict';
+const db = require('../db');
+const settings = require('../settings');
+const creds = require('../credentials');
+const products = require('./products');
+const social = require('./social');
+const { AppError } = require('../errors');
+const { logError } = require('./logs');
+
+/**
+ * 인스타그램 쇼핑 게시물 본문 (사용자 요청 2026-12-15)
+ *  - 고정 문구(댓글 키워드 DM 안내 · 프로필링크 번호 · 바로가기 계정)는 서버가 넣고, 나머지 글만 AI가 쓴다.
+ *  - 사용자가 준 최근 인기 쇼핑 인스타그램 본문(USER_EXAMPLE)의 구성을 먼저 따르고,
+ *    수집기가 모은 최근 인스타그램 쇼핑 글의 반응 상위 글을 12시간마다 분석(약 2원)해 요즘 흐름을 더한다.
+ *  - 써 보지 않은 상품은 써 본 것처럼 쓰지 않는다 (공정위 추천·보증 심사지침), 링크·가격 단정·최고/1위 표현 금지.
+ */
+const USER_EXAMPLE = `콘센트 위에 선반 하나 달았을 뿐인데, 치렁치렁하던 충전기 주변이 이렇게 달라지네요 😳✨
+
+[고정 문구]
+
+전원선이랑 충전기는 매일 쓰니까 치울 수도 없고,
+콘센트 주변에 널브러져 있으면 볼 때마다 신경 쓰이잖아요.🔌
+
+이 콘센트 선반 거치대는
+콘센트 위의 자투리 공간을 수납공간처럼 활용할 수 있어서 꽤 실용적이에요.
+
+드라이버로 기존 콘센트 덮개 나사를 풀어 끼우는 방식이라
+별도 선반을 크게 설치하는 것보다 간단하게 공간을 만들 수 있고요.🪛
+
+휴대폰이나 스마트워치 충전할 때 올려두기 좋고,
+자주 쓰는 충전기나 작은 소품을 한곳에 모아두기도 편해요.
+
+특히 케이블 홀이 있어서
+선을 아래로 깔끔하게 정리하기 좋은 것도 마음에 드는 포인트!✨
+
+✔️ 콘센트 위 자투리 공간 활용
+✔️ 충전기·케이블 정리에 유용
+✔️ 휴대폰·스마트워치 거치 가능
+✔️ 드라이버로 설치하는 간편한 구조
+
+바닥이나 가구 위에 충전기가 자꾸 쌓여서 고민이었다면
+이런 콘센트 선반 하나 눈여겨보셔도 좋겠어요.🙌
+
+[고정 문구]
+
+#콘센트선반 #충전기정리 #케이블정리 #수납거치대 #공간활용`;
+const EXAMPLE_SENTENCES = USER_EXAMPLE.split('\n').map((l) => l.replace(/\p{Extended_Pictographic}️?/gu, '').trim()).filter((l) => l.length >= 12 && !l.startsWith('[') && !l.startsWith('#'));
+
+const MAX_CAPTION = 2200; // 인스타그램 캡션 한도
+const MAX_TAGS = 5;
+
+// ── 최근 인스타그램 쇼핑 글 흐름 (수집한 글에서, 12시간마다) ──
+const IG_ENGAGE_SQL = '(COALESCE(like_count,0) + 3*COALESCE(reply_count,0) + 4*COALESCE(share_count,0) + 2*COALESCE(save_count,0))';
+const BRIEF_MIN = 6;
+const BRIEF_SCHEMA = {
+  type: 'OBJECT', required: ['summary', 'hooks', 'structure', 'dm_triggers', 'tone', 'avoid', 'hashtags'],
+  properties: {
+    summary: { type: 'STRING' }, hooks: { type: 'ARRAY', items: { type: 'STRING' } }, structure: { type: 'ARRAY', items: { type: 'STRING' } },
+    dm_triggers: { type: 'ARRAY', items: { type: 'STRING' } }, tone: { type: 'STRING' }, avoid: { type: 'ARRAY', items: { type: 'STRING' } }, hashtags: { type: 'STRING' },
+  },
+};
+const lines = (t, n) => String(t || '').replace(/https?:\/\/\S+/g, '').split('\n').map((l) => l.trim()).filter(Boolean).slice(0, n);
+
+function getBrief(ownerId) {
+  const r = db.one('SELECT brief, sample_count, updated_at FROM ig_caption_briefs WHERE owner_id = ?', ownerId);
+  return r ? { ...db.J(r.brief, {}), sample: r.sample_count, updated_at: r.updated_at } : null;
+}
+
+async function analyzeBrief(ownerId) {
+  const since = new Date(Date.now() - 21 * 86400000).toISOString();
+  const top = db.all(`SELECT text, like_count, reply_count, share_count, save_count FROM threads_posts WHERE owner_id = ? AND platform = 'instagram' AND hidden = 0 AND is_shopping = 1
+      AND text IS NOT NULL AND LENGTH(text) >= 60 AND posted_at >= ? ORDER BY ${IG_ENGAGE_SQL} DESC LIMIT 25`, ownerId, since);
+  if (top.length < BRIEF_MIN) return null;
+  const text = [
+    `아래는 최근 3주 안에 수집한 한국 인스타그램 쇼핑 게시물 중 반응(댓글·공유·저장·좋아요)이 큰 글 ${top.length}개의 본문 앞부분이에요.`,
+    '"댓글 키워드를 남기면 DM으로 제품 링크를 보내 준다"·"프로필 링크에서 확인" 방식의 쇼핑 글이 많아요.',
+    '사람들이 댓글(DM 요청)을 남기거나 프로필 링크를 누르게 만든 원리를 분석하세요. 문장을 옮기지 말고 원리만, 상품 내용은 빼고, 한국어로 짧게.',
+    '- summary: 요즘 반응 좋은 쇼핑 인스타 글의 공통점 한 문장',
+    '- hooks: 첫 줄(더보기 전에 보이는 1~2줄)이 멈추게 하는 방식 3~5개',
+    '- structure: 본문 전개·줄바꿈·체크리스트·이모지 쓰는 방식 3~5개',
+    '- dm_triggers: 댓글로 DM을 요청하게 만드는 요소 2~4개 (궁금증 남기기·혜택·간편함 등)',
+    '- tone: 말투의 특징 한 문장',
+    '- avoid: 반응이 약해 보이는 광고투·과장 표현 2~4개',
+    '- hashtags: 해시태그 쓰는 방식 한 문장',
+    '',
+    ...top.map((r, i) => `[${i + 1}] 좋아요 ${r.like_count || 0} · 댓글 ${r.reply_count || 0}${r.save_count ? ` · 저장 ${r.save_count}` : ''}${r.share_count ? ` · 공유 ${r.share_count}` : ''}\n${lines(r.text, 10).join(' ⏎ ')}`),
+  ].join('\n');
+  const r = await require('../providers/gemini').generateJSON({ ownerId, parts: [{ text }], schema: BRIEF_SCHEMA, temperature: 0, system: '당신은 인스타그램 쇼핑 카피 분석가입니다. 데이터에서 확인되는 것만 씁니다.' });
+  const j = r.json || {};
+  const arr = (v, n, len) => (Array.isArray(v) ? v : []).map((x) => String(x || '').replace(/\s+/g, ' ').trim().slice(0, len)).filter(Boolean).slice(0, n);
+  const brief = { summary: String(j.summary || '').slice(0, 200), hooks: arr(j.hooks, 5, 100), structure: arr(j.structure, 5, 100), dm_triggers: arr(j.dm_triggers, 4, 100),
+    tone: String(j.tone || '').slice(0, 160), avoid: arr(j.avoid, 4, 100), hashtags: String(j.hashtags || '').slice(0, 160) };
+  db.run(`INSERT INTO ig_caption_briefs (owner_id, brief, sample_count, model, updated_at) VALUES (?,?,?,?,?)
+          ON CONFLICT(owner_id) DO UPDATE SET brief = excluded.brief, sample_count = excluded.sample_count, model = excluded.model, updated_at = excluded.updated_at`, ownerId, db.S(brief), top.length, r.model || null, db.now());
+  const cost = settings.getSection('budget').gemini_call_krw || 0;
+  if (cost) require('./budget').recordSpent({ ownerId, provider: 'gemini', modelId: r.model, krw: cost, note: `최근 인스타그램 쇼핑 글 흐름 분석 (반응 상위 ${top.length}개)` });
+  return { ...brief, sample: top.length, updated_at: db.now() };
+}
+
+/** 12시간 지난 분석이면 새로 (Gemini 연결·수집 글이 있을 때만, 실패하면 예전 분석 그대로) */
+async function ensureBrief(ownerId, { maxAgeH = 12 } = {}) {
+  const cur = getBrief(ownerId);
+  if (cur && Date.now() - Date.parse(cur.updated_at) < maxAgeH * 3600000) return cur;
+  if (!creds.resolve(ownerId, 'gemini', { required: false })) return cur;
+  try { return (await analyzeBrief(ownerId)) || cur; } catch (e) { logError(ownerId, 'igcaption', e, { step: 'brief' }); return cur; }
+}
+
+// ── 조립 ──
+/** 고정 문구 채우기: {키워드} {번호} {계정} */
+function fill(tpl, s, no) {
+  return String(tpl || '').split('{키워드}').join(s.dm_keyword).split('{번호}').join(no == null ? '000' : String(no)).split('{계정}').join(s.handle || '').replace(/[ \t]+$/gm, '').trim();
+}
+/** 본문의 프로필링크 번호를 예약 때 받은 번호로 바꾼다 ("프로필링크 000" · "프로필링크 181" · "{번호}") */
+function setLinkNo(caption, no) {
+  return String(caption || '').replace(/(프로필\s*링크\s*)(\d{1,5}|0{3}|\{번호\})/g, `$1${no}`).split('{번호}').join(String(no));
+}
+const tag = (t) => `#${String(t || '').replace(/^#+/, '').replace(/[^\p{L}\p{N}_]/gu, '')}`;
+
+/**
+ * 인스타그램 본문 조립 (사용자 예시 순서):
+ * 첫 줄 후킹 → 고정 문구 → 공감 → 소개 → 특징 문단 → ✔️ 체크리스트 → 마무리 → 고정 문구 → (광고 표시) → 해시태그
+ */
+function assemble(parts, s, { linkNo = null, disclosure = '', aiLabel = '' } = {}) {
+  const block = fill(s.body_block, s, linkNo);
+  const tags = [...new Set((parts.hashtags || []).map(tag).filter((x) => x.length > 1))].slice(0, MAX_TAGS);
+  const notice = [disclosure, aiLabel].filter(Boolean).join('\n');
+  const out = [
+    s.disclosure === 'top' && notice ? notice : '',
+    parts.hook,
+    block,
+    parts.empathy,
+    parts.intro,
+    ...(parts.features || []),
+    (parts.checklist || []).length ? parts.checklist.map((x) => `✔️ ${String(x).replace(/^[✔️✅\s-]+/u, '')}`).join('\n') : '',
+    parts.closing,
+    block,
+    s.disclosure !== 'top' && notice ? notice : '',
+    tags.join(' '),
+  ].map((x) => String(x || '').trim()).filter(Boolean);
+  return out.join('\n\n');
+}
+function commentText(s) { return fill(s.comment_block, s, null); }
+
+// ── 쓰기 ──
+const PARTS = ['hook', 'empathy', 'intro', 'features', 'checklist', 'closing', 'hashtags'];
+function schemaFor(provider) {
+  if (provider === 'claude') {
+    const str = { type: 'string' };
+    const list = { type: 'array', items: { type: 'string' } };
+    return { type: 'object', additionalProperties: false, required: PARTS, properties: { hook: str, empathy: str, intro: str, features: list, checklist: list, closing: str, hashtags: list } };
+  }
+  const str = { type: 'STRING' };
+  const list = { type: 'ARRAY', items: { type: 'STRING' } };
+  return { type: 'OBJECT', required: PARTS, properties: { hook: str, empathy: str, intro: str, features: list, checklist: list, closing: str, hashtags: list } };
+}
+async function callModel(ownerId, provider, { system, prompt }) {
+  if (provider === 'claude') {
+    const r = await require('../providers/claude').generateJSON({ ownerId, system, prompt, schema: schemaFor('claude') });
+    return { json: r.json, model: r.model, krw: r.cost_krw || 0, provider: 'anthropic', status: 'actual_usage' };
+  }
+  const r = await require('../providers/gemini').generateJSON({ ownerId, system, parts: [{ text: prompt }], temperature: 0.8, schema: schemaFor('gemini') });
+  return { json: r.json, model: r.model, krw: settings.getSection('budget').gemini_call_krw || 0, provider: 'gemini', status: 'estimated' };
+}
+
+const clean = (t, max) => [...String(t || '').replace(/https?:\/\/\S+/g, '').replace(/\r/g, '').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim()].slice(0, max).join('').trim();
+function normalize(j) {
+  const arr = (v, n, max) => (Array.isArray(v) ? v : []).map((x) => clean(x, max)).filter(Boolean).slice(0, n);
+  return {
+    hook: clean(j?.hook, 120), empathy: clean(j?.empathy, 200), intro: clean(j?.intro, 200),
+    features: arr(j?.features, 4, 200), checklist: arr(j?.checklist, 5, 40).map((x) => x.replace(/^[✔️✅\s-]+/u, '')),
+    closing: clean(j?.closing, 160), hashtags: arr(j?.hashtags, MAX_TAGS, 30).map((x) => x.replace(/\s+/g, '')),
+  };
+}
+
+/** 지켜야 할 것 검사: 고정 문구와 겹치는 DM·댓글 유도 중복, 링크, 써 보지 않은 경험, 예시 문장 베끼기, 과장 */
+function checkParts(parts, { actuallyUsed, s }) {
+  const writer = require('./writer');
+  const body = [parts.hook, parts.empathy, parts.intro, ...parts.features, ...parts.checklist, parts.closing].join('\n');
+  const issues = [];
+  if (!parts.hook) issues.push('첫 줄이 비어 있어요');
+  if (parts.features.length < 2) issues.push('특징 문단이 2개보다 적어요');
+  if (parts.checklist.length < 3) issues.push('체크리스트가 3개보다 적어요');
+  if (/https?:\/\/|www\./i.test(body)) issues.push('링크를 넣지 마세요');
+  if (new RegExp(`댓글|DM|디엠|프로필\\s*링크|${s.dm_keyword}`).test(body)) issues.push('댓글·DM·프로필링크 안내는 고정 문구에만 (본문에서 다시 쓰지 않기)');
+  if (/최저가|업계\s*1위|무조건|100%|완벽|전부\s*해결/.test(body)) issues.push('과장 표현(최저가·1위·무조건·100%·완벽)을 빼 주세요');
+  if (!actuallyUsed) {
+    const hits = writer.findFakeReview(body);
+    if (hits.length) issues.push(`써 본 것처럼 보이는 표현: ${hits.join(', ')}`);
+  }
+  const copied = EXAMPLE_SENTENCES.filter((x) => body.includes(x));
+  if (copied.length) issues.push('예시 문장을 그대로 쓰지 마세요');
+  return issues;
+}
+
+/**
+ * 인스타그램 본문 만들기. { caption (프로필링크 번호는 다음에 받을 번호로 미리보기), comment_text, parts, model }
+ * account_id: 올릴 인스타그램 계정 (고정 문구·키워드·바로가기 계정·번호 설정)
+ */
+async function generate(ownerId, productId, { account_id, actually_used = false, extra = '' } = {}) {
+  const p = products.getOwned(productId, ownerId);
+  const acct = social.getOwned(ownerId, Number(account_id));
+  if (acct.platform !== 'instagram') throw new AppError('VALIDATION', { message: '인스타그램 계정을 골라 주세요.' });
+  const s = acct.settings;
+  const writer = require('./writer');
+  const budget = require('./budget');
+  const left = budget.inProbe() ? 50 : budget.productSpent(productId).remaining;
+  if (left < 3) throw new AppError('BUDGET_EXCEEDED', { message: `스레드 1개 비용 상한(${budget.productSpent(productId).cap}원)에 도달해 인스타그램 글을 쓸 수 없어요.` });
+  const info = db.J(p.attributes, {}).product_info || null;
+  const a = require('./analysis').latest(productId)?.analysis;
+  const facts = (() => {
+    const cand = p.matched_candidate_id ? db.one('SELECT name, price, is_rocket FROM coupang_candidates WHERE id = ?', p.matched_candidate_id) : null;
+    return { name: cand?.name || p.title, rocket: !!cand?.is_rocket };
+  })();
+  const features = [...new Set([...(a?.verified_features || []), ...(info?.features || [])].map((x) => String(x).trim()).filter(Boolean))].slice(0, 10);
+  const draft = db.J(p.draft, {});
+  const keyPoints = String(extra || draft.key_points || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+  const threadsPost = String(draft.post_text || '').trim();
+  const hasAi = !!db.one('SELECT id FROM media_assets WHERE product_id = ? AND ai_generated = 1 AND include_in_post = 1 AND deleted_at IS NULL LIMIT 1', productId);
+  let brief = null;
+  try { brief = await ensureBrief(ownerId); } catch { brief = getBrief(ownerId); }
+  const provider = writer.pickWriter(ownerId);
+  const system = '당신은 한국 인스타그램 살림·리빙 쇼핑 계정 운영자입니다. 친근한 해요체로, 과장 없이 상품의 쓰임새가 그려지게 씁니다.';
+  const prompt = [
+    '인스타그램 쇼핑 게시물 본문의 각 부분을 한국어로 쓰세요. 댓글 키워드 DM 안내·프로필링크 번호·바로가기 계정 같은 고정 문구는 서버가 넣으니 쓰지 마세요.',
+    '',
+    `[상품] ${facts.name}`,
+    info?.summary ? `[요약] ${info.summary}` : '',
+    features.length ? `[확인된 특징] ${features.join(' / ')}` : '',
+    (info?.target_users || []).length ? `[잘 맞는 사람] ${info.target_users.slice(0, 4).join(' / ')}` : '',
+    keyPoints ? `[꼭 강조할 포인트] ${keyPoints} — 첫 줄이나 특징 문단에 반드시 자연스럽게 넣기` : '',
+    threadsPost ? `[같은 상품으로 Threads에 올릴 글 — 장면·포인트만 참고, 문장은 새로] ${threadsPost.split('\n').join(' ⏎ ')}` : '',
+    '',
+    '[구성 — 아래 사용자 예시(최근 인기 쇼핑 인스타그램 본문)의 순서·리듬·말투를 우선 따르기. 문장·표현은 그대로 가져오지 않기]',
+    USER_EXAMPLE,
+    '',
+    '- hook: 더보기 전에 보이는 첫 줄 1~2문장. "~했을 뿐인데 ~가 이렇게 달라지네요"처럼 작은 변화·전후 대비로 궁금하게, 끝에 이모지 1~2개.',
+    '- empathy: 누구나 겪는 불편 2줄 ("~잖아요"로 공감), 끝에 이모지 1개.',
+    '- intro: "이 ○○는" 으로 시작해 무엇을 해 주는지 1~2줄.',
+    '- features: 쓰임새·구조·장점 문단 2~4개. 문단마다 1~2줄, 줄바꿈은 \\n, 문단 끝에 어울리는 이모지 0~1개.',
+    '- checklist: 핵심 장점 4~5개, 각 20자 이내 명사형 (✔️ 기호는 서버가 붙임).',
+    '- closing: "~고민이었다면 ~눈여겨보셔도 좋겠어요"처럼 권유가 아닌 공감형 마무리 1~2줄, 이모지 1개.',
+    `- hashtags: 상품·쓰임새 해시태그 ${MAX_TAGS}개 이하 (# 없이 단어만, 띄어쓰기 없이).`,
+    '',
+    actually_used ? '[작성자가 실제로 써 봤어요] 겪은 일을 1인칭으로 써도 돼요. 기간·횟수 같은 숫자는 [꼭 강조할 포인트]에 적힌 것만.'
+      : '[작성자는 아직 안 써 봤어요 — 공정위 추천·보증 심사지침] "써 보니"·"샀는데"·"사용해 보니"·"우리 집에 두니" 처럼 써 본 경험으로 쓰지 말고, 상품 설명·쓰임새 소개로만.',
+    '- 링크·가격·할인·"최저가"·"1위"·"무조건"·"100%" 금지. 확인된 특징에 없는 기능·숫자는 지어내지 않기.',
+    '- 댓글·DM·프로필링크 안내 문장은 쓰지 않기 (고정 문구와 겹침).',
+    brief ? [
+      '',
+      `[최근 인스타그램 쇼핑 글 흐름 — 반응 상위 ${brief.sample}개 분석, 원리만 참고]`,
+      brief.summary ? `- 공통점: ${brief.summary}` : '',
+      brief.hooks?.length ? `- 첫 줄: ${brief.hooks.join(' / ')}` : '',
+      brief.structure?.length ? `- 구성: ${brief.structure.join(' / ')}` : '',
+      brief.dm_triggers?.length ? `- DM·프로필링크를 누르게 만드는 요소(본문 내용으로 궁금증·필요를 만들 때 참고): ${brief.dm_triggers.join(' / ')}` : '',
+      brief.tone ? `- 말투: ${brief.tone}` : '',
+      brief.avoid?.length ? `- 피할 것: ${brief.avoid.join(' / ')}` : '',
+    ].filter(Boolean).join('\n') : '',
+  ].filter((x) => x !== '').join('\n');
+  let r = await callModel(ownerId, provider, { system, prompt });
+  let cost = r.krw;
+  let parts = normalize(r.json);
+  let issues = checkParts(parts, { actuallyUsed: !!actually_used, s });
+  if (issues.length) {
+    const r2 = await callModel(ownerId, provider, { system, prompt: `${prompt}\n\n아래 초안의 문제를 고쳐 다시 쓰세요: ${issues.join(' / ')}\n초안: ${JSON.stringify(parts)}` });
+    cost += r2.krw;
+    const parts2 = normalize(r2.json);
+    const issues2 = checkParts(parts2, { actuallyUsed: !!actually_used, s });
+    if (issues2.length <= issues.length) { parts = parts2; issues = issues2; r = r2; }
+  }
+  if (cost) budget.recordSpent({ ownerId, productId, provider: r.provider, modelId: r.model, krw: cost, note: '인스타그램 본문 작성', status: r.status });
+  const caption = build(parts, acct, { hasAi });
+  products.patch(ownerId, productId, { draft: { ig: { account_id: acct.id, parts, caption, comment_text: commentText(s), issues, made_at: db.now() } } });
+  return { caption, comment_text: commentText(s), parts, issues, next_link_no: s.next_link_no, model: r.model, brief: brief ? { sample: brief.sample, updated_at: brief.updated_at } : null };
+}
+
+/** 본문 조립 (광고 표시·AI 표시 포함, 번호는 다음 번호로 미리보기) */
+function build(parts, acct, { hasAi = false } = {}) {
+  const pub = settings.getSection('publishing');
+  return assemble(parts, acct.settings, { linkNo: acct.settings.next_link_no, disclosure: pub.disclosure_text, aiLabel: hasAi ? pub.ai_label_text : '' });
+}
+
+/** 예약 때 검사: 길이, 링크, 광고 표시, 써 보지 않은 경험 */
+function validate(caption, { actuallyUsed = false, hasAi = false } = {}) {
+  const pub = settings.getSection('publishing');
+  const writer = require('./writer');
+  const t = String(caption || '').trim();
+  const issues = [];
+  if (!t) issues.push({ code: 'POST_TEXT_INVALID', message: '인스타그램 본문이 비어 있어요.' });
+  if ([...t].length > MAX_CAPTION) issues.push({ code: 'POST_TEXT_INVALID', message: `인스타그램 본문이 ${MAX_CAPTION}자를 넘어요 (${[...t].length}자).` });
+  if (/https?:\/\//i.test(t)) issues.push({ code: 'POST_TEXT_INVALID', message: '인스타그램 본문의 링크는 눌리지 않아요. 링크는 빼 주세요 (DM·프로필링크로 안내).' });
+  if (!writer.hasDisclosure(t, pub.disclosure_text)) issues.push({ code: 'DISCLOSURE_MISSING', message: '인스타그램 본문에 쿠팡파트너스 경제적 이해관계 표시가 없어요.' });
+  if ((t.match(/(^|\s)#[^\s#]+/g) || []).length > MAX_TAGS) issues.push({ code: 'POST_TEXT_INVALID', message: `해시태그는 ${MAX_TAGS}개까지만 넣어 주세요.` });
+  if (!actuallyUsed) {
+    const hits = writer.findFakeReview(t);
+    if (hits.length) issues.push({ code: 'FAKE_REVIEW_RISK', message: `실사용 후기로 오인될 수 있는 표현: ${hits.join(', ')}` });
+  }
+  if (hasAi && pub.ai_label_text && !t.includes(pub.ai_label_text) && !/AI/.test(t)) issues.push({ code: 'POST_TEXT_INVALID', message: 'AI로 만든 사진·영상이 있어 AI 표시 문구가 필요해요.' });
+  return { ok: !issues.length, issues };
+}
+
+module.exports = { USER_EXAMPLE, MAX_CAPTION, MAX_TAGS, getBrief, ensureBrief, analyzeBrief, fill, setLinkNo, assemble, commentText, generate, build, validate, checkParts, normalize };

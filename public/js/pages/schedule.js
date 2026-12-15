@@ -5,27 +5,47 @@ const EDIT_BTNS = [['media', '미디어 변경'], ['post', '본문 변경'], ['c
 /** 고칠 수 있는 항목 (서버 publisher.editableParts 와 같은 기준) */
 const partsOf = (x) => (x.platform_post_id ? (x.publication_status === 'comment_failed' ? ['comment', 'link'] : []) : (['scheduled', 'failed'].includes(x.publication_status) ? ['media', 'post', 'comment', 'link', 'time', 'account'] : []));
 const fullEditable = (x) => partsOf(x).includes('post');
+// 함께 올리는 인스타그램·페이스북 상태 (2026-12-15)
+const ACTIVE = ['scheduled', 'publishing', 'waiting_media'];
+const ATTN = ['failed', 'verify_needed', 'comment_failed'];
+const PICON = { instagram: '📸', facebook: '📘' };
+const kids = (x) => (x.platforms || []).filter((k) => k.status !== 'cancelled' || x.publication_status === 'cancelled');
+async function copyText(t) {
+  try { await navigator.clipboard.writeText(t); toast('복사했어요.'); } catch {
+    const ta = document.createElement('textarea'); ta.value = t; document.body.appendChild(ta); ta.select();
+    try { document.execCommand('copy'); toast('복사했어요.'); } catch { toast('복사하지 못했어요. 직접 선택해 복사해 주세요.', 'warn'); }
+    ta.remove();
+  }
+}
 
 export async function render({ el, setTitle }) {
   setTitle('예약 관리');
   let filter = 'active';
+  let showDone = false;
   let poll = null;
   const load = async () => {
-    const { items } = await api.get('/publications');
+    const [{ items }, inp] = await Promise.all([api.get('/publications'), api.get(`/inpock${filter === 'inpock' && showDone ? '?all=1' : ''}`).catch(() => ({ items: [] }))]);
+    const attn = (x) => ATTN.includes(x.publication_status) || kids(x).some((k) => ATTN.includes(k.status));
+    const act = (x) => !attn(x) && (ACTIVE.includes(x.publication_status) || kids(x).some((k) => ACTIVE.includes(k.status)));
     const groups = {
-      active: items.filter((x) => ['scheduled', 'publishing', 'waiting_media'].includes(x.publication_status)),
-      attention: items.filter((x) => ['failed', 'verify_needed', 'comment_failed'].includes(x.publication_status)),
-      done: items.filter((x) => ['published', 'cancelled'].includes(x.publication_status)),
+      active: items.filter(act),
+      attention: items.filter(attn),
+      done: items.filter((x) => !attn(x) && !act(x)),
     };
-    const list = groups[filter];
+    const todo = inp.items.filter((i) => i.inpock_status === 'todo').length;
+    const list = groups[filter] || [];
     el.innerHTML = `
       <div class="page-head"><div><h1>예약 관리</h1><p>모든 시간은 한국 표준시(KST) 기준입니다. 게시 실패 시 파일과 컨테이너를 보존하고 중복 게시 없이 재시도합니다.</p></div><a class="btn" href="#/daily">자동 일상글 →</a></div>
       <div class="tabs"><button data-f="active" class="${filter === 'active' ? 'active' : ''}">예약·진행 (${groups.active.length})</button>
         <button data-f="attention" class="${filter === 'attention' ? 'active' : ''}">확인 필요 (${groups.attention.length})</button>
-        <button data-f="done" class="${filter === 'done' ? 'active' : ''}">완료·취소 (${groups.done.length})</button></div>
-      ${list.length ? `<div class="stack">${list.map(card).join('')}</div>` : empty('해당하는 게시가 없습니다.')}`;
+        <button data-f="done" class="${filter === 'done' ? 'active' : ''}">완료·취소 (${groups.done.length})</button>
+        ${todo || filter === 'inpock' ? `<button data-f="inpock" class="${filter === 'inpock' ? 'active' : ''}">인포크 등록할 것 (${todo})</button>` : ''}</div>
+      ${filter === 'inpock' ? inpockView(inp.items) : list.length ? `<div class="stack">${list.map(card).join('')}</div>` : empty('해당하는 게시가 없습니다.')}`;
     el.querySelectorAll('[data-f]').forEach((b) => { b.onclick = () => { filter = b.dataset.f; load(); }; });
-    el.querySelectorAll('[data-act]').forEach((b) => { b.onclick = (e) => { e.preventDefault(); act(b); }; });
+    el.querySelectorAll('[data-act]').forEach((b) => { b.onclick = (e) => { e.preventDefault(); act2(b); }; });
+    el.querySelectorAll('[data-pact]').forEach((b) => { b.onclick = (e) => { e.preventDefault(); pact(b); }; });
+    el.querySelectorAll('[data-copy]').forEach((b) => { b.onclick = () => copyText(b.closest('[data-inp]').querySelector(`[data-v="${b.dataset.copy}"]`).textContent); });
+    el.querySelector('#inpAll')?.addEventListener('change', (e) => { showDone = e.currentTarget.checked; load(); });
     if (groups.active.length && !poll) poll = setInterval(load, 8000);
     if (!groups.active.length && poll) { clearInterval(poll); poll = null; }
   };
@@ -37,6 +57,15 @@ export async function render({ el, setTitle }) {
     ${x.media_asset_ids.length ? `<div class="row" style="gap:6px;margin-top:8px;flex-wrap:wrap">${x.media_asset_ids.slice(0, 8).map((m) => `<img src="/api/assets/${m}/thumb" alt="" loading="lazy" style="width:44px;height:44px;object-fit:cover;border-radius:6px;background:var(--border)">`).join('')}${x.media_asset_ids.length > 8 ? `<span class="hint">+${x.media_asset_ids.length - 8}</span>` : ''}</div>` : ''}
     <div style="white-space:pre-wrap;font-size:13.5px;margin-top:8px;max-height:80px;overflow:hidden;color:var(--muted)">${esc(x.post_text)}</div>
     ${x.last_error_message ? `<div class="alert ${x.publication_status === 'verify_needed' ? 'warn' : 'bad'}" style="margin-top:8px">${esc(x.last_error_message)}<div class="code">${esc(x.last_error_code || '')}</div></div>` : ''}
+    ${kids(x).length ? `<div class="stack" style="gap:6px;margin-top:8px;padding:8px 10px;border:1px solid var(--border);border-radius:10px">${kids(x).map((k) => `<div>
+      <div class="row between" style="gap:6px"><span>${PICON[k.platform]} <b>${esc(k.platform_label)}</b> <span class="faint">${esc(k.account_label || (k.account_username ? `@${k.account_username}` : k.account_name || ''))}</span>${k.link_no ? ` · 프로필링크 <b>${k.link_no}</b>번` : ''}${k.inpock_status === 'todo' ? ' · <span class="badge warn">인포크 등록 전</span>' : k.inpock_status === 'done' ? ' · <span class="badge ok">인포크 등록됨</span>' : ''}</span>${statusBadge(k.status, k.status_label)}</div>
+      ${k.last_error_message ? `<div class="hint" style="color:${k.status === 'publishing' ? 'inherit' : 'var(--bad)'}">${esc(k.last_error_message)}</div>` : ''}
+      <div class="row" style="gap:6px;margin-top:4px;flex-wrap:wrap">${k.permalink ? `<a class="btn sm ghost" href="${esc(k.permalink)}" target="_blank" rel="noopener">게시물 열기 ↗</a>` : ''}
+        ${k.platform === 'instagram' ? `<button class="btn sm ghost" data-pact="view" data-id="${k.id}">본문 보기</button>` : ''}
+        ${k.platform === 'instagram' && ['scheduled', 'failed'].includes(k.status) && !k.platform_post_id ? `<button class="btn sm" data-pact="caption" data-id="${k.id}">인스타 본문 변경</button>` : ''}
+        ${['failed', 'comment_failed'].includes(k.status) ? `<button class="btn sm primary" data-pact="retry" data-id="${k.id}">${k.status === 'comment_failed' ? '댓글만 재시도' : '재시도'}</button>` : ''}
+        ${['scheduled', 'failed'].includes(k.status) ? `<button class="btn sm ghost danger" data-pact="cancel" data-id="${k.id}">이것만 취소</button>` : ''}
+        ${k.status === 'verify_needed' ? `<button class="btn sm primary" data-pact="yes" data-id="${k.id}">올라가 있음</button><button class="btn sm" data-pact="no" data-id="${k.id}">안 올라감 → 다시 게시</button>` : ''}</div></div>`).join('')}</div>` : ''}
     ${x.platform_post_id ? `<div class="hint" style="margin-top:6px">게시 ID <span class="mono">${esc(x.platform_post_id)}</span>${x.comment_id ? ` · 댓글 ID <span class="mono">${esc(x.comment_id)}</span>` : ''} ${x.permalink ? `· <a href="${esc(x.permalink)}" target="_blank" rel="noopener">게시물 열기 ↗</a>` : ''}</div>` : ''}
     <div class="row" style="margin-top:10px">
       <button class="btn sm" data-act="preview" data-id="${x.id}">미리보기</button>
@@ -47,10 +76,53 @@ export async function render({ el, setTitle }) {
       ${['failed', 'comment_failed'].includes(x.publication_status) ? `<button class="btn sm primary" data-act="retry" data-id="${x.id}">${x.publication_status === 'comment_failed' ? '댓글만 재시도' : '재시도'}</button>` : ''}
       ${x.publication_status === 'verify_needed' ? `<button class="btn sm primary" data-act="yes" data-id="${x.id}">Threads에 게시되어 있음</button><button class="btn sm" data-act="no" data-id="${x.id}">게시되지 않음 → 다시 게시</button>` : ''}
     </div></div>`;
-  async function act(b) {
+  // 인포크 등록할 것: 번호·제목·쿠팡 링크·DM 문구·키워드 (인포크는 공개 API가 없어 직접 등록)
+  function inpockView(list) {
+    return `<div class="alert info" style="margin-bottom:12px">인포크에는 공개 API가 없어 자동으로 올리지 못해요. 아래 내용을 인포크에 그대로 등록해 주세요.
+        <div class="hint" style="margin-top:4px">① 인포크 링크에 "번호. 제목"으로 쿠팡 링크 추가 ② 인포크 매니저 → 댓글 자동 DM에서 키워드와 DM 문구를 그 인스타그램 게시물에 연결 (게시 후 게시물 주소가 보여요) ③ "등록 완료"</div></div>
+      <label class="row hint" style="margin-bottom:8px"><input type="checkbox" id="inpAll" ${showDone ? 'checked' : ''}> 등록 완료한 것도 보기</label>
+      ${list.length ? `<div class="stack">${list.map((i) => `<div class="card" data-inp="${i.id}">
+        <div class="row between" style="gap:8px"><div style="min-width:0"><b>프로필링크 ${i.link_no}번</b> · ${esc(i.account || '')}<div class="hint">${i.scheduled_at ? `${esc(dt(i.scheduled_at))} KST 예약` : ''} · 인스타그램 ${esc(i.ig_status_label)}${i.permalink ? ` · <a href="${esc(i.permalink)}" target="_blank" rel="noopener">게시물 ↗</a>` : ''}</div></div>
+          ${i.inpock_status === 'done' ? `<button class="btn sm" data-pact="undone" data-id="${i.id}">등록 전으로</button>` : `<button class="btn sm primary" data-pact="done" data-id="${i.id}">등록 완료</button>`}</div>
+        <dl class="kv" style="margin-top:8px">
+          <dt>제목</dt><dd><span data-v="title">${esc(i.title)}</span> <button class="btn sm ghost" data-copy="title">복사</button></dd>
+          <dt>쿠팡 링크</dt><dd><span data-v="link" class="mono" style="word-break:break-all">${esc(i.link || '')}</span> <button class="btn sm ghost" data-copy="link">복사</button></dd>
+          <dt>댓글 키워드</dt><dd><span data-v="kw">${esc(i.keyword)}</span> <button class="btn sm ghost" data-copy="kw">복사</button></dd>
+          <dt>DM 문구</dt><dd><div data-v="dm" style="white-space:pre-wrap;font-size:13px">${esc(i.dm_text)}</div><button class="btn sm ghost" data-copy="dm">복사</button></dd>
+        </dl></div>`).join('')}</div>` : empty('등록할 것이 없어요.')}`;
+  }
+  async function pact(b) {
     const idv = b.dataset.id;
     try {
-      if (b.dataset.act === 'cancel') { if (!(await confirmBox('예약을 취소할까요?', { ok: '예약 취소', danger: true }))) return; await api.post(`/publications/${idv}/cancel`); }
+      const a = b.dataset.pact;
+      if (a === 'retry') await busy(b, () => api.post(`/platform-posts/${idv}/retry`));
+      if (a === 'cancel') { if (!(await confirmBox('이 플랫폼 게시만 취소할까요? (Threads 예약은 그대로)', { ok: '취소', danger: true }))) return; await api.post(`/platform-posts/${idv}/cancel`); }
+      if (a === 'yes') { const url = prompt('확인한 게시물 주소(선택)') || ''; await api.post(`/platform-posts/${idv}/resolve`, { published: true, post_url: url }); }
+      if (a === 'no') { if (!(await confirmBox('올라가지 않은 것을 확인했나요? 다시 게시합니다.'))) return; await api.post(`/platform-posts/${idv}/resolve`, { published: false }); }
+      if (a === 'done' || a === 'undone') { await busy(b, () => api.post(`/inpock/${idv}/done`, { done: a === 'done' })); }
+      if (a === 'view' || a === 'caption') {
+        const { post } = await api.get(`/platform-posts/${idv}`);
+        const edit = a === 'caption';
+        const m = modal(`<h2 style="margin-bottom:4px">인스타그램 본문${edit ? ' 변경' : ''}</h2><div class="hint" style="margin-bottom:10px">프로필링크 ${post.link_no}번 · 고정 댓글: ${esc((post.comment_text || '').split('\n')[0])}</div>
+          ${edit ? `<textarea class="input" id="ic" style="min-height:300px">${esc(post.caption || '')}</textarea><div class="hint" id="icn"></div>` : `<div style="white-space:pre-wrap;font-size:13.5px;max-height:60vh;overflow:auto">${esc(post.caption || '')}</div>`}
+          <div id="ie"></div><div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn" data-close>닫기</button>${edit ? '<button class="btn primary" id="is">저장</button>' : ''}</div>`, { wide: true });
+        if (edit) {
+          const ta = m.el.querySelector('#ic');
+          const f = () => { const n = [...ta.value].length; const c = m.el.querySelector('#icn'); c.textContent = `${n.toLocaleString()} / 2,200자 · 프로필링크 번호는 ${post.link_no}번으로 유지돼요`; c.style.color = n > 2200 ? 'var(--bad)' : ''; };
+          ta.oninput = f; f();
+          m.el.querySelector('#is').onclick = (e) => busy(e.currentTarget, async () => {
+            try { await api.patch(`/platform-posts/${idv}`, { caption: ta.value }); m.close(); toast('인스타그램 본문을 고쳤어요.'); load(); } catch (x) { m.el.querySelector('#ie').innerHTML = errorBox(x); }
+          });
+        }
+        return;
+      }
+      load();
+    } catch (x) { toast(x.message, 'bad'); }
+  }
+  async function act2(b) {
+    const idv = b.dataset.id;
+    try {
+      if (b.dataset.act === 'cancel') { if (!(await confirmBox('예약을 취소할까요? 함께 올릴 인스타그램·페이스북 예약도 취소돼요.', { ok: '예약 취소', danger: true }))) return; await api.post(`/publications/${idv}/cancel`); }
       if (b.dataset.act === 'retry') await busy(b, () => api.post(`/publications/${idv}/retry`));
       if (b.dataset.act === 'yes') { const url = prompt('확인한 게시물 주소(선택)') || ''; await api.post(`/publications/${idv}/resolve`, { published: true, post_url: url }); }
       if (b.dataset.act === 'no') { if (!(await confirmBox('Threads 프로필에서 게시되지 않은 것을 확인했나요? 다시 게시합니다.'))) return; await api.post(`/publications/${idv}/resolve`, { published: false }); }

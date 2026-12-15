@@ -18,6 +18,8 @@ async function refreshTokens() {
   lastTokenCheck = Date.now();
   // 다중 Threads 계정 토큰 자동 갱신
   await require('./services/accounts').refreshDue(logError);
+  // 인스타그램 장기 토큰(60일) 자동 갱신
+  await require('./services/social').refreshDue(logError);
   // 예전 단일 연결: 계정 관리로 옮겨진 회원은 건너뜀 (같은 토큰을 두 번 갱신하지 않도록)
   const rows = db.all("SELECT id, owner_id, meta, updated_at FROM credentials c WHERE provider = 'threads' AND status = 'connected' AND NOT EXISTS (SELECT 1 FROM threads_accounts t WHERE t.owner_id = c.owner_id)");
   for (const r of rows) {
@@ -58,6 +60,7 @@ function scheduledCollect() {
 async function publishTick() {
   require('./services/lag').mark('worker:publish');
   try { await publisher.tick(); } catch (e) { logError(null, 'worker', e, { part: 'publisher' }); }
+  try { await require('./services/crosspost').tick(); } catch (e) { logError(null, 'worker', e, { part: 'crosspost' }); }
   try { await require('./services/daily').publishDue(); } catch (e) { logError(null, 'worker', e, { part: 'daily_publish' }); }
 }
 

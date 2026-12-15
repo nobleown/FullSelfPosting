@@ -21,14 +21,174 @@ const STATUS_LABEL = { connected: '연결됨', error: '오류', untested: '테�
 export async function render({ el, setTitle, user, query }) {
   setTitle('API 연결');
   async function load() {
-    const [{ items }, acc] = await Promise.all([api.get('/connections'), api.get('/threads-accounts')]);
+    const [{ items }, acc, soc] = await Promise.all([api.get('/connections'), api.get('/threads-accounts'), api.get('/social-accounts').catch(() => ({ items: [] }))]);
     el.innerHTML = `
       <div class="page-head"><div><h1>API 연결</h1><p>비밀값은 서버에 암호화 저장되며 화면에는 마스킹된 값만 표시됩니다.</p></div></div>
       ${accountsCard((accList = acc.items))}
+      ${socialCard((socList = soc.items))}
       <div class="grid grid-2">${items.map(card).join('')}</div>`;
     el.querySelectorAll('form[data-p]').forEach(bind);
     bindExchange();
     bindAccounts();
+    bindSocial();
+    if (query?.focus === 'social') el.querySelector('#c-social')?.scrollIntoView({ block: 'start' });
+  }
+
+  // ---------- 인스타그램·페이스북 (2026-12-15) ----------
+  let socList = [];
+  const PLAT = { instagram: { label: '인스타그램', icon: '📸' }, facebook: { label: '페이스북 페이지', icon: '📘' } };
+  function socialCard(list) {
+    const row = (x) => {
+      const s = x.settings || {};
+      return `<div class="acc-row" data-soc="${x.id}">
+        <div class="acc-av">${x.picture ? `<img src="${esc(x.picture)}" alt="" referrerpolicy="no-referrer" onerror="this.remove()">` : PLAT[x.platform].icon}</div>
+        <div style="min-width:0;flex:1">
+          <div class="row" style="gap:6px"><span class="badge">${PLAT[x.platform].icon} ${PLAT[x.platform].label}</span><b>${esc(x.display)}</b>${x.is_default ? '<span class="badge brand">⭐ 기본</span>' : ''}${statusBadge(x.status, STATUS_LABEL[x.status] || x.status)}</div>
+          <div class="hint">${x.last_tested_at ? `확인 ${dt(x.last_tested_at)}` : '연결 테스트 필요'}${x.token_expires_at ? ` · 토큰 만료 ${dt(x.token_expires_at)} (자동 갱신)` : ''} · 토큰 ${esc(x.masked_token || '')}</div>
+          ${x.platform === 'instagram' ? `<div class="hint">댓글 키워드 <b>"${esc(s.dm_keyword)}"</b> · 바로가기 <b>${esc(s.handle || '-')}</b> · 다음 프로필링크 번호 <b>${esc(String(s.next_link_no))}</b> · 광고 표시 ${s.disclosure === 'top' ? '본문 맨 앞' : '본문 끝'}</div>` : '<div class="hint">Threads와 같은 본문 + 첫 댓글(쿠팡파트너스 링크·광고 표시)로 올려요.</div>'}
+          ${x.last_error_message ? `<div class="hint" style="color:var(--bad)">${esc(x.last_error_message)}</div>` : ''}
+          <div class="row" style="gap:6px;margin-top:6px">
+            ${x.is_default ? '' : '<button type="button" class="btn sm" data-s="default">기본으로</button>'}
+            <button type="button" class="btn sm" data-s="edit">${x.platform === 'instagram' ? '설정·고정 문구' : '수정'}</button>
+            <button type="button" class="btn sm" data-s="test" data-busy="확인 중…">연결 테스트</button>
+            <span class="spacer"></span><button type="button" class="btn sm ghost danger" data-s="del">삭제</button>
+          </div><div class="sout"></div>
+        </div></div>`;
+    };
+    return `<div class="card" id="c-social">
+      <div class="card-head"><div><h2>인스타그램 · 페이스북 <span class="badge">${list.length}개</span></h2>
+        <div class="hint">연결하면 발행 단계에서 Threads와 <b>같은 미디어·같은 예약 시간</b>으로 함께 올릴 수 있어요. 페이스북은 Threads처럼 본문 + 댓글 링크, 인스타그램은 고정 문구(댓글 키워드 DM · 프로필링크 번호)가 들어간 인스타그램용 본문 + 고정 댓글로 올려요.</div></div></div>
+      ${list.length ? `<div class="stack" style="gap:10px">${list.map(row).join('')}</div>` : '<div class="alert info">아직 연결된 인스타그램·페이스북 계정이 없어요.</div>'}
+      <div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap">
+        <button type="button" class="acc-add" id="igAddBtn" style="flex:1;min-width:200px">＋ 인스타그램 계정 추가</button>
+        <button type="button" class="acc-add" id="fbAddBtn" style="flex:1;min-width:200px">＋ 페이스북 페이지 추가</button>
+      </div>
+    </div>`;
+  }
+  const igFields = (s = {}) => `
+    <div class="grid grid-2">
+      <div class="field"><label>댓글 키워드 (인포크 자동 DM 키워드와 같게)</label><input class="input" name="dm_keyword" maxlength="20" value="${esc(s.dm_keyword || '나도')}"></div>
+      <div class="field"><label>바로가기 계정 (비우면 연결한 계정)</label><input class="input" name="handle" maxlength="31" value="${esc(s.handle || '')}" placeholder="@headbuyer.zip"></div>
+      <div class="field"><label>다음 프로필링크 번호 (인포크에 이어서 붙일 번호)</label><input class="input" name="next_link_no" type="number" min="1" max="99999" value="${esc(String(s.next_link_no || 1))}"></div>
+      <div class="field"><label>쿠팡파트너스 광고 표시 위치</label><select class="input" name="disclosure"><option value="end" ${s.disclosure !== 'top' ? 'selected' : ''}>본문 끝 (해시태그 위)</option><option value="top" ${s.disclosure === 'top' ? 'selected' : ''}>본문 맨 앞 (공정위 지침 권장 위치)</option></select></div>
+    </div>`;
+  const igBlocks = (s = {}) => `
+    <div class="field"><label>본문 고정 문구 (첫 줄 다음·마무리 다음 두 번 들어가요) — {키워드} {번호} {계정} 자리는 자동으로 채워요</label><textarea class="input" name="body_block" rows="4">${esc(s.body_block || '')}</textarea></div>
+    <div class="field"><label>고정 댓글</label><textarea class="input" name="comment_block" rows="2">${esc(s.comment_block || '')}</textarea></div>`;
+  const igSettingsOf = (fd) => {
+    const o = { dm_keyword: fd.get('dm_keyword'), handle: fd.get('handle'), next_link_no: Number(fd.get('next_link_no')), disclosure: fd.get('disclosure') };
+    if (fd.get('body_block') != null) { o.body_block = fd.get('body_block'); o.comment_block = fd.get('comment_block'); }
+    return o;
+  };
+  function addInstagram() {
+    const m = modal(`<h2 style="margin:0 0 4px">인스타그램 계정 추가</h2>
+      <p class="hint" style="margin:0 0 12px">인스타그램은 <b>프로페셔널 계정(비즈니스·크리에이터)</b>만 API로 게시할 수 있어요. Meta 개발자 앱은 지금 Threads에 쓰는 앱 그대로 써도 돼요.</p>
+      <ol class="hint" style="margin:0 0 14px;padding-left:18px;line-height:1.7">
+        <li>인스타그램 앱 → 설정 → 계정 유형 및 도구 → <b>프로페셔널 계정으로 전환</b></li>
+        <li>Meta 개발자 앱 → 사용 사례 추가 → <b>Instagram API</b> → "Instagram 로그인을 통한 API 설정"</li>
+        <li>앱이 개발 모드면 앱 역할에 게시할 인스타그램 계정을 <b>Instagram 테스터</b>로 추가하고, 인스타그램에서 초대를 수락</li>
+        <li>"액세스 토큰 생성"에서 계정을 연결해 나온 토큰(60일, 자동 갱신)을 아래에 붙여넣기 — 권한: instagram_business_basic · instagram_business_content_publish · instagram_business_manage_comments</li>
+      </ol>
+      <form class="stack" style="gap:12px" autocomplete="off">
+        <div class="field"><label>인스타그램 액세스 토큰</label><input ${SECRET} name="access_token" required placeholder="토큰 붙여넣기 (보통 IG로 시작)"></div>
+        <div class="field"><label>계정 이름 (선택)</label><input class="input" type="text" name="acc_name" maxlength="40" autocomplete="off" data-lpignore="true" data-1p-ignore placeholder="비우면 @아이디로 표시"></div>
+        ${igFields({})}
+        <div class="out"></div>
+        <div class="row" style="justify-content:flex-end"><button type="button" class="btn" data-close>취소</button><button class="btn primary" data-busy="계정 확인 중…">추가</button></div>
+      </form>`, { wide: true });
+    const form = m.el.querySelector('form');
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      const fd = new FormData(form);
+      busy(e.submitter, async () => {
+        try {
+          const r = await api.post('/social-accounts/instagram', { access_token: fd.get('access_token'), label: fd.get('acc_name') });
+          const set = igSettingsOf(fd);
+          if (!set.handle) delete set.handle;
+          await api.put(`/social-accounts/${r.account.id}`, { settings: set });
+          m.close(); toast(`${r.account.display} 인스타그램 계정을 연결했어요.`); load();
+        } catch (x) { form.querySelector('.out').innerHTML = errorBox(x); }
+      });
+    };
+  }
+  function addFacebook() {
+    const m = modal(`<h2 style="margin:0 0 4px">페이스북 페이지 추가</h2>
+      <p class="hint" style="margin:0 0 12px">페이스북은 <b>페이지</b>에만 API로 올릴 수 있어요 (개인 프로필은 불가). 페이지가 없으면 페이스북에서 먼저 만들어 주세요.</p>
+      <ol class="hint" style="margin:0 0 14px;padding-left:18px;line-height:1.7">
+        <li>Meta 개발자 → 도구 → <b>그래프 API 탐색기</b> → 앱 선택</li>
+        <li>권한 추가: pages_show_list · pages_manage_posts · pages_manage_engagement · pages_read_engagement → "Generate Access Token"으로 페이지 선택·허용</li>
+        <li>나온 사용자 토큰을 붙여넣고, 아래 <b>앱 ID·앱 시크릿</b>을 함께 넣으면 만료되지 않는 페이지 토큰으로 바꿔 저장해요 (시크릿은 변환에만 쓰고 저장하지 않아요)</li>
+      </ol>
+      <form class="stack" style="gap:12px" autocomplete="off">
+        <div class="field"><label>액세스 토큰 (사용자 토큰 또는 페이지 토큰)</label><input ${SECRET} name="access_token" required placeholder="EAA로 시작하는 토큰"></div>
+        <div class="grid grid-2">
+          <div class="field"><label>앱 ID (장기 토큰 변환, 권장)</label><input class="input" type="text" name="app_id" autocomplete="off" inputmode="numeric" data-lpignore="true" data-1p-ignore></div>
+          <div class="field"><label>앱 시크릿 (앱 설정 → 기본 설정)</label><input ${SECRET} name="app_secret"></div>
+        </div>
+        <div class="field"><label>계정 이름 (선택)</label><input class="input" type="text" name="acc_name" maxlength="40" autocomplete="off" data-lpignore="true" data-1p-ignore placeholder="비우면 페이지 이름으로 표시"></div>
+        <div class="pages"></div>
+        <div class="out"></div>
+        <div class="row" style="justify-content:flex-end"><button type="button" class="btn" data-close>취소</button><button class="btn primary" data-busy="페이지 확인 중…">추가</button></div>
+      </form>`, { wide: true });
+    const form = m.el.querySelector('form');
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      const fd = new FormData(form);
+      const body = { access_token: fd.get('access_token'), label: fd.get('acc_name'), page_id: fd.get('page_id') || undefined };
+      if (fd.get('app_id') || fd.get('app_secret')) Object.assign(body, { app_id: fd.get('app_id'), app_secret: fd.get('app_secret') });
+      busy(e.submitter, async () => {
+        try {
+          const r = await api.post('/social-accounts/facebook', body);
+          if (r.choose) {
+            form.querySelector('.pages').innerHTML = `<div class="field"><label>올릴 페이지를 골라 주세요</label>${r.choose.map((pg, i) => `<label class="row" style="gap:8px"><input type="radio" name="page_id" value="${esc(pg.id)}" ${i ? '' : 'checked'}> ${esc(pg.name)}</label>`).join('')}</div>`;
+            return;
+          }
+          m.close(); toast(`${r.account.display} 페이지를 연결했어요.`); load();
+        } catch (x) { form.querySelector('.out').innerHTML = errorBox(x); }
+      });
+    };
+  }
+  function editSocial(x) {
+    const ig = x.platform === 'instagram';
+    const m = modal(`<h2 style="margin:0 0 4px">${ig ? '인스타그램 설정' : '페이스북 페이지 수정'} · ${esc(x.display)}</h2>
+      ${ig ? '<p class="hint" style="margin:0 0 12px">인스타그램 본문의 고정 문구·댓글 키워드·프로필링크 번호예요. 번호는 예약할 때마다 1씩 올라가요.</p>' : ''}
+      <form class="stack" style="gap:12px" autocomplete="off">
+        <div class="field"><label>계정 이름</label><input class="input" name="label" maxlength="40" value="${esc(x.label || '')}"></div>
+        ${ig ? igFields(x.settings) + igBlocks(x.settings) : ''}
+        <div class="field"><label>토큰 교체 (선택 · 같은 계정의 새 토큰)</label><input ${SECRET} name="access_token" placeholder="${esc(x.masked_token || '')} (바꿀 때만 입력)"></div>
+        <div class="fout"></div>
+        <div class="row" style="justify-content:flex-end"><button type="button" class="btn" data-close>취소</button><button class="btn primary" data-busy="저장 중…">저장</button></div>
+      </form>`, { wide: true });
+    const form = m.el.querySelector('form');
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      const fd = new FormData(form);
+      const body = { label: fd.get('label') };
+      if (ig) body.settings = igSettingsOf(fd);
+      if (fd.get('access_token')) body.access_token = fd.get('access_token');
+      busy(e.submitter, async () => {
+        try { await api.put(`/social-accounts/${x.id}`, body); m.close(); toast('저장했어요.'); load(); } catch (x2) { form.querySelector('.fout').innerHTML = errorBox(x2); }
+      });
+    };
+  }
+  function bindSocial() {
+    el.querySelector('#igAddBtn').onclick = addInstagram;
+    el.querySelector('#fbAddBtn').onclick = addFacebook;
+    el.querySelectorAll('[data-soc]').forEach((row) => {
+      const id = row.dataset.soc;
+      const out = row.querySelector('.sout');
+      row.querySelectorAll('[data-s]').forEach((b) => {
+        b.onclick = async () => {
+          const a = b.dataset.s;
+          try {
+            if (a === 'default') { await api.put(`/social-accounts/${id}`, { is_default: true }); toast('기본 계정으로 정했어요.'); return load(); }
+            if (a === 'edit') return editSocial(socList.find((x) => x.id === Number(id)));
+            if (a === 'test') return busy(b, async () => { try { await api.post(`/social-accounts/${id}/test`); toast('연결 확인 완료'); load(); } catch (x) { out.innerHTML = errorBox(x); } });
+            if (a === 'del') { if (!(await confirmBox('이 계정 연결을 삭제할까요?', { ok: '삭제', danger: true }))) return; await api.del(`/social-accounts/${id}`); load(); }
+          } catch (x) { out.innerHTML = errorBox(x); }
+        };
+      });
+    });
   }
 
   // ---------- Threads 다중 계정 ----------

@@ -165,6 +165,8 @@ const DEFAULTS = {
     tikhub_douyin_search_param: 'keyword',
     tikhub_user_check: '/api/v1/tikhub/user/get_user_info',
     threads_graph_base: 'https://graph.threads.net/v1.0',
+    instagram_graph_base: 'https://graph.instagram.com/v23.0',   // 인스타그램 (Instagram 로그인 토큰) — 게시·댓글
+    facebook_graph_base: 'https://graph.facebook.com/v23.0',     // 페이스북 페이지 — 게시·댓글
     gemini_base: 'https://generativelanguage.googleapis.com/v1beta',
     fal_queue_base: 'https://queue.fal.run',
     coupang_base: 'https://api-gateway.coupang.com',

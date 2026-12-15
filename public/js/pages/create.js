@@ -1862,6 +1862,10 @@ async function stepPublish(env) {
   // 아직 올라가지 않은 이 상품의 예약: 새로 예약하면 같은 상품 글이 하나 더 올라간다
   const pending = ej ? [] : pubs.filter((x) => ['scheduled', 'failed'].includes(x.publication_status) && !x.platform_post_id);
   const t0 = ej && Date.parse(ej.scheduled_at) > Date.now() + 60000 ? toKstInput(ej.scheduled_at) : toKstInput();
+  // 인스타그램·페이스북 함께 올리기 (2026-12-15)
+  let soc = [];
+  try { soc = (await api.get('/social-accounts')).items || []; } catch { soc = []; }
+  const xp = crossState(soc, d, ej, media);
   body.innerHTML = `
     ${!ready ? `<div class="alert bad" style="margin-bottom:12px"><b>글 검사를 통과하지 않았어요.</b><a href="#/create/${id}/write">글 작성으로 돌아가기</a></div>` : ''}
     <div class="card"><div class="card-head"><h2>발행 전 확인</h2></div>
@@ -1869,6 +1873,7 @@ async function stepPublish(env) {
         : '<div class="alert warn" style="margin-bottom:12px">연결된 Threads 계정이 없어요. <a href="#/connections">API 연결 → Threads 계정</a>에서 추가하세요.</div>'}
       <dl class="kv"><dt>게시 계정</dt><dd id="accName">${esc(accName())}</dd><dt>상품</dt><dd>${esc(p().matched?.name || p().title)}</dd><dt>미디어</dt><dd>${media.length}개 ${media.filter((a) => a.ai_generated).length ? `(AI ${media.filter((a) => a.ai_generated).length}개)` : ''}</dd>
         <dt>첫 댓글</dt><dd>${d.comment_text ? '파트너스 링크·공정위 문구 포함' : '없음'}</dd></dl></div>
+    <div class="card" id="xpost"></div>
     ${pending.length ? `<div class="alert warn" style="margin-bottom:12px"><b>이 상품은 이미 예약돼 있어요.</b> 여기서 새로 예약하면 같은 상품 글이 하나 더 올라가요. 내용을 바꾸려면 그 예약을 고치세요.
       <div class="stack" style="gap:6px;margin-top:8px">${pending.map((x) => `<div class="row between" style="gap:8px"><span class="num">${esc(dt(x.scheduled_at))} KST ${statusBadge(x.publication_status, x.status_label)}</span><button type="button" class="btn sm primary" data-edit-job="${x.id}">이 예약을 지금 글로 고치기</button></div>`).join('')}</div></div>` : ''}
     <div class="card"><div class="card-head"><h2>${ej ? '예약 시각 (KST)' : '발행 예정 시각 (KST)'}</h2></div>
@@ -1882,21 +1887,23 @@ async function stepPublish(env) {
       <div id="out" style="margin-top:10px"></div></div>
     ${pubs.length ? `<div class="card"><div class="card-head"><h2>이 상품의 발행 기록</h2><a class="btn sm" href="#/schedule">예약 관리</a></div><div class="stack">${pubs.map((x) => `<div class="row between"><span class="num">${dt(x.scheduled_at)}</span>${statusBadge(x.publication_status, x.status_label)}${x.permalink ? `<a href="${esc(x.permalink)}" target="_blank" rel="noopener">게시물 ↗</a>` : ''}</div>${x.last_error_message ? `<div class="hint" style="color:var(--bad)">${esc(x.last_error_message)}</div>` : ''}`).join('')}</div></div>` : ''}`;
   const dial = timeDial(body.querySelector('#timeDial'), { value: t0.slice(11, 16) }); // 오전·오후 없이 0~23시, 맨 위 0·맨 아래 23에서 멈춤
+  xp.mount(body.querySelector('#xpost'), { id, actuallyUsed: !!d.actually_used });
   const go = (whenIso, label) => {
     const m = modal(`<div class="hint">${ej ? '예약 수정 확인' : '예약 전 확인'}</div><h2 style="margin:4px 0 12px">${ej ? (label === 'now' ? '고친 글을 지금 바로 올릴까요?' : '예약을 이렇게 바꿀까요?') : label === 'now' ? '지금 바로 올릴까요?' : '이 시간으로 예약할까요?'}</h2>${ej ? '<div class="hint" style="margin:-6px 0 10px">새 예약은 만들지 않아요. 원래 예약 1개가 이 내용·시간으로 바뀌어요.</div>' : ''}
       <div class="grid grid-2"><div class="card" style="padding:12px"><div class="hint">계정</div><b>${esc(accName())}</b></div><div class="card" style="padding:12px;margin:0"><div class="hint">발행 예정 시각</div><b>${label === 'now' ? '즉시' : `${dt(whenIso)} KST`}</b></div></div>
+      ${xp.summary() ? `<div class="card" style="padding:12px;margin-top:10px"><div class="hint">함께 올리기 (같은 미디어·같은 시각)</div><b>${esc(xp.summary())}</b></div>` : ''}
       <div class="card" style="padding:12px;margin-top:10px"><div class="hint">요청할 게시글 내용</div><div style="white-space:pre-wrap;font-size:13.5px;max-height:160px;overflow:auto">${esc(d.post_text)}</div></div>
       <div id="mo"></div><div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn" data-close>계속 수정</button><button class="btn primary" id="ok">${ej ? (label === 'now' ? '지금 올리기' : '수정 저장') : label === 'now' ? '지금 올리기' : '예약하기'}</button></div>`);
     m.el.querySelector('#ok').onclick = (e) => busy(e.currentTarget, async () => {
       try {
         if (ej) {
-          const r = await api.patch(`/publications/${ej.id}`, { media_asset_ids: media.map((a) => a.id), post_text: d.post_text, comment_text: d.comment_text || '', actually_used: !!d.actually_used, scheduled_at: whenIso, account_id: preview.account_id || undefined, finish_full_edit: true });
+          const r = await api.patch(`/publications/${ej.id}`, { media_asset_ids: media.map((a) => a.id), post_text: d.post_text, comment_text: d.comment_text || '', actually_used: !!d.actually_used, scheduled_at: whenIso, account_id: preview.account_id || undefined, finish_full_edit: true, ...(xp.targets(true) ? { targets: xp.targets(true) } : {}) });
           m.close(); toast(label === 'now' ? '고친 글을 바로 올려요.' : '예약을 고쳤어요. 새 예약은 만들지 않았어요.');
           (r.warnings || []).forEach((w) => toast(w, 'warn', { ms: 9000 }));
           location.hash = '#/schedule';
           return;
         }
-        await api.post('/media/publish', { product_id: id, account_id: preview.account_id, media_asset_ids: media.map((a) => a.id), post_text: d.post_text, comment_text: d.comment_text, actually_used: !!d.actually_used, scheduled_at: whenIso });
+        await api.post('/media/publish', { product_id: id, account_id: preview.account_id, media_asset_ids: media.map((a) => a.id), post_text: d.post_text, comment_text: d.comment_text, actually_used: !!d.actually_used, scheduled_at: whenIso, targets: xp.targets(false) || undefined });
         m.close(); toast(label === 'now' ? '발행을 시작했어요.' : '예약했어요.'); location.hash = '#/schedule';
       } catch (x) { m.el.querySelector('#mo').innerHTML = errorBox(x); }
     });
@@ -1921,4 +1928,94 @@ async function stepPublish(env) {
       body.querySelector('#accName').textContent = accName();
     };
   });
+}
+
+/**
+ * 발행 단계의 "인스타그램·페이스북에도 함께 올리기" (2026-12-15).
+ * 페이스북 페이지: Threads 본문 + 첫 댓글 그대로 · 인스타그램: 인스타그램용 본문(고정 문구 + 프로필링크 번호) + 고정 댓글.
+ * 켠 상태·고른 계정은 이 브라우저에 기억 (전체 수정 중이면 그 예약에 붙은 상태부터).
+ */
+function crossState(soc, d, ej, media) {
+  const igs = soc.filter((x) => x.platform === 'instagram');
+  const fbs = soc.filter((x) => x.platform === 'facebook');
+  let pref = {};
+  try { pref = JSON.parse(localStorage.getItem('ta.xpost') || '{}') || {}; } catch { pref = {}; }
+  const kids = Object.fromEntries((ej?.platforms || []).map((k) => [k.platform, k]));
+  const pick = (list, want) => (list.find((a) => a.id === Number(want)) || list.find((a) => a.is_default) || list[0])?.id || null;
+  const locked = (k) => k && (k.platform_post_id || !['scheduled', 'failed', 'cancelled'].includes(k.status));
+  const hasVideo = media.some((a) => a.asset_type === 'video');
+  const imgs = media.filter((a) => a.asset_type === 'image').length;
+  const st = {
+    instagram: { on: ej ? !!kids.instagram && kids.instagram.status !== 'cancelled' : !!pref.instagram && igs.length > 0 && media.length > 0, account_id: kids.instagram?.account_id || pick(igs, pref.ig_acct), caption: kids.instagram?.caption || d.ig?.caption || '' },
+    facebook: { on: ej ? !!kids.facebook && kids.facebook.status !== 'cancelled' : !!pref.facebook && fbs.length > 0, account_id: kids.facebook?.account_id || pick(fbs, pref.fb_acct) },
+  };
+  const save = () => { try { localStorage.setItem('ta.xpost', JSON.stringify({ instagram: st.instagram.on, facebook: st.facebook.on, ig_acct: st.instagram.account_id, fb_acct: st.facebook.account_id })); } catch { /* 저장 못 해도 괜찮음 */ } };
+  const name = (list, aid) => list.find((a) => a.id === Number(aid))?.display || '';
+  const igAcct = () => igs.find((a) => a.id === Number(st.instagram.account_id));
+  const linkNo = () => kids.instagram?.link_no && kids.instagram.account_id === Number(st.instagram.account_id) ? kids.instagram.link_no : igAcct()?.settings?.next_link_no;
+  // 본문의 프로필링크 번호를 이번에 들어갈 번호로 보여 줌 (예약할 때 서버가 같은 번호로 확정)
+  const withNo = (t) => { const n = linkNo(); return n ? String(t || '').replace(/(프로필\s*링크\s*)(\d{1,5}|0{3}|\{번호\})/g, `$1${n}`) : String(t || ''); };
+  st.instagram.caption = withNo(st.instagram.caption);
+  let root = null;
+  let ctx = {};
+  function draw() {
+    if (!root) return;
+    if (!soc.length) {
+      root.innerHTML = `<div class="card-head"><div><h2>인스타그램 · 페이스북에도 함께 올리기</h2><div class="hint">계정을 연결하면 Threads와 같은 미디어·같은 시각으로 함께 올릴 수 있어요.</div></div></div>
+        <a class="btn sm" href="#/connections?focus=social">API 연결에서 계정 추가</a>`;
+      return;
+    }
+    const sel = (list, aid, key) => list.length > 1 ? `<select class="input" data-x-acct="${key}" style="max-width:260px">${list.map((a) => `<option value="${a.id}" ${a.id === Number(aid) ? 'selected' : ''}>${esc(a.display)}</option>`).join('')}</select>` : `<b>${esc(list[0]?.display || '')}</b>`;
+    const lockNote = (k) => locked(k) ? `<div class="hint">이미 ${esc(k.status_label)} 상태라 바꿀 수 없어요.</div>` : '';
+    const igMedia = !media.length ? '사진·영상이 없어 인스타그램에는 올릴 수 없어요' : hasVideo ? '첫 영상으로 릴스 게시 (피드에도 표시)' : imgs > 1 ? `사진 ${Math.min(imgs, 10)}장 캐러셀 (4:5 비율로 맞춰 올려요)` : '사진 1장 게시';
+    const cap = st.instagram.caption;
+    const len = [...cap].length;
+    root.innerHTML = `<div class="card-head"><div><h2>인스타그램 · 페이스북에도 함께 올리기</h2><div class="hint">Threads와 <b>같은 미디어·같은 예약 시각</b>으로 올라가요. Threads 게시가 실패해도 따로 진행돼요.</div></div></div>
+      ${fbs.length ? `<div class="xp-row" style="padding:10px 0;border-top:1px solid var(--line)">
+        <label class="row" style="gap:8px"><input type="checkbox" data-x-on="facebook" ${st.facebook.on ? 'checked' : ''} ${locked(kids.facebook) ? 'disabled' : ''}> <b>📘 페이스북 페이지</b> ${sel(fbs, st.facebook.account_id, 'facebook')}</label>
+        <div class="hint" style="margin-left:26px">Threads 본문 그대로 + 첫 댓글(쿠팡파트너스 링크·광고 표시)</div>${lockNote(kids.facebook)}</div>` : ''}
+      ${igs.length ? `<div class="xp-row" style="padding:10px 0;border-top:1px solid var(--line)">
+        <label class="row" style="gap:8px"><input type="checkbox" data-x-on="instagram" ${st.instagram.on ? 'checked' : ''} ${!media.length || locked(kids.instagram) ? 'disabled' : ''}> <b>📸 인스타그램</b> ${sel(igs, st.instagram.account_id, 'instagram')}</label>
+        <div class="hint" style="margin-left:26px">${esc(igMedia)} · 링크 대신 댓글 키워드 DM(인포크)·프로필링크 <b>${esc(String(linkNo() ?? ''))}</b>번 안내</div>${lockNote(kids.instagram)}
+        ${st.instagram.on && !locked(kids.instagram) ? `<div class="stack" style="gap:8px;margin-top:8px">
+          <div class="row" style="gap:8px;flex-wrap:wrap"><button type="button" class="btn sm primary" id="igGen" data-busy="인스타그램 글 쓰는 중…">${cap ? '인스타그램 본문 다시 만들기' : '인스타그램 본문 만들기 (AI)'}</button>
+            <span class="hint">사용자 예시 구성 + 최근 인스타그램 쇼핑 글 흐름으로 써요 (약 2~30원)</span></div>
+          <textarea class="input" id="igCap" rows="12" placeholder="인스타그램 본문 — 위 버튼으로 만들거나 직접 써 주세요. 프로필링크 번호는 예약할 때 자동으로 들어가요.">${esc(cap)}</textarea>
+          <div class="hint"><span id="igLen" style="${len > 2200 ? 'color:var(--bad);font-weight:600' : ''}">${len.toLocaleString()} / 2,200자</span> · 해시태그 5개까지 · 쿠팡파트너스 광고 표시 문구 필수 · 고정 댓글: ${esc((igAcct()?.settings?.comment_block || '').replace('{키워드}', igAcct()?.settings?.dm_keyword || '').split('\n')[0])}</div>
+          <div id="igOut"></div></div>` : ''}</div>` : ''}
+      <div class="hint" style="border-top:1px solid var(--line);padding-top:8px">인스타그램으로 올리면 <a href="#/schedule">예약 관리 → 인포크 등록할 것</a>에 번호·제목·쿠팡 링크·DM 문구가 생겨요. 인포크에 같은 번호로 링크를 올리고 "등록 완료"를 눌러 주세요.</div>`;
+    root.querySelectorAll('[data-x-on]').forEach((c) => { c.onchange = () => { st[c.dataset.xOn].on = c.checked; save(); draw(); }; });
+    root.querySelectorAll('[data-x-acct]').forEach((c) => { c.onchange = () => { st[c.dataset.xAcct].account_id = Number(c.value); st.instagram.caption = withNo(st.instagram.caption); save(); draw(); }; });
+    const ta = root.querySelector('#igCap');
+    if (ta) ta.oninput = () => { st.instagram.caption = ta.value; const n = [...ta.value].length; const l = root.querySelector('#igLen'); l.textContent = `${n.toLocaleString()} / 2,200자`; l.style.color = n > 2200 ? 'var(--bad)' : ''; };
+    const gen = root.querySelector('#igGen');
+    if (gen) gen.onclick = () => busy(gen, async () => {
+      try {
+        const r = await api.run(`/products/${ctx.id}/ig-caption`, { account_id: st.instagram.account_id, actually_used: ctx.actuallyUsed });
+        st.instagram.caption = withNo(r.caption);
+        draw();
+        if (r.issues?.length) root.querySelector('#igOut').innerHTML = `<div class="alert warn">확인해 주세요: ${esc(r.issues.join(' / '))}</div>`;
+      } catch (x) { root.querySelector('#igOut').innerHTML = errorBox(x); }
+    });
+  }
+  return {
+    mount(el, c) { root = el; ctx = c; draw(); },
+    /** 보낼 값: 새 예약은 켠 플랫폼만, 예약 수정은 끈 플랫폼도 알려 취소 */
+    targets(editing) {
+      const t = {};
+      for (const k of ['instagram', 'facebook']) {
+        const list = k === 'instagram' ? igs : fbs;
+        if (!list.length || locked(kids[k])) continue;
+        if (st[k].on) t[k] = k === 'instagram' ? { account_id: st[k].account_id, caption: st[k].caption } : { account_id: st[k].account_id };
+        else if (editing && kids[k]) t[k] = { enabled: false };
+      }
+      return Object.keys(t).length ? t : null;
+    },
+    summary() {
+      const out = [];
+      if (st.facebook.on && fbs.length) out.push(`페이스북 ${name(fbs, st.facebook.account_id)}`);
+      if (st.instagram.on && igs.length && media.length) out.push(`인스타그램 ${name(igs, st.instagram.account_id)} (프로필링크 ${linkNo()}번)`);
+      return out.join(' · ');
+    },
+  };
 }

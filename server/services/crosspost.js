@@ -1,0 +1,456 @@
+'use strict';
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const db = require('../db');
+const config = require('../config');
+const sec = require('../security');
+const settings = require('../settings');
+const ig = require('../providers/instagram');
+const fb = require('../providers/facebook');
+const assets = require('./assets');
+const social = require('./social');
+const igcaption = require('./igcaption');
+const { AppError } = require('../errors');
+const { logError } = require('./logs');
+
+/**
+ * 인스타그램·페이스북 동시 게시 (사용자 요청 2026-12-15)
+ * Threads 예약(publication_jobs) 하나에 플랫폼마다 platform_posts 한 줄이 붙는다.
+ * 미디어·예약 시간·쿠팡 링크는 게시할 때 Threads 예약에서 그대로 읽어 온다 (예약 고치기·시간 변경이 자동으로 따라옴).
+ *  - 페이스북 페이지: Threads 와 같은 본문 + 첫 댓글(쿠팡파트너스 링크·광고 표시)
+ *  - 인스타그램: 인스타그램용 본문(고정 문구 + 프로필링크 번호) + 고정 댓글(키워드 DM 안내). 링크는 인포크(DM·프로필링크)로
+ *    영상이 있으면 릴스(첫 영상), 없으면 사진(여러 장이면 캐러셀 최대 10장, JPEG·인스타그램 비율로 맞춤)
+ * Threads 게시가 실패해도 다른 플랫폼은 따로 진행한다. Threads 예약을 취소하면 함께 취소된다.
+ */
+const PLATFORMS = ['instagram', 'facebook'];
+const LABEL = social.LABEL;
+const ACTIVE = ['scheduled', 'publishing', 'waiting_media'];
+const STATUS_LABEL = {
+  scheduled: '예약됨', publishing: '게시 중', waiting_media: '미디어 처리 대기', published: '게시 완료', comment_failed: '게시 완료·댓글 실패',
+  failed: '게시 실패', verify_needed: '게시 여부 확인 필요', cancelled: '예약 취소',
+};
+const COMMENT = { waitMs: 30000, checkMs: 15000, tries: 6, backoffMin: [1, 2, 5, 10, 30] };
+const RETRYABLE = ['PROVIDER_BAD_REQUEST', 'PROVIDER_UNAVAILABLE', 'PROVIDER_TIMEOUT', 'PROVIDER_NETWORK', 'PROVIDER_RATE_LIMITED', 'PROVIDER_BAD_RESPONSE'];
+const IG_CAROUSEL_MAX = 10;
+const FB_PHOTOS_MAX = 10;
+const later = (ms) => new Date(Date.now() + ms).toISOString();
+const mediaUrl = (assetId) => `${config.publicBaseUrl}/m/${sec.signMediaToken(assetId, 24 * 3600)}`;
+
+function decorate(r) {
+  if (!r) return r;
+  return { ...r, containers: db.J(r.containers, {}), platform_label: LABEL[r.platform], status_label: r.status === 'publishing' && r.platform_post_id ? '게시 완료·댓글 등록 중' : STATUS_LABEL[r.status] || r.status };
+}
+function setState(id, patch) {
+  const sets = []; const vals = [];
+  for (const [k, v] of Object.entries(patch)) { sets.push(`${k} = ?`); vals.push(k === 'containers' ? db.S(v) : v); }
+  sets.push('updated_at = ?'); vals.push(db.now());
+  db.run(`UPDATE platform_posts SET ${sets.join(', ')} WHERE id = ?`, ...vals, id);
+}
+const rowOf = (id) => decorate(db.one('SELECT * FROM platform_posts WHERE id = ?', id));
+function getOwned(ownerId, id) {
+  const r = db.one('SELECT * FROM platform_posts WHERE id = ?', id);
+  if (!r || r.owner_id !== ownerId) throw new AppError('NOT_FOUND');
+  return decorate(r);
+}
+
+// ── 예약 ──
+/**
+ * 예약 전에 검사만 (Threads 예약을 만들기 전에 실패해야 반쪽 예약이 생기지 않음).
+ * targets: { instagram: { account_id, caption }, facebook: { account_id } } — 빠진 플랫폼은 올리지 않음
+ */
+function prepare(ownerId, p, ids, targets = {}, { actually_used = false, hasAi = false } = {}) {
+  const plan = [];
+  for (const platform of PLATFORMS) {
+    const t = targets?.[platform];
+    if (!t || t.enabled === false) continue;
+    if (!t.account_id) throw new AppError('VALIDATION', { message: `${LABEL[platform]} 계정을 골라 주세요.` });
+    const acct = social.getOwned(ownerId, Number(t.account_id));
+    if (acct.platform !== platform) throw new AppError('VALIDATION', { message: `${LABEL[platform]} 계정이 아니에요.` });
+    if (platform === 'instagram') {
+      if (!ids.length) throw new AppError('VALIDATION', { message: '인스타그램은 사진이나 영상이 있어야 올릴 수 있어요.', hint: '미디어를 고르거나 인스타그램 체크를 꺼 주세요.' });
+      const caption = String(t.caption || '').replace(/\r\n?/g, '\n').trim();
+      const v = igcaption.validate(caption, { actuallyUsed: !!actually_used, hasAi });
+      if (!v.ok) throw new AppError(v.issues[0].code, { message: v.issues[0].message, detail: v.issues.slice(1).map((i) => i.message).join(' / ') || undefined });
+      plan.push({ platform, account_id: acct.id, caption, comment_text: igcaption.commentText(acct.settings) });
+    } else {
+      plan.push({ platform, account_id: acct.id });
+    }
+  }
+  return plan;
+}
+
+/** Threads 예약을 만든 뒤: 플랫폼 게시 줄 만들기 (인스타그램은 이때 프로필링크 번호를 받아 본문에 넣는다) */
+function create(ownerId, job, plan) {
+  const out = [];
+  for (const x of plan) {
+    db.run('DELETE FROM platform_posts WHERE publication_id = ? AND platform = ?', job.id, x.platform);
+    let caption = x.caption || null;
+    let linkNo = null;
+    if (x.platform === 'instagram') {
+      linkNo = social.takeLinkNo(x.account_id);
+      caption = igcaption.setLinkNo(caption, linkNo);
+    }
+    const r = db.run(`INSERT INTO platform_posts (owner_id, publication_id, product_id, platform, account_id, caption, comment_text, link_no, inpock_status)
+                      VALUES (?,?,?,?,?,?,?,?,?)`, ownerId, job.id, job.product_id, x.platform, x.account_id, caption, x.comment_text || null, linkNo, x.platform === 'instagram' ? 'todo' : null);
+    out.push(rowOf(r.lastInsertRowid));
+  }
+  if (out.length) console.log(`[publish] 예약 #${job.id} 함께 올리기: ${out.map((x) => `${LABEL[x.platform]}${x.link_no ? `(프로필링크 ${x.link_no})` : ''}`).join(', ')}`);
+  return out;
+}
+
+/** Threads 예약들에 붙은 플랫폼 게시 (예약 목록용) */
+function childrenOf(pubIds) {
+  if (!pubIds.length) return new Map();
+  const rows = db.all(`SELECT pp.*, sa.username AS account_username, sa.name AS account_name, sa.label AS account_label FROM platform_posts pp
+      LEFT JOIN social_accounts sa ON sa.id = pp.account_id WHERE pp.publication_id IN (${pubIds.map(() => '?').join(',')}) ORDER BY pp.platform`, ...pubIds);
+  const m = new Map();
+  for (const r of rows) {
+    const d = decorate(r);
+    delete d.containers;
+    if (!m.has(r.publication_id)) m.set(r.publication_id, []);
+    m.get(r.publication_id).push(d);
+  }
+  return m;
+}
+
+/** Threads 예약을 취소하면 함께 취소 (이미 올라간 건 그대로) */
+function cancelFor(pubId) {
+  db.run(`UPDATE platform_posts SET status = 'cancelled', inpock_status = CASE WHEN inpock_status = 'todo' THEN 'cancelled' ELSE inpock_status END, updated_at = ?
+          WHERE publication_id = ? AND status IN ('scheduled','failed')`, db.now(), pubId);
+}
+/** Threads 예약의 미디어를 바꾸면 만들어 둔 컨테이너를 버림 (게시 전만) */
+function resetFor(pubId) {
+  db.run("UPDATE platform_posts SET containers = '{}', updated_at = ? WHERE publication_id = ? AND platform_post_id IS NULL AND status IN ('scheduled','failed')", db.now(), pubId);
+}
+
+function cancel(ownerId, id) {
+  const r = getOwned(ownerId, id);
+  if (!['scheduled', 'failed'].includes(r.status)) throw new AppError('CONFLICT', { message: '게시가 시작된 건 취소할 수 없어요.' });
+  setState(id, { status: 'cancelled', ...(r.inpock_status === 'todo' ? { inpock_status: 'cancelled' } : {}) });
+  return rowOf(id);
+}
+function retry(ownerId, id) {
+  const r = getOwned(ownerId, id);
+  const c = r.containers;
+  if (r.status === 'failed') {
+    const job = db.one('SELECT publication_status FROM publication_jobs WHERE id = ?', r.publication_id);
+    if (job?.publication_status === 'cancelled') throw new AppError('CONFLICT', { message: 'Threads 예약이 취소된 글이에요.' });
+    setState(id, { status: 'scheduled', last_error_code: null, last_error_message: null, ...(r.inpock_status === 'cancelled' ? { inpock_status: 'todo' } : {}) });
+  } else if (r.status === 'comment_failed') {
+    delete c.comment_tries; delete c.comment_next;
+    setState(id, { status: 'publishing', containers: c });
+  } else throw new AppError('CONFLICT', { message: '재시도할 수 없는 상태예요.' });
+  return rowOf(id);
+}
+/** 응답을 못 받은 게시: 사용자가 직접 확인한 결과로 확정 */
+function resolveVerify(ownerId, id, { published, post_url } = {}) {
+  const r = getOwned(ownerId, id);
+  if (r.status !== 'verify_needed') throw new AppError('CONFLICT');
+  if (published) setState(id, { status: 'published', permalink: post_url || null, published_at: db.now(), last_error_message: '사용자가 게시 확인' });
+  else setState(id, { status: 'scheduled', containers: {}, last_error_code: null, last_error_message: null });
+  return rowOf(id);
+}
+
+/**
+ * 예약 고치기에서 함께 올리기 바꾸기 (전체 수정의 "수정 저장"): 새로 켠 플랫폼은 추가, 끈 플랫폼은 취소,
+ * 아직 안 올라간 플랫폼은 계정·인스타그램 본문을 바꾼다 (이미 올라간 건 그대로).
+ */
+function updateFor(ownerId, pubId, targets = {}, { actually_used = false } = {}) {
+  const job = db.one('SELECT * FROM publication_jobs WHERE id = ? AND owner_id = ?', pubId, ownerId);
+  if (!job) throw new AppError('NOT_FOUND');
+  const p = db.one('SELECT * FROM products WHERE id = ?', job.product_id);
+  const ids = db.J(job.media_asset_ids, []).map(Number);
+  const hasAi = ids.some((x) => db.one('SELECT ai_generated FROM media_assets WHERE id = ?', x)?.ai_generated);
+  for (const platform of PLATFORMS) {
+    const t = targets?.[platform];
+    if (t === undefined) continue;
+    const cur = db.one('SELECT * FROM platform_posts WHERE publication_id = ? AND platform = ?', pubId, platform);
+    const open = cur && ['scheduled', 'failed', 'cancelled'].includes(cur.status) && !cur.platform_post_id;
+    if (cur && !open) continue; // 이미 시작·게시된 건 그대로
+    if (!t || t.enabled === false) {
+      if (cur && cur.status !== 'cancelled') setState(cur.id, { status: 'cancelled', ...(cur.inpock_status === 'todo' ? { inpock_status: 'cancelled' } : {}) });
+      continue;
+    }
+    const [x] = prepare(ownerId, p, ids, { [platform]: t }, { actually_used, hasAi });
+    if (cur && cur.account_id === x.account_id && cur.link_no && platform === 'instagram') {
+      // 같은 계정: 받은 번호 그대로 본문만 바꿈
+      setState(cur.id, { caption: igcaption.setLinkNo(x.caption, cur.link_no), comment_text: x.comment_text, status: 'scheduled', containers: {}, last_error_code: null, last_error_message: null, inpock_status: cur.inpock_status === 'done' ? 'done' : 'todo' });
+    } else if (cur && platform === 'facebook') {
+      setState(cur.id, { account_id: x.account_id, status: 'scheduled', containers: {}, last_error_code: null, last_error_message: null });
+    } else {
+      create(ownerId, job, [x]);
+    }
+  }
+  return childrenOf([pubId]).get(pubId) || [];
+}
+
+/** 인스타그램 본문만 고치기 (게시 전) — 프로필링크 번호는 받은 번호 그대로 */
+function editCaption(ownerId, id, caption, { actually_used } = {}) {
+  const r = getOwned(ownerId, id);
+  if (r.platform !== 'instagram') throw new AppError('VALIDATION', { message: '페이스북은 Threads 본문을 그대로 올려요. Threads 본문을 고치세요.' });
+  if (!['scheduled', 'failed'].includes(r.status) || r.platform_post_id) throw new AppError('CONFLICT', { message: '이미 게시가 시작된 글은 고칠 수 없어요.' });
+  const job = db.one('SELECT * FROM publication_jobs WHERE id = ?', r.publication_id);
+  const ids = db.J(job.media_asset_ids, []).map(Number);
+  const hasAi = ids.some((x) => db.one('SELECT ai_generated FROM media_assets WHERE id = ?', x)?.ai_generated);
+  const text = igcaption.setLinkNo(String(caption || '').replace(/\r\n?/g, '\n').trim(), r.link_no);
+  const used = actually_used !== undefined ? !!actually_used : !!job.actually_used;
+  const v = igcaption.validate(text, { actuallyUsed: used, hasAi });
+  if (!v.ok) throw new AppError(v.issues[0].code, { message: v.issues[0].message, detail: v.issues.slice(1).map((i) => i.message).join(' / ') || undefined });
+  setState(id, { caption: text, containers: {} });
+  return rowOf(id);
+}
+
+// ── 인스타그램용 사진: JPEG, 비율 4:5 ~ 1.91:1 (캐러셀은 모두 4:5 1080×1350 으로 맞춤) ──
+const IG_RATIO = { min: 0.8, max: 1.91 };
+function igReady(a, carousel) {
+  if (!a || a.mime !== 'image/jpeg' || !a.width || !a.height) return false;
+  if (a.width > 1440 || (a.size_bytes && a.size_bytes > 8 * 1024 * 1024)) return false;
+  const r = a.width / a.height;
+  return carousel ? Math.abs(r - 0.8) < 0.01 : r >= IG_RATIO.min && r <= IG_RATIO.max;
+}
+async function igImage(post, a, carousel) {
+  if (igReady(a, carousel)) return a.id;
+  const r = a.width && a.height ? a.width / a.height : 0.8;
+  const [W, H] = carousel || r < IG_RATIO.min ? [1080, 1350] : r > IG_RATIO.max ? [1080, 566] : [Math.min(1080, a.width || 1080), Math.round(Math.min(1080, a.width || 1080) / r)];
+  const tag = `소재 #${a.id} 인스타그램용 ${W}x${H}`;
+  const have = db.one("SELECT * FROM media_assets WHERE product_id = ? AND asset_type = 'image' AND deleted_at IS NULL AND rights_note LIKE ? ORDER BY id DESC LIMIT 1", a.product_id, `${tag}%`);
+  if (have && have.mime === 'image/jpeg') return have.id;
+  const ffmpeg = require('./ffmpeg');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ig-img-'));
+  try {
+    // 먼저 읽을 수 있는 JPEG 로 (HEIC·AVIF·WebP 포함), 그다음 비율 맞추기: 남는 곳은 같은 사진을 흐리게 깔아 채움
+    const first = await require('./linkimport').threadsImage(assets.readFile(a), dir, 0);
+    const src = path.join(dir, 'src.jpg');
+    fs.writeFileSync(src, first.buf);
+    const out = path.join(dir, 'ig.jpg');
+    const fit = Math.abs(r - W / H) < 0.01;
+    const vf = fit ? ['-vf', `scale=${W}:${H}`] : ['-filter_complex',
+      `[0:v]scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H},boxblur=20:2[bg];[0:v]scale=${W}:${H}:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2`];
+    await ffmpeg.ff(['-i', src, '-frames:v', '1', ...vf, '-q:v', '2', out], { timeoutMs: 60000 });
+    const j = await assets.saveBuffer({ ownerId: post.owner_id, productId: a.product_id, buffer: fs.readFileSync(out), kind: 'original_image', sourceType: a.source_type, sourceUrl: a.source_url,
+      rights: a.rights_status, rightsNote: `${tag}${a.rights_note ? ` (원본: ${String(a.rights_note).slice(0, 120)})` : ''}`, aiGenerated: !!a.ai_generated, model: a.generation_model || null, allowDuplicate: true });
+    db.run('UPDATE media_assets SET include_in_post = 0 WHERE id = ? AND is_cover = 0', j.id);
+    return j.id;
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+/** 페이스북 사진: JPEG·PNG 는 그대로, 그 밖(WebP·HEIC 등)은 JPEG 로 */
+async function fbImage(post, a) {
+  if (['image/jpeg', 'image/png'].includes(a.mime) && (!a.size_bytes || a.size_bytes <= 8 * 1024 * 1024)) return a.id;
+  return igImage(post, a, false);
+}
+
+/** 게시할 미디어 (Threads 예약에서): 영상이 있으면 첫 영상 하나, 아니면 사진들 */
+function mediaPlan(job) {
+  const ids = db.J(job.media_asset_ids, []).map(Number);
+  const rows = ids.map((id) => db.one('SELECT * FROM media_assets WHERE id = ? AND deleted_at IS NULL', id)).filter(Boolean);
+  const video = rows.find((a) => a.asset_type === 'video');
+  return { video: video || null, images: rows.filter((a) => a.asset_type === 'image'), total: ids.length };
+}
+
+// ── 게시 ──
+async function igPublish(post, job, acct) {
+  const owner = post.owner_id;
+  const c = post.containers;
+  c.items = c.items || {};
+  const m = mediaPlan(job);
+  if (!m.video && !m.images.length) throw new AppError('VALIDATION', { message: '올릴 사진·영상이 없어요 (예약의 미디어가 지워졌어요).' });
+  if (c.next_check && Date.now() < Date.parse(c.next_check)) return;
+  let creation;
+  if (m.video) {
+    if (!c.reel) {
+      try { await assets.ensureSilent(m.video.id); } catch (e) { throw new AppError('FILE_CORRUPT', { message: `영상 #${m.video.id}을 무음 영상으로 바꾸지 못했어요.`, detail: e.detail || e.message }); }
+      c.reel = await ig.createContainer(owner, acct, { media_type: 'REELS', video_url: mediaUrl(m.video.id), caption: post.caption, share_to_feed: 'true' });
+      c.next_check = later(COMMENT.checkMs);
+      setState(post.id, { containers: c, status: 'waiting_media' });
+      return;
+    }
+    creation = c.reel;
+  } else {
+    const imgs = m.images.slice(0, IG_CAROUSEL_MAX);
+    const carousel = imgs.length > 1;
+    for (const a of imgs) {
+      if (c.items[a.id]) continue;
+      const use = await igImage(post, a, carousel);
+      c.items[a.id] = await ig.createContainer(owner, acct, carousel ? { image_url: mediaUrl(use), is_carousel_item: 'true' } : { image_url: mediaUrl(use), caption: post.caption });
+      setState(post.id, { containers: c });
+    }
+    if (carousel) {
+      for (const a of imgs) {
+        const st = await ig.containerStatus(owner, acct, c.items[a.id]);
+        if (st.status === 'ERROR' || st.status === 'EXPIRED') { delete c.items[a.id]; setState(post.id, { containers: c }); throw new AppError('PUBLISH_FAILED', { detail: `사진 #${a.id} 컨테이너 ${st.status}: ${st.error_message || ''}` }); }
+        if (st.status !== 'FINISHED') { c.next_check = later(COMMENT.checkMs); setState(post.id, { containers: c, status: 'waiting_media' }); return; }
+      }
+      if (!c.carousel) {
+        c.carousel = await ig.createContainer(owner, acct, { media_type: 'CAROUSEL', children: imgs.map((a) => c.items[a.id]).join(','), caption: post.caption });
+        setState(post.id, { containers: c });
+      }
+      creation = c.carousel;
+    } else creation = c.items[imgs[0].id];
+  }
+  const st = await ig.containerStatus(owner, acct, creation);
+  if (st.status === 'ERROR' || st.status === 'EXPIRED') {
+    if (creation === c.reel) delete c.reel; else if (creation === c.carousel) delete c.carousel; else c.items = {};
+    setState(post.id, { containers: c });
+    throw new AppError('PUBLISH_FAILED', { detail: `인스타그램 미디어 처리 ${st.status}: ${st.error_message || ''}` });
+  }
+  if (st.status !== 'FINISHED') { c.next_check = later(COMMENT.checkMs); setState(post.id, { containers: c, status: 'waiting_media' }); return; }
+  c.publish_attempted_at = db.now();
+  setState(post.id, { containers: c, status: 'publishing' });
+  let id;
+  try { id = await ig.publish(owner, acct, creation); } catch (e) {
+    if (['PROVIDER_NETWORK', 'PROVIDER_TIMEOUT', 'PROVIDER_UNAVAILABLE'].includes(e.code)) {
+      setState(post.id, { status: 'verify_needed', last_error_code: e.code, last_error_message: '게시 응답을 받지 못했어요. 중복 게시를 막으려고 자동으로 다시 올리지 않아요. 인스타그램 프로필에서 올라갔는지 확인해 주세요.' });
+      return;
+    }
+    throw e;
+  }
+  let permalink = null;
+  try { permalink = (await ig.getMedia(owner, acct, id))?.permalink || null; } catch { permalink = null; }
+  return { id, permalink };
+}
+
+async function fbPublish(post, job, acct) {
+  const owner = post.owner_id;
+  const c = post.containers;
+  const m = mediaPlan(job);
+  const text = job.post_text;
+  let step = 'prepare'; // prepare → upload(올리지 않은 사진 올리기) → post(게시 요청)
+  let id;
+  try {
+    if (m.video) {
+      try { await assets.ensureSilent(m.video.id); } catch (e) { throw new AppError('FILE_CORRUPT', { message: `영상 #${m.video.id}을 무음 영상으로 바꾸지 못했어요.`, detail: e.detail || e.message }); }
+      step = 'post';
+      id = await fb.postVideo(owner, acct, mediaUrl(m.video.id), text);
+    } else if (m.images.length === 1) {
+      const use = await fbImage(post, m.images[0]);
+      step = 'post';
+      id = await fb.postPhoto(owner, acct, mediaUrl(use), text);
+    } else if (m.images.length > 1) {
+      c.photos = c.photos || {};
+      const imgs = m.images.slice(0, FB_PHOTOS_MAX);
+      step = 'upload';
+      for (const a of imgs) {
+        if (c.photos[a.id]) continue;
+        const use = await fbImage(post, a);
+        c.photos[a.id] = await fb.uploadPhoto(owner, acct, mediaUrl(use));
+        setState(post.id, { containers: c });
+      }
+      step = 'post';
+      id = await fb.postFeed(owner, acct, text, imgs.map((a) => c.photos[a.id]));
+    } else {
+      step = 'post';
+      id = await fb.postFeed(owner, acct, text, []);
+    }
+  } catch (e) {
+    // 게시 요청의 응답을 못 받음 → 올라갔을 수 있어 다시 올리지 않음 (게시 전 사진 올리기 실패는 그냥 실패 → 재시도 가능)
+    if (step === 'post' && ['PROVIDER_NETWORK', 'PROVIDER_TIMEOUT', 'PROVIDER_UNAVAILABLE'].includes(e.code)) {
+      setState(post.id, { containers: c, status: 'verify_needed', last_error_code: e.code, last_error_message: '게시 응답을 받지 못했어요. 중복 게시를 막으려고 자동으로 다시 올리지 않아요. 페이스북 페이지에서 올라갔는지 확인해 주세요.' });
+      return null;
+    }
+    throw e;
+  }
+  let permalink = null;
+  try { permalink = await fb.permalink(owner, acct, id); } catch { permalink = null; }
+  return { id, permalink };
+}
+
+async function doComment(post, acct) {
+  const job = db.one('SELECT comment_text FROM publication_jobs WHERE id = ?', post.publication_id);
+  // 페이스북: Threads 첫 댓글 그대로(쿠팡파트너스 링크·광고 표시) · 인스타그램: 고정 댓글
+  const text = post.platform === 'facebook' ? require('./writer').stripLegacyCommentLines(job?.comment_text || '') : post.comment_text;
+  if (!text || post.comment_id) { setState(post.id, { status: 'published' }); return; }
+  const c = post.containers;
+  if (c.comment_next && Date.now() < Date.parse(c.comment_next)) return;
+  try {
+    const id = post.platform === 'instagram' ? await ig.comment(post.owner_id, acct, post.platform_post_id, text) : await fb.comment(post.owner_id, acct, post.platform_post_id, text);
+    setState(post.id, { comment_id: id, status: 'published', last_error_code: null, last_error_message: null });
+  } catch (e) {
+    logError(post.owner_id, 'publish', e, { platform_post_id: post.id, platform: post.platform, step: 'comment', tries: (c.comment_tries || 0) + 1 });
+    c.comment_tries = (c.comment_tries || 0) + 1;
+    const detail = `${e.message}${e.detail ? ` (${e.detail})` : ''}`;
+    if (RETRYABLE.includes(e.code) && c.comment_tries < COMMENT.tries) {
+      const min = COMMENT.backoffMin[Math.min(c.comment_tries - 1, COMMENT.backoffMin.length - 1)];
+      c.comment_next = later(min * 60000);
+      setState(post.id, { containers: c, status: 'publishing', last_error_code: e.code, last_error_message: `댓글 등록 대기 중: ${min}분 뒤 자동으로 다시 시도해요 (${c.comment_tries}/${COMMENT.tries - 1}회). 마지막 응답: ${detail}` });
+      return;
+    }
+    setState(post.id, { containers: c, status: 'comment_failed', last_error_code: e.code, last_error_message: `댓글 등록 실패: ${detail}` });
+  }
+}
+
+async function process(id) {
+  const post = rowOf(id);
+  if (!post || !ACTIVE.includes(post.status)) return;
+  const job = db.one('SELECT * FROM publication_jobs WHERE id = ?', post.publication_id);
+  if (!job || job.publication_status === 'cancelled') { setState(id, { status: 'cancelled' }); return; }
+  let acct;
+  try {
+    acct = social.resolve(post.owner_id, post.account_id);
+    if (post.platform_post_id) return await doComment(post, acct);
+    if (post.status === 'scheduled') setState(id, { status: 'publishing', attempts: post.attempts + 1 });
+    const done = post.platform === 'instagram' ? await igPublish(post, job, acct) : await fbPublish(post, job, acct);
+    if (!done) return; // 미디어 처리 대기 · 확인 필요
+    const c = rowOf(id).containers;
+    c.comment_next = later(COMMENT.waitMs); // 방금 올린 글은 잠시 뒤 댓글
+    setState(id, { platform_post_id: done.id, permalink: done.permalink, published_at: db.now(), containers: c, last_error_code: null, last_error_message: null });
+    console.log(`[publish] ${LABEL[post.platform]} 게시 완료 #${id} (예약 #${post.publication_id})`);
+  } catch (e) {
+    logError(post.owner_id, 'publish', e, { platform_post_id: id, platform: post.platform });
+    if (e.code === 'PROVIDER_AUTH_FAILED' && acct) db.run("UPDATE social_accounts SET status = 'error', last_error_code = ?, last_error_message = ?, updated_at = ? WHERE id = ?", e.code, '토큰이 만료됐거나 권한이 없어요. 계정 연결에서 토큰을 바꿔 주세요.', db.now(), acct.id);
+    setState(id, { status: 'failed', last_error_code: e.code || 'PUBLISH_FAILED', last_error_message: `${e.message}${e.detail ? ` (${e.detail})` : ''}`.slice(0, 600) });
+  }
+}
+
+let ticking = false;
+async function tick() {
+  if (ticking) return;
+  ticking = true;
+  try {
+    const now = db.now();
+    const due = db.all(`SELECT pp.id FROM platform_posts pp JOIN publication_jobs pj ON pj.id = pp.publication_id
+        WHERE pp.status IN ('scheduled','publishing','waiting_media') AND pj.scheduled_at <= ? AND (pp.lock_until IS NULL OR pp.lock_until < ?)
+        ORDER BY pj.scheduled_at LIMIT 5`, now, now);
+    for (const { id } of due) {
+      db.run('UPDATE platform_posts SET lock_until = ? WHERE id = ?', new Date(Date.now() + 3 * 60000).toISOString(), id);
+      try { await process(id); } finally { db.run('UPDATE platform_posts SET lock_until = NULL WHERE id = ?', id); }
+    }
+  } finally { ticking = false; }
+}
+
+// ── 인포크(프로필링크) 등록할 것 ──
+/**
+ * 인포크는 공개 API가 없어 자동 등록 대신 "등록할 것" 목록을 만든다:
+ * 번호·제목·쿠팡파트너스 링크·DM 문구(광고 표시 포함)·키워드·인스타그램 게시물 주소. 등록하면 "등록 완료".
+ */
+function inpockItem(r) {
+  const pub = settings.getSection('publishing');
+  const job = db.one('SELECT * FROM publication_jobs WHERE id = ?', r.publication_id);
+  const p = db.one('SELECT * FROM products WHERE id = ?', r.product_id);
+  const cand = p?.matched_candidate_id ? db.one('SELECT name FROM coupang_candidates WHERE id = ?', p.matched_candidate_id) : null;
+  const acct = db.one('SELECT * FROM social_accounts WHERE id = ?', r.account_id);
+  const s = social.igSettings(acct);
+  const link = job ? require('./publisher').jobLink(job, p) : null;
+  const name = String(cand?.name || p?.title || '').replace(/\s+/g, ' ').trim();
+  const short = [...name].slice(0, 40).join('');
+  return {
+    id: r.id, link_no: r.link_no, title: `${r.link_no}. ${short}`, product_title: name, link,
+    keyword: s.dm_keyword, dm_text: `요청하신 제품 정보 보내드려요 😊\n\n${r.link_no}. ${short}\n👉 ${link || '(쿠팡파트너스 링크)'}\n\n${pub.disclosure_text}`,
+    account: acct?.username ? `@${acct.username}` : acct?.name || null, scheduled_at: job?.scheduled_at || null,
+    ig_status: r.status, ig_status_label: STATUS_LABEL[r.status] || r.status, permalink: r.permalink || null,
+    inpock_status: r.inpock_status, done_at: r.inpock_done_at || null,
+  };
+}
+function inpockList(ownerId, { all = false } = {}) {
+  const rows = db.all(`SELECT pp.* FROM platform_posts pp JOIN publication_jobs pj ON pj.id = pp.publication_id WHERE pp.owner_id = ? AND pp.platform = 'instagram'
+      AND pp.inpock_status ${all ? "IN ('todo','done')" : "= 'todo'"} ORDER BY pj.scheduled_at ${all ? 'DESC' : 'ASC'} LIMIT 100`, ownerId);
+  return rows.map(inpockItem);
+}
+function inpockDone(ownerId, id, done = true) {
+  const r = getOwned(ownerId, id);
+  if (r.platform !== 'instagram' || !['todo', 'done'].includes(r.inpock_status)) throw new AppError('CONFLICT');
+  setState(id, { inpock_status: done ? 'done' : 'todo', inpock_done_at: done ? db.now() : null });
+  return inpockItem(db.one('SELECT * FROM platform_posts WHERE id = ?', id));
+}
+
+module.exports = { PLATFORMS, STATUS_LABEL, COMMENT, prepare, create, updateFor, editCaption, childrenOf, cancelFor, resetFor, cancel, retry, resolveVerify, process, tick, igImage, mediaPlan, inpockList, inpockItem, inpockDone, getOwned, decorate };

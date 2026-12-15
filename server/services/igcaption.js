@@ -107,12 +107,17 @@ async function ensureBrief(ownerId, { maxAgeH = 12 } = {}) {
 
 // ── 조립 ──
 /** 고정 문구 채우기: {키워드} {번호} {계정} */
+/** 프로필링크 번호 표기: 인포크 목록처럼 세 자리 (25 → "025", 1234 → "1234") */
+function linkNoText(no) {
+  return no == null || no === '' ? '' : String(no).padStart(3, '0');
+}
 function fill(tpl, s, no) {
-  return String(tpl || '').split('{키워드}').join(s.dm_keyword).split('{번호}').join(no == null ? '000' : String(no)).split('{계정}').join(s.handle || '').replace(/[ \t]+$/gm, '').trim();
+  return String(tpl || '').split('{키워드}').join(s.dm_keyword).split('{번호}').join(no == null ? '000' : linkNoText(no)).split('{계정}').join(s.handle || '').replace(/[ \t]+$/gm, '').trim();
 }
 /** 본문의 프로필링크 번호를 예약 때 받은 번호로 바꾼다 ("프로필링크 000" · "프로필링크 181" · "{번호}") */
 function setLinkNo(caption, no) {
-  return String(caption || '').replace(/(프로필\s*링크\s*)(\d{1,5}|0{3}|\{번호\})/g, `$1${no}`).split('{번호}').join(String(no));
+  const t = linkNoText(no);
+  return String(caption || '').replace(/(프로필\s*링크\s*)(\d{1,5}|0{3}|\{번호\})/g, `$1${t}`).split('{번호}').join(t);
 }
 const tag = (t) => `#${String(t || '').replace(/^#+/, '').replace(/[^\p{L}\p{N}_]/gu, '')}`;
 
@@ -298,4 +303,4 @@ function validate(caption, { actuallyUsed = false, hasAi = false } = {}) {
   return { ok: !issues.length, issues };
 }
 
-module.exports = { USER_EXAMPLE, MAX_CAPTION, MAX_TAGS, getBrief, ensureBrief, analyzeBrief, fill, setLinkNo, assemble, commentText, generate, build, validate, checkParts, normalize };
+module.exports = { USER_EXAMPLE, MAX_CAPTION, MAX_TAGS, getBrief, ensureBrief, analyzeBrief, fill, linkNoText, setLinkNo, assemble, commentText, generate, build, validate, checkParts, normalize };

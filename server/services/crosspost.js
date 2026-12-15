@@ -253,6 +253,7 @@ async function igPublish(post, job, acct) {
   const owner = post.owner_id;
   const c = post.containers;
   c.items = c.items || {};
+  if (post.link_no) post.caption = igcaption.setLinkNo(post.caption, post.link_no);
   const m = mediaPlan(job);
   if (!m.video && !m.images.length) throw new AppError('VALIDATION', { message: '올릴 사진·영상이 없어요 (예약의 미디어가 지워졌어요).' });
   if (c.next_check && Date.now() < Date.parse(c.next_check)) return;
@@ -433,9 +434,10 @@ function inpockItem(r) {
   const link = job ? require('./publisher').jobLink(job, p) : null;
   const name = String(cand?.name || p?.title || '').replace(/\s+/g, ' ').trim();
   const short = [...name].slice(0, 40).join('');
+  const no = igcaption.linkNoText(r.link_no);
   return {
-    id: r.id, link_no: r.link_no, title: `${r.link_no}. ${short}`, product_title: name, link,
-    keyword: s.dm_keyword, dm_text: `요청하신 제품 정보 보내드려요 😊\n\n${r.link_no}. ${short}\n👉 ${link || '(쿠팡파트너스 링크)'}\n\n${pub.disclosure_text}`,
+    id: r.id, link_no: r.link_no, link_no_text: no, title: `${no}. ${short}`, product_title: name, link,
+    keyword: s.dm_keyword, dm_text: `요청하신 제품 정보 보내드려요 😊\n\n${no}. ${short}\n👉 ${link || '(쿠팡파트너스 링크)'}\n\n${pub.disclosure_text}`,
     account: acct?.username ? `@${acct.username}` : acct?.name || null, scheduled_at: job?.scheduled_at || null,
     ig_status: r.status, ig_status_label: STATUS_LABEL[r.status] || r.status, permalink: r.permalink || null,
     inpock_status: r.inpock_status, done_at: r.inpock_done_at || null,

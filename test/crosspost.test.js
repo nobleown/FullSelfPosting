@@ -67,6 +67,7 @@ test('계정 연결: 인스타그램(프로페셔널만)·페이스북 페이지
   assert.equal(up.settings.next_link_no, 181);
   assert.equal(social.takeLinkNo(ig.id), 181);
   assert.equal(social.getOwned(OWNER, ig.id).settings.next_link_no, 182, '예약할 때마다 1씩');
+  assert.equal((await social.update(OWNER, ig.id, { settings: { next_link_no: '025.' } })).settings.next_link_no, 25, '"025."처럼 넣어도 25');
   await social.update(OWNER, ig.id, { settings: { next_link_no: 181 } });
 
   // 페이스북: 사용자 토큰 + 앱 ID·시크릿 → 장기 토큰 → 페이지 2개면 고르게
@@ -131,7 +132,7 @@ test('인스타그램 본문: 사용자 예시 구성 + 최근 인스타그램 �
   // 광고 표시를 맨 앞으로
   const top = igcaption.assemble(draft2, { ...ig.settings, next_link_no: 7, disclosure: 'top' }, { linkNo: 7, disclosure: DISC });
   assert.ok(top.startsWith(DISC));
-  assert.match(top, /프로필링크 7에서/);
+  assert.match(top, /프로필링크 007에서/, '인포크 목록처럼 세 자리');
   // 검사: 링크·광고 표시 없음·해시태그 6개
   assert.equal(igcaption.validate(`${cap}\n${LINK}`).ok, false);
   assert.equal(igcaption.validate(cap.replace(DISC, '')).issues[0].code, 'DISCLOSURE_MISSING');
@@ -139,6 +140,9 @@ test('인스타그램 본문: 사용자 예시 구성 + 최근 인스타그램 �
   // 번호 바꾸기
   assert.match(igcaption.setLinkNo('📌 또는 프로필링크 000에서 바로', 245), /프로필링크 245에서/);
   assert.match(igcaption.setLinkNo('📌 또는 프로필링크 181에서 바로', 245), /프로필링크 245에서/);
+  assert.match(igcaption.setLinkNo('📌 또는 프로필링크 000에서 바로', 25), /프로필링크 025에서/);
+  assert.match(igcaption.setLinkNo('📌 또는 프로필링크 25에서 바로', 25), /프로필링크 025에서/, '예전 표기도 세 자리로');
+  assert.equal(igcaption.linkNoText(1234), '1234');
   // 12시간 안에는 다시 분석하지 않음
   const m2 = mockFetch([[/generativelanguage/, () => { throw new Error('호출되면 안 됨'); }]]);
   assert.ok(await igcaption.ensureBrief(OWNER));

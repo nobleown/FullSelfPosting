@@ -1,4 +1,4 @@
-import { api, esc, dt, errorBox, busy, toast, empty, statusBadge, confirmBox, modal, toKstInput, fromKstInput, timeDial, timeSuggestions } from '../core.js';
+import { api, esc, linkNoText, dt, errorBox, busy, toast, empty, statusBadge, confirmBox, modal, toKstInput, fromKstInput, timeDial, timeSuggestions } from '../core.js';
 import { threadsHtml, bindPreviewMedia } from '../threadsPreview.js';
 
 const EDIT_BTNS = [['media', '미디어 변경'], ['post', '본문 변경'], ['comment', '댓글 변경'], ['link', '쿠팡 링크 변경']];
@@ -58,7 +58,7 @@ export async function render({ el, setTitle }) {
     <div style="white-space:pre-wrap;font-size:13.5px;margin-top:8px;max-height:80px;overflow:hidden;color:var(--muted)">${esc(x.post_text)}</div>
     ${x.last_error_message ? `<div class="alert ${x.publication_status === 'verify_needed' ? 'warn' : 'bad'}" style="margin-top:8px">${esc(x.last_error_message)}<div class="code">${esc(x.last_error_code || '')}</div></div>` : ''}
     ${kids(x).length ? `<div class="stack" style="gap:6px;margin-top:8px;padding:8px 10px;border:1px solid var(--border);border-radius:10px">${kids(x).map((k) => `<div>
-      <div class="row between" style="gap:6px"><span>${PICON[k.platform]} <b>${esc(k.platform_label)}</b> <span class="faint">${esc(k.account_label || (k.account_username ? `@${k.account_username}` : k.account_name || ''))}</span>${k.link_no ? ` · 프로필링크 <b>${k.link_no}</b>번` : ''}${k.inpock_status === 'todo' ? ' · <span class="badge warn">인포크 등록 전</span>' : k.inpock_status === 'done' ? ' · <span class="badge ok">인포크 등록됨</span>' : ''}</span>${statusBadge(k.status, k.status_label)}</div>
+      <div class="row between" style="gap:6px"><span>${PICON[k.platform]} <b>${esc(k.platform_label)}</b> <span class="faint">${esc(k.account_label || (k.account_username ? `@${k.account_username}` : k.account_name || ''))}</span>${k.link_no ? ` · 프로필링크 <b>${linkNoText(k.link_no)}</b>번` : ''}${k.inpock_status === 'todo' ? ' · <span class="badge warn">인포크 등록 전</span>' : k.inpock_status === 'done' ? ' · <span class="badge ok">인포크 등록됨</span>' : ''}</span>${statusBadge(k.status, k.status_label)}</div>
       ${k.last_error_message ? `<div class="hint" style="color:${k.status === 'publishing' ? 'inherit' : 'var(--bad)'}">${esc(k.last_error_message)}</div>` : ''}
       <div class="row" style="gap:6px;margin-top:4px;flex-wrap:wrap">${k.permalink ? `<a class="btn sm ghost" href="${esc(k.permalink)}" target="_blank" rel="noopener">게시물 열기 ↗</a>` : ''}
         ${k.platform === 'instagram' ? `<button class="btn sm ghost" data-pact="view" data-id="${k.id}">본문 보기</button>` : ''}
@@ -82,7 +82,7 @@ export async function render({ el, setTitle }) {
         <div class="hint" style="margin-top:4px">① 인포크 링크에 "번호. 제목"으로 쿠팡 링크 추가 ② 인포크 매니저 → 댓글 자동 DM에서 키워드와 DM 문구를 그 인스타그램 게시물에 연결 (게시 후 게시물 주소가 보여요) ③ "등록 완료"</div></div>
       <label class="row hint" style="margin-bottom:8px"><input type="checkbox" id="inpAll" ${showDone ? 'checked' : ''}> 등록 완료한 것도 보기</label>
       ${list.length ? `<div class="stack">${list.map((i) => `<div class="card" data-inp="${i.id}">
-        <div class="row between" style="gap:8px"><div style="min-width:0"><b>프로필링크 ${i.link_no}번</b> · ${esc(i.account || '')}<div class="hint">${i.scheduled_at ? `${esc(dt(i.scheduled_at))} KST 예약` : ''} · 인스타그램 ${esc(i.ig_status_label)}${i.permalink ? ` · <a href="${esc(i.permalink)}" target="_blank" rel="noopener">게시물 ↗</a>` : ''}</div></div>
+        <div class="row between" style="gap:8px"><div style="min-width:0"><b>프로필링크 ${linkNoText(i.link_no)}번</b> · ${esc(i.account || '')}<div class="hint">${i.scheduled_at ? `${esc(dt(i.scheduled_at))} KST 예약` : ''} · 인스타그램 ${esc(i.ig_status_label)}${i.permalink ? ` · <a href="${esc(i.permalink)}" target="_blank" rel="noopener">게시물 ↗</a>` : ''}</div></div>
           ${i.inpock_status === 'done' ? `<button class="btn sm" data-pact="undone" data-id="${i.id}">등록 전으로</button>` : `<button class="btn sm primary" data-pact="done" data-id="${i.id}">등록 완료</button>`}</div>
         <dl class="kv" style="margin-top:8px">
           <dt>제목</dt><dd><span data-v="title">${esc(i.title)}</span> <button class="btn sm ghost" data-copy="title">복사</button></dd>
@@ -103,12 +103,12 @@ export async function render({ el, setTitle }) {
       if (a === 'view' || a === 'caption') {
         const { post } = await api.get(`/platform-posts/${idv}`);
         const edit = a === 'caption';
-        const m = modal(`<h2 style="margin-bottom:4px">인스타그램 본문${edit ? ' 변경' : ''}</h2><div class="hint" style="margin-bottom:10px">프로필링크 ${post.link_no}번 · 고정 댓글: ${esc((post.comment_text || '').split('\n')[0])}</div>
+        const m = modal(`<h2 style="margin-bottom:4px">인스타그램 본문${edit ? ' 변경' : ''}</h2><div class="hint" style="margin-bottom:10px">프로필링크 ${linkNoText(post.link_no)}번 · 고정 댓글: ${esc((post.comment_text || '').split('\n')[0])}</div>
           ${edit ? `<textarea class="input" id="ic" style="min-height:300px">${esc(post.caption || '')}</textarea><div class="hint" id="icn"></div>` : `<div style="white-space:pre-wrap;font-size:13.5px;max-height:60vh;overflow:auto">${esc(post.caption || '')}</div>`}
           <div id="ie"></div><div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn" data-close>닫기</button>${edit ? '<button class="btn primary" id="is">저장</button>' : ''}</div>`, { wide: true });
         if (edit) {
           const ta = m.el.querySelector('#ic');
-          const f = () => { const n = [...ta.value].length; const c = m.el.querySelector('#icn'); c.textContent = `${n.toLocaleString()} / 2,200자 · 프로필링크 번호는 ${post.link_no}번으로 유지돼요`; c.style.color = n > 2200 ? 'var(--bad)' : ''; };
+          const f = () => { const n = [...ta.value].length; const c = m.el.querySelector('#icn'); c.textContent = `${n.toLocaleString()} / 2,200자 · 프로필링크 번호는 ${linkNoText(post.link_no)}번으로 유지돼요`; c.style.color = n > 2200 ? 'var(--bad)' : ''; };
           ta.oninput = f; f();
           m.el.querySelector('#is').onclick = (e) => busy(e.currentTarget, async () => {
             try { await api.patch(`/platform-posts/${idv}`, { caption: ta.value }); m.close(); toast('인스타그램 본문을 고쳤어요.'); load(); } catch (x) { m.el.querySelector('#ie').innerHTML = errorBox(x); }

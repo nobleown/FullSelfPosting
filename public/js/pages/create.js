@@ -1,5 +1,5 @@
 // 쇼핑 스레드 만들기 — 상품 발견 → 쿠팡 매칭 → 미디어 추가(AI 영상·이미지 제작 또는 미디어 불러오기) → 글 작성 → 발행
-import { api, esc, dt, ago, n, won, errorBox, busy, toast, modal, confirmBox, debounce, empty, icon, statusBadge, toKstInput, fromKstInput, timeDial, timeSuggestions } from '../core.js';
+import { api, esc, linkNoText, dt, ago, n, won, errorBox, busy, toast, modal, confirmBox, debounce, empty, icon, statusBadge, toKstInput, fromKstInput, timeDial, timeSuggestions } from '../core.js';
 import { watermarkPanel, watermarkNote } from '../watermark.js';
 import { threadsHtml, bindPreviewMedia, openMedia } from '../threadsPreview.js';
 
@@ -1954,7 +1954,7 @@ function crossState(soc, d, ej, media) {
   const igAcct = () => igs.find((a) => a.id === Number(st.instagram.account_id));
   const linkNo = () => kids.instagram?.link_no && kids.instagram.account_id === Number(st.instagram.account_id) ? kids.instagram.link_no : igAcct()?.settings?.next_link_no;
   // 본문의 프로필링크 번호를 이번에 들어갈 번호로 보여 줌 (예약할 때 서버가 같은 번호로 확정)
-  const withNo = (t) => { const n = linkNo(); return n ? String(t || '').replace(/(프로필\s*링크\s*)(\d{1,5}|0{3}|\{번호\})/g, `$1${n}`) : String(t || ''); };
+  const withNo = (t) => { const n = linkNoText(linkNo()); return n ? String(t || '').replace(/(프로필\s*링크\s*)(\d{1,5}|0{3}|\{번호\})/g, `$1${n}`) : String(t || ''); };
   st.instagram.caption = withNo(st.instagram.caption);
   let root = null;
   let ctx = {};
@@ -1976,7 +1976,7 @@ function crossState(soc, d, ej, media) {
         <div class="hint" style="margin-left:26px">Threads 본문 그대로 + 첫 댓글(쿠팡파트너스 링크·광고 표시)</div>${lockNote(kids.facebook)}</div>` : ''}
       ${igs.length ? `<div class="xp-row" style="padding:10px 0;border-top:1px solid var(--line)">
         <label class="row" style="gap:8px"><input type="checkbox" data-x-on="instagram" ${st.instagram.on ? 'checked' : ''} ${!media.length || locked(kids.instagram) ? 'disabled' : ''}> <b>📸 인스타그램</b> ${sel(igs, st.instagram.account_id, 'instagram')}</label>
-        <div class="hint" style="margin-left:26px">${esc(igMedia)} · 링크 대신 댓글 키워드 DM(인포크)·프로필링크 <b>${esc(String(linkNo() ?? ''))}</b>번 안내</div>${lockNote(kids.instagram)}
+        <div class="hint" style="margin-left:26px">${esc(igMedia)} · 링크 대신 댓글 키워드 DM(인포크)·프로필링크 <b>${esc(linkNoText(linkNo()))}</b>번 안내</div>${lockNote(kids.instagram)}
         ${st.instagram.on && !locked(kids.instagram) ? `<div class="stack" style="gap:8px;margin-top:8px">
           <div class="row" style="gap:8px;flex-wrap:wrap"><button type="button" class="btn sm primary" id="igGen" data-busy="인스타그램 글 쓰는 중…">${cap ? '인스타그램 본문 다시 만들기' : '인스타그램 본문 만들기 (AI)'}</button>
             <span class="hint">사용자 예시 구성 + 최근 인스타그램 쇼핑 글 흐름으로 써요 (약 2~30원)</span></div>

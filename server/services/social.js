@@ -232,7 +232,7 @@ async function update(ownerId, id, { label, is_default, access_token, settings }
       v.handle = h;
     }
     if (settings.next_link_no !== undefined) {
-      const n = Number(settings.next_link_no);
+      const n = Number(String(settings.next_link_no).trim().replace(/[.\s]+$/, '')); // "025." 처럼 넣어도 25
       if (!Number.isInteger(n) || n < 1 || n > 99999) throw new AppError('VALIDATION', { message: '다음 프로필링크 번호는 1~99999 사이 숫자로 넣어 주세요.', fields: ['next_link_no'] });
       v.next_link_no = n;
     }

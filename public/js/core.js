@@ -81,6 +81,8 @@ api.wait = async (first, { interval = 1500, timeoutMs = 10 * 60000 } = {}) => {
 
 const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ESC[c]);
+/** 프로필링크(인포크) 번호 표기: 세 자리 (25 → "025") */
+export const linkNoText = (n) => (n == null || n === '' ? '' : String(n).padStart(3, '0'));
 export const $ = (sel, root = document) => root.querySelector(sel);
 export const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 

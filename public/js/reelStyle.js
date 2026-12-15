@@ -6,16 +6,18 @@ export const POSITIONS = [
   { key: 'center', label: '중앙', y: 0.5 },
   { key: 'bottom', label: '하단', y: 0.72 },
 ];
+// 어떤 배경에서도 뚜렷한 비비드 색 (사용자 지정 6가지)
 export const COLORS = [
-  { key: 'white', label: '흰 글씨 · 검은 윤곽', fill: '#FFFFFF', line: '#000000' },
-  { key: 'yellow', label: '노란 글씨 · 검은 윤곽', fill: '#FFE14D', line: '#000000' },
-  { key: 'black', label: '검은 글씨 · 흰 윤곽', fill: '#111111', line: '#FFFFFF' },
-  { key: 'red', label: '흰 글씨 · 빨간 윤곽', fill: '#FFFFFF', line: '#E5322D' },
-  { key: 'blue', label: '흰 글씨 · 파란 윤곽', fill: '#FFFFFF', line: '#1E5BFF' },
+  { key: 'white', label: '흰색 글씨 · 검정 윤곽선', fill: '#FFFFFF', line: '#000000' },
+  { key: 'black', label: '검정 글씨 · 흰색 윤곽선', fill: '#000000', line: '#FFFFFF' },
+  { key: 'blue', label: '흰색 글씨 · 파란색 윤곽선', fill: '#FFFFFF', line: '#0050FF' },
+  { key: 'yellow', label: '검정 글씨 · 노란색 윤곽선', fill: '#000000', line: '#FFE600' },
+  { key: 'red', label: '흰색 글씨 · 빨간색 윤곽선', fill: '#FFFFFF', line: '#FF1E1E' },
+  { key: 'sky', label: '검정 글씨 · 하늘색 윤곽선', fill: '#000000', line: '#00BFFF' },
 ];
 export const FONTS = [
-  { key: 'round', label: '둥근체', family: "'TA Jua'", stroke: 0.1 },
-  { key: 'bold', label: '굵은체', family: "'TA BlackHanSans'", stroke: 0.075 },
+  { key: 'round', label: '둥근체', family: "'TA Jua'", stroke: 0.11 },
+  { key: 'bold', label: '굵은체', family: "'TA BlackHanSans'", stroke: 0.08 },
 ];
 export const DEFAULT_STYLE = { pos: 'center', color: 'white', font: 'round' };
 
@@ -32,22 +34,25 @@ export const fontOf = (k) => FONTS.find((f) => f.key === k) || FONTS[0];
 export const posOf = (k) => POSITIONS.find((p) => p.key === k) || POSITIONS[1];
 export const styleLabel = (s) => { const x = normStyle(s); return `${posOf(x.pos).label} · ${colorOf(x.color).label} · ${fontOf(x.font).label}`; };
 
-/** 두꺼운 윤곽선 (16방향 그림자 고리) + 아래로 옅은 그림자 — 영상(서버 drawtext borderw)과 비슷하게 */
-export function outlineCss(line, r = 0.1) {
-  const ring = (rad, color, dy = 0) => Array.from({ length: 16 }, (_, i) => {
-    const a = (i * Math.PI) / 8;
-    return `${(Math.cos(a) * rad).toFixed(3)}em ${(Math.sin(a) * rad + dy).toFixed(3)}em 0 ${color}`;
+/**
+ * 또렷한 두꺼운 윤곽선 (24방향 그림자 고리) + 윤곽선 바깥의 어두운 번짐 — 영상(서버 drawtext borderw + 흐린 번짐 판)과 같게
+ * glow: false 면 번짐 없이 (작은 색 견본)
+ */
+export function outlineCss(line, r = 0.11, { glow = true } = {}) {
+  const ring = (rad, color, n, blur = 0, dy = 0) => Array.from({ length: n }, (_, i) => {
+    const a = (i * 2 * Math.PI) / n;
+    return `${(Math.cos(a) * rad).toFixed(3)}em ${(Math.sin(a) * rad + dy).toFixed(3)}em ${blur}em ${color}`;
   });
-  return [...ring(r, line), ...ring(r, 'rgba(0,0,0,.32)', 0.06).filter((_, i) => i < 9)].join(',');
+  return [...ring(r, line, 24), ...ring(r / 2, line, 12), ...(glow ? ring(r + 0.06, 'rgba(0,0,0,.6)', 12, 0.14, 0.03) : [])].join(',');
 }
 
-/** 고르는 칸: 위치 3 · 색 5 · 글꼴 2 (data-rs="pos|color|font", data-v="값") */
+/** 고르는 칸: 위치 3 · 색 6 · 글꼴 2 (data-rs="pos|color|font", data-v="값") */
 export function styleControls(s) {
   const x = normStyle(s);
   const chip = (k, v, on, inner, title = '') => `<button type="button" class="rs-chip ${on ? 'on' : ''}" data-rs="${k}" data-v="${v}" aria-pressed="${on}" ${title ? `title="${esc(title)}" aria-label="${esc(title)}"` : ''}>${inner}</button>`;
   return `<div class="rs-box">
     <div class="rs-row"><span class="rs-k">위치</span>${POSITIONS.map((p) => chip('pos', p.key, x.pos === p.key, `<i class="rs-pos rs-pos-${p.key}"></i>${esc(p.label)}`)).join('')}</div>
-    <div class="rs-row"><span class="rs-k">색</span>${COLORS.map((c) => chip('color', c.key, x.color === c.key, `<span class="rs-sw" style="color:${c.fill};text-shadow:${outlineCss(c.line, 0.09)}">가</span>`, c.label)).join('')}<span class="hint rs-name">${esc(colorOf(x.color).label)}</span></div>
+    <div class="rs-row"><span class="rs-k">색</span>${COLORS.map((c) => chip('color', c.key, x.color === c.key, `<span class="rs-sw" style="color:${c.fill};text-shadow:${outlineCss(c.line, 0.1, { glow: false })}">가</span>`, c.label)).join('')}<span class="hint rs-name">${esc(colorOf(x.color).label)}</span></div>
     <div class="rs-row"><span class="rs-k">글꼴</span>${FONTS.map((f) => chip('font', f.key, x.font === f.key, `<span class="rs-font" style="font-family:${f.family},sans-serif">${esc(f.label)}</span>`)).join('')}</div>
   </div>`;
 }

@@ -24,19 +24,22 @@ const SIZE_H = 0.076;       // 글자 크기 = 영상 높이 × 7.6% (1080×1920
 const SIZE_W = 0.135;       // 가로가 좁은 영상에서도 너무 크지 않게
 const MIN_FONT = 24;
 const LINE = 1.16;          // 줄 간격 (두 줄이 한 덩어리로 보이게 촘촘히)
-const STROKE = 0.1;         // 윤곽선 두께 = 글자 크기 × 10% (획이 두꺼운 굵은체는 7.5%: 글자 안 빈칸이 메워지지 않게)
-const SHADOW = 0.06;        // 그림자 (윤곽선 아래로)
+const STROKE = 0.11;        // 윤곽선 두께 = 글자 크기 × 11% (획이 두꺼운 굵은체는 8%: 글자 안 빈칸이 메워지지 않게)
+// 윤곽선 바깥의 어두운 번짐 (사용자 예시 이미지처럼 어떤 배경에서도 글자가 도드라지게): 윤곽선보다 6% 더 넓게, 7% 흐리게, 3% 아래로
+const GLOW = { spread: 0.06, blur: 0.07, dy: 0.03, alpha: 0.8 };
 
 /** 고를 수 있는 스타일 (화면·서버 공통) — y: 타이틀 덩어리 가운데의 높이 비율 (프로필 격자 3:4 칸 12.5~87.5% 안) */
 const POSITIONS = { top: { label: '상단', y: 0.25 }, center: { label: '중앙', y: 0.5 }, bottom: { label: '하단', y: 0.72 } };
+// 색 6가지 (사용자 지정 2026-12-15): 어떤 배경에서도 뚜렷한 비비드 색
 const COLORS = {
-  white: { label: '흰 글씨 · 검은 윤곽', fill: '#FFFFFF', line: '#000000' },
-  yellow: { label: '노란 글씨 · 검은 윤곽', fill: '#FFE14D', line: '#000000' },
-  black: { label: '검은 글씨 · 흰 윤곽', fill: '#111111', line: '#FFFFFF' },
-  red: { label: '흰 글씨 · 빨간 윤곽', fill: '#FFFFFF', line: '#E5322D' },
-  blue: { label: '흰 글씨 · 파란 윤곽', fill: '#FFFFFF', line: '#1E5BFF' },
+  white: { label: '흰색 글씨 · 검정 윤곽선', fill: '#FFFFFF', line: '#000000' },
+  black: { label: '검정 글씨 · 흰색 윤곽선', fill: '#000000', line: '#FFFFFF' },
+  blue: { label: '흰색 글씨 · 파란색 윤곽선', fill: '#FFFFFF', line: '#0050FF' },
+  yellow: { label: '검정 글씨 · 노란색 윤곽선', fill: '#000000', line: '#FFE600' },
+  red: { label: '흰색 글씨 · 빨간색 윤곽선', fill: '#FFFFFF', line: '#FF1E1E' },
+  sky: { label: '검정 글씨 · 하늘색 윤곽선', fill: '#000000', line: '#00BFFF' },
 };
-const FONTS = { round: { label: '둥근체', name: '주아체', stroke: STROKE }, bold: { label: '굵은체', name: '블랙한산스', stroke: 0.075 } };
+const FONTS = { round: { label: '둥근체', name: '주아체', stroke: STROKE }, bold: { label: '굵은체', name: '블랙한산스', stroke: 0.08 } };
 const DEFAULT_STYLE = { pos: 'center', color: 'white', font: 'round' };
 const STYLES = { positions: POSITIONS, colors: COLORS, fonts: FONTS, default: DEFAULT_STYLE };
 
@@ -131,7 +134,7 @@ function layout(ls, w, h, { pos = 'center', adv = null, stroke: sk = STROKE } = 
   const y = (POSITIONS[pos] || POSITIONS.center).y;
   const margin = Math.round(h * 0.04) + stroke;
   const top = Math.min(Math.max(margin, Math.round(h * y - blockH / 2)), Math.max(margin, h - margin - blockH));
-  return { px, lh, stroke, shadow: Math.max(2, Math.round(px * SHADOW)), top, centers: ls.map((_, i) => top + i * lh + Math.round(lh / 2)) };
+  return { px, lh, stroke, glow: { spread: Math.max(2, Math.round(px * GLOW.spread)), blur: Math.max(1.5, +(px * GLOW.blur).toFixed(1)), dy: Math.max(1, Math.round(px * GLOW.dy)) }, top, centers: ls.map((_, i) => top + i * lh + Math.round(lh / 2)) };
 }
 
 const SAFE_PATH = /^[\w./-]+$/;
@@ -158,17 +161,19 @@ async function apply(input, output, title, st = null, { width, height } = {}) {
     let fontPath = font.file;
     if (!SAFE_PATH.test(fontPath)) { fontPath = path.join(dir, `font${path.extname(font.file)}`); fs.copyFileSync(font.file, fontPath); }
     const on = `enable='lt(t,${SECONDS})'`;
-    const filters = [];
+    const glow = []; // 투명한 판에 윤곽선보다 넓게 그려 흐리게 → 영상 위에 겹침 (처음 1초만)
+    const main = [];
     ls.forEach((l, i) => {
       const f = path.join(dir, `t${i}.txt`);
       fs.writeFileSync(f, l);
       const base = `drawtext=fontfile=${fontPath}:textfile=${f}:expansion=none:fontsize=${lay.px}:x=(w-tw)/2`;
       const y = `${lay.centers[i]}-th/2`;
-      // 1) 윤곽선 모양 그대로 아래로 살짝 내린 옅은 그림자  2) 글자 + 두꺼운 윤곽선
-      filters.push(`${base}:fontcolor=black@0.32:borderw=${lay.stroke}:bordercolor=black@0.32:y=${y}+${lay.shadow}:${on}`);
-      filters.push(`${base}:fontcolor=${hex(col.fill)}:borderw=${lay.stroke}:bordercolor=${hex(col.line)}:y=${y}:${on}`);
+      glow.push(`${base}:fontcolor=black@${GLOW.alpha}:borderw=${lay.stroke + lay.glow.spread}:bordercolor=black@${GLOW.alpha}:y=${y}+${lay.glow.dy}`);
+      main.push(`${base}:fontcolor=${hex(col.fill)}:borderw=${lay.stroke}:bordercolor=${hex(col.line)}:y=${y}:${on}`);
     });
-    await ffmpeg.ff(['-i', input, '-vf', filters.join(','), '-map', '0:v:0', '-map', '0:a?',
+    const graph = `color=c=black@0:s=${w}x${h}:r=10:d=${SECONDS},format=yuva444p,${glow.join(',')},gblur=sigma=${lay.glow.blur}[g];`
+      + `[0:v]setpts=PTS-STARTPTS[b];[b][g]overlay=0:0:eof_action=pass:${on},${main.join(',')},format=yuv420p[v]`;
+    await ffmpeg.ff(['-i', input, '-filter_complex', graph, '-map', '[v]', '-map', '0:a?',
       '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-threads', '2', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '96k', ...tag, '-movflags', '+faststart', output], { timeoutMs: 300000 });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

@@ -435,7 +435,8 @@ test('릴스 첫 1초 타이틀: 다듬기·줄 나누기·자동 문구, 고른
   // 스타일: 모르는 값은 기본(중앙·흰 글씨 검은 윤곽·둥근체), 계정 기본을 바탕으로
   assert.deepEqual(rt.style(null), { pos: 'center', color: 'white', font: 'round' });
   assert.deepEqual(rt.style('{"pos":"top","color":"zzz"}', { color: 'yellow', font: 'bold' }), { pos: 'top', color: 'yellow', font: 'bold' });
-  assert.equal(Object.keys(rt.STYLES.colors).length, 5, '색 5가지');
+  assert.deepEqual(Object.keys(rt.STYLES.colors), ['white', 'black', 'blue', 'yellow', 'red', 'sky'], '색 6가지 (사용자 지정 순서)');
+  assert.deepEqual(rt.STYLES.colors.yellow, { label: '검정 글씨 · 노란색 윤곽선', fill: '#000000', line: '#FFE600' });
   assert.deepEqual(Object.keys(rt.STYLES.positions), ['top', 'center', 'bottom']);
   // 글꼴: 고른 글꼴에 없는 글자가 있으면 그 타이틀만 나눔 글꼴로
   assert.equal(rt.fontFor('round', ['콘센트 위 자투리']).key, 'round');
@@ -462,11 +463,11 @@ test('릴스 첫 1초 타이틀: 다듬기·줄 나누기·자동 문구, 고른
   assert.ok(diff(await grab(src, 0.3, 0.2), await grab(out, 0.3, 0.2)) > 20, '첫 1초: 상단에 타이틀');
   assert.ok(diff(await grab(src, 0.3, 0.6), await grab(out, 0.3, 0.6)) < 6, '아래쪽은 그대로 (검은 띠 없음)');
   assert.ok(diff(await grab(src, 1.5, 0.2), await grab(out, 1.5, 0.2)) < 6, '1초 뒤: 타이틀 없음');
-  // 노란 글자: 상단 칸에 노란색(빨강·초록 높고 파랑 낮음) 픽셀이 있음
+  // 노란 윤곽선: 상단 칸에 노란색(빨강·초록 높고 파랑 낮음) 픽셀 · 검정 글씨 · 윤곽선 바깥 어두운 번짐
   const rgb = await ffmpeg.ff(['-ss', '0.3', '-i', out, '-frames:v', '1', '-vf', 'crop=iw*0.8:ih*0.14:iw*0.1:ih*0.18', '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1'], { binary: true });
   let yellow = 0;
   for (let i = 0; i < rgb.length; i += 3) if (rgb[i] > 200 && rgb[i + 1] > 180 && rgb[i + 2] < 120) yellow++;
-  assert.ok(yellow > 200, `노란 글자 (${yellow})`);
+  assert.ok(yellow > 200, `노란 윤곽선 (${yellow})`);
   assert.equal(Math.round((await ffmpeg.probe(out)).duration), Math.round((await ffmpeg.probe(src)).duration), '길이 그대로');
   assert.equal(await rt.apply(src, path.join(dir, 'none.mp4'), '  '), null, '타이틀이 없으면 만들지 않음');
 });

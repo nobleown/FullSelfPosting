@@ -222,6 +222,12 @@ const DEFAULTS = {
     shared_credentials: true, // 회원이 운영자 공용 API 키를 사용할 수 있는지
     features: { collect: true, match: true, produce: true, publish: true },
   },
+  // 무료 BGM 자동 삽입 (운영자 화면 [BGM] — 등록된 곡이 0개면 아무 것도 하지 않음)
+  bgm: {
+    enabled: true,             // 전체 ON/OFF
+    volume: 0.3,               // 기본 볼륨 (0.05~1). 0.25~0.35가 상품 소리·내레이션을 덮지 않음
+    fade_out_seconds: 1,       // 영상 끝 페이드아웃 (초)
+  },
 };
 
 function deepMerge(base, over) {
@@ -270,6 +276,11 @@ function saveSection(name, value, userId) {
     merged.usd_krw_rate = Math.max(1000, Math.floor(Number(merged.usd_krw_rate) || 1500));
     merged.contingency_bps = Math.max(0, Math.floor(Number(merged.contingency_bps) || 0));
     merged.fees_bps = Math.max(0, Math.floor(Number(merged.fees_bps) || 0));
+  }
+  if (name === 'bgm') {
+    merged.enabled = merged.enabled !== false;
+    merged.volume = Math.max(0.05, Math.min(1, Number(merged.volume) || 0.3));
+    merged.fade_out_seconds = Math.max(0, Math.min(5, Number(merged.fade_out_seconds) || 0));
   }
   db.run(
     `INSERT INTO settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, ?)

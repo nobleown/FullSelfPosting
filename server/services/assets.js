@@ -61,6 +61,8 @@ async function saveBuffer(opts) {
   const t = sniff(opts.filePath ? readHead(opts.filePath) : opts.buffer);
   if (!t) throw new AppError('ASSET_UNSUPPORTED');
   if (t.type !== 'video') return saveFile(opts);
+  // BGM 을 깐 사본은 소리를 남긴다 (무음 변환하면 BGM 이 사라짐)
+  if (opts.keepAudio) return markAudio(await saveFile(opts), 'bgm');
   // 영상은 항상 무음 영상으로 바꿔 저장 (올린 영상·링크로 가져온 영상·자른 영상·편집한 최종 영상): 원래 소리를 빼고 무음 소리 트랙을 넣음
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ta-mute-'));
   try {
@@ -79,7 +81,9 @@ async function saveBuffer(opts) {
   }
 }
 
-const keepAsIs = (sourceType, info) => sourceType === 'ai_generation' && !info.has_audio;
+// AI 공급자가 만든 원본 그대로(소리 트랙 없음)이거나, 우리가 BGM 을 깐 사본이면 건드리지 않는다
+const keepAsIs = (sourceType, info) => (sourceType === 'ai_generation' && !info.has_audio) || sourceType === 'bgm_mix';
+const audioState = (asset, info) => (info.silent_audio ? 'silent' : asset?.source_type === 'bgm_mix' ? 'bgm' : 'kept');
 function markAudio(asset, state) {
   if (asset?.id) { db.run('UPDATE media_assets SET audio = ? WHERE id = ?', state, asset.id); asset.audio = state; }
   return asset;
@@ -95,7 +99,8 @@ async function ensureSilent(assetId, { encode = true } = {}) {
   const file = absPath(a.storage_key);
   const info = await ffmpeg.probe(file);
   if (info.silent_audio || keepAsIs(a.source_type, info)) {
-    if (a.audio !== (info.silent_audio ? 'silent' : 'kept')) db.run('UPDATE media_assets SET audio = ? WHERE id = ?', info.silent_audio ? 'silent' : 'kept', a.id);
+    const state = audioState(a, info);
+    if (a.audio !== state) db.run('UPDATE media_assets SET audio = ? WHERE id = ?', state, a.id);
     return false;
   }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ta-mute-'));

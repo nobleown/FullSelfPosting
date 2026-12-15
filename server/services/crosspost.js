@@ -278,14 +278,14 @@ async function ensureHookTitle(post) {
 /** 타이틀 스타일: 인스타그램 계정에 마지막으로 쓴 것 → 예약에 고른 것 → 인스타그램 예약에 고른 것 → 기본 */
 function reelStyleFor(r) { return videotitle.styleFor(jobOf(r), { ig: r?.platform === 'instagram' ? r : null }); }
 /**
- * 영상에 넣을 공통 타이틀 사본 (같은 영상·같은 타이틀·같은 스타일이면 만들어 둔 사본). 반환 { id, title, style }
- * 2026-12-16: 인스타그램만이 아니라 세 플랫폼이 이 사본을 같이 쓴다 (영상 내내).
+ * 영상에 넣을 공통 사본 (타이틀 + BGM). 같은 영상·같은 타이틀·같은 곡이면 만들어 둔 사본. 반환 { id, title, style, bgm }
+ * 2026-12-16: 인스타그램만이 아니라 세 플랫폼이 이 사본을 같이 쓴다 (영상 내내 타이틀 + 등록된 BGM).
  */
 async function titledVideo(post, video) {
   const job = jobOf(post);
-  const v = await videotitle.videoFor(job, video, { ig: post?.platform === 'instagram' ? post : null });
+  const v = await videotitle.publishVideo(job, video, { ig: post?.platform === 'instagram' ? post : null });
   if (!v) return { id: video.id, title: '' };
-  return { id: v.id, title: v.title, style: v.style };
+  return { id: v.id, title: v.title, style: v.style, bgm: v.bgm };
 }
 /** 인스타그램 릴스에 쓸 영상 (옛 이름) — titledVideo 와 같다 */
 const igVideo = (post, video) => titledVideo({ ...post, platform: 'instagram' }, video);
@@ -319,7 +319,7 @@ async function igPublish(post, job, acct) {
       // 공통 영상: 타이틀을 영상 내내 넣은 사본으로 (스레드·페이스북과 같은 영상). 만들지 못하면 원본으로 올리고 이유를 남김
       let use = m.video.id;
       await ensureHookTitle(post);
-      try { const v = await titledVideo(post, m.video); use = v.id; c.reel_title = v.title || ''; if (v.style) c.reel_title_style = v.style; delete c.title_error; } catch (e) { c.title_error = e.message || '타이틀을 넣지 못했어요'; logError(owner, 'instagram', e, { platform_post_id: post.id, step: 'video_title' }); }
+      try { const v = await titledVideo(post, m.video); use = v.id; c.reel_title = v.title || ''; if (v.style) c.reel_title_style = v.style; if (v.bgm) c.reel_bgm = v.bgm; delete c.title_error; } catch (e) { c.title_error = e.message || '타이틀을 넣지 못했어요'; logError(owner, 'instagram', e, { platform_post_id: post.id, step: 'video_title' }); }
       c.reel_asset = use; // 영상 1개만 (인스타그램은 사진을 섞지 않음)
       c.reel = await ig.createContainer(owner, acct, { media_type: 'REELS', video_url: mediaUrl(use), caption: post.caption, share_to_feed: 'true' });
       c.next_check = later(COMMENT.checkMs);

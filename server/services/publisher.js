@@ -61,7 +61,7 @@ async function postedMedia(p) {
   const video = rows.find((a) => a.asset_type === 'video');
   if (!video) return rows.map((a) => a.id);
   let use = video.id;
-  try { const v = await require('./videotitle').videoFor(p, video); if (v) use = v.id; } catch (e) { logError(p.owner_id, 'publish', e, { publication_id: p.id, step: 'video_title' }); }
+  try { const v = await require('./videotitle').publishVideo(p, video); if (v) use = v.id; } catch (e) { logError(p.owner_id, 'publish', e, { publication_id: p.id, step: 'video_title' }); }
   const img = rows.find((a) => a.asset_type === 'image');
   return [use, ...(img ? [img.id] : [])];
 }

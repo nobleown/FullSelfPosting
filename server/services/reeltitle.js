@@ -7,21 +7,74 @@ const { AppError } = require('../errors');
 
 /**
  * 인스타그램 릴스 첫 1초 타이틀 (사용자 요청 2026-12-15)
- * - 인스타그램에 올리는 영상에만, 시작부터 약 1초 동안 화면 정중앙에 크게 넣는다. Threads·페이스북 영상은 그대로.
- * - 흰 굵은 글자 + 검은 테두리·그림자 + 뒤에 옅은 검은 띠 → 밝은 화면·복잡한 화면에서도 잘 보이게.
+ * - 인스타그램에 올리는 영상에만, 시작부터 약 1초 동안 크게 넣는다. Threads·페이스북 영상은 그대로.
+ * - 뒤에 띠 없이, 굵은 글자 + 두꺼운 윤곽선 + 옅은 그림자 → 밝은 화면·복잡한 화면에서도 잘 보이게.
+ * - 위치(상단·중앙·하단), 색(글자·윤곽선 5가지), 글꼴(둥근체·굵은체)을 고를 수 있다.
+ *   글꼴: 주아체·블랙한산스 (SIL Open Font License, server/assets/fonts). 글꼴에 없는 글자가 있으면 그 타이틀만 나눔 글꼴로.
  * - 최대 2줄, 24자. 이모지는 글꼴에 없어 뺀다 (네모로 나옴).
  * 타이틀 문구: 예약의 video_title (NULL = 자동: 인스타그램 본문을 쓸 때 AI가 지은 타이틀 → 본문 첫 줄(짧을 때) → 상품명, '' = 넣지 않음)
+ * 스타일: 예약의 video_title_style (NULL = 인스타그램 계정에 마지막으로 쓴 스타일 → 기본)
  */
 const SECONDS = 1.0;
 const MAX_LEN = 24;
 const MAX_LINES = 2;
 const SPLIT_AT = 10;        // 한 줄이 이보다 길면 띄어쓰기에서 두 줄로
-const MAX_WIDTH = 0.84;     // 가장 긴 줄의 가로 = 영상 가로의 84% 이하
-const SIZE_H = 0.068;       // 글자 크기 = 영상 높이 × 6.8% (1080×1920 기준 약 130px, 가로에 맞춰 줄어듦)
-const SIZE_W = 0.12;        // 가로가 좁은 영상에서도 너무 크지 않게
+const MAX_WIDTH = 0.86;     // 가장 긴 줄의 가로(윤곽선 포함) = 영상 가로의 86% 이하
+const SIZE_H = 0.076;       // 글자 크기 = 영상 높이 × 7.6% (1080×1920 기준 약 146px, 가로에 맞춰 줄어듦)
+const SIZE_W = 0.135;       // 가로가 좁은 영상에서도 너무 크지 않게
 const MIN_FONT = 24;
-const LINE = 1.3;           // 줄 간격
-const BAND = 'black@0.38';  // 글자 뒤 띠
+const LINE = 1.16;          // 줄 간격 (두 줄이 한 덩어리로 보이게 촘촘히)
+const STROKE = 0.1;         // 윤곽선 두께 = 글자 크기 × 10% (획이 두꺼운 굵은체는 7.5%: 글자 안 빈칸이 메워지지 않게)
+const SHADOW = 0.06;        // 그림자 (윤곽선 아래로)
+
+/** 고를 수 있는 스타일 (화면·서버 공통) — y: 타이틀 덩어리 가운데의 높이 비율 (프로필 격자 3:4 칸 12.5~87.5% 안) */
+const POSITIONS = { top: { label: '상단', y: 0.25 }, center: { label: '중앙', y: 0.5 }, bottom: { label: '하단', y: 0.72 } };
+const COLORS = {
+  white: { label: '흰 글씨 · 검은 윤곽', fill: '#FFFFFF', line: '#000000' },
+  yellow: { label: '노란 글씨 · 검은 윤곽', fill: '#FFE14D', line: '#000000' },
+  black: { label: '검은 글씨 · 흰 윤곽', fill: '#111111', line: '#FFFFFF' },
+  red: { label: '흰 글씨 · 빨간 윤곽', fill: '#FFFFFF', line: '#E5322D' },
+  blue: { label: '흰 글씨 · 파란 윤곽', fill: '#FFFFFF', line: '#1E5BFF' },
+};
+const FONTS = { round: { label: '둥근체', name: '주아체', stroke: STROKE }, bold: { label: '굵은체', name: '블랙한산스', stroke: 0.075 } };
+const DEFAULT_STYLE = { pos: 'center', color: 'white', font: 'round' };
+const STYLES = { positions: POSITIONS, colors: COLORS, fonts: FONTS, default: DEFAULT_STYLE };
+
+/** 스타일 정리 (JSON 문자열·객체, 모르는 값은 기본) */
+function style(v, base = DEFAULT_STYLE) {
+  let o = v;
+  if (typeof o === 'string') { try { o = JSON.parse(o); } catch { o = null; } }
+  o = o && typeof o === 'object' ? o : {};
+  const b = { ...DEFAULT_STYLE, ...(base && typeof base === 'object' ? base : {}) };
+  const pick = (k, set) => (Object.hasOwn(set, o[k]) ? o[k] : Object.hasOwn(set, b[k]) ? b[k] : DEFAULT_STYLE[k]);
+  return { pos: pick('pos', POSITIONS), color: pick('color', COLORS), font: pick('font', FONTS) };
+}
+const styleKey = (s) => { const x = style(s); return `${x.pos}-${x.color}-${x.font}`; };
+
+// 글꼴별 글자 폭 (1000 = 글자 크기) — server/assets/fonts/metrics.json (글꼴 파일의 cmap·hmtx에서 뽑음)
+const FONT_DIR = path.join(__dirname, '..', 'assets', 'fonts');
+let metrics = null;
+function fontData(key) {
+  if (!metrics) {
+    metrics = {};
+    try {
+      const raw = JSON.parse(fs.readFileSync(path.join(FONT_DIR, 'metrics.json'), 'utf8'));
+      for (const [k, v] of Object.entries(raw)) {
+        const adv = new Map();
+        let cp = 0;
+        v.cps.forEach((d, i) => { cp += d; adv.set(cp, v.adv[i] / 1000); });
+        metrics[k] = { file: path.join(FONT_DIR, v.file), adv };
+      }
+    } catch { /* 글꼴 묶음이 없으면 나눔 글꼴로 */ }
+  }
+  return metrics[key] || null;
+}
+/** 이 타이틀에 쓸 글꼴: 고른 글꼴에 모든 글자가 있으면 그것, 아니면 나눔 글꼴 { file, adv, key } */
+function fontFor(key, ls) {
+  const f = fontData(key);
+  if (f && fs.existsSync(f.file) && ls.every((l) => [...l].every((ch) => ch === ' ' || f.adv.has(ch.codePointAt(0))))) return { file: f.file, adv: f.adv, key, stroke: FONTS[key].stroke };
+  return { file: require('./watermark').fontFile(), adv: null, key: 'fallback', stroke: STROKE };
+}
 
 /** 타이틀 다듬기: 이모지·제어문자·따옴표 빼고, 줄마다 공백 정리, 최대 2줄·24자 */
 function clean(t) {
@@ -55,60 +108,72 @@ function lines(t) {
   return [chars.slice(0, at).join('').trim(), chars.slice(at).join('').trim()].filter(Boolean);
 }
 
-/** 글자 폭 어림 (한글·한자 1, 영문·숫자 0.6, 띄어쓰기 0.33) */
-function units(s) {
+/** 글자 폭 (글자 크기 = 1): 글꼴 폭 표가 있으면 그대로, 없으면 어림 (한글·한자 1, 영문 대문자·숫자 0.66, 띄어쓰기 0.33) */
+function units(s, adv = null) {
   let u = 0;
-  for (const ch of String(s)) u += /[ᄀ-ᇿ　-鿿가-힯＀-￯]/.test(ch) ? 1 : ch === ' ' ? 0.33 : /[A-Z0-9]/.test(ch) ? 0.66 : 0.58;
+  for (const ch of String(s)) {
+    const a = adv?.get(ch.codePointAt(0));
+    u += a != null ? a : /[ᄀ-ᇿ　-鿿가-힯＀-￯]/.test(ch) ? 1 : ch === ' ' ? 0.33 : /[A-Z0-9]/.test(ch) ? 0.66 : 0.58;
+  }
   return Math.max(1, u);
 }
 
-/** 크기·위치 (픽셀): 줄마다 가운데 y, 띠 영역 */
-function layout(ls, w, h) {
+/** 크기·위치 (픽셀): 글자 크기, 줄 간격, 윤곽선, 줄마다 가운데 y */
+function layout(ls, w, h, { pos = 'center', adv = null, stroke: sk = STROKE } = {}) {
   let px = Math.round(Math.min(h * SIZE_H, w * SIZE_W));
-  const widest = Math.max(...ls.map(units));
-  if (widest * px > w * MAX_WIDTH) px = Math.floor((w * MAX_WIDTH) / widest);
+  const widest = Math.max(...ls.map((l) => units(l, adv)));
+  const fit = (p) => widest * p + 2 * sk * p; // 윤곽선까지 포함한 가로
+  if (fit(px) > w * MAX_WIDTH) px = Math.floor((w * MAX_WIDTH) / (widest + 2 * sk));
   px = Math.max(MIN_FONT, px);
   const lh = Math.round(px * LINE);
+  const stroke = Math.max(2, Math.round(px * sk));
   const blockH = lh * ls.length;
-  const top = Math.round((h - blockH) / 2);
-  const pad = Math.round(px * 0.5);
-  return { px, lh, centers: ls.map((_, i) => top + i * lh + Math.round(lh / 2)), band: { y: Math.max(0, top - pad), h: Math.min(h, blockH + pad * 2) } };
+  const y = (POSITIONS[pos] || POSITIONS.center).y;
+  const margin = Math.round(h * 0.04) + stroke;
+  const top = Math.min(Math.max(margin, Math.round(h * y - blockH / 2)), Math.max(margin, h - margin - blockH));
+  return { px, lh, stroke, shadow: Math.max(2, Math.round(px * SHADOW)), top, centers: ls.map((_, i) => top + i * lh + Math.round(lh / 2)) };
 }
 
 const SAFE_PATH = /^[\w./-]+$/;
+const hex = (c) => `0x${String(c).replace('#', '')}`;
 /**
  * 타이틀을 넣은 새 영상 파일을 만든다 (소리 트랙은 그대로). 타이틀이 없으면 null.
- * 반환: { text, lines, font_px, seconds }
+ * st: { pos, color, font } (모르는 값은 기본)
+ * 반환: { text, lines, font_px, seconds, style, font }
  */
-async function apply(input, output, title, { width, height } = {}) {
+async function apply(input, output, title, st = null, { width, height } = {}) {
   const ls = lines(title);
   if (!ls.length) return null;
-  const font = require('./watermark').fontFile();
-  if (!font) throw new AppError('ENCODE_FAILED', { message: '타이틀 글꼴을 찾지 못했어요.', detail: 'Korean font missing' });
+  const sty = style(st);
+  const font = fontFor(sty.font, ls);
+  if (!font.file) throw new AppError('ENCODE_FAILED', { message: '타이틀 글꼴을 찾지 못했어요.', detail: 'Korean font missing' });
   const info = await ffmpeg.probe(input);
   const w = width || info.width; const h = height || info.height;
-  const lay = layout(ls, w, h);
+  const lay = layout(ls, w, h, { pos: sty.pos, adv: font.adv, stroke: font.stroke });
+  const col = COLORS[sty.color];
   // 무음 소리 트랙 표시를 그대로 (없으면 저장할 때 다시 무음 변환을 하게 됨)
   const tag = info.silent_audio ? ['-metadata:s:a:0', `handler_name=${ffmpeg.SILENT_TAG}`, '-metadata:s:a:0', `title=${ffmpeg.SILENT_TAG}`] : [];
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ta-title-'));
   try {
-    let fontPath = font;
-    if (!SAFE_PATH.test(fontPath)) { fontPath = path.join(dir, `font${path.extname(font)}`); fs.copyFileSync(font, fontPath); }
+    let fontPath = font.file;
+    if (!SAFE_PATH.test(fontPath)) { fontPath = path.join(dir, `font${path.extname(font.file)}`); fs.copyFileSync(font.file, fontPath); }
     const on = `enable='lt(t,${SECONDS})'`;
-    const border = Math.max(2, Math.round(lay.px / 11));
-    const shadow = Math.max(2, Math.round(lay.px / 16));
-    const filters = [`drawbox=x=0:y=${lay.band.y}:w=iw:h=${lay.band.h}:color=${BAND}:t=fill:${on}`];
+    const filters = [];
     ls.forEach((l, i) => {
       const f = path.join(dir, `t${i}.txt`);
       fs.writeFileSync(f, l);
-      filters.push(`drawtext=fontfile=${fontPath}:textfile=${f}:expansion=none:fontsize=${lay.px}:fontcolor=white:borderw=${border}:bordercolor=black@0.9:shadowcolor=black@0.55:shadowx=0:shadowy=${shadow}:x=(w-tw)/2:y=${lay.centers[i]}-th/2:${on}`);
+      const base = `drawtext=fontfile=${fontPath}:textfile=${f}:expansion=none:fontsize=${lay.px}:x=(w-tw)/2`;
+      const y = `${lay.centers[i]}-th/2`;
+      // 1) 윤곽선 모양 그대로 아래로 살짝 내린 옅은 그림자  2) 글자 + 두꺼운 윤곽선
+      filters.push(`${base}:fontcolor=black@0.32:borderw=${lay.stroke}:bordercolor=black@0.32:y=${y}+${lay.shadow}:${on}`);
+      filters.push(`${base}:fontcolor=${hex(col.fill)}:borderw=${lay.stroke}:bordercolor=${hex(col.line)}:y=${y}:${on}`);
     });
     await ffmpeg.ff(['-i', input, '-vf', filters.join(','), '-map', '0:v:0', '-map', '0:a?',
       '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-threads', '2', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '96k', ...tag, '-movflags', '+faststart', output], { timeoutMs: 300000 });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
-  return { text: ls.join('\n'), lines: ls, font_px: lay.px, seconds: SECONDS };
+  return { text: ls.join('\n'), lines: ls, font_px: lay.px, seconds: SECONDS, style: sty, font: font.key };
 }
 
 /** 상품명에서 짧은 타이틀 (괄호·대괄호·수량 표기 빼고 24자 안에서 단어 단위로) */
@@ -130,4 +195,4 @@ function fromCaption(caption, skip = []) {
   return c && [...c.replace(/\n/g, '')].length <= MAX_LEN && c === clean(first) && [...String(first).replace(/\p{Extended_Pictographic}|️/gu, '').trim()].length <= MAX_LEN ? c : '';
 }
 
-module.exports = { SECONDS, MAX_LEN, MAX_LINES, clean, lines, layout, units, apply, fromName, fromCaption };
+module.exports = { SECONDS, MAX_LEN, MAX_LINES, STYLES, DEFAULT_STYLE, style, styleKey, fontFor, clean, lines, layout, units, apply, fromName, fromCaption };

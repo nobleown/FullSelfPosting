@@ -116,7 +116,7 @@ function info(ownerId, pubId) {
       id: k.id, eligible: canStart(w, k), status: k.status, status_label: d.status_label, reupload: state(k), permalink: k.permalink || null,
       account: a.label || (a.username ? `@${a.username}` : a.name || null), username: a.username || a.name || null,
       media_asset_ids: db.J(k.media_asset_ids, null)?.map(Number) || jobIds,
-      ...(w === 'instagram' ? { caption: k.caption || '', comment_text: k.comment_text || '', link_no: k.link_no, video_title: k.video_title, reel_title: d.reel_title || '' } : { post_text: k.post_text || job.post_text }),
+      ...(w === 'instagram' ? { caption: k.caption || '', comment_text: k.comment_text || '', link_no: k.link_no, video_title: k.video_title, reel_title: d.reel_title || '', reel_title_style: d.reel_title_style } : { post_text: k.post_text || job.post_text }),
     };
   }
   return { ...base, publication: { ...base.publication, replaced: undefined }, platforms };
@@ -125,7 +125,7 @@ function info(ownerId, pubId) {
 function snap(w, r) {
   const keys = w === 'threads'
     ? ['post_text', 'comment_text', 'media_asset_ids', 'dedupe_key', 'platform_container_ids', 'publication_status', 'scheduled_at', 'actually_used', 'attempts', 'last_error_code', 'last_error_message']
-    : ['caption', 'comment_text', 'video_title', 'media_asset_ids', 'post_text', 'scheduled_at', 'status', 'containers', 'attempts', 'last_error_code', 'last_error_message'];
+    : ['caption', 'comment_text', 'video_title', 'video_title_style', 'media_asset_ids', 'post_text', 'scheduled_at', 'status', 'containers', 'attempts', 'last_error_code', 'last_error_message'];
   const prev = {};
   for (const k of keys) prev[k] = r[k] ?? null;
   if (w === 'threads') { prev.media_asset_ids = db.S(r.media_asset_ids || []); prev.platform_container_ids = db.S(r.platform_container_ids || {}); }
@@ -135,7 +135,7 @@ function snap(w, r) {
 /**
  * 다시 올리기 예약.
  * body: { platforms: ['threads','instagram','facebook'], media_asset_ids?, scheduled_at?(비우면 지금), actually_used?,
- *         threads: { post_text?, comment_text? }, instagram: { caption?, video_title?, deleted_manually? }, facebook: { post_text? } }
+ *         threads: { post_text?, comment_text? }, instagram: { caption?, video_title?, video_title_style?, deleted_manually? }, facebook: { post_text? } }
  * 보내지 않은 항목은 지금 내용 그대로. 예약할 때와 같은 검사(미디어 권리·검수, 광고 표시·링크, 써 보지 않은 경험)를 다시 한다.
  */
 function start(ownerId, pubId, body = {}) {
@@ -203,7 +203,9 @@ function start(ownerId, pubId, body = {}) {
     const v = igcaption.validate(caption, { actuallyUsed: used, hasAi: aiOf.instagram });
     if (!v.ok) fail(v);
     const vt = body.instagram?.video_title;
-    plan.instagram = { caption, video_title: typeof vt === 'string' ? reeltitle.clean(vt) : vt === null ? null : k.video_title, ids: mediaFor('instagram'), manual: !!body.instagram?.deleted_manually };
+    const vs = body.instagram?.video_title_style;
+    plan.instagram = { caption, video_title: typeof vt === 'string' ? reeltitle.clean(vt) : vt === null ? null : k.video_title,
+      video_title_style: vs ? db.S(reeltitle.style(vs, require('./crosspost').decorate(k).reel_title_style)) : k.video_title_style ?? null, ids: mediaFor('instagram'), manual: !!body.instagram?.deleted_manually };
   }
   if (want.includes('facebook')) {
     const k = kids.facebook;
@@ -228,15 +230,16 @@ function start(ownerId, pubId, body = {}) {
       const k = kids[w];
       const entry = snap(w, k);
       if (x.manual) Object.assign(entry, { deleted_at: now, deleted_by: 'manual' });
-      db.run(`UPDATE platform_posts SET caption = ?, video_title = ?, media_asset_ids = ?, post_text = ?, scheduled_at = ?, status = 'scheduled', containers = '{}',
+      db.run(`UPDATE platform_posts SET caption = ?, video_title = ?, video_title_style = ?, media_asset_ids = ?, post_text = ?, scheduled_at = ?, status = 'scheduled', containers = '{}',
               platform_post_id = NULL, comment_id = NULL, permalink = NULL, published_at = NULL, attempts = 0, last_error_code = NULL, last_error_message = NULL, replaced = ?, updated_at = ? WHERE id = ?`,
-      w === 'instagram' ? x.caption : k.caption, w === 'instagram' ? x.video_title : k.video_title,
+      w === 'instagram' ? x.caption : k.caption, w === 'instagram' ? x.video_title : k.video_title, w === 'instagram' ? x.video_title_style : k.video_title_style ?? null,
       x.ids.join(',') === jobIds.join(',') ? null : db.S(x.ids), // 이 플랫폼만 다른 미디어
       w === 'facebook' && x.text !== jobPost ? x.text : null, // 페이스북만 다른 본문
       plan.threads ? null : when, // Threads도 다시 올리면 Threads 예약 시간을 따름
       db.S([...hist(k), entry]), now, k.id);
     }
   });
+  if (plan.instagram && body.instagram?.video_title_style) require('./social').rememberReelStyle(kids.instagram.account_id, db.J(plan.instagram.video_title_style, null));
   console.log(`[publish] 다시 올리기 예약 #${job.id} (상품 #${p.id}): ${want.map((w) => LABEL[w]).join(', ')} · ${when === now ? '지금' : when}`);
   const pub = publisher.getOwned(ownerId, pubId);
   delete pub.replaced;
@@ -267,9 +270,9 @@ function restore(ownerId, pubId, only = null) {
         v.post_text, v.comment_text, v.media_asset_ids, clash ? r.dedupe_key : v.dedupe_key, v.platform_container_ids || '{}', v.publication_status || 'published', v.scheduled_at,
         v.actually_used, v.attempts || 0, v.last_error_code, v.last_error_message, e.post_id, e.comment_id, e.permalink, e.published_at, h.length ? db.S(h) : null, r.id);
       } else {
-        db.run(`UPDATE platform_posts SET caption = ?, comment_text = ?, video_title = ?, media_asset_ids = ?, post_text = ?, scheduled_at = ?, status = ?, containers = ?, attempts = ?,
+        db.run(`UPDATE platform_posts SET caption = ?, comment_text = ?, video_title = ?, video_title_style = ?, media_asset_ids = ?, post_text = ?, scheduled_at = ?, status = ?, containers = ?, attempts = ?,
                 last_error_code = ?, last_error_message = ?, platform_post_id = ?, comment_id = ?, permalink = ?, published_at = ?, replaced = ?, updated_at = ? WHERE id = ?`,
-        v.caption, v.comment_text, v.video_title, v.media_asset_ids, v.post_text, v.scheduled_at, v.status || 'published', v.containers || '{}', v.attempts || 0,
+        v.caption, v.comment_text, v.video_title, v.video_title_style ?? null, v.media_asset_ids, v.post_text, v.scheduled_at, v.status || 'published', v.containers || '{}', v.attempts || 0,
         v.last_error_code, v.last_error_message, e.post_id, e.comment_id, e.permalink, e.published_at, h.length ? db.S(h) : null, now, r.id);
       }
       out.push(w);

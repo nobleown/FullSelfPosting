@@ -2,6 +2,7 @@
 // 서버가 올리는 방식과 같게: 인스타그램은 영상이 있으면 첫 영상 1개(릴스), 아니면 사진 최대 10장(4:5로 맞춤)
 // 페이스북은 영상이 있으면 첫 영상 1개, 아니면 사진 최대 10장. 링크는 첫 댓글.
 import { esc } from './core.js';
+import { normStyle, colorOf, fontOf, posOf, outlineCss } from './reelStyle.js';
 
 const ICON = {
   heart: '<path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/>',
@@ -41,21 +42,28 @@ export function titleLines(t) {
   const at = best > 0 ? best : Math.ceil(mid);
   return [chars.slice(0, at).join('').trim(), chars.slice(at).join('').trim()].filter(Boolean);
 }
-const units = (s) => [...String(s)].reduce((u, ch) => u + (/[\u1100-\u11ff\u3000-\u9fff\uac00-\ud7af]/.test(ch) ? 1 : ch === ' ' ? 0.33 : 0.6), 0) || 1;
-/** 영상 위 타이틀 (처음 1초) — 크기는 영상 가로에 맞춰 서버와 비슷하게 */
-function titleBox(t) {
+// 글자 폭 어림 (주아체·블랙한산스: 한글 약 0.84, 띄어쓰기 0.3)
+const units = (s) => [...String(s)].reduce((u, ch) => u + (/[\u1100-\u11ff\u3000-\u9fff\uac00-\ud7af]/.test(ch) ? 0.84 : ch === ' ' ? 0.3 : /[A-Z0-9]/.test(ch) ? 0.64 : 0.55), 0) || 1;
+/**
+ * 영상 위 타이틀 (처음 1초) — 서버 reeltitle.layout 과 같게: 영상 가로의 13.5% (긴 줄은 윤곽선까지 86% 안), 줄 간격 1.16
+ * 4:5 칸 안의 9:16 영상 → 영상 가로 ≈ 칸 가로의 70.3%, 높이는 칸과 같음
+ */
+function titleBox(t, style) {
   const ls = titleLines(t);
   if (!ls.length) return '';
-  const cq = Math.min(12, 84 / Math.max(...ls.map(units))) * 0.72; // 4:5 칸 안의 9:16 영상 폭 ≈ 72%
-  return `<div class="ig-title" aria-label="영상 첫 1초 타이틀"><div class="ig-title-t" style="font-size:${cq.toFixed(2)}cqw">${ls.map(esc).join('<br>')}</div><span class="ig-title-tag">처음 1초</span></div>`;
+  const s = normStyle(style);
+  const c = colorOf(s.color);
+  const f = fontOf(s.font);
+  const cq = Math.min(13.5, 86 / (Math.max(...ls.map(units)) + 2 * f.stroke)) * 0.703;
+  return `<div class="ig-title" aria-label="영상 첫 1초 타이틀" style="top:${(posOf(s.pos).y * 100).toFixed(1)}%"><div class="ig-title-t" style="font-size:${cq.toFixed(2)}cqw;font-family:${f.family},sans-serif;color:${c.fill};text-shadow:${outlineCss(c.line, f.stroke)}">${ls.map(esc).join('<br>')}</div><span class="ig-title-tag ${s.pos === 'bottom' ? 'up' : ''}">처음 1초</span></div>`;
 }
 
 /** 더 보기: 접힌 글을 누르면 펼침 (bindSocialPreview) */
 const fold = (cls, html, on) => `<div class="${cls} ${on ? 'sp-fold' : ''}" ${on ? 'data-fold role="button" tabindex="0" title="눌러서 펼치기"' : ''}>${html}</div>${on ? '<div class="sp-more faint" data-fold-more>... 더 보기</div>' : ''}`;
 
 /**
- * pv: { username, caption, comment, media, when, big, off, writing, full, title } — full: 접지 않고 본문 전체 (발행 전 확인용)
- * title: 릴스 첫 1초 타이틀 (영상일 때만 영상 가운데에 보여 줌)
+ * pv: { username, caption, comment, media, when, big, off, writing, full, title, title_style } — full: 접지 않고 본문 전체 (발행 전 확인용)
+ * title: 릴스 첫 1초 타이틀 (영상일 때만 영상 위에, title_style 의 위치·색·글꼴로)
  * comment: 고정 댓글 (프로필링크 번호 안내)
  */
 export function igHtml(pv) {
@@ -66,7 +74,7 @@ export function igHtml(pv) {
   return `<div class="sp-phone ig ${pv.big ? 'big' : ''} ${pv.off ? 'off' : ''}">
     <div class="sp-top">Instagram</div>
     <div class="sp-head">${av(user, 'ig')}<b class="sp-name">${esc(user)}</b><span class="sp-dots">···</span></div>
-    ${media.length ? `<div class="ig-media">${mediaBox(media[0], pv.big, 'ig-m')}${reel && pv.title ? titleBox(pv.title) : ''}${reel ? '<span class="badge sp-count">릴스</span>' : media.length > 1 ? `<span class="badge sp-count">1/${media.length}</span>` : ''}</div>
+    ${media.length ? `<div class="ig-media">${mediaBox(media[0], pv.big, 'ig-m')}${reel && pv.title ? titleBox(pv.title, pv.title_style) : ''}${reel ? '<span class="badge sp-count">릴스</span>' : media.length > 1 ? `<span class="badge sp-count">1/${media.length}</span>` : ''}</div>
       ${media.length > 1 ? `<div class="ig-dots">${media.map((_, i) => `<i class="${i ? '' : 'on'}"></i>`).join('')}</div>` : ''}
       ${media.length > 1 && pv.big ? `<div class="ig-strip">${media.slice(1).map((a) => mediaBox(a, false, 'ig-mini')).join('')}</div>` : ''}`
     : '<div class="ig-media ig-empty"><span>사진·영상이 있어야 인스타그램에 올릴 수 있어요</span></div>'}

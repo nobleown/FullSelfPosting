@@ -114,7 +114,7 @@ test('삭제 후 다시 올리기: 3개 플랫폼 함께, 게시 직전에 예�
 
   const newCaption = caption.replace('콘센트 위에 하나 달았을 뿐인데', '선반 하나로 콘센트 위가');
   const body = { platforms: ['threads', 'instagram', 'facebook'], media_asset_ids: [IMG2], threads: { post_text: '콘센트 위 자투리 공간이 선반이 됐어요', comment_text: comment('제품은 여기') },
-    instagram: { caption: newCaption }, facebook: { post_text: '페이스북만 다른 첫 줄\n콘센트 위가 깔끔해졌어요' } };
+    instagram: { caption: newCaption, video_title_style: { pos: 'top', color: 'blue' } }, facebook: { post_text: '페이스북만 다른 첫 줄\n콘센트 위가 깔끔해졌어요' } };
   let r = reupload.start(OWNER, j.id, body);
   assert.deepEqual(r.platforms, ['threads', 'instagram', 'facebook']);
   let t = job(j.id);
@@ -133,6 +133,8 @@ test('삭제 후 다시 올리기: 3개 플랫폼 함께, 게시 직전에 예�
   assert.match(ig.caption, /프로필링크 181번에/, '받은 번호로');
   assert.equal(ig.media_asset_ids, null, 'Threads와 같은 미디어면 따로 두지 않음');
   assert.equal(ig.scheduled_at, null, 'Threads 시간을 따름');
+  assert.deepEqual(JSON.parse(ig.video_title_style), { pos: 'top', color: 'blue', font: 'round' }, '고른 타이틀 스타일');
+  assert.deepEqual(social.getOwned(OWNER, IG.id).settings.reel_title_style, { pos: 'top', color: 'blue', font: 'round' }, '계정에 기억');
   assert.equal(kid(j.id, 'facebook').post_text, body.facebook.post_text, '페이스북만 다른 본문');
   const listed = publisher.list(OWNER).find((x) => x.id === j.id);
   assert.equal(listed.reupload.waiting_delete, true);
@@ -154,6 +156,7 @@ test('삭제 후 다시 올리기: 3개 플랫폼 함께, 게시 직전에 예�
     assert.equal(k.status, 'published');
     assert.equal(k.platform_post_id, old[p === 'instagram' ? 'ig' : 'fb'].platform_post_id);
     assert.equal(k.caption, old[p === 'instagram' ? 'ig' : 'fb'].caption);
+    if (p === 'instagram') assert.equal(k.video_title_style, old.ig.video_title_style ?? null, '스타일도 원래대로');
   }
 
   // 다시 예약 → 게시: 인스타그램은 API 삭제 거부(게시물은 아직 있음) → 새 글을 올리지 않음

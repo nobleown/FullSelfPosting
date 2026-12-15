@@ -421,7 +421,7 @@ test('인스타그램 토큰 자동 갱신 · 게시 중 토큰 만료면 계정
   } finally { server.close(); }
 });
 
-test('릴스 첫 1초 타이틀: 다듬기·줄 나누기·자동 문구, 영상 정중앙에 1초만', async () => {
+test('릴스 첫 1초 타이틀: 다듬기·줄 나누기·자동 문구, 고른 위치에 띠 없이 1초만', async () => {
   const rt = require('../server/services/reeltitle');
   assert.equal(rt.clean('  "이게 된다고요? 😳"  '), '이게 된다고요?', '따옴표·이모지 빼기');
   assert.equal([...rt.clean('가'.repeat(40)).replace(/\n/g, '')].length, 24, '최대 24자');
@@ -432,18 +432,70 @@ test('릴스 첫 1초 타이틀: 다듬기·줄 나누기·자동 문구, 영상
   assert.equal(rt.fromCaption('이게 된다고요? 😳\n\n본문'), '이게 된다고요?');
   assert.equal(rt.fromCaption('냉장고 선반 닦다가 허리 나갈 뻔한 적 있죠? 😳\n본문'), '', '첫 줄이 길면 쓰지 않음');
   assert.equal(rt.fromCaption(`${DISC}\n짧은 첫 줄`, [DISC]), '짧은 첫 줄', '광고 표시 줄은 건너뜀');
-  // 실제 영상: 0.3초엔 가운데가 바뀌고, 1.5초엔 원본 그대로
+  // 스타일: 모르는 값은 기본(중앙·흰 글씨 검은 윤곽·둥근체), 계정 기본을 바탕으로
+  assert.deepEqual(rt.style(null), { pos: 'center', color: 'white', font: 'round' });
+  assert.deepEqual(rt.style('{"pos":"top","color":"zzz"}', { color: 'yellow', font: 'bold' }), { pos: 'top', color: 'yellow', font: 'bold' });
+  assert.equal(Object.keys(rt.STYLES.colors).length, 5, '색 5가지');
+  assert.deepEqual(Object.keys(rt.STYLES.positions), ['top', 'center', 'bottom']);
+  // 글꼴: 고른 글꼴에 없는 글자가 있으면 그 타이틀만 나눔 글꼴로
+  assert.equal(rt.fontFor('round', ['콘센트 위 자투리']).key, 'round');
+  assert.equal(rt.fontFor('bold', ['콘센트 위 자투리']).key, 'bold');
+  assert.equal(rt.fontFor('round', ['똠얌꿍 뷁']).key, 'fallback');
+  const big = rt.layout(['콘센트 위 자투리'], 1080, 1920, { adv: rt.fontFor('round', ['콘센트 위 자투리']).adv });
+  assert.ok(big.px >= 120 && big.stroke >= 12, `크고 두꺼운 윤곽선 (${big.px}px, ${big.stroke}px)`);
+  const lays = ['top', 'center', 'bottom'].map((pos) => rt.layout(['한 줄', '두 줄'], 1080, 1920, { pos }));
+  const tops = lays.map((l) => l.top);
+  const end = lays[2].top + lays[2].lh * 2;
+  assert.ok(tops[0] < tops[1] && tops[1] < tops[2] && tops[0] > 1920 * 0.125 && end < 1920 * 0.875, `상단 < 중앙 < 하단, 프로필 격자(가운데 3:4) 칸 안 (${tops}, ${end})`);
+  // 실제 영상: 0.3초엔 고른 위치가 바뀌고(다른 곳·띠 자리는 그대로), 1.5초엔 원본 그대로
   const path = require('node:path');
   makeVideo(dir, 'rt-src.mp4', { size: '360x640', seconds: 2 });
   const src = path.join(dir, 'rt-src.mp4');
   const out = path.join(dir, 'rt-out.mp4');
-  const info = await rt.apply(src, out, '콘센트 위 자투리 공간 수납템');
+  const info = await rt.apply(src, out, '콘센트 위 자투리 공간 수납템', { pos: 'top', color: 'yellow', font: 'bold' });
   assert.deepEqual(info.lines, ['콘센트 위 자투리', '공간 수납템']);
+  assert.deepEqual(info.style, { pos: 'top', color: 'yellow', font: 'bold' });
+  assert.equal(info.font, 'bold');
   const ffmpeg = require('../server/services/ffmpeg');
-  const gray = async (f, t) => ffmpeg.ff(['-ss', String(t), '-i', f, '-frames:v', '1', '-vf', 'crop=iw*0.6:ih*0.12:iw*0.2:ih*0.44,scale=32:8,format=gray', '-f', 'rawvideo', 'pipe:1'], { binary: true });
+  const grab = async (f, t, y) => ffmpeg.ff(['-ss', String(t), '-i', f, '-frames:v', '1', '-vf', `crop=iw*0.6:ih*0.1:iw*0.2:ih*${y},scale=32:8,format=gray`, '-f', 'rawvideo', 'pipe:1'], { binary: true });
   const diff = (a, b) => a.reduce((s, v, i) => s + Math.abs(v - b[i]), 0) / a.length;
-  assert.ok(diff(await gray(src, 0.3), await gray(out, 0.3)) > 20, '첫 1초: 가운데에 타이틀');
-  assert.ok(diff(await gray(src, 1.5), await gray(out, 1.5)) < 6, '1초 뒤: 타이틀 없음');
+  assert.ok(diff(await grab(src, 0.3, 0.2), await grab(out, 0.3, 0.2)) > 20, '첫 1초: 상단에 타이틀');
+  assert.ok(diff(await grab(src, 0.3, 0.6), await grab(out, 0.3, 0.6)) < 6, '아래쪽은 그대로 (검은 띠 없음)');
+  assert.ok(diff(await grab(src, 1.5, 0.2), await grab(out, 1.5, 0.2)) < 6, '1초 뒤: 타이틀 없음');
+  // 노란 글자: 상단 칸에 노란색(빨강·초록 높고 파랑 낮음) 픽셀이 있음
+  const rgb = await ffmpeg.ff(['-ss', '0.3', '-i', out, '-frames:v', '1', '-vf', 'crop=iw*0.8:ih*0.14:iw*0.1:ih*0.18', '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1'], { binary: true });
+  let yellow = 0;
+  for (let i = 0; i < rgb.length; i += 3) if (rgb[i] > 200 && rgb[i + 1] > 180 && rgb[i + 2] < 120) yellow++;
+  assert.ok(yellow > 200, `노란 글자 (${yellow})`);
   assert.equal(Math.round((await ffmpeg.probe(out)).duration), Math.round((await ffmpeg.probe(src)).duration), '길이 그대로');
   assert.equal(await rt.apply(src, path.join(dir, 'none.mp4'), '  '), null, '타이틀이 없으면 만들지 않음');
+});
+
+test('릴스 타이틀 스타일: 예약에 저장 · 계정에 기억해 다음 기본으로 · 스타일이 다르면 사본을 새로 만듦', async () => {
+  const pid = product('스타일 상품');
+  const vid = (await assets.saveBuffer({ ownerId: OWNER, productId: pid, buffer: makeVideo(dir, 'sv.mp4', { size: '360x640', seconds: 2 }), kind: 'original_video', sourceType: 'upload', rights: 'owned' })).id;
+  const ig = social.list(OWNER, 'instagram')[0];
+  const caption = igcaption.assemble({ hook: '이거 하나로 끝', empathy: '공감', intro: '소개', features: ['특징 하나', '특징 둘'], checklist: ['하나', '둘', '셋'], closing: '마무리', hashtags: ['살림'] }, ig.settings, { disclosure: DISC });
+  const later = new Date(Date.now() + 7200000).toISOString();
+  const style = { pos: 'bottom', color: 'red', font: 'bold' };
+  const job = publisher.schedule(OWNER, pid, { scheduled_at: later, media_asset_ids: [vid], post_text: '스타일 본문', comment_text: `링크 ${LINK}\n${DISC}`, targets: { instagram: { account_id: ig.id, caption, video_title: '자투리 수납', video_title_style: { ...style, junk: 1 } } } });
+  const row = db.one("SELECT * FROM platform_posts WHERE publication_id = ? AND platform = 'instagram'", job.id);
+  assert.deepEqual(JSON.parse(row.video_title_style), style, '고른 스타일 저장 (모르는 값은 버림)');
+  assert.deepEqual(job.platforms.find((x) => x.platform === 'instagram').reel_title_style, style);
+  assert.deepEqual(social.getOwned(OWNER, ig.id).settings.reel_title_style, style, '계정에 기억');
+  // 다음 예약은 스타일을 보내지 않아도 계정에 기억한 것
+  const job2 = publisher.schedule(OWNER, pid, { scheduled_at: new Date(Date.now() + 9000000).toISOString(), media_asset_ids: [vid], post_text: '스타일 본문 둘', comment_text: `링크 ${LINK}\n${DISC}`, targets: { instagram: { account_id: ig.id, caption, video_title: '자투리 수납' } } });
+  const row2 = db.one("SELECT * FROM platform_posts WHERE publication_id = ? AND platform = 'instagram'", job2.id);
+  assert.equal(row2.video_title_style, null);
+  assert.deepEqual(crosspost.decorate(row2).reel_title_style, style, '계정 기본');
+  // 같은 영상·같은 문구라도 스타일이 다르면 사본을 새로 만듦
+  const src = db.one('SELECT * FROM media_assets WHERE id = ?', vid);
+  const a = await crosspost.igVideo(crosspost.decorate(row), src);
+  const b = await crosspost.igVideo({ ...crosspost.decorate(row), video_title_style: JSON.stringify({ pos: 'top', color: 'yellow', font: 'round' }) }, src);
+  assert.notEqual(a.id, b.id, '스타일이 다르면 새 사본');
+  assert.equal((await crosspost.igVideo(crosspost.decorate(row2), src)).id, a.id, '같은 문구·같은 스타일이면 다시 씀');
+  assert.ok(db.one('SELECT rights_note FROM media_assets WHERE id = ?', a.id).rights_note.includes('[bottom-red-bold]'));
+  // 계정 설정에서 직접 바꿀 수도 있음
+  await social.update(OWNER, ig.id, { settings: { reel_title_style: { pos: 'top' } } });
+  assert.deepEqual(social.getOwned(OWNER, ig.id).settings.reel_title_style, { pos: 'top', color: 'white', font: 'round' });
 });

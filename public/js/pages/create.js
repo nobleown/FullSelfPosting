@@ -3,6 +3,7 @@ import { api, esc, linkNoText, dt, ago, n, won, errorBox, busy, toast, modal, co
 import { watermarkPanel, watermarkNote } from '../watermark.js';
 import { threadsHtml, bindPreviewMedia, openMedia } from '../threadsPreview.js';
 import { igHtml, fbHtml, bindSocialPreview } from '../socialPreview.js';
+import { normStyle, styleControls, bindStyleControls } from '../reelStyle.js';
 
 const BASE_STEPS = [
   { id: 'discover', label: '상품 발견' },
@@ -1902,7 +1903,7 @@ async function stepPublish(env) {
     box.innerHTML = [
       col('🧵 스레드', ` <span class="faint">${esc(accName())}</span>`, threadsHtml({ username: preview.username, text: d.post_text, media, comment: d.comment_text, commentImg: commentPic(media) })),
       x.instagram ? col('📸 인스타그램', ` <span class="faint">${esc(x.instagram.display)}</span>${off(x.instagram.on)}`,
-        igHtml({ username: x.instagram.username, caption: x.instagram.caption, writing: x.instagram.writing, comment: x.instagram.comment, media, off: !x.instagram.on, full: true, title: x.instagram.title })) : col('📸 인스타그램', '', none('인스타그램')),
+        igHtml({ username: x.instagram.username, caption: x.instagram.caption, writing: x.instagram.writing, comment: x.instagram.comment, media, off: !x.instagram.on, full: true, title: x.instagram.title, title_style: x.instagram.title_style })) : col('📸 인스타그램', '', none('인스타그램')),
       x.facebook ? col('📘 페이스북', ` <span class="faint">${esc(x.facebook.display)}</span>${off(x.facebook.on)}`,
         fbHtml({ page: x.facebook.page, text: d.post_text, comment: d.comment_text, media, off: !x.facebook.on, full: true })) : col('📘 페이스북', '', none('페이스북 페이지')),
     ].join('');
@@ -1974,12 +1975,15 @@ function crossState(soc, d, ej, media) {
   const st = {
     instagram: { on: ej ? !!kids.instagram && kids.instagram.status !== 'cancelled' : igs.length > 0 && media.length > 0, account_id: kids.instagram?.account_id || pick(igs, pref.ig_acct), caption: kids.instagram?.caption || d.ig?.caption || '',
       // 릴스 첫 1초 타이틀 (영상일 때만): 예약 수정이면 그 예약의 것, 아니면 인스타그램 본문을 쓸 때 지은 것
-      title_on: kids.instagram ? kids.instagram.video_title !== '' : true, title: kids.instagram ? kids.instagram.video_title || kids.instagram.reel_title || '' : d.ig?.reel_title || d.ig?.parts?.reel_title || '', title_edited: false },
+      title_on: kids.instagram ? kids.instagram.video_title !== '' : true, title: kids.instagram ? kids.instagram.video_title || kids.instagram.reel_title || '' : d.ig?.reel_title || d.ig?.parts?.reel_title || '', title_edited: false,
+      // 타이틀 스타일 (위치·색·글꼴): 예약 수정이면 그 예약의 것, 아니면 이 계정에 마지막으로 쓴 것
+      title_style: kids.instagram?.reel_title_style || null, style_picked: !!kids.instagram },
     facebook: { on: ej ? !!kids.facebook && kids.facebook.status !== 'cancelled' : fbs.length > 0, account_id: kids.facebook?.account_id || pick(fbs, pref.fb_acct) },
   };
   const save = () => { try { localStorage.setItem('ta.xpost', JSON.stringify({ ig_acct: st.instagram.account_id, fb_acct: st.facebook.account_id })); } catch { /* 저장 못 해도 괜찮음 */ } };
   const name = (list, aid) => list.find((a) => a.id === Number(aid))?.display || '';
   const igAcct = () => igs.find((a) => a.id === Number(st.instagram.account_id));
+  const titleStyle = () => normStyle(st.instagram.style_picked ? st.instagram.title_style : igAcct()?.settings?.reel_title_style);
   const linkNo = () => kids.instagram?.link_no && kids.instagram.account_id === Number(st.instagram.account_id) ? kids.instagram.link_no : igAcct()?.settings?.next_link_no;
   // 본문의 프로필링크 번호를 이번에 들어갈 번호로 보여 줌 (예약할 때 서버가 같은 번호로 확정)
   const withNo = (t) => { const n = linkNoText(linkNo()); return n ? String(t || '').replace(/(프로필\s*링크\s*)(\d{1,5}|0{3}|\{번호\})/g, `$1${n}`).split('{번호}').join(n) : String(t || ''); };
@@ -2035,9 +2039,11 @@ function crossState(soc, d, ej, media) {
           <textarea class="input" id="igCap" rows="12" placeholder="인스타그램 본문 — 위 버튼으로 만들거나 직접 써 주세요. 프로필링크 번호는 예약할 때 자동으로 들어가요.">${esc(cap)}</textarea>
           <div class="hint"><span id="igLen" style="${len > 2200 ? 'color:var(--bad);font-weight:600' : ''}">${len.toLocaleString()} / 2,200자</span> · 해시태그 5개까지 · 쿠팡파트너스 광고 표시 문구 필수 · 고정 댓글: ${esc(igComment().split('\n')[0])}</div>
           ${hasVideo ? `<div style="border:1px solid var(--line);border-radius:10px;padding:10px">
-            <label class="row" style="gap:8px"><input type="checkbox" id="igTitleOn" ${st.instagram.title_on ? 'checked' : ''}> <b>영상 첫 1초 타이틀</b> <span class="hint">인스타그램 릴스에만 · 시작부터 약 1초 동안 화면 정중앙에 크게</span></label>
+            <label class="row" style="gap:8px"><input type="checkbox" id="igTitleOn" ${st.instagram.title_on ? 'checked' : ''}> <b>영상 첫 1초 타이틀</b> <span class="hint">인스타그램 릴스에만 · 시작부터 약 1초 동안 크게 (띠 없이 윤곽선)</span></label>
             ${st.instagram.title_on ? `<textarea class="input" id="igTitle" rows="2" maxlength="40" style="margin-top:6px;min-height:0" placeholder="비우면 자동: ${esc(autoTitle())}">${esc(st.instagram.title)}</textarea>
-            <div class="hint">2줄·24자까지 (줄바꿈으로 나눌 수 있어요, 길면 자동으로 두 줄) · 이모지는 영상에 넣지 않아요 · Threads·페이스북 영상은 그대로</div>` : '<div class="hint">타이틀 없이 원본 영상으로 올려요.</div>'}</div>` : ''}
+            <div class="hint">2줄·24자까지 (줄바꿈으로 나눌 수 있어요, 길면 자동으로 두 줄) · 이모지는 영상에 넣지 않아요 · Threads·페이스북 영상은 그대로</div>
+            ${styleControls(titleStyle())}
+            <div class="hint">고른 스타일은 다음 예약에도 그대로 써요 · 미리보기에서 바로 확인할 수 있어요</div>` : '<div class="hint">타이틀 없이 원본 영상으로 올려요.</div>'}</div>` : ''}
           <div id="igOut">${igOutHtml}</div></div>` : ''}</div>` : ''}
       <div class="hint" style="border-top:1px solid var(--line);padding-top:8px">인스타그램으로 올리면 <a href="#/schedule">예약 관리 → 인포크 등록할 것</a>에 번호·제목·쿠팡 링크·DM 문구가 생겨요. 인포크에 같은 번호로 링크를 올리고 "등록 완료"를 눌러 주세요.</div>`;
     root.querySelectorAll('[data-x-on]').forEach((c) => { c.onchange = () => { st[c.dataset.xOn].on = c.checked; save(); draw(); autoWrite(); }; });
@@ -2050,6 +2056,7 @@ function crossState(soc, d, ej, media) {
     if (tOn) tOn.onchange = () => { st.instagram.title_on = tOn.checked; draw(); };
     const tt = root.querySelector('#igTitle');
     if (tt) tt.oninput = () => { st.instagram.title = tt.value; st.instagram.title_edited = true; changed(true); };
+    bindStyleControls(root, titleStyle, (v) => { st.instagram.title_style = v; st.instagram.style_picked = true; draw(); });
   }
   /** 인스타그램 본문 쓰기 (사용자 예시 구성) — 버튼 또는 비어 있을 때 자동 */
   async function writeCaption() {
@@ -2077,7 +2084,7 @@ function crossState(soc, d, ej, media) {
       const fb = fbs.find((a) => a.id === Number(st.facebook.account_id));
       const ig = igAcct();
       return {
-        instagram: ig ? { on: st.instagram.on && media.length > 0, display: ig.display, username: ig.username || ig.display, caption: withNo(st.instagram.caption), writing, comment: igComment(), no: linkNoText(linkNo()), title: shownTitle() } : null,
+        instagram: ig ? { on: st.instagram.on && media.length > 0, display: ig.display, username: ig.username || ig.display, caption: withNo(st.instagram.caption), writing, comment: igComment(), no: linkNoText(linkNo()), title: shownTitle(), title_style: titleStyle() } : null,
         facebook: fb ? { on: st.facebook.on, display: fb.display, page: fb.name || fb.display } : null,
       };
     },
@@ -2088,7 +2095,7 @@ function crossState(soc, d, ej, media) {
         const list = k === 'instagram' ? igs : fbs;
         if (!list.length || locked(kids[k])) continue;
         // 타이틀: 끄면 '' (넣지 않음), 비우면 null (서버가 자동 문구)
-        if (st[k].on) t[k] = k === 'instagram' ? { account_id: st[k].account_id, caption: st[k].caption, ...(hasVideo ? { video_title: st.instagram.title_on ? (st.instagram.title.trim() || null) : '' } : {}) } : { account_id: st[k].account_id };
+        if (st[k].on) t[k] = k === 'instagram' ? { account_id: st[k].account_id, caption: st[k].caption, ...(hasVideo ? { video_title: st.instagram.title_on ? (st.instagram.title.trim() || null) : '', ...(st.instagram.title_on ? { video_title_style: titleStyle() } : {}) } : {}) } : { account_id: st[k].account_id };
         else if (editing && kids[k]) t[k] = { enabled: false };
       }
       return Object.keys(t).length ? t : null;

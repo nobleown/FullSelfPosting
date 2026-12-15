@@ -247,6 +247,7 @@ async function update(ownerId, id, { label, is_default, access_token, settings }
       v[k] = t;
     }
     if (settings.disclosure !== undefined) v.disclosure = settings.disclosure === 'top' ? 'top' : 'end';
+    if (settings.reel_title_style !== undefined) v.reel_title_style = require('./reeltitle').style(settings.reel_title_style);
     patchRow(id, { settings: db.S(v) });
   }
   if (is_default) {
@@ -274,4 +275,14 @@ function takeLinkNo(accountId) {
   return no;
 }
 
-module.exports = { PLATFORMS, LABEL, IG_DEFAULTS, igSettings, list, getOwned, resolve, addInstagram, addFacebook, test, refresh, refreshDue, update, remove, takeLinkNo, decorate };
+/** 릴스 첫 1초 타이틀 스타일: 예약할 때 고른 걸 이 계정의 다음 기본으로 */
+function rememberReelStyle(accountId, st) {
+  const r = db.one("SELECT settings FROM social_accounts WHERE id = ? AND platform = 'instagram'", accountId);
+  if (!r) return;
+  const s = db.J(r.settings, {});
+  const v = require('./reeltitle').style(st);
+  if (JSON.stringify(s.reel_title_style || null) === JSON.stringify(v)) return;
+  db.run('UPDATE social_accounts SET settings = ?, updated_at = ? WHERE id = ?', db.S({ ...s, reel_title_style: v }), db.now(), accountId);
+}
+
+module.exports = { rememberReelStyle, PLATFORMS, LABEL, IG_DEFAULTS, igSettings, list, getOwned, resolve, addInstagram, addFacebook, test, refresh, refreshDue, update, remove, takeLinkNo, decorate };

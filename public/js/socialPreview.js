@@ -32,7 +32,7 @@ function mediaBox(a, big, cls) {
 const fold = (cls, html, on) => `<div class="${cls} ${on ? 'sp-fold' : ''}" ${on ? 'data-fold role="button" tabindex="0" title="눌러서 펼치기"' : ''}>${html}</div>${on ? '<div class="sp-more faint" data-fold-more>... 더 보기</div>' : ''}`;
 
 /**
- * pv: { username, caption, comment, media, when, big, off, note }
+ * pv: { username, caption, comment, media, when, big, off, writing, full } — full: 접지 않고 본문 전체 (발행 전 확인용)
  * comment: 고정 댓글 (댓글 키워드 DM 안내)
  */
 export function igHtml(pv) {
@@ -48,7 +48,7 @@ export function igHtml(pv) {
       ${media.length > 1 && pv.big ? `<div class="ig-strip">${media.slice(1).map((a) => mediaBox(a, false, 'ig-mini')).join('')}</div>` : ''}`
     : '<div class="ig-media ig-empty"><span>사진·영상이 있어야 인스타그램에 올릴 수 있어요</span></div>'}
     <div class="sp-icons">${svg('heart')}${svg('comment')}${svg('send')}<span style="margin-left:auto">${svg('save')}</span></div>
-    ${fold('ig-cap', `<b>${esc(user)}</b> ${cap ? esc(cap) : '<span class="faint">인스타그램 본문을 만들면 여기에 보여요.</span>'}`, !pv.big && cap.split('\n').length > 2)}
+    ${fold('ig-cap', `<b>${esc(user)}</b> ${cap ? esc(cap) : `<span class="faint">${pv.writing ? '인스타그램 본문을 쓰는 중이에요… (사용자 예시 구성)' : '인스타그램 본문을 만들면 여기에 보여요.'}</span>`}`, !pv.big && !pv.full && cap.split('\n').length > 2)}
     ${pv.comment ? `<div class="ig-cmt"><div class="faint" style="font-size:11.5px">📌 고정 댓글</div><div class="sp-row">${av(user, 'ig sm')}<div style="min-width:0"><b>${esc(user)}</b> <span class="sp-pre">${esc(pv.comment)}</span></div></div></div>` : ''}
     <div class="faint sp-when">${esc(pv.when || '지금')}</div>
   </div>`;
@@ -68,7 +68,7 @@ export function fbHtml(pv) {
   return `<div class="sp-phone fb ${pv.big ? 'big' : ''} ${pv.off ? 'off' : ''}">
     <div class="sp-top">Facebook</div>
     <div class="sp-head">${av(page, 'fb')}<div style="min-width:0;flex:1"><b class="sp-name">${esc(page)}</b><div class="faint" style="font-size:11.5px">${esc(pv.when || '지금')} · 🌐</div></div><span class="sp-dots">···</span></div>
-    ${fold('fb-text sp-pre', text ? esc(text) : '<span class="faint">글 작성 단계에서 본문이 여기에 표시됩니다.</span>', !pv.big && text.split('\n').length > 5)}
+    ${fold('fb-text sp-pre', text ? esc(text) : '<span class="faint">글 작성 단계에서 본문이 여기에 표시됩니다.</span>', !pv.big && !pv.full && text.split('\n').length > 5)}
     ${n ? `<div class="fb-media ${grid}">${shown.map((a, i) => `<div class="fb-cell">${mediaBox(a, pv.big && n === 1, 'fb-m')}${i === 3 && n > 4 ? `<span class="fb-plus">+${n - 4}</span>` : ''}</div>`).join('')}</div>` : ''}
     <div class="fb-bar"><span>${svg('like', 17)} 좋아요</span><span>${svg('comment', 17)} 댓글 달기</span><span>${svg('share', 17)} 공유하기</span></div>
     ${pv.comment ? `<div class="fb-cmt">${av(page, 'fb sm')}<div class="fb-bubble"><b>${esc(page)}</b><div class="sp-pre">${esc(pv.comment)}</div></div></div>` : ''}

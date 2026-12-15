@@ -1875,7 +1875,7 @@ async function stepPublish(env) {
       <dl class="kv"><dt>게시 계정</dt><dd id="accName">${esc(accName())}</dd><dt>상품</dt><dd>${esc(p().matched?.name || p().title)}</dd><dt>미디어</dt><dd>${media.length}개 ${media.filter((a) => a.ai_generated).length ? `(AI ${media.filter((a) => a.ai_generated).length}개)` : ''}</dd>
         <dt>첫 댓글</dt><dd>${d.comment_text ? '파트너스 링크·공정위 문구 포함' : '없음'}</dd></dl></div>
     <div class="card" id="xpost"></div>
-    <div class="card"><div class="card-head"><div><h2>올라갈 모습 미리보기</h2><div class="hint">스레드 · 인스타그램 · 페이스북에 이렇게 올라가요. 사진을 누르면 크게 보고, 접힌 글을 누르면 펼쳐져요. 실제 화면과 글꼴·여백은 조금 다를 수 있어요.</div></div></div>
+    <div class="card"><div class="card-head"><div><h2>올라갈 모습 미리보기</h2><div class="hint">스레드 · 인스타그램 · 페이스북에 이렇게 올라가요. 확인하기 쉽게 본문은 접지 않고 다 보여 줘요 (실제 인스타그램은 2줄 뒤 "더 보기"). 사진을 누르면 크게 봐요. 실제 화면과 글꼴·여백은 조금 다를 수 있어요.</div></div></div>
       <div class="hint pv3-swipe">옆으로 넘기면 인스타그램 · 페이스북 미리보기도 있어요 →</div>
       <div class="pv3" id="pv3"></div></div>
     ${pending.length ? `<div class="alert warn" style="margin-bottom:12px"><b>이 상품은 이미 예약돼 있어요.</b> 여기서 새로 예약하면 같은 상품 글이 하나 더 올라가요. 내용을 바꾸려면 그 예약을 고치세요.
@@ -1902,9 +1902,9 @@ async function stepPublish(env) {
     box.innerHTML = [
       col('🧵 스레드', ` <span class="faint">${esc(accName())}</span>`, threadsHtml({ username: preview.username, text: d.post_text, media, comment: d.comment_text, commentImg: commentPic(media) })),
       x.instagram ? col('📸 인스타그램', ` <span class="faint">${esc(x.instagram.display)}</span>${off(x.instagram.on)}`,
-        igHtml({ username: x.instagram.username, caption: x.instagram.caption, comment: x.instagram.comment, media, off: !x.instagram.on })) : col('📸 인스타그램', '', none('인스타그램')),
+        igHtml({ username: x.instagram.username, caption: x.instagram.caption, writing: x.instagram.writing, comment: x.instagram.comment, media, off: !x.instagram.on, full: true })) : col('📸 인스타그램', '', none('인스타그램')),
       x.facebook ? col('📘 페이스북', ` <span class="faint">${esc(x.facebook.display)}</span>${off(x.facebook.on)}`,
-        fbHtml({ page: x.facebook.page, text: d.post_text, comment: d.comment_text, media, off: !x.facebook.on })) : col('📘 페이스북', '', none('페이스북 페이지')),
+        fbHtml({ page: x.facebook.page, text: d.post_text, comment: d.comment_text, media, off: !x.facebook.on, full: true })) : col('📘 페이스북', '', none('페이스북 페이지')),
     ].join('');
     bindPreviewMedia(box);
     bindSocialPreview(box);
@@ -1958,7 +1958,8 @@ async function stepPublish(env) {
 /**
  * 발행 단계의 "인스타그램·페이스북에도 함께 올리기" (2026-12-15).
  * 페이스북 페이지: Threads 본문 + 첫 댓글 그대로 · 인스타그램: 인스타그램용 본문(고정 문구 + 프로필링크 번호) + 고정 댓글.
- * 켠 상태·고른 계정은 이 브라우저에 기억 (전체 수정 중이면 그 예약에 붙은 상태부터).
+ * 연결된 계정이 있으면 기본으로 켜져요 (인스타그램은 사진·영상이 있을 때). 고른 계정만 이 브라우저에 기억 (전체 수정 중이면 그 예약에 붙은 상태부터).
+ * 인스타그램 본문이 비어 있으면 발행 단계에 들어올 때 사용자 예시 구성으로 자동으로 써요.
  */
 function crossState(soc, d, ej, media) {
   const igs = soc.filter((x) => x.platform === 'instagram');
@@ -1971,10 +1972,10 @@ function crossState(soc, d, ej, media) {
   const hasVideo = media.some((a) => a.asset_type === 'video');
   const imgs = media.filter((a) => a.asset_type === 'image').length;
   const st = {
-    instagram: { on: ej ? !!kids.instagram && kids.instagram.status !== 'cancelled' : !!pref.instagram && igs.length > 0 && media.length > 0, account_id: kids.instagram?.account_id || pick(igs, pref.ig_acct), caption: kids.instagram?.caption || d.ig?.caption || '' },
-    facebook: { on: ej ? !!kids.facebook && kids.facebook.status !== 'cancelled' : !!pref.facebook && fbs.length > 0, account_id: kids.facebook?.account_id || pick(fbs, pref.fb_acct) },
+    instagram: { on: ej ? !!kids.instagram && kids.instagram.status !== 'cancelled' : igs.length > 0 && media.length > 0, account_id: kids.instagram?.account_id || pick(igs, pref.ig_acct), caption: kids.instagram?.caption || d.ig?.caption || '' },
+    facebook: { on: ej ? !!kids.facebook && kids.facebook.status !== 'cancelled' : fbs.length > 0, account_id: kids.facebook?.account_id || pick(fbs, pref.fb_acct) },
   };
-  const save = () => { try { localStorage.setItem('ta.xpost', JSON.stringify({ instagram: st.instagram.on, facebook: st.facebook.on, ig_acct: st.instagram.account_id, fb_acct: st.facebook.account_id })); } catch { /* 저장 못 해도 괜찮음 */ } };
+  const save = () => { try { localStorage.setItem('ta.xpost', JSON.stringify({ ig_acct: st.instagram.account_id, fb_acct: st.facebook.account_id })); } catch { /* 저장 못 해도 괜찮음 */ } };
   const name = (list, aid) => list.find((a) => a.id === Number(aid))?.display || '';
   const igAcct = () => igs.find((a) => a.id === Number(st.instagram.account_id));
   const linkNo = () => kids.instagram?.link_no && kids.instagram.account_id === Number(st.instagram.account_id) ? kids.instagram.link_no : igAcct()?.settings?.next_link_no;
@@ -1985,6 +1986,9 @@ function crossState(soc, d, ej, media) {
   let ctx = {};
   let onChange = null;
   let tmr = null;
+  let writing = false;
+  let autoTried = false;
+  let genErr = '';
   const changed = (later = false) => { clearTimeout(tmr); if (onChange) tmr = setTimeout(onChange, later ? 250 : 0); };
   // 고정 댓글: 템플릿의 {키워드}·{계정} 채우기 (서버 igcaption.commentText 와 같게)
   const igComment = () => { const s = igAcct()?.settings || {}; return String(s.comment_block || '').split('{키워드}').join(s.dm_keyword || '').split('{계정}').join(s.handle || '').replace(/[ \t]+$/gm, '').trim(); };
@@ -2001,6 +2005,7 @@ function crossState(soc, d, ej, media) {
     const igMedia = !media.length ? '사진·영상이 없어 인스타그램에는 올릴 수 없어요' : hasVideo ? '첫 영상으로 릴스 게시 (피드에도 표시)' : imgs > 1 ? `사진 ${Math.min(imgs, 10)}장 캐러셀 (4:5 비율로 맞춰 올려요)` : '사진 1장 게시';
     const cap = st.instagram.caption;
     const len = [...cap].length;
+    const igOutHtml = writing ? '<div class="alert info">사용자 예시 구성 + 최근 인스타그램 쇼핑 글 흐름으로 인스타그램 본문을 쓰는 중이에요…</div>' : genErr;
     root.innerHTML = `<div class="card-head"><div><h2>인스타그램 · 페이스북에도 함께 올리기</h2><div class="hint">Threads와 <b>같은 미디어·같은 예약 시각</b>으로 올라가요. Threads 게시가 실패해도 따로 진행돼요.</div></div></div>
       ${fbs.length ? `<div class="xp-row" style="padding:10px 0;border-top:1px solid var(--line)">
         <label class="row" style="gap:8px"><input type="checkbox" data-x-on="facebook" ${st.facebook.on ? 'checked' : ''} ${locked(kids.facebook) ? 'disabled' : ''}> <b>📘 페이스북 페이지</b> ${sel(fbs, st.facebook.account_id, 'facebook')}</label>
@@ -2009,28 +2014,37 @@ function crossState(soc, d, ej, media) {
         <label class="row" style="gap:8px"><input type="checkbox" data-x-on="instagram" ${st.instagram.on ? 'checked' : ''} ${!media.length || locked(kids.instagram) ? 'disabled' : ''}> <b>📸 인스타그램</b> ${sel(igs, st.instagram.account_id, 'instagram')}</label>
         <div class="hint" style="margin-left:26px">${esc(igMedia)} · 링크 대신 댓글 키워드 DM(인포크)·프로필링크 <b>${esc(linkNoText(linkNo()))}</b>번 안내</div>${lockNote(kids.instagram)}
         ${st.instagram.on && !locked(kids.instagram) ? `<div class="stack" style="gap:8px;margin-top:8px">
-          <div class="row" style="gap:8px;flex-wrap:wrap"><button type="button" class="btn sm primary" id="igGen" data-busy="인스타그램 글 쓰는 중…">${cap ? '인스타그램 본문 다시 만들기' : '인스타그램 본문 만들기 (AI)'}</button>
-            <span class="hint">사용자 예시 구성 + 최근 인스타그램 쇼핑 글 흐름으로 써요 (약 2~30원)</span></div>
+          <div class="row" style="gap:8px;flex-wrap:wrap"><button type="button" class="btn sm primary" id="igGen" ${writing ? 'disabled' : ''}>${writing ? '인스타그램 글 쓰는 중…' : cap ? '인스타그램 본문 다시 만들기' : '인스타그램 본문 만들기 (AI)'}</button>
+            <span class="hint">비어 있으면 자동으로 써요 · 사용자 예시 구성 + 최근 인스타그램 쇼핑 글 흐름 (약 2~30원)</span></div>
           <textarea class="input" id="igCap" rows="12" placeholder="인스타그램 본문 — 위 버튼으로 만들거나 직접 써 주세요. 프로필링크 번호는 예약할 때 자동으로 들어가요.">${esc(cap)}</textarea>
           <div class="hint"><span id="igLen" style="${len > 2200 ? 'color:var(--bad);font-weight:600' : ''}">${len.toLocaleString()} / 2,200자</span> · 해시태그 5개까지 · 쿠팡파트너스 광고 표시 문구 필수 · 고정 댓글: ${esc((igAcct()?.settings?.comment_block || '').replace('{키워드}', igAcct()?.settings?.dm_keyword || '').split('\n')[0])}</div>
-          <div id="igOut"></div></div>` : ''}</div>` : ''}
+          <div id="igOut">${igOutHtml}</div></div>` : ''}</div>` : ''}
       <div class="hint" style="border-top:1px solid var(--line);padding-top:8px">인스타그램으로 올리면 <a href="#/schedule">예약 관리 → 인포크 등록할 것</a>에 번호·제목·쿠팡 링크·DM 문구가 생겨요. 인포크에 같은 번호로 링크를 올리고 "등록 완료"를 눌러 주세요.</div>`;
-    root.querySelectorAll('[data-x-on]').forEach((c) => { c.onchange = () => { st[c.dataset.xOn].on = c.checked; save(); draw(); }; });
+    root.querySelectorAll('[data-x-on]').forEach((c) => { c.onchange = () => { st[c.dataset.xOn].on = c.checked; save(); draw(); autoWrite(); }; });
     root.querySelectorAll('[data-x-acct]').forEach((c) => { c.onchange = () => { st[c.dataset.xAcct].account_id = Number(c.value); st.instagram.caption = withNo(st.instagram.caption); save(); draw(); }; });
     const ta = root.querySelector('#igCap');
     if (ta) ta.oninput = () => { st.instagram.caption = ta.value; const n = [...ta.value].length; const l = root.querySelector('#igLen'); l.textContent = `${n.toLocaleString()} / 2,200자`; l.style.color = n > 2200 ? 'var(--bad)' : ''; changed(true); };
     const gen = root.querySelector('#igGen');
-    if (gen) gen.onclick = () => busy(gen, async () => {
-      try {
-        const r = await api.run(`/products/${ctx.id}/ig-caption`, { account_id: st.instagram.account_id, actually_used: ctx.actuallyUsed });
-        st.instagram.caption = withNo(r.caption);
-        draw();
-        if (r.issues?.length) root.querySelector('#igOut').innerHTML = `<div class="alert warn">확인해 주세요: ${esc(r.issues.join(' / '))}</div>`;
-      } catch (x) { root.querySelector('#igOut').innerHTML = errorBox(x); }
-    });
+    if (gen) gen.onclick = () => writeCaption();
+  }
+  /** 인스타그램 본문 쓰기 (사용자 예시 구성) — 버튼 또는 비어 있을 때 자동 */
+  async function writeCaption() {
+    if (writing) return;
+    writing = true; genErr = ''; draw();
+    try {
+      const r = await api.run(`/products/${ctx.id}/ig-caption`, { account_id: st.instagram.account_id, actually_used: ctx.actuallyUsed });
+      st.instagram.caption = withNo(r.caption);
+      if (r.issues?.length) genErr = `<div class="alert warn">확인해 주세요: ${esc(r.issues.join(' / '))}</div>`;
+    } catch (x) { genErr = errorBox(x); }
+    writing = false; draw();
+  }
+  function autoWrite() {
+    if (autoTried || !ctx.id || !st.instagram.on || !igs.length || !media.length || locked(kids.instagram) || String(st.instagram.caption || '').trim()) return;
+    autoTried = true;
+    writeCaption();
   }
   return {
-    mount(el, c) { root = el; ctx = c; draw(); },
+    mount(el, c) { root = el; ctx = c; draw(); autoWrite(); },
     /** 미리보기가 다시 그려지게 (켜고 끔·계정·본문 바뀔 때) */
     onChange(fn) { onChange = fn; },
     /** 미리보기용: 연결 안 된 곳은 null */
@@ -2038,7 +2052,7 @@ function crossState(soc, d, ej, media) {
       const fb = fbs.find((a) => a.id === Number(st.facebook.account_id));
       const ig = igAcct();
       return {
-        instagram: ig ? { on: st.instagram.on && media.length > 0, display: ig.display, username: ig.username || ig.display, caption: withNo(st.instagram.caption), comment: igComment(), no: linkNoText(linkNo()) } : null,
+        instagram: ig ? { on: st.instagram.on && media.length > 0, display: ig.display, username: ig.username || ig.display, caption: withNo(st.instagram.caption), writing, comment: igComment(), no: linkNoText(linkNo()) } : null,
         facebook: fb ? { on: st.facebook.on, display: fb.display, page: fb.name || fb.display } : null,
       };
     },

@@ -118,21 +118,26 @@ test('인스타그램 본문: 사용자 예시 구성 + 최근 인스타그램 �
   assert.match(lastPrompt, /케이블 홀/, '강조 포인트 반영');
   const cap = r.caption;
   assert.ok(cap.startsWith('콘센트 위에 하나 달았을 뿐인데'), '첫 줄은 후킹');
-  const block = '📌 댓글에 "나도" 남겨주시면 제품 정보 DM으로 보내드릴게요!\n‼️ 팔로우 후 댓글 남겨주셔야 오류 없이 도착해요\n📌 또는 프로필링크 181에서 바로 확인 가능해요\n👉 바로가기 : @home.spoon_';
+  const block = '💬 "나도" 댓글 하나면 제품 링크가 DM으로 쏙 도착해요\n🔔 팔로우 먼저 해 두시면 DM이 놓치지 않고 도착해요\n🔎 프로필링크 181번을 누르면 바로 볼 수 있어요\n🛒 모아보기 : @home.spoon_';
   assert.equal(cap.split(block).length - 1, 2, '고정 문구 두 번 (첫 줄 다음·마무리 다음), 번호 미리보기 181');
   assert.ok(cap.indexOf(block) > cap.indexOf('달라지네요'), '첫 줄 다음에 고정 문구');
-  assert.match(cap, /✔️ 자투리 공간 활용\n✔️ 케이블 정리/);
+  assert.match(cap, /✅ 자투리 공간 활용\n✅ 케이블 정리/);
+  assert.ok(!/📌|‼️|✔️/u.test(cap), '다른 계정 문구·기호 없음');
   assert.ok(cap.includes(DISC), '쿠팡파트너스 광고 표시');
   assert.ok(cap.indexOf(DISC) > cap.lastIndexOf(block), '기본: 광고 표시는 본문 끝(해시태그 위)');
   const tags = cap.match(/#[^\s#]+/g);
   assert.equal(tags.length, 5, '해시태그 5개까지');
   assert.ok(!/써 보니/.test(cap));
-  assert.equal(r.comment_text, '📌 댓글에 "나도" 남겨주시면 제품 정보 DM으로 보내드릴게요!\n‼️ 팔로우 후 댓글 남겨주셔야 오류 없이 도착해요');
+  assert.equal(r.comment_text, '💬 "나도" 댓글 하나면 제품 링크가 DM으로 쏙 도착해요\n🔔 팔로우 먼저 해 두시면 DM이 놓치지 않고 도착해요');
+  // 예전 문구(📌·‼️)로 만든 글은 줄 단위로 지금 문구로 (키워드·번호·계정 유지, 다른 줄은 그대로)
+  const oldCap = '첫 줄\n\n📌 댓글에 "승인" 남겨주시면 제품 정보 DM으로 보내드릴게요!\n‼️ 팔로우 후 댓글 남겨주셔야 오류 없이 도착해요\n📌 또는 프로필링크 025에서 바로 확인 가능해요\n👉 바로가기 : @headbuyer.zip\n\n✔️ 물세척\n앱에서 바로 확인 가능해요';
+  assert.equal(igcaption.upgradeOldBlocks(oldCap), '첫 줄\n\n💬 "승인" 댓글 하나면 제품 링크가 DM으로 쏙 도착해요\n🔔 팔로우 먼저 해 두시면 DM이 놓치지 않고 도착해요\n🔎 프로필링크 025번을 누르면 바로 볼 수 있어요\n🛒 모아보기 : @headbuyer.zip\n\n✅ 물세척\n앱에서 바로 확인 가능해요');
+  assert.equal(igcaption.setLinkNo(igcaption.upgradeOldBlocks(oldCap), 26).includes('🔎 프로필링크 026번을'), true, '바꾼 뒤에도 번호 자리 그대로');
   assert.ok(igcaption.validate(cap).ok, JSON.stringify(igcaption.validate(cap).issues));
   // 광고 표시를 맨 앞으로
   const top = igcaption.assemble(draft2, { ...ig.settings, next_link_no: 7, disclosure: 'top' }, { linkNo: 7, disclosure: DISC });
   assert.ok(top.startsWith(DISC));
-  assert.match(top, /프로필링크 007에서/, '인포크 목록처럼 세 자리');
+  assert.match(top, /프로필링크 007번을/, '인포크 목록처럼 세 자리');
   // 검사: 링크·광고 표시 없음·해시태그 6개
   assert.equal(igcaption.validate(`${cap}\n${LINK}`).ok, false);
   assert.equal(igcaption.validate(cap.replace(DISC, '')).issues[0].code, 'DISCLOSURE_MISSING');
@@ -156,7 +161,7 @@ test('동시 예약 → 게시: Threads + 인스타그램(사진 → JPEG 4:5, �
   const fb = social.list(OWNER, 'facebook')[0];
   const parts = { hook: '콘센트 위에 하나 달았을 뿐인데 달라지네요 😳', empathy: '충전기는 매일 쓰잖아요.', intro: '이 선반은 자투리 공간을 써요.', features: ['케이블 홀로 정리해요.', '드라이버로 설치해요.'], checklist: ['공간 활용', '케이블 정리', '간편 설치'], closing: '고민이었다면 눈여겨보세요.🙌', hashtags: ['콘센트선반'] };
   const caption = igcaption.assemble(parts, ig.settings, { linkNo: null, disclosure: DISC }); // "프로필링크 000"
-  assert.match(caption, /프로필링크 000에서/);
+  assert.match(caption, /프로필링크 000번을/);
   const base = { scheduled_at: new Date(Date.now() - 1000).toISOString(), media_asset_ids: [img], post_text: '콘센트 위가 이렇게 깔끔해질 줄이야', comment_text: `여기 있어요 👉 ${LINK}\n\n${DISC}` };
 
   // 인스타그램 본문 검사 실패 → Threads 예약도 만들지 않음
@@ -169,7 +174,7 @@ test('동시 예약 → 게시: Threads + 인스타그램(사진 → JPEG 4:5, �
   assert.equal(job.platforms.length, 2);
   const igp = job.platforms.find((x) => x.platform === 'instagram');
   assert.equal(igp.link_no, 181);
-  assert.match(igp.caption, /프로필링크 181에서/, '예약할 때 받은 번호로 바꿈');
+  assert.match(igp.caption, /프로필링크 181번을/, '예약할 때 받은 번호로 바꿈');
   assert.ok(!/프로필링크 000/.test(igp.caption));
   assert.equal(social.getOwned(OWNER, ig.id).settings.next_link_no, 182);
   assert.equal(igp.inpock_status, 'todo');
@@ -342,7 +347,7 @@ test('영상이 있으면 인스타그램 릴스, 처리 대기 후 게시 · �
   assert.equal(out.find((x) => x.platform === 'facebook').status, 'cancelled');
   const igx = out.find((x) => x.platform === 'instagram');
   assert.equal(igx.link_no, no, '같은 계정이면 번호 그대로');
-  assert.match(igx.caption, new RegExp(`프로필링크 ${no}에서`));
+  assert.match(igx.caption, new RegExp(`프로필링크 ${no}번을`));
   assert.match(igx.caption, /이게 정말 된다고요/);
   // 인스타그램 본문만 고치기
   const ed = crosspost.editCaption(OWNER, igx.id, igx.caption.replace('마무리', '새 마무리'));

@@ -33,10 +33,10 @@ const USER_EXAMPLE = `콘센트 위에 선반 하나 달았을 뿐인데, 치렁
 특히 케이블 홀이 있어서
 선을 아래로 깔끔하게 정리하기 좋은 것도 마음에 드는 포인트!✨
 
-✔️ 콘센트 위 자투리 공간 활용
-✔️ 충전기·케이블 정리에 유용
-✔️ 휴대폰·스마트워치 거치 가능
-✔️ 드라이버로 설치하는 간편한 구조
+✅ 콘센트 위 자투리 공간 활용
+✅ 충전기·케이블 정리에 유용
+✅ 휴대폰·스마트워치 거치 가능
+✅ 드라이버로 설치하는 간편한 구조
 
 바닥이나 가구 위에 충전기가 자꾸 쌓여서 고민이었다면
 이런 콘센트 선반 하나 눈여겨보셔도 좋겠어요.🙌
@@ -47,6 +47,7 @@ const USER_EXAMPLE = `콘센트 위에 선반 하나 달았을 뿐인데, 치렁
 const EXAMPLE_SENTENCES = USER_EXAMPLE.split('\n').map((l) => l.replace(/\p{Extended_Pictographic}️?/gu, '').trim()).filter((l) => l.length >= 12 && !l.startsWith('[') && !l.startsWith('#'));
 
 const MAX_CAPTION = 2200; // 인스타그램 캡션 한도
+const CHECK = '✅'; // 체크리스트 기호
 const MAX_TAGS = 5;
 
 // ── 최근 인스타그램 쇼핑 글 흐름 (수집한 글에서, 12시간마다) ──
@@ -123,7 +124,7 @@ const tag = (t) => `#${String(t || '').replace(/^#+/, '').replace(/[^\p{L}\p{N}_
 
 /**
  * 인스타그램 본문 조립 (사용자 예시 순서):
- * 첫 줄 후킹 → 고정 문구 → 공감 → 소개 → 특징 문단 → ✔️ 체크리스트 → 마무리 → 고정 문구 → (광고 표시) → 해시태그
+ * 첫 줄 후킹 → 고정 문구 → 공감 → 소개 → 특징 문단 → ✅ 체크리스트 → 마무리 → 고정 문구 → (광고 표시) → 해시태그
  */
 function assemble(parts, s, { linkNo = null, disclosure = '', aiLabel = '' } = {}) {
   const block = fill(s.body_block, s, linkNo);
@@ -136,7 +137,7 @@ function assemble(parts, s, { linkNo = null, disclosure = '', aiLabel = '' } = {
     parts.empathy,
     parts.intro,
     ...(parts.features || []),
-    (parts.checklist || []).length ? parts.checklist.map((x) => `✔️ ${String(x).replace(/^[✔️✅\s-]+/u, '')}`).join('\n') : '',
+    (parts.checklist || []).length ? parts.checklist.map((x) => `${CHECK} ${String(x).replace(/^[✔️✅☑️\s-]+/u, '')}`).join('\n') : '',
     parts.closing,
     block,
     s.disclosure !== 'top' && notice ? notice : '',
@@ -145,6 +146,38 @@ function assemble(parts, s, { linkNo = null, disclosure = '', aiLabel = '' } = {
   return out.join('\n\n');
 }
 function commentText(s) { return fill(s.comment_block, s, null); }
+
+/**
+ * 예전 기본 고정 문구(다른 계정에서 가져온 📌·‼️ 문구)로 만든 글을 지금 문구로 바꾼다 — 줄 단위로, 키워드·번호·계정은 그대로.
+ * 직접 고친 다른 줄은 건드리지 않는다.
+ */
+const OLD_LINES = [
+  [/^📌 댓글에 "([^"\n]{1,20})" 남겨주시면 제품 정보 DM으로 보내드릴게요!$/gm, (m, k) => `💬 "${k}" 댓글 하나면 제품 링크가 DM으로 쏙 도착해요`],
+  [/^‼️ 팔로우 후 댓글 남겨주셔야 오류 없이 도착해요$/gm, () => '🔔 팔로우 먼저 해 두시면 DM이 놓치지 않고 도착해요'],
+  [/^📌 또는 (프로필\s*링크\s*)(\d{1,5}|\{번호\})에서 바로 확인 가능해요$/gm, (m, a, n) => `🔎 ${a}${n}번을 누르면 바로 볼 수 있어요`],
+  [/^👉 바로가기 : (.*)$/gm, (m, h) => `🛒 모아보기 : ${h}`],
+  [/^✔️ /gm, () => `${CHECK} `],
+];
+function upgradeOldBlocks(text) {
+  let t = String(text ?? '');
+  for (const [re, fn] of OLD_LINES) t = t.replace(re, fn);
+  return t;
+}
+/** 서버가 켜질 때 한 번: 아직 올라가지 않은 인스타그램 예약과 만들어 둔 인스타그램 본문 초안 */
+function upgradeStoredBlocks() {
+  let n = 0;
+  for (const r of db.all("SELECT id, caption, comment_text FROM platform_posts WHERE platform = 'instagram' AND platform_post_id IS NULL AND status IN ('scheduled','failed','waiting_media')")) {
+    const c = upgradeOldBlocks(r.caption); const k = upgradeOldBlocks(r.comment_text);
+    if (c !== String(r.caption ?? '') || k !== String(r.comment_text ?? '')) { db.run('UPDATE platform_posts SET caption = ?, comment_text = ?, updated_at = ? WHERE id = ?', c, k, db.now(), r.id); n++; }
+  }
+  for (const r of db.all(`SELECT id, draft FROM products WHERE draft LIKE '%"ig":%'`)) {
+    const d = db.J(r.draft, {});
+    if (!d.ig) continue;
+    const c = upgradeOldBlocks(d.ig.caption); const k = upgradeOldBlocks(d.ig.comment_text);
+    if (c !== String(d.ig.caption ?? '') || k !== String(d.ig.comment_text ?? '')) { d.ig = { ...d.ig, caption: c, comment_text: k }; db.run('UPDATE products SET draft = ? WHERE id = ?', db.S(d), r.id); n++; }
+  }
+  return n;
+}
 
 // ── 쓰기 ──
 const PARTS = ['hook', 'empathy', 'intro', 'features', 'checklist', 'closing', 'hashtags'];
@@ -172,7 +205,7 @@ function normalize(j) {
   const arr = (v, n, max) => (Array.isArray(v) ? v : []).map((x) => clean(x, max)).filter(Boolean).slice(0, n);
   return {
     hook: clean(j?.hook, 120), empathy: clean(j?.empathy, 200), intro: clean(j?.intro, 200),
-    features: arr(j?.features, 4, 200), checklist: arr(j?.checklist, 5, 40).map((x) => x.replace(/^[✔️✅\s-]+/u, '')),
+    features: arr(j?.features, 4, 200), checklist: arr(j?.checklist, 5, 40).map((x) => x.replace(/^[✔️✅☑️\s-]+/u, '')),
     closing: clean(j?.closing, 160), hashtags: arr(j?.hashtags, MAX_TAGS, 30).map((x) => x.replace(/\s+/g, '')),
   };
 }
@@ -242,7 +275,7 @@ async function generate(ownerId, productId, { account_id, actually_used = false,
     '- empathy: 누구나 겪는 불편 2줄 ("~잖아요"로 공감), 끝에 이모지 1개.',
     '- intro: "이 ○○는" 으로 시작해 무엇을 해 주는지 1~2줄.',
     '- features: 쓰임새·구조·장점 문단 2~4개. 문단마다 1~2줄, 줄바꿈은 \\n, 문단 끝에 어울리는 이모지 0~1개.',
-    '- checklist: 핵심 장점 4~5개, 각 20자 이내 명사형 (✔️ 기호는 서버가 붙임).',
+    '- checklist: 핵심 장점 4~5개, 각 20자 이내 명사형 (✅ 기호는 서버가 붙임).',
     '- closing: "~고민이었다면 ~눈여겨보셔도 좋겠어요"처럼 권유가 아닌 공감형 마무리 1~2줄, 이모지 1개.',
     `- hashtags: 상품·쓰임새 해시태그 ${MAX_TAGS}개 이하 (# 없이 단어만, 띄어쓰기 없이).`,
     '',
@@ -373,4 +406,4 @@ async function linkTitle(ownerId, productId, { caption = '' } = {}) {
   }
 }
 
-module.exports = { USER_EXAMPLE, MAX_CAPTION, MAX_TAGS, TITLE_MAX, getBrief, ensureBrief, analyzeBrief, fill, linkNoText, setLinkNo, cleanLinkTitle, titleFromName, linkTitle, assemble, commentText, generate, build, validate, checkParts, normalize };
+module.exports = { USER_EXAMPLE, MAX_CAPTION, MAX_TAGS, TITLE_MAX, getBrief, ensureBrief, analyzeBrief, fill, linkNoText, setLinkNo, upgradeOldBlocks, upgradeStoredBlocks, cleanLinkTitle, titleFromName, linkTitle, assemble, commentText, generate, build, validate, checkParts, normalize };

@@ -253,6 +253,7 @@ async function igPublish(post, job, acct) {
   const owner = post.owner_id;
   const c = post.containers;
   c.items = c.items || {};
+  post.caption = igcaption.upgradeOldBlocks(post.caption); // 예전 고정 문구로 만든 예약도 지금 문구로
   if (post.link_no) post.caption = igcaption.setLinkNo(post.caption, post.link_no);
   const m = mediaPlan(job);
   if (!m.video && !m.images.length) throw new AppError('VALIDATION', { message: '올릴 사진·영상이 없어요 (예약의 미디어가 지워졌어요).' });
@@ -359,7 +360,7 @@ async function fbPublish(post, job, acct) {
 async function doComment(post, acct) {
   const job = db.one('SELECT comment_text FROM publication_jobs WHERE id = ?', post.publication_id);
   // 페이스북: Threads 첫 댓글 그대로(쿠팡파트너스 링크·광고 표시) · 인스타그램: 고정 댓글
-  const text = post.platform === 'facebook' ? require('./writer').stripLegacyCommentLines(job?.comment_text || '') : post.comment_text;
+  const text = post.platform === 'facebook' ? require('./writer').stripLegacyCommentLines(job?.comment_text || '') : igcaption.upgradeOldBlocks(post.comment_text);
   if (!text || post.comment_id) { setState(post.id, { status: 'published' }); return; }
   const c = post.containers;
   if (c.comment_next && Date.now() < Date.parse(c.comment_next)) return;

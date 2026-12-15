@@ -49,7 +49,7 @@ export function igHtml(pv) {
     : '<div class="ig-media ig-empty"><span>사진·영상이 있어야 인스타그램에 올릴 수 있어요</span></div>'}
     <div class="sp-icons">${svg('heart')}${svg('comment')}${svg('send')}<span style="margin-left:auto">${svg('save')}</span></div>
     ${fold('ig-cap', `<b>${esc(user)}</b> ${cap ? esc(cap) : `<span class="faint">${pv.writing ? '인스타그램 본문을 쓰는 중이에요… (사용자 예시 구성)' : '인스타그램 본문을 만들면 여기에 보여요.'}</span>`}`, !pv.big && !pv.full && cap.split('\n').length > 2)}
-    ${pv.comment ? `<div class="ig-cmt"><div class="faint" style="font-size:11.5px">📌 고정 댓글</div><div class="sp-row">${av(user, 'ig sm')}<div style="min-width:0"><b>${esc(user)}</b> <span class="sp-pre">${esc(pv.comment)}</span></div></div></div>` : ''}
+    ${pv.comment ? `<div class="ig-cmt"><div class="faint" style="font-size:11.5px">고정 댓글</div><div class="sp-row">${av(user, 'ig sm')}<div style="min-width:0"><b>${esc(user)}</b> <span class="sp-pre">${esc(pv.comment)}</span></div></div></div>` : ''}
     <div class="faint sp-when">${esc(pv.when || '지금')}</div>
   </div>`;
 }

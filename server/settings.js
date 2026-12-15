@@ -101,7 +101,7 @@ const DEFAULTS = {
         pricing_verified: false, pricing_version: '추정값 — fal 모델 페이지에서 확인',
       },
     },
-    default_image_model: 'fal-ai/flux-2-pro/edit',   // 밸런스: 고품질 중 가격 효율이 가장 좋은 모델
+    default_image_model: 'fal-ai/flux-pro/kontext',   // 2026-12 성과 기반 기본값: 검수 실패율 9% (기존 flux-2-pro 43% 대비 제작비 절감)
     // fal.ai 잔액 소진 시 자동 전환할 이미지 모델 (Gemini, 연결된 키로 쓸 수 있는 최신 이미지 모델을 자동 선택)
     image_fallback_model: 'gemini-image-auto',
     primary_video_family: 'longcat',
@@ -196,6 +196,9 @@ const DEFAULTS = {
     coupang_per_hour: 4,             // 쿠팡 검색 API 시간당 제한을 사용자 검색과 나눠 쓰기 위해 발굴은 시간당 4번까지만
     best_categories: [1010, 1011, 1013, 1014, 1015, 1016, 1017, 1018, 1020, 1021, 1024, 1029],
     thresholds: { interest: 35, needs: 25, trend: 25, unique: 40 },
+    min_recommended_price: 15000,    // 이 금액 미만 초저가 상품은 수수료 수익이 낮아 추천 순위에서 감점·후순위
+    sweet_spot_min: 25000,           // 고단가 수익권 하한 (원)
+    sweet_spot_max: 150000,          // 고단가 수익권 상한 (원)
   },
   // 샤오홍슈·도우인 → 쿠팡 상품 매칭 (지시서 기본값, 실제 결과를 보고 조정)
   match: {

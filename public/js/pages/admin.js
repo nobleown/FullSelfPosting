@@ -1,6 +1,6 @@
-import { api, esc, dt, n, won, errorBox, busy, toast, empty, statusBadge, modal } from '../core.js';
+import { api, esc, dt, n, won, errorBox, busy, toast, empty, statusBadge, modal, confirmBox } from '../core.js';
 
-const TABS = [['stats', '운영 통계'], ['members', '회원 관리'], ['errors', '오류'], ['usage', 'API 사용량'], ['billing', '비용 정산'], ['ai', 'AI 제작 설정'], ['collect', '수집 설정'], ['resets', '재설정 요청']];
+const TABS = [['stats', '운영 통계'], ['members', '회원 관리'], ['errors', '오류'], ['usage', 'API 사용량'], ['billing', '비용 정산'], ['ai', 'AI 제작 설정'], ['collect', '수집 설정'], ['bgm', 'BGM'], ['resets', '재설정 요청']];
 
 export async function render(ctx) {
   const { el, params, setTitle, user } = ctx;
@@ -10,7 +10,7 @@ export async function render(ctx) {
   el.innerHTML = `<div class="page-head"><div><h1>운영자 관리</h1><p>회원·오류·API 사용량·비용과 AI 제작 정책을 관리합니다.</p></div></div>
     <div class="tabs">${TABS.map(([t, l]) => `<button class="${t === tab ? 'active' : ''}" onclick="location.hash='#/admin/${t}'">${l}</button>`).join('')}</div><div id="pane"></div>`;
   const pane = el.querySelector('#pane');
-  const fns = { stats, members, errors, usage, billing, ai, collect, resets };
+  const fns = { stats, members, errors, usage, billing, ai, collect, bgm, resets };
   await fns[tab](pane, ctx);
 }
 
@@ -249,6 +249,90 @@ async function collect(pane) {
     await api.post('/admin/media/settings', { endpoints: Object.fromEntries(new FormData(e.target)) });
     toast('엔드포인트를 저장했습니다.');
   };
+}
+
+async function bgm(pane) {
+  const r = await api.get('/admin/bgm');
+  const s = r.settings;
+  const moodOpts = (sel) => r.moods.map((m) => `<option value="${m.id}" ${sel === m.id ? 'selected' : ''}>${esc(m.label)}</option>`).join('');
+  pane.innerHTML = `
+    <div class="grid grid-2">
+      <div class="card"><div class="card-head"><h2>BGM 자동 삽입</h2><span class="hint">스레드·인스타그램·페이스북 공통 영상</span></div>
+        <form class="stack" id="bgf">
+          <label class="row hint" style="gap:8px"><input type="checkbox" name="enabled" ${s.enabled ? 'checked' : ''}>영상에 BGM 자동 삽입 — 상품·영상 분위기에 맞는 곡 1개를 골라 넣어요</label>
+          <div class="grid grid-2">
+            <div class="field"><label>기본 볼륨 (0.05~1)</label><input class="input" name="volume" type="number" step="0.05" min="0.05" max="1" value="${s.volume}"><div class="hint">0.25~0.35가 원래 소리를 덮지 않아요.</div></div>
+            <div class="field"><label>끝 페이드아웃 (초)</label><input class="input" name="fade_out_seconds" type="number" step="0.5" min="0" max="5" value="${s.fade_out_seconds}"><div class="hint">0 = 페이드 없이 끝까지</div></div>
+          </div>
+          <button class="btn primary">저장</button></form>
+        <div class="hint" style="margin-top:10px">등록된 곡이 0개거나 다 꺼 두면 지금처럼 무음 영상으로 나가요. 영상은 다시 인코딩하지 않고 소리만 넣어요.</div>
+      </div>
+      <div class="card"><div class="card-head"><h2>BGM 올리기</h2><span class="hint">MP3·M4A·WAV·OGG · ${Math.round((r.max_bytes || 0) / 1048576)}MB 이하</span></div>
+        <form class="stack" id="bgu">
+          <div class="field"><label>분위기 (여러 개 고르면 같은 분위기로)</label><select class="input" name="mood">${moodOpts('bright')}</select></div>
+          <div class="field"><label>파일</label><input class="input" type="file" name="files" accept="audio/mpeg,audio/mp4,audio/wav,audio/ogg,.mp3,.m4a,.wav,.ogg" multiple></div>
+          <button class="btn primary">올리기</button><div id="bguMsg" class="hint"></div></form>
+        <div class="hint" style="margin-top:8px">무료 상업용(로열티 프리) 음원만 올려 주세요. 곡마다 출처·라이선스를 적어 두면 나중에 확인할 수 있어요.</div>
+      </div>
+    </div>
+    <div class="card"><div class="card-head"><h2>등록된 BGM ${r.items.length ? `<span class="badge">${r.items.length}곡</span>` : ''}</h2><span class="hint">제목·분위기는 바로 고칠 수 있어요. 들어 보려면 재생을 누르세요.</span></div>
+      ${r.items.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>제목</th><th>분위기</th><th>길이</th><th>사용</th><th>출처·라이선스</th><th>미리듣기</th><th>쓰임</th><th></th></tr></thead><tbody>
+        ${r.items.map((t) => `<tr data-t="${t.id}">
+          <td><input class="input" data-k="title" value="${esc(t.title)}" style="min-width:150px"><div class="hint">${esc(t.filename || '')}</div></td>
+          <td><select class="input" data-k="mood" style="min-height:34px">${moodOpts(t.mood)}</select></td>
+          <td class="num">${esc(t.duration_text || '—')}<div class="hint">${t.size_bytes ? `${(t.size_bytes / 1048576).toFixed(1)}MB` : ''}</div></td>
+          <td><label class="row hint" style="gap:6px"><input type="checkbox" data-k="enabled" ${t.enabled ? 'checked' : ''}>사용</label></td>
+          <td><input class="input" data-k="license_note" value="${esc(t.license_note || '')}" placeholder="출처·라이선스" style="min-width:130px"></td>
+          <td><audio controls preload="none" src="${esc(t.url)}" style="height:32px;width:210px"></audio></td>
+          <td class="num">${n(t.used_count || 0)}회<div class="hint">${t.last_used_at ? dt(t.last_used_at) : ''}</div></td>
+          <td><button class="btn sm danger" data-del>삭제</button></td></tr>`).join('')}
+      </tbody></table></div>` : empty('아직 올린 BGM 이 없습니다. 위에서 무료 상업용 음원을 올려 주세요.')}</div>`;
+
+  pane.querySelector('#bgf').onsubmit = async (e) => {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(e.target));
+    try {
+      await api.post('/admin/media/settings', { bgm: { enabled: !!f.enabled, volume: Number(f.volume), fade_out_seconds: Number(f.fade_out_seconds) } });
+      toast('BGM 설정을 저장했습니다.');
+      bgm(pane);
+    } catch (x) { toast(x.message, 'bad'); }
+  };
+  pane.querySelector('#bgu').onsubmit = async (e) => {
+    e.preventDefault();
+    const form = e.target;
+    const files = [...(form.querySelector('input[type=file]').files || [])];
+    const mood = new FormData(form).get('mood');
+    if (!files.length) { toast('BGM 파일을 고르세요.', 'bad'); return; }
+    const msg = pane.querySelector('#bguMsg');
+    let ok = 0;
+    const errs = [];
+    for (let i = 0; i < files.length; i++) {
+      msg.textContent = `${files[i].name} 올리는 중… (${i + 1}/${files.length})`;
+      try { await api.upload(`/admin/bgm?mood=${encodeURIComponent(mood)}&filename=${encodeURIComponent(files[i].name)}`, files[i]); ok++; } catch (x) { errs.push(`${files[i].name}: ${x.message}`); }
+    }
+    toast(ok ? `BGM ${ok}곡을 올렸어요.${errs.length ? ` (실패 ${errs.length}건)` : ''}` : 'BGM 을 올리지 못했어요.', ok ? '' : 'bad');
+    if (errs.length) toast(errs.slice(0, 3).join(' / '), 'bad', { ms: 8000 });
+    bgm(pane);
+  };
+  pane.querySelectorAll('tr[data-t]').forEach((tr) => {
+    const id = tr.dataset.t;
+    const save = async (body, btn) => {
+      try {
+        const run = async () => { await api.patch(`/admin/bgm/${id}`, body); toast('BGM 정보를 바꿨어요.'); };
+        if (btn) await busy(btn, run); else await run();
+      } catch (x) { toast(x.message, 'bad'); }
+    };
+    const title = tr.querySelector('[data-k=title]');
+    title.onchange = () => save({ title: title.value });
+    tr.querySelector('[data-k=mood]').onchange = (e) => save({ mood: e.target.value });
+    tr.querySelector('[data-k=enabled]').onchange = (e) => save({ enabled: e.target.checked });
+    const note = tr.querySelector('[data-k=license_note]');
+    note.onchange = () => save({ license_note: note.value });
+    tr.querySelector('[data-del]').onclick = async (e) => {
+      if (!(await confirmBox(`"${title.value}" BGM 을 지울까요?\n이미 만든 영상에 들어간 소리는 그대로 남아요.`, { ok: '지우기', danger: true }))) return;
+      try { await api.del(`/admin/bgm/${id}`); toast('BGM 을 지웠어요.'); bgm(pane); } catch (x) { toast(x.message, 'bad'); }
+    };
+  });
 }
 
 async function resets(pane) {

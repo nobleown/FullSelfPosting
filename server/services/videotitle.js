@@ -156,13 +156,41 @@ async function videoFor(job, video, { ig = null } = {}) {
   return ensure(j, video, p);
 }
 
+/**
+ * 게시에 나갈 최종 공통 영상: 타이틀 사본(있으면) + BGM(등록된 곡이 있으면).
+ * 타이틀이 없어도 BGM 은 깔린다. BGM 을 만들지 못해도 타이틀/원본으로 게시는 그대로 (게시를 막지 않음).
+ * 반환 { id, title, style, bgm } · 영상이 없으면 null
+ */
+async function publishVideo(job, video, { ig = null } = {}) {
+  const j = jobOf(job);
+  if (!j || !video) return null;
+  let base = Number(video.id ?? video);
+  let titled = null;
+  const p = plan(j, { ig });
+  if (p.title) {
+    const v = await ensure(j, video, p);
+    if (v) { titled = v; base = v.id; }
+  }
+  let mixed = null;
+  try {
+    mixed = await require('./bgm').ensure(j, base);
+  } catch (e) {
+    logError(j.owner_id, 'publish', e, { publication_id: j.id, step: 'bgm' });
+  }
+  return {
+    id: mixed?.id || base,
+    title: titled?.title || '', style: titled?.style || null,
+    bgm: mixed?.track ? { id: mixed.track.id, title: mixed.track.title, mood: mixed.track.mood } : null,
+  };
+}
+
 /** 게시할 미디어 (타이틀 사본 포함). 타이틀을 만들지 못해도 원본으로 게시는 그대로 */
 async function mediaFor(job) {
   const base = mediaPlan(job);
   if (!base.video) return base;
   let vid = base.video;
   try {
-    const v = await videoFor(job, db.one('SELECT * FROM media_assets WHERE id = ?', base.video));
+    const v = await publishVideo(job, db.one('SELECT * FROM media_assets WHERE id = ?', base.video));
     if (v) vid = v.id;
   } catch (e) {
     logError(job.owner_id, 'publish', e, { publication_id: job.id, step: 'video_title' });
@@ -187,10 +215,15 @@ async function prepare({ hours = 6, limit = 1 } = {}) {
       try { await reelhook.ensureFor(j); } catch (e) { logError(j.owner_id, 'publish', e, { publication_id: j.id, step: 'video_title_hook' }); }
     }
     const p = plan(db.one('SELECT * FROM publication_jobs WHERE id = ?', j.id)); // 후킹 타이틀 추천 뒤 값으로
-    if (!p.title) continue;
-    try { const v = await ensure(j, video, p); if (v?.made) made++; } catch (e) { logError(j.owner_id, 'publish', e, { publication_id: j.id, step: 'video_title' }); }
+    let v = null;
+    if (p.title) {
+      try { v = await ensure(j, video, p); } catch (e) { logError(j.owner_id, 'publish', e, { publication_id: j.id, step: 'video_title' }); }
+    }
+    let b = null;
+    try { b = await require('./bgm').ensure(j, v ? { id: v.id } : video); } catch (e) { logError(j.owner_id, 'publish', e, { publication_id: j.id, step: 'bgm' }); }
+    if (v?.made || b?.made) made++;
   }
   return made;
 }
 
-module.exports = { TAG, V, info, styleFor, plan, avoidRects, mediaPlan, idsOf, ensure, videoFor, mediaFor, prepare, productName };
+module.exports = { TAG, V, info, styleFor, plan, avoidRects, mediaPlan, idsOf, ensure, videoFor, publishVideo, mediaFor, prepare, productName };

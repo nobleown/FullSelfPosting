@@ -1,11 +1,13 @@
 'use strict';
 const express = require('express');
+const fs = require('node:fs');
 const db = require('../db');
 const auth = require('../auth');
 const sec = require('../security');
 const settings = require('../settings');
 const templates = require('../services/templates');
 const budget = require('../services/budget');
+const bgmLib = require('../services/bgm');
 const config = require('../config');
 const { AppError } = require('../errors');
 
@@ -39,6 +41,22 @@ r.patch('/members/:id', (req, res) => {
   res.json({ member: auth.publicUser(db.one('SELECT * FROM users WHERE id = ?', id)) });
 });
 
+// ---- 무료 BGM 보관함 (운영자) ----
+r.get('/bgm', (req, res) => {
+  res.json({ items: bgmLib.list(), settings: settings.getSection('bgm'), moods: bgmLib.MOODS, max_bytes: bgmLib.MAX_BYTES });
+});
+/** 파일 하나 올리기 (본문 = 파일 그대로, 파일 이름은 x-file-name) — 여러 개는 화면이 하나씩 차례로 */
+r.post('/bgm', express.raw({ type: () => true, limit: bgmLib.MAX_BYTES + 1048576 }), async (req, res, next) => {
+  try {
+    if (!req.body?.length) throw new AppError('VALIDATION', { message: 'BGM 파일이 비어 있습니다.' });
+    let name = String(req.query.filename || '');
+    const h = req.get('x-file-name');
+    if (!name && h) { try { name = decodeURIComponent(h); } catch { name = String(h); } }
+    const { track, made } = await bgmLib.add({ ownerId: 0, buffer: req.body, filename: name, title: req.query.title, mood: req.query.mood });
+    res.json({ track, made });
+  } catch (e) { next(e); }
+});
+
 // ---- 비밀번호 재설정 요청 (메일 서버 미연동 시 운영자 전달) ----
 r.get('/password-resets', (req, res) => {
   const rows = db.all(`SELECT pr.id, pr.user_id, pr.expires_at, pr.created_at, pr.delivered_at, u.email FROM password_resets pr JOIN users u ON u.id = pr.user_id
@@ -57,7 +75,20 @@ r.post('/password-resets/:id/link', (req, res) => {
   res.json({ link: `${base}/#/reset?token=${encodeURIComponent(token)}`, expires_at: pr.expires_at });
 });
 
-// ---- 오류 로그 ----
+// ---- BGM 미리듣기 (운영자만) ----
+r.get('/bgm/:id/file', (req, res, next) => {
+  const t = db.one('SELECT * FROM bgm_tracks WHERE id = ?', int(req.params.id));
+  if (!t) return next(new AppError('NOT_FOUND'));
+  const file = bgmLib.absPath(t);
+  if (!fs.existsSync(file)) return next(new AppError('NOT_FOUND'));
+  if (t.mime) res.type(t.mime);
+  res.setHeader('Cache-Control', 'private, max-age=3600');
+  return res.sendFile(file, { acceptRanges: true });
+});
+r.patch('/bgm/:id', (req, res) => res.json({ track: bgmLib.update(int(req.params.id), req.body || {}) }));
+r.delete('/bgm/:id', (req, res) => res.json(bgmLib.remove(int(req.params.id))));
+
+// ---- 비밀번호 재설정 요청 (메일 서버 미연동 시 운영자 전달) ----
 r.get('/errors', (req, res) => {
   const area = req.query.area;
   const rows = area ? db.all('SELECT * FROM error_logs WHERE area LIKE ? ORDER BY id DESC LIMIT 300', `${area}%`) : db.all('SELECT * FROM error_logs ORDER BY id DESC LIMIT 300');

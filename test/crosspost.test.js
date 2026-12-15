@@ -326,15 +326,15 @@ test('영상이 있으면 인스타그램 릴스, 처리 대기 후 게시 · �
   assert.equal(reelParams.media_type, 'REELS');
   assert.equal(reelParams.share_to_feed, 'true');
   assert.equal(reelParams.caption, igRow().caption);
-  // 인스타그램에만 첫 1초 타이틀을 넣은 사본 (자동: 본문 첫 줄이 짧으면 그 줄) · 페이스북은 원본 영상
+  // 공통 영상(2026-12-16): 인스타그램·페이스북이 같은 "타이틀 사본"을 쓴다 (영상 내내)
   const reelId = require('../server/security').verifyMediaToken(reelParams.video_url.split('/m/')[1]);
   assert.notEqual(reelId, vid, '타이틀 사본');
+  assert.equal(require('../server/security').verifyMediaToken(fbVideoUrl.split('/m/')[1]), reelId, '페이스북도 같은 타이틀 사본');
   const reelAsset = db.one('SELECT * FROM media_assets WHERE id = ?', reelId);
-  assert.ok(reelAsset.rights_note.startsWith(`소재 #${vid}(`) && reelAsset.rights_note.includes('인스타그램 첫 1초 타이틀') && reelAsset.rights_note.includes('"이게 된다고요?"'), reelAsset.rights_note);
+  assert.ok(reelAsset.rights_note.startsWith(`소재 #${vid}(`) && reelAsset.rights_note.includes('공통 영상 타이틀') && reelAsset.rights_note.includes('"이게 된다고요?"'), reelAsset.rights_note);
   assert.equal(reelAsset.include_in_post, 0, '게시 목록에는 안 넣음');
   assert.equal(reelAsset.audio, 'silent', '무음 소리 트랙 그대로');
   assert.equal(JSON.parse(igRow().containers).reel_title, '이게 된다고요?');
-  assert.equal(require('../server/security').verifyMediaToken(fbVideoUrl.split('/m/')[1]), vid, '페이스북은 원본 영상');
   assert.equal((await crosspost.igVideo(crosspost.decorate(igRow()), db.one('SELECT * FROM media_assets WHERE id = ?', vid))).id, reelId, '같은 타이틀이면 만든 사본 다시 씀');
   await crosspost.tick(); // 아직 처리 중
   assert.equal(igRow().status, 'waiting_media');
@@ -613,4 +613,119 @@ test('릴스 타이틀 스타일: 예약에 저장 · 계정에 기억해 다음
   // 계정 설정에서 직접 바꿀 수도 있음
   await social.update(OWNER, ig.id, { settings: { reel_title_style: { pos: 'top' } } });
   assert.deepEqual(social.getOwned(OWNER, ig.id).settings.reel_title_style, { pos: 'top', color: 'white', font: 'round' });
+});
+
+test('영상 타이틀: 세 플랫폼 같은 영상에 영상 내내 · 워터마크 자리 피하기 · 첫 줄 끝 이모지 1개', async () => {
+  const rt = require('../server/services/reeltitle');
+  const path = require('node:path');
+  const ffmpeg = require('../server/services/ffmpeg');
+  // 첫 줄 끝 이모지 1개 (2026-12-16): 없으면 문맥에 맞는 것 1개, 있으면 그대로(중복 금지), 여러 개면 첫 하나만
+  assert.equal(igcaption.withHookEmoji('충전기가 이렇게 정리되네요'), '충전기가 이렇게 정리되네요 🔌');
+  assert.equal(igcaption.withHookEmoji('욕실 배수구가 이렇게 깔끔해졌어요'), '욕실 배수구가 이렇게 깔끔해졌어요 🧼');
+  assert.equal(igcaption.withHookEmoji('이게 된다고요? 😳'), '이게 된다고요? 😳', '이미 있으면 안 붙임');
+  assert.equal(igcaption.withHookEmoji('이게 된다고요? 😳✨'), '이게 된다고요? 😳', '여러 개면 1개만');
+  assert.equal(igcaption.withHookEmoji('아무 단서도 없는 문장'), '아무 단서도 없는 문장 ✨', '모르면 ✨');
+  const cap = igcaption.assemble({ hook: '충전기 주변이 이렇게 달라지네요', empathy: '공감', intro: '소개', features: ['특징 하나', '특징 둘'], checklist: ['하나', '둘', '셋'], closing: '마무리', hashtags: ['충전기정리'] }, social.list(OWNER, 'instagram')[0].settings, { disclosure: DISC });
+  assert.match(cap.split('\n').find((l) => l.includes('충전기 주변이')), /🔌$/u, '본문 첫 줄 끝에 이모지 1개');
+
+  // 영상 내내: 시작 1초 뒤에도 타이틀이 남아 있다 (공통 영상)
+  makeVideo(dir, 'ft-src.mp4', { size: '360x640', seconds: 3 });
+  const src = path.join(dir, 'ft-src.mp4');
+  const holdOut = path.join(dir, 'ft-hold.mp4');
+  const info = await rt.apply(src, holdOut, '충전기 정리 선반', { pos: 'center', color: 'white', font: 'round' }, { hold: true });
+  assert.equal(info.hold, true, '공통 영상은 영상 내내');
+  assert.equal(info.seconds, null);
+  const grab = async (f, t, y) => ffmpeg.ff(['-ss', String(t), '-i', f, '-frames:v', '1', '-vf', `crop=iw*0.6:ih*0.1:iw*0.2:ih*${y},scale=32:8,format=gray`, '-f', 'rawvideo', 'pipe:1'], { binary: true });
+  const diff = (a, b) => a.reduce((s, v, i) => s + Math.abs(v - b[i]), 0) / a.length;
+  assert.ok(diff(await grab(src, 0.3, 0.45), await grab(holdOut, 0.3, 0.45)) > 20, '시작에도 타이틀');
+  assert.ok(diff(await grab(src, 2.5, 0.45), await grab(holdOut, 2.5, 0.45)) > 20, '끝까지 타이틀 (영상 내내)');
+
+  // 워터마크가 가운데 아래에 있으면 타이틀은 그 자리를 피해 가운데로 (겹치지 않게)
+  const bottom = rt.layout(['한 줄'], 720, 960, { pos: 'bottom' });
+  const wmBox = { x: 300, y: bottom.box.y, w: 120, h: bottom.box.h };
+  const lay = rt.layout(['한 줄'], 720, 960, { pos: 'bottom', avoid: [wmBox] });
+  assert.notEqual(lay.pos, 'bottom', '워터마크 자리와 겹치면 다른 자리로');
+  assert.ok(lay.box.y + lay.box.h < wmBox.y || lay.box.y > wmBox.y + wmBox.h, '겹치지 않음');
+  assert.equal(rt.layout(['한 줄'], 720, 960, { pos: 'bottom' }).pos, 'bottom', '워터마크가 없으면 고른 자리 그대로');
+});
+
+test('공통 영상 + 사진: 스레드·페이스북은 영상 1 + 사진 1, 인스타그램은 영상만 · 페이스북 사진은 첫 댓글에', async () => {
+  const pid = product('공통 영상 상품');
+  const vid = (await assets.saveBuffer({ ownerId: OWNER, productId: pid, buffer: makeVideo(dir, 'cv.mp4', { size: '360x640', seconds: 2 }), kind: 'original_video', sourceType: 'upload', rights: 'owned' })).id;
+  const img = await image(pid, 'cv.png', 'red', '800x800');
+  const ig = social.list(OWNER, 'instagram')[0];
+  const fb = social.list(OWNER, 'facebook')[0];
+  const caption = igcaption.assemble({ hook: '충전기 정리가 이렇게 쉬워졌어요', empathy: '공감', intro: '소개', features: ['특징 하나', '특징 둘'], checklist: ['하나', '둘', '셋'], closing: '마무리', hashtags: ['충전기정리'] }, ig.settings, { disclosure: DISC });
+  const job = publisher.schedule(OWNER, pid, { scheduled_at: new Date(Date.now() - 1000).toISOString(), media_asset_ids: [img, vid], post_text: '공통 영상 본문',
+    comment_text: `링크 ${LINK}\n${DISC}`, video_title: '충전기 정리 선반', video_title_style: { pos: 'top', color: 'white', font: 'round' },
+    targets: { instagram: { account_id: ig.id, caption }, facebook: { account_id: fb.id } } });
+  assert.equal(job.video_title, '충전기 정리 선반', '예약에 저장된 공통 타이틀');
+  assert.deepEqual(JSON.parse(job.video_title_style), { pos: 'top', color: 'white', font: 'round' });
+  const W = { ...crosspost.COMMENT };
+  Object.assign(crosspost.COMMENT, { waitMs: 0, checkMs: 0 });
+  let igParams = null; let fbVideo = ''; let fbComment = null;
+  const m = mockFetch([
+    [(u, o) => /graph\.instagram\.com.*\/me\/media\?/.test(u) && o.method === 'POST', (u, o) => { igParams = Object.fromEntries(new URLSearchParams(o.body)); return json(200, { id: 'REEL9' }); }],
+    [/graph\.instagram\.com.*\/REEL9\?fields=status_code/, () => json(200, { status_code: 'FINISHED' })],
+    [/graph\.instagram\.com.*\/me\/media_publish/, () => json(200, { id: 'IGP9' })],
+    [/graph\.instagram\.com.*\/IGP9\?fields=permalink/, () => json(200, { permalink: 'https://www.instagram.com/reel/IGP9/' })],
+    [/graph\.facebook\.com.*\/5550001\/videos/, (u, o) => { fbVideo = new URLSearchParams(o.body).get('file_url'); return json(200, { id: 'FBV9' }); }],
+    [/graph\.facebook\.com.*\/FBV9\?fields=permalink_url/, () => json(200, { permalink_url: '/reel/FBV9' })],
+    [/graph\.facebook\.com.*\/FBV9\/comments/, (u, o) => { fbComment = Object.fromEntries(new URLSearchParams(o.body)); return json(200, { id: 'FBVC9' }); }],
+  ]);
+  try {
+    await crosspost.tick(); // 인스타그램 컨테이너 · 페이스북 영상 게시
+    await crosspost.tick(); // 인스타그램 게시
+    await crosspost.tick(); // 댓글 (페이스북 첫 댓글에 사진)
+  } finally {
+    Object.assign(crosspost.COMMENT, W);
+    m.restore();
+  }
+  const sec = require('../server/security');
+  const igAssetId = sec.verifyMediaToken(igParams.video_url.split('/m/')[1]);
+  const fbAssetId = sec.verifyMediaToken(fbVideo.split('/m/')[1]);
+  assert.equal(igParams.media_type, 'REELS', '인스타그램은 영상만');
+  assert.notEqual(igAssetId, vid, '타이틀 사본');
+  assert.equal(fbAssetId, igAssetId, '스레드·페이스북·인스타그램이 같은 타이틀 영상');
+  const ta = db.one('SELECT * FROM media_assets WHERE id = ?', igAssetId);
+  assert.match(ta.rights_note, /공통 영상 타이틀/);
+  assert.match(ta.rights_note, /"충전기 정리 선반"/);
+  assert.match(ta.rights_note, /\[top-white-round\]/, '고른 스타일로 그림');
+  assert.ok(fbComment, '페이스북 첫 댓글');
+  assert.match(fbComment.message, /link\.coupang\.com/, '첫 댓글에 쿠팡 링크');
+  assert.equal(sec.verifyMediaToken(fbComment.attachment_url.split('/m/')[1]), img, '영상 게시물의 사진 1장은 첫 댓글에 (Meta 제약)');
+  const igRow = db.one("SELECT * FROM platform_posts WHERE publication_id = ? AND platform = 'instagram'", job.id);
+  const fbRow = db.one("SELECT * FROM platform_posts WHERE publication_id = ? AND platform = 'facebook'", job.id);
+  assert.equal(fbRow.platform_post_id, 'FBV9');
+  assert.ok(igRow.platform_post_id || igRow.status === 'publishing', igRow.last_error_message || igRow.status);
+  // 스레드도 영상 1 + 사진 1 (같은 타이틀 영상) — 게시 미디어 구성
+  const vp = require('../server/services/videotitle').mediaPlan(job);
+  assert.deepEqual(vp.threads, [vid, img], '스레드: 첫 영상 + 첫 사진');
+  assert.deepEqual(vp.instagram, [vid], '인스타그램: 영상만');
+  await publisher.cancel(OWNER, job.id);
+});
+
+test('공통 영상 타이틀: 워터마크(모서리·가운데 아래)와 자리가 겹치지 않게 그린다 (영상 내내)', async () => {
+  const wt = require('../server/services/videotitle');
+  const wmsvc = require('../server/services/watermark');
+  const rt = require('../server/services/reeltitle');
+  const pid = product('워터마크 상품');
+  const vid = (await assets.saveBuffer({ ownerId: OWNER, productId: pid, buffer: makeVideo(dir, 'wm.mp4', { size: '360x640', seconds: 2 }), kind: 'original_video', sourceType: 'upload', rights: 'owned' })).id;
+  const job = publisher.schedule(OWNER, pid, { scheduled_at: new Date(Date.now() + 3600000).toISOString(), media_asset_ids: [vid], post_text: '워터마크 본문',
+    comment_text: `링크 ${LINK}\n${DISC}`, video_title: '워터마크 겹침 확인', video_title_style: { pos: 'bottom', color: 'white', font: 'round' } });
+  wmsvc.save(OWNER, { enabled: true, text: '내 채널', position: 'bottom_center', size: 'large' });
+  try {
+    const boxes = wt.avoidRects(OWNER, 360, 640);
+    assert.deepEqual(boxes[0], wmsvc.layout('bottom_center', '내 채널', 'large', 360, 640).box, '워터마크 글자 자리');
+    const lay = rt.layout(rt.lines('워터마크 겹침 확인'), 360, 640, { pos: 'bottom', avoid: boxes });
+    const wm = boxes[0];
+    assert.ok(!(lay.box.y < wm.y + wm.h && wm.y < lay.box.y + lay.box.h), `타이틀과 워터마크가 위아래로 겹치지 않음 (${JSON.stringify(lay.box)} / ${JSON.stringify(wm)})`);
+    const row = db.one('SELECT * FROM publication_jobs WHERE id = ?', job.id);
+    const v = await wt.videoFor(row, db.one('SELECT * FROM media_assets WHERE id = ?', vid));
+    assert.ok(v?.id, '타이틀 사본을 만듦');
+    assert.match(db.one('SELECT rights_note FROM media_assets WHERE id = ?', v.id).rights_note, /공통 영상 타이틀/, '공통 영상 사본');
+  } finally {
+    wmsvc.save(OWNER, { enabled: false });
+    await publisher.cancel(OWNER, job.id);
+  }
 });

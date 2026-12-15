@@ -592,6 +592,9 @@ a.toast { display: block; text-decoration: none; cursor: pointer; }
 .ig-title-t { font-weight: 400; line-height: 1.16; font-size: 20px; letter-spacing: 0; word-break: keep-all; }
 .ig-title-tag { position: absolute; right: 6px; top: calc(100% + 6px); font-size: 10.5px; font-weight: 600; color: #fff; background: rgba(0, 0, 0, .6); padding: 1px 6px; border-radius: 8px; font-family: system-ui, sans-serif; }
 .ig-title-tag.up { top: auto; bottom: calc(100% + 6px); }
+/* 영상 타이틀(영상 내내)은 스레드·페이스북 미리보기 영상 위에도 같은 방식으로 (2026-12-16) */
+.th-m, .fb-m { container-type: inline-size; }
+.fb-cimg { margin-top: 6px; width: 100%; max-width: 220px; border-radius: 8px; display: block; }
 /* 릴스 타이틀 글꼴 (SIL Open Font License: /fonts/OFL-*.txt) — 영상에 들어가는 글꼴과 같은 것 */
 @font-face { font-family: 'TA Jua'; src: url('/fonts/jua.woff2') format('woff2'); font-display: swap; }
 @font-face { font-family: 'TA BlackHanSans'; src: url('/fonts/blackhansans.woff2') format('woff2'); font-display: swap; }

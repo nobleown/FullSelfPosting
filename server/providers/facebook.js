@@ -76,8 +76,11 @@ async function permalink(ownerId, acct, id) {
     return u && u.startsWith('/') ? `https://www.facebook.com${u}` : u;
   } catch { return null; }
 }
-async function comment(ownerId, acct, objectId, message) {
-  const b = await call(ownerId, `/${objectId}/comments`, acct.access_token, { method: 'POST', params: { message } });
+/**
+ * 댓글: 영상 게시물의 첫 댓글에 사진 1장을 붙일 때 attachmentUrl (Graph API /comments attachment_url — 사진 댓글)
+ */
+async function comment(ownerId, acct, objectId, message, { attachmentUrl } = {}) {
+  const b = await call(ownerId, `/${objectId}/comments`, acct.access_token, { method: 'POST', params: { message, attachment_url: attachmentUrl } });
   if (!b?.id) throw new AppError('PROVIDER_BAD_RESPONSE', { provider: 'facebook', detail: '댓글 ID 없음' });
   return String(b.id);
 }

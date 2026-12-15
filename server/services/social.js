@@ -275,7 +275,7 @@ function takeLinkNo(accountId) {
   return no;
 }
 
-/** 릴스 첫 1초 타이틀 스타일: 예약할 때 고른 걸 이 계정의 다음 기본으로 */
+/** 영상 타이틀 스타일: 예약할 때 고른 걸 이 계정의 다음 기본으로 */
 function rememberReelStyle(accountId, st) {
   const r = db.one("SELECT settings FROM social_accounts WHERE id = ? AND platform = 'instagram'", accountId);
   if (!r) return;

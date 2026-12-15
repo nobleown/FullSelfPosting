@@ -1,5 +1,6 @@
 // Threads에 올라갔을 때 모습 (작업 화면 오른쪽 미리보기 · 예약 관리 미리보기 공통)
 import { esc, modal } from './core.js';
+import { titleBox } from './socialPreview.js';
 
 const ICON = {
   heart: '<path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/>',
@@ -13,18 +14,20 @@ const handle = (u) => (u ? `@${String(u).replace(/^@/, '')}` : '내 Threads 계�
 const av = (name, sm = false) => `<div class="th-av ${sm ? 'sm' : ''}">${esc((name || 'A')[0].toUpperCase())}</div>`;
 
 /**
- * pv: { username, text, media:[{id, asset_type, thumb_url, url?, deleted?}], comment, commentImg:{url, note}|null, when, big }
+ * pv: { username, text, media:[{id, asset_type, thumb_url, url?, deleted?}], comment, commentImg:{url, note}|null, when, big, title, title_style }
  * big: 크게 보기(예약 관리 미리보기) — 사진은 원본, 영상은 재생 (영상 파일 자체가 무음)
+ * title: 영상 타이틀 (첫 영상 위에 영상 내내 · 세 플랫폼 공통, 2026-12-16)
  */
 export function threadsHtml(pv) {
   const media = pv.media || [];
   const single = media.length === 1;
-  const m = (a) => {
+  const m = (a, i) => {
     if (a.deleted) return '<div class="th-m th-gone"><span>지워진 미디어</span></div>';
     const inner = pv.big && a.asset_type === 'video' && a.url
       ? `<video src="${esc(a.url)}" ${a.thumb_url ? `poster="${esc(a.thumb_url)}"` : ''} playsinline controls preload="metadata"></video>`
       : `${a.thumb_url || (pv.big && a.url) ? `<img src="${esc(pv.big && a.asset_type !== 'video' && a.url ? a.url : a.thumb_url)}" alt="" loading="lazy">` : ''}${a.asset_type === 'video' ? '<span class="badge th-vid">▶ 영상</span>' : ''}`;
-    return `<div class="th-m" ${pv.big && a.asset_type === 'video' ? '' : `data-pv="${a.id}" data-type="${a.asset_type}" role="button" tabindex="0" title="크게 보기"`}>${inner}</div>`;
+    const title = i === 0 && a.asset_type === 'video' ? titleBox(pv.title, pv.title_style, a) : '';
+    return `<div class="th-m" ${pv.big && a.asset_type === 'video' ? '' : `data-pv="${a.id}" data-type="${a.asset_type}" role="button" tabindex="0" title="크게 보기"`}>${inner}${title}</div>`;
   };
   const text = pv.text || '';
   return `<div class="th-phone ${pv.big ? 'big' : ''}">

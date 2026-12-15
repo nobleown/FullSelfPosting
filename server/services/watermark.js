@@ -215,4 +215,4 @@ function reviewNote(info) {
   return `\n영상 ${POSITION_LABEL[info.position] || ''}의 반투명 문구 "${info.text}"는 판매자가 넣은 워터마크예요. 상품·영상 품질과 관계없으니 감점하거나 글자·자막 문제로 보지 마세요.`;
 }
 
-module.exports = { get, save, normalize, apply, layout, fontPx, textUnits, pickAuto, regionStats, fontFile, reviewNote, POSITIONS, POSITION_LABEL, SIZES, SIZE_LABEL, MAX_LEN };
+module.exports = { get, save, normalize, apply, layout, fontPx, textUnits, pickAuto, regionStats, fontFile, reviewNote, POSITIONS, POSITION_LABEL, SIZES, SIZE_LABEL, MAX_LEN, AUTO_CANDIDATES };

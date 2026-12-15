@@ -13,16 +13,21 @@ const social = require('./social');
 const igcaption = require('./igcaption');
 const reeltitle = require('./reeltitle');
 const reelhook = require('./reelhook');
+const videotitle = require('./videotitle');
 const { AppError } = require('../errors');
 const { logError } = require('./logs');
 
 /**
- * 인스타그램·페이스북 동시 게시 (사용자 요청 2026-12-15)
+ * 인스타그램·페이스북 동시 게시 (사용자 요청 2026-12-15, 미디어 통일 2026-12-16)
  * Threads 예약(publication_jobs) 하나에 플랫폼마다 platform_posts 한 줄이 붙는다.
  * 미디어·예약 시간·쿠팡 링크는 게시할 때 Threads 예약에서 그대로 읽어 온다 (예약 고치기·시간 변경이 자동으로 따라옴).
+ *  - 공통 영상: 세 플랫폼이 videotitle.js 가 만든 "타이틀을 영상 내내 넣은 사본" 하나를 같이 쓴다 (2026-12-16).
+ *  - 미디어 구성: 인스타그램은 영상만(릴스) · 스레드·페이스북은 영상 1 + 사진 1.
+ *    페이스북 페이지 API 는 한 게시물에 영상과 사진을 함께 올릴 수 없어서(Meta 제약), 영상은 게시물로 올리고
+ *    사진 1장은 첫 댓글에 사진으로 붙인다 (/comments attachment_url) — 링크는 그 댓글 본문에 그대로.
  *  - 페이스북 페이지: Threads 와 같은 본문 + 첫 댓글(쿠팡파트너스 링크·광고 표시)
- *  - 인스타그램: 인스타그램용 본문(고정 문구 + 프로필링크 번호) + 고정 댓글(키워드 DM 안내). 링크는 인포크(DM·프로필링크)로
- *    영상이 있으면 릴스(첫 영상, 시작 약 1초 동안 고른 위치·색·글꼴로 타이틀 — 인스타그램에만), 없으면 사진(여러 장이면 캐러셀 최대 10장, JPEG·인스타그램 비율로 맞춤)
+ *  - 인스타그램: 인스타그램용 본문(고정 문구 + 프로필링크 번호) + 고정 댓글. 링크는 인포크(DM·프로필링크)로
+ *    영상이 있으면 릴스, 없으면 사진(여러 장이면 캐러셀 최대 10장, JPEG·인스타그램 비율로 맞춤)
  * Threads 게시가 실패해도 다른 플랫폼은 따로 진행한다. Threads 예약을 취소하면 함께 취소된다.
  */
 const PLATFORMS = ['instagram', 'facebook'];
@@ -74,7 +79,7 @@ function prepare(ownerId, p, ids, targets = {}, { actually_used = false, hasAi =
       const caption = String(t.caption || '').replace(/\r\n?/g, '\n').trim();
       const v = igcaption.validate(caption, { actuallyUsed: !!actually_used, hasAi });
       if (!v.ok) throw new AppError(v.issues[0].code, { message: v.issues[0].message, detail: v.issues.slice(1).map((i) => i.message).join(' / ') || undefined });
-      // 릴스 첫 1초 타이틀: 문자열이면 그대로(빈 문자열 = 넣지 않음), 보내지 않으면 자동
+      // 영상 타이틀(세 플랫폼 공통): 문자열이면 그대로(빈 문자열 = 넣지 않음), 보내지 않으면 자동
       const videoTitle = typeof t.video_title === 'string' ? reeltitle.clean(t.video_title) : null;
       // 스타일(위치·색·글꼴): 보내지 않으면 이 계정에 마지막으로 쓴 스타일
       const titleStyle = t.video_title_style ? reeltitle.style(t.video_title_style, acct.settings?.reel_title_style) : null;
@@ -255,84 +260,46 @@ async function fbImage(post, a) {
   return igImage(post, a, false);
 }
 
-// ── 인스타그램 릴스 첫 1초 타이틀 ──
+// ── 공통 영상 타이틀 (스레드·페이스북·인스타그램 같은 영상, 영상 내내) ──
+const jobOf = (r) => db.one('SELECT * FROM publication_jobs WHERE id = ?', r?.publication_id) || r;
 /**
- * 넣을 타이틀 { title, source }: 직접 쓴 것('' = 넣지 않음) → 자동(AI가 지은 후킹 타이틀 → 본문 첫 줄이 짧으면 그 줄 → 상품명).
- * AI 타이틀이 상품명 나열이면(예전 규칙으로 지은 것) 건너뛴다. 상품명까지 내려오면 게시 전에 후킹 타이틀을 한 번 추천받는다 (ensureHookTitle).
+ * 넣을 타이틀 { title, source } — videotitle.info 와 같다.
+ * 직접 쓴 것('' = 넣지 않음) → AI가 지은 후킹 타이틀 → 인스타그램 본문 첫 줄(짧을 때) → 상품명
  */
-function reelTitleInfo(r) {
-  if (typeof r.video_title === 'string') return { title: reeltitle.clean(r.video_title), source: 'manual' };
-  const p = r.product_id ? db.one('SELECT title, draft FROM products WHERE id = ?', r.product_id) : null;
-  const d = db.J(p?.draft, {});
-  const ai = reeltitle.clean(d.ig?.reel_title || d.ig?.parts?.reel_title || '');
-  if (ai && !reelhook.nameLike(ai, p?.title || '')) return { title: ai, source: 'ai' };
-  const pub = settings.getSection('publishing');
-  const cap = reeltitle.fromCaption(r.caption, [pub.disclosure_text, pub.ai_label_text]);
-  if (cap) return { title: cap, source: 'caption' };
-  return { title: reeltitle.fromName(p?.title || ''), source: 'name' };
-}
+function reelTitleInfo(r) { return videotitle.info(jobOf(r), { ig: r?.platform === 'instagram' ? r : null }); }
 const reelTitleFor = (r) => reelTitleInfo(r).title;
 /** 상품명 타이틀이 될 참이면 후킹 타이틀을 한 번 추천받아 둔다 (실패해도 게시는 그대로). 반환: 새로 받았는지 */
 async function ensureHookTitle(post) {
+  const job = jobOf(post);
+  if (typeof post?.video_title === 'string' || typeof job?.video_title === 'string') return false; // 직접 쓴 타이틀은 그대로
   if (reelTitleInfo(post).source !== 'name') return false;
-  try { return await reelhook.ensureFor(post); } catch (e) { logError(post.owner_id, 'instagram', e, { platform_post_id: post.id, step: 'reel_title_hook' }); return false; }
+  try { return await reelhook.ensureFor(job); } catch (e) { logError(job?.owner_id, 'publish', e, { publication_id: job?.id, step: 'video_title_hook' }); return false; }
 }
-/** 타이틀 스타일: 예약에 고른 것 → 계정에 마지막으로 쓴 것 → 기본 */
-function reelStyleFor(r) {
-  const acct = r.account_id ? db.one('SELECT settings FROM social_accounts WHERE id = ?', r.account_id) : null;
-  const base = reeltitle.style(db.J(acct?.settings, {}).reel_title_style);
-  return r.video_title_style ? reeltitle.style(r.video_title_style, base) : base;
-}
+/** 타이틀 스타일: 인스타그램 계정에 마지막으로 쓴 것 → 예약에 고른 것 → 인스타그램 예약에 고른 것 → 기본 */
+function reelStyleFor(r) { return videotitle.styleFor(jobOf(r), { ig: r?.platform === 'instagram' ? r : null }); }
 /**
- * 인스타그램에 올릴 영상: 타이틀을 넣은 사본 (원본·Threads·페이스북 영상은 그대로).
- * 같은 영상·같은 타이틀·같은 스타일이면 만들어 둔 사본을 다시 쓴다. 반환 { id, title, style }
+ * 영상에 넣을 공통 타이틀 사본 (같은 영상·같은 타이틀·같은 스타일이면 만들어 둔 사본). 반환 { id, title, style }
+ * 2026-12-16: 인스타그램만이 아니라 세 플랫폼이 이 사본을 같이 쓴다 (영상 내내).
  */
-async function igVideo(post, video) {
-  const title = reelTitleFor(post);
-  if (!title) return { id: video.id, title: '' };
-  const st = reelStyleFor(post);
-  await assets.ensureSilent(video.id); // 무음 영상에서 만들어야 사본에도 원래 소리가 없음
-  const src = db.one('SELECT * FROM media_assets WHERE id = ?', video.id);
-  const h = require('node:crypto').createHash('sha256').update(`${title}\u0000${reeltitle.styleKey(st)}`).digest('hex').slice(0, 10);
-  const tag = `소재 #${src.id}(${String(src.file_hash || '').slice(0, 8)}) 인스타그램 첫 1초 타이틀 ${h}`;
-  const have = db.one("SELECT id FROM media_assets WHERE product_id = ? AND asset_type = 'video' AND deleted_at IS NULL AND rights_note LIKE ? ORDER BY id DESC LIMIT 1", src.product_id, `${tag}%`);
-  if (have) return { id: have.id, title, style: st };
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ig-reel-'));
-  try {
-    const out = path.join(dir, 'reel.mp4');
-    const made = await reeltitle.apply(assets.absPath(src.storage_key), out, title, st);
-    const j = await assets.saveBuffer({ ownerId: post.owner_id, productId: src.product_id, filePath: out, kind: src.kind || 'original_video', sourceType: src.source_type, sourceUrl: src.source_url,
-      rights: src.rights_status, rightsNote: `${tag} "${title.replace(/\n/g, ' ')}" [${reeltitle.styleKey(st)}${made?.font === 'fallback' ? ' 나눔글꼴' : ''}]${src.rights_note ? ` (원본: ${String(src.rights_note).slice(0, 120)})` : ''}`, aiGenerated: !!src.ai_generated, model: src.generation_model || null, allowDuplicate: true });
-    db.run('UPDATE media_assets SET include_in_post = 0 WHERE id = ? AND is_cover = 0', j.id);
-    console.log(`[instagram] 릴스 첫 1초 타이틀 사본 #${j.id} (소재 #${src.id}, ${reeltitle.styleKey(st)}${made?.font === 'fallback' ? ', 나눔 글꼴' : ''}): ${title.replace(/\n/g, ' / ')}`);
-    return { id: j.id, title, style: st };
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+async function titledVideo(post, video) {
+  const job = jobOf(post);
+  const v = await videotitle.videoFor(job, video, { ig: post?.platform === 'instagram' ? post : null });
+  if (!v) return { id: video.id, title: '' };
+  return { id: v.id, title: v.title, style: v.style };
 }
+/** 인스타그램 릴스에 쓸 영상 (옛 이름) — titledVideo 와 같다 */
+const igVideo = (post, video) => titledVideo({ ...post, platform: 'instagram' }, video);
 /** 게시 몇 시간 전에 미리 만들어 둠 (작업 루프, 한 번에 하나) — 게시 순간에 인코딩을 기다리지 않게 */
-async function prepareReels({ hours = 6, limit = 1 } = {}) {
-  const until = new Date(Date.now() + hours * 3600000).toISOString();
-  const rows = db.all(`SELECT pp.* FROM platform_posts pp JOIN publication_jobs pj ON pj.id = pp.publication_id
-      WHERE pp.platform = 'instagram' AND pp.status = 'scheduled' AND pp.platform_post_id IS NULL AND COALESCE(pp.scheduled_at, pj.scheduled_at) <= ? ORDER BY COALESCE(pp.scheduled_at, pj.scheduled_at) LIMIT 20`, until);
-  let made = 0;
-  for (const r of rows) {
-    if (made >= limit) break;
-    const post = decorate(r);
-    if (post.containers.reel) continue;
-    const job = db.one('SELECT * FROM publication_jobs WHERE id = ?', r.publication_id);
-    const m = job ? mediaPlan(job, r) : null;
-    if (m?.video && await ensureHookTitle(post)) Object.assign(post, decorate(r));
-    if (!m?.video || !post.reel_title) continue;
-    try { const v = await igVideo(post, m.video); if (v.id !== m.video.id) made++; } catch (e) { logError(r.owner_id, 'instagram', e, { platform_post_id: r.id, step: 'reel_title' }); }
-  }
-  return made;
-}
+const prepareTitles = (o) => videotitle.prepare(o);
+const prepareReels = (o) => prepareTitles(o); // 옛 이름
 
-/** 게시할 미디어 (Threads 예약에서, 이 플랫폼만 다시 올릴 때 고른 미디어가 있으면 그것): 영상이 있으면 첫 영상 하나, 아니면 사진들 */
+
+/** 게시할 미디어 (Threads 예약에서, 이 플랫폼만 다시 올릴 때 고른 미디어가 있으면 그것): 첫 영상 하나 + 사진들 */
 function mediaPlan(job, post = null) {
-  const ids = db.J(post?.media_asset_ids || job.media_asset_ids, []).map(Number);
+  const ids = videotitle.idsOf(post?.media_asset_ids || job.media_asset_ids);
   const rows = ids.map((id) => db.one('SELECT * FROM media_assets WHERE id = ? AND deleted_at IS NULL', id)).filter(Boolean);
   const video = rows.find((a) => a.asset_type === 'video');
-  return { video: video || null, images: rows.filter((a) => a.asset_type === 'image'), total: ids.length };
+  return { video: video || null, images: rows.filter((a) => a.asset_type === 'image'), ids: rows.map((a) => a.id), total: ids.length };
 }
 
 // ── 게시 ──
@@ -349,11 +316,11 @@ async function igPublish(post, job, acct) {
   if (m.video) {
     if (!c.reel) {
       try { await assets.ensureSilent(m.video.id); } catch (e) { throw new AppError('FILE_CORRUPT', { message: `영상 #${m.video.id}을 무음 영상으로 바꾸지 못했어요.`, detail: e.detail || e.message }); }
-      // 첫 1초 타이틀을 넣은 사본으로 (만들지 못하면 원본으로 올리고 이유를 남김)
+      // 공통 영상: 타이틀을 영상 내내 넣은 사본으로 (스레드·페이스북과 같은 영상). 만들지 못하면 원본으로 올리고 이유를 남김
       let use = m.video.id;
       await ensureHookTitle(post);
-      try { const v = await igVideo(post, m.video); use = v.id; c.reel_title = v.title || ''; if (v.style) c.reel_title_style = v.style; delete c.title_error; } catch (e) { c.title_error = e.message || '타이틀을 넣지 못했어요'; logError(owner, 'instagram', e, { platform_post_id: post.id, step: 'reel_title' }); }
-      c.reel_asset = use;
+      try { const v = await titledVideo(post, m.video); use = v.id; c.reel_title = v.title || ''; if (v.style) c.reel_title_style = v.style; delete c.title_error; } catch (e) { c.title_error = e.message || '타이틀을 넣지 못했어요'; logError(owner, 'instagram', e, { platform_post_id: post.id, step: 'video_title' }); }
+      c.reel_asset = use; // 영상 1개만 (인스타그램은 사진을 섞지 않음)
       c.reel = await ig.createContainer(owner, acct, { media_type: 'REELS', video_url: mediaUrl(use), caption: post.caption, share_to_feed: 'true' });
       c.next_check = later(COMMENT.checkMs);
       setState(post.id, { containers: c, status: 'waiting_media' });
@@ -410,15 +377,26 @@ async function fbPublish(post, job, acct) {
   const c = post.containers;
   const m = mediaPlan(job, post);
   const text = post.post_text || job.post_text; // 페이스북만 다시 올리며 고친 본문이 있으면 그것
+  if (!m.video) delete c.fb_comment_image; // 영상이 아니면 사진이 게시물 본문에 그대로 들어간다
   const clear = () => require('./reupload').removeOld('facebook', post, acct); // 다시 올리기: 게시 직전에 예전 게시물 삭제
   let step = 'prepare'; // prepare → upload(올리지 않은 사진 올리기) → post(게시 요청)
   let id;
   try {
     if (m.video) {
       try { await assets.ensureSilent(m.video.id); } catch (e) { throw new AppError('FILE_CORRUPT', { message: `영상 #${m.video.id}을 무음 영상으로 바꾸지 못했어요.`, detail: e.detail || e.message }); }
+      // 공통 영상: 타이틀을 영상 내내 넣은 사본 (스레드·인스타그램과 같은 영상)
+      let use = m.video.id;
+      try { const v = await titledVideo(post, m.video); use = v.id; } catch (e) { c.title_error = e.message || '타이틀을 넣지 못했어요'; logError(owner, 'facebook', e, { platform_post_id: post.id, step: 'video_title' }); }
+      // 페이스북 페이지 API 는 한 게시물에 영상과 사진을 함께 올릴 수 없어요 (Meta 제약: 한 게시물은 영상 1개 또는 사진들).
+      // → 영상은 게시물로 올리고, 고른 첫 사진 1장은 첫 댓글에 사진으로 붙인다 (/comments attachment_url — 링크는 댓글 본문 그대로).
+      const img = m.images[0];
+      if (img) {
+        try { c.fb_comment_image = await fbImage(post, img); } catch (e) { delete c.fb_comment_image; logError(owner, 'facebook', e, { platform_post_id: post.id, step: 'fb_comment_image' }); }
+      }
+      setState(post.id, { containers: c });
       await clear();
       step = 'post';
-      id = await fb.postVideo(owner, acct, mediaUrl(m.video.id), text);
+      id = await fb.postVideo(owner, acct, mediaUrl(use), text);
     } else if (m.images.length === 1) {
       const use = await fbImage(post, m.images[0]);
       await clear();
@@ -464,7 +442,9 @@ async function doComment(post, acct) {
   const c = post.containers;
   if (c.comment_next && Date.now() < Date.parse(c.comment_next)) return;
   try {
-    const id = post.platform === 'instagram' ? await ig.comment(post.owner_id, acct, post.platform_post_id, text) : await fb.comment(post.owner_id, acct, post.platform_post_id, text);
+    // 페이스북 영상 게시물은 고른 사진 1장을 첫 댓글에 사진으로 붙인다 (본문 글 게시물은 사진이 본문에 그대로)
+    const attach = post.platform === 'facebook' && post.containers?.fb_comment_image ? { attachmentUrl: mediaUrl(post.containers.fb_comment_image) } : {};
+    const id = post.platform === 'instagram' ? await ig.comment(post.owner_id, acct, post.platform_post_id, text) : await fb.comment(post.owner_id, acct, post.platform_post_id, text, attach);
     setState(post.id, { comment_id: id, status: 'published', last_error_code: null, last_error_message: null });
   } catch (e) {
     logError(post.owner_id, 'publish', e, { platform_post_id: post.id, platform: post.platform, step: 'comment', tries: (c.comment_tries || 0) + 1 });
@@ -597,4 +577,4 @@ function inpockDone(ownerId, id, done = true) {
   return inpockItem(db.one('SELECT * FROM platform_posts WHERE id = ?', id));
 }
 
-module.exports = { PLATFORMS, STATUS_LABEL, COMMENT, reelTitleFor, igVideo, prepareReels, prepare, create, updateFor, editCaption, childrenOf, cancelFor, resetFor, cancel, retry, resolveVerify, process, tick, igImage, mediaPlan, inpockList, inpockItem, inpockDone, inpockImage, fillTitles, setTitle, regenTitle, getOwned, decorate };
+module.exports = { PLATFORMS, STATUS_LABEL, COMMENT, reelTitleFor, titledVideo, igVideo, prepareTitles, prepareReels, prepare, create, updateFor, editCaption, childrenOf, cancelFor, resetFor, cancel, retry, resolveVerify, process, tick, igImage, mediaPlan, inpockList, inpockItem, inpockDone, inpockImage, fillTitles, setTitle, regenTitle, getOwned, decorate };

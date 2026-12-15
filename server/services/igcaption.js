@@ -50,6 +50,56 @@ const MAX_CAPTION = 2200; // 인스타그램 캡션 한도
 const CHECK = '✅'; // 체크리스트 기호
 const MAX_TAGS = 5;
 
+// ── 첫 줄(hook) 끝 이모지 1개 (사용자 요청 2026-12-16: USER_EXAMPLE 처럼) ──
+// 이미 있으면 그대로 (중복으로 붙이지 않음, 여러 개면 첫 하나만), 없으면 상품·문맥에 어울리는 것 1개.
+const EMOJI_END = /[\p{Extended_Pictographic}\uFE0F\u200D\u{1F3FB}-\u{1F3FF}]+$/u;
+const EMOJI_ONE = /\p{Extended_Pictographic}\uFE0F?(?:\u200D\p{Extended_Pictographic}\uFE0F?)*/gu;
+const PUNCT_END = /[.!?~…,，、]+$/u;
+/** 문맥 단어 → 이모지 (앞에 있는 것부터. 너무 특별하지 않은 것은 뒤로) */
+const EMOJI_HINTS = [
+  { emoji: '🔌', words: ['충전', '케이블', '콘센트', 'usb', '전원', '멀티탭', '어댑터'] },
+  { emoji: '🧊', words: ['냉장고', '냉동', '식품 보관'] },
+  { emoji: '🧼', words: ['욕실', '샤워', '배수', '청소', '곰팡이', '변기', '수전', '거품'] },
+  { emoji: '🍳', words: ['주방', '조리', '프라이팬', '냄비', '설거지', '식기', '도마', '수세미'] },
+  { emoji: '👕', words: ['빨래', '세탁', '건조', '빨래집게', '실내화', '슬리퍼', '양말'] },
+  { emoji: '🛋️', words: ['소파', '소파베드', '침대', '이불', '매트', '쿠션', '거실'] },
+  { emoji: '🐾', words: ['강아지', '고양이', '반려', '펫', '털'] },
+  { emoji: '⛺', words: ['캠핑', '텐트', '차박', '야외'] },
+  { emoji: '💡', words: ['조명', '램프', '무드등', '밝기'] },
+  { emoji: '🧴', words: ['각질', '피부', '세정', '글러브', '보습', '화장'] },
+  { emoji: '👶', words: ['아기', '유아', '육아', '아이 방'] },
+  { emoji: '🔦', words: ['랜턴', '라디오', '비상', '손전등'] },
+  { emoji: '🪛', words: ['드라이버', '나사', '조립', '설치'] },
+  { emoji: '🌿', words: ['화분', '식물', '정원', '베란다'] },
+  { emoji: '🥤', words: ['텀블러', '물병', '음료', '컵'] },
+  { emoji: '🖥️', words: ['모니터', '노트북', '책상', '데스크'] },
+  { emoji: '🚗', words: ['차량', '자동차', '세차', '운전'] },
+  { emoji: '🧺', words: ['선반', '수납', '정리', '거치', '바구니', '행거', '서랍'] },
+];
+/** 문맥(상품명·특징·해시태그 등)에 어울리는 이모지 1개. 모르면 ✨ */
+function pickEmoji(context) {
+  const t = String(context || '').toLowerCase();
+  for (const h of EMOJI_HINTS) if (h.words.some((w) => t.includes(w))) return h.emoji;
+  return '✨';
+}
+/**
+ * 첫 줄(hook) 끝에 이모지 1개: 이미 있으면 그대로(중복금지, 여러 개면 첫 하나만), 없으면 문맥에 맞는 것 1개.
+ * 영상 타이틀(videotitle)은 이모지를 빼고 그리므로 영상과 본문이 같이 자연스럽다.
+ */
+function withHookEmoji(hook, context = '') {
+  const t = String(hook ?? '').replace(/\s+$/u, '');
+  if (!t) return '';
+  const tail = t.match(PUNCT_END)?.[0] || '';
+  const end = tail ? t.slice(0, t.length - tail.length) : t;
+  const m = end.match(EMOJI_END);
+  if (m) {
+    const one = m[0].match(EMOJI_ONE) || [];
+    if (one.length <= 1) return t; // 이미 이모지 1개 → 그대로
+    return `${end.slice(0, end.length - m[0].length)}${one[0]}${tail}`; // 여러 개 → 첫 하나만
+  }
+  return `${t} ${pickEmoji(context || t)}`;
+}
+
 // ── 최근 인스타그램 쇼핑 글 흐름 (수집한 글에서, 12시간마다) ──
 const IG_ENGAGE_SQL = '(COALESCE(like_count,0) + 3*COALESCE(reply_count,0) + 4*COALESCE(share_count,0) + 2*COALESCE(save_count,0))';
 const BRIEF_MIN = 6;
@@ -130,9 +180,11 @@ function assemble(parts, s, { linkNo = null, disclosure = '', aiLabel = '' } = {
   const block = fill(s.body_block, s, linkNo);
   const tags = [...new Set((parts.hashtags || []).map(tag).filter((x) => x.length > 1))].slice(0, MAX_TAGS);
   const notice = [disclosure, aiLabel].filter(Boolean).join('\n');
+  // 첫 줄 끝 이모지 1개 (문맥: 첫 줄 + 특징·체크리스트·해시태그)
+  const hook = withHookEmoji(parts.hook, [parts.hook, ...(parts.features || []), ...(parts.checklist || []), ...(parts.hashtags || [])].join(' '));
   const out = [
     s.disclosure === 'top' && notice ? notice : '',
-    parts.hook,
+    hook,
     block,
     parts.empathy,
     parts.intro,
@@ -232,7 +284,7 @@ function normalize(j) {
     hook: clean(j?.hook, 120), empathy: clean(j?.empathy, 200), intro: clean(j?.intro, 200),
     features: arr(j?.features, 4, 200), checklist: arr(j?.checklist, 5, 40).map((x) => x.replace(/^[✔️✅☑️\s-]+/u, '')),
     closing: clean(j?.closing, 160), hashtags: arr(j?.hashtags, MAX_TAGS, 30).map((x) => x.replace(/\s+/g, '')),
-    // 릴스 첫 1초 타이틀: 후킹형 후보 (상품명 나열·과장은 generate 에서 reelhook.pick 으로 거름)
+    // 영상 타이틀: 후킹형 후보 (상품명 나열·과장은 generate 에서 reelhook.pick 으로 거름)
     reel_titles: (Array.isArray(j?.reel_titles) ? j.reel_titles : []).map((x) => ({ text: require('./reeltitle').clean(typeof x === 'string' ? x : x?.text), type: x?.type || '' })).filter((x) => x.text).slice(0, 5),
     reel_title: require('./reeltitle').clean(j?.reel_title || (Array.isArray(j?.reel_titles) ? (typeof j.reel_titles[0] === 'string' ? j.reel_titles[0] : j.reel_titles[0]?.text) : '')),
   };
@@ -244,6 +296,8 @@ function checkParts(parts, { actuallyUsed, s }) {
   const body = [parts.hook, parts.empathy, parts.intro, ...parts.features, ...parts.checklist, parts.closing, parts.reel_title || ''].join('\n');
   const issues = [];
   if (!parts.hook) issues.push('첫 줄이 비어 있어요');
+  // 첫 줄 끝 이모지 1개 (2026-12-16): 없으면 붙이고(assemble), 이렇게 모델에게도 한 번 더 알려 준다
+  if (parts.hook && !EMOJI_END.test(parts.hook.trim())) issues.push('첫 줄 끝에 어울리는 이모지 1개 (예: 🧺·🔌·🧼)');
   if (parts.features.length < 2) issues.push('특징 문단이 2개보다 적어요');
   if (parts.checklist.length < 3) issues.push('체크리스트가 3개보다 적어요');
   if (/https?:\/\/|www\./i.test(body)) issues.push('링크를 넣지 마세요');
@@ -299,14 +353,14 @@ async function generate(ownerId, productId, { account_id, actually_used = false,
     '[구성 — 아래 사용자 예시(최근 인기 쇼핑 인스타그램 본문)의 순서·리듬·말투를 우선 따르기. 문장·표현은 그대로 가져오지 않기]',
     USER_EXAMPLE,
     '',
-    '- hook: 더보기 전에 보이는 첫 줄 1~2문장. "~했을 뿐인데 ~가 이렇게 달라지네요"처럼 작은 변화·전후 대비로 궁금하게, 끝에 이모지 1~2개.',
+    '- hook: 더보기 전에 보이는 첫 줄 1~2문장. "~했을 뿐인데 ~가 이렇게 달라지네요"처럼 작은 변화·전후 대비로 궁금하게, 맨 끝에 이모지 1개 (상품·쓰임새에 어울리는 것).',
     '- empathy: 누구나 겪는 불편 2줄 ("~잖아요"로 공감), 끝에 이모지 1개.',
     '- intro: "이 ○○는" 으로 시작해 무엇을 해 주는지 1~2줄.',
     '- features: 쓰임새·구조·장점 문단 2~4개. 문단마다 1~2줄, 줄바꿈은 \\n, 문단 끝에 어울리는 이모지 0~1개.',
     '- checklist: 핵심 장점 4~5개, 각 20자 이내 명사형 (✅ 기호는 서버가 붙임).',
     '- closing: "~고민이었다면 ~눈여겨보셔도 좋겠어요"처럼 권유가 아닌 공감형 마무리 1~2줄, 이모지 1개.',
     `- hashtags: 상품·쓰임새 해시태그 ${MAX_TAGS}개 이하 (# 없이 단어만, 띄어쓰기 없이).`,
-    '- reel_titles: 릴스 영상 첫 1초 타이틀 후보 3개 [{ text, type }] — 아래 [릴스 첫 1초 타이틀] 규칙대로, hook 문장을 그대로 쓰지 않기.',
+    '- reel_titles: 영상 위에 계속 띄울 타이틀 후보 3개 [{ text, type }] — 아래 [영상 타이틀] 규칙대로, hook 문장을 그대로 쓰지 않기.',
     '',
     actually_used ? '[작성자가 실제로 써 봤어요] 겪은 일을 1인칭으로 써도 돼요. 기간·횟수 같은 숫자는 [꼭 강조할 포인트]에 적힌 것만.'
       : '[작성자는 아직 안 써 봤어요 — 공정위 추천·보증 심사지침] "써 보니"·"샀는데"·"사용해 보니"·"우리 집에 두니" 처럼 써 본 경험으로 쓰지 말고, 상품 설명·쓰임새 소개로만.',
@@ -328,12 +382,14 @@ async function generate(ownerId, productId, { account_id, actually_used = false,
   let r = await callModel(ownerId, provider, { system, prompt });
   let cost = r.krw;
   const hookTitles = (pt) => { const t = require('./reelhook').pick(pt.reel_titles.length ? pt.reel_titles : [pt.reel_title], { name: facts.name, actuallyUsed: !!actually_used }); return { ...pt, reel_titles: t, reel_title: t[0]?.text || '' }; };
-  let parts = hookTitles(normalize(r.json));
+  // 첫 줄 끝 이모지 1개 (서버가 문맥에 맞게 채움 — 모델이 빠뜨려도 항상 붙는다)
+  const withEmoji = (pt) => ({ ...pt, hook: withHookEmoji(pt.hook, [facts.name, pt.hook, ...pt.features, ...pt.hashtags].join(' ')) });
+  let parts = withEmoji(hookTitles(normalize(r.json)));
   let issues = checkParts(parts, { actuallyUsed: !!actually_used, s });
   if (issues.length) {
     const r2 = await callModel(ownerId, provider, { system, prompt: `${prompt}\n\n아래 초안의 문제를 고쳐 다시 쓰세요: ${issues.join(' / ')}\n초안: ${JSON.stringify(parts)}` });
     cost += r2.krw;
-    const parts2 = hookTitles(normalize(r2.json));
+    const parts2 = withEmoji(hookTitles(normalize(r2.json)));
     const issues2 = checkParts(parts2, { actuallyUsed: !!actually_used, s });
     if (issues2.length <= issues.length) { parts = parts2; issues = issues2; r = r2; }
   }
@@ -438,4 +494,4 @@ async function linkTitle(ownerId, productId, { caption = '' } = {}) {
   }
 }
 
-module.exports = { USER_EXAMPLE, MAX_CAPTION, MAX_TAGS, TITLE_MAX, getBrief, ensureBrief, analyzeBrief, fill, linkNoText, setLinkNo, upgradeOldBlocks, upgradeStoredBlocks, cleanLinkTitle, titleFromName, linkTitle, assemble, commentText, generate, build, validate, checkParts, normalize };
+module.exports = { USER_EXAMPLE, MAX_CAPTION, MAX_TAGS, TITLE_MAX, getBrief, ensureBrief, analyzeBrief, fill, linkNoText, setLinkNo, upgradeOldBlocks, upgradeStoredBlocks, cleanLinkTitle, titleFromName, linkTitle, assemble, commentText, generate, build, validate, checkParts, normalize, withHookEmoji, pickEmoji, EMOJI_HINTS };

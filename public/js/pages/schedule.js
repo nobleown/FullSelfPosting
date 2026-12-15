@@ -1,6 +1,6 @@
 import { api, esc, linkNoText, dt, errorBox, busy, toast, empty, statusBadge, confirmBox, modal, toKstInput, fromKstInput, timeDial, timeSuggestions } from '../core.js';
 import { threadsHtml, bindPreviewMedia } from '../threadsPreview.js';
-import { igHtml, fbHtml, bindSocialPreview } from '../socialPreview.js';
+import { igHtml, fbHtml, bindSocialPreview, videoPlusOne } from '../socialPreview.js';
 import { normStyle, styleControls, bindStyleControls, hookTitleRow, bindHookTitleRow } from '../reelStyle.js';
 
 const EDIT_BTNS = [['media', '미디어 변경'], ['post', '본문 변경'], ['comment', '댓글 변경'], ['link', '쿠팡 링크 변경']];
@@ -349,9 +349,9 @@ async function openReupload(id, pre, reload) {
     const when = st.when === 'now' ? '방금' : '예약';
     const col = (label, inner) => `<div class="pv3-col"><div class="pv3-label">${label}</div>${inner}</div>`;
     const cols = [];
-    if (sel.has('threads')) cols.push(col('🧵 스레드', threadsHtml({ username: P.threads.username, text: st.th_post, media: mediaFor('threads'), comment: st.th_comment, when, big: true })));
+    if (sel.has('threads')) cols.push(col('🧵 스레드', threadsHtml({ username: P.threads.username, text: st.th_post, media: videoPlusOne(mediaFor('threads')), comment: st.th_comment, when, big: true, title: P.threads.reel_title || ig0?.reel_title || '', title_style: normStyle(ig0?.reel_title_style) })));
     if (sel.has('instagram')) cols.push(col('📸 인스타그램', igHtml({ username: ig0.username, caption: st.ig_caption.replace(/\{번호\}/g, linkNoText(ig0.link_no)), comment: ig0.comment_text, media: mediaFor('instagram'), when, big: true, title: igTitle(), title_style: st.ig_style })));
-    if (sel.has('facebook')) cols.push(col('📘 페이스북', fbHtml({ page: P.facebook.username, text: st.fb_post, comment: sel.has('threads') ? st.th_comment : P.threads.comment_text, media: mediaFor('facebook'), when, big: true })));
+    if (sel.has('facebook')) cols.push(col('📘 페이스북', fbHtml({ page: P.facebook.username, text: st.fb_post, comment: sel.has('threads') ? st.th_comment : P.threads.comment_text, media: videoPlusOne(mediaFor('facebook')), when, big: true, title: P.facebook.reel_title || ig0?.reel_title || '', title_style: normStyle(ig0?.reel_title_style), commentImg: (() => { const v = mediaFor('facebook').some((a) => a.asset_type === 'video'); const img = mediaFor('facebook').find((a) => a.asset_type === 'image'); return v && img ? { url: img.thumb_url, note: '페이스북은 한 게시물에 영상과 사진을 함께 올릴 수 없어서, 이 사진은 첫 댓글에 붙어요' } : null; })() })));
     el.innerHTML = cols.length ? `<div class="pv3" style="margin-top:14px">${cols.join('')}</div><div class="hint" style="margin-top:6px">실제 화면과 글꼴·여백은 조금 다를 수 있어요.</div>` : '';
     bindSocialPreview(el);
     bindPreviewMedia(el);
@@ -375,7 +375,7 @@ async function openReupload(id, pre, reload) {
         <div class="field" style="margin-bottom:0"><label>첫 댓글 <span class="hint">[광고] 표시·쿠팡 링크·공정위 문구는 그대로 두세요</span></label><textarea class="input" data-k="th_comment" style="min-height:100px">${esc(st.th_comment)}</textarea></div></div>` : ''}
       ${ig ? `<div class="card" style="margin-bottom:10px"><b>📸 인스타그램</b> <span class="hint">프로필링크 ${linkNoText(ig0.link_no)}번 그대로 (인포크 등록도 그대로)</span>
         <div class="field" style="margin-top:8px"><label>본문 <span class="hint" id="cIg"></span></label><textarea class="input" data-k="ig_caption" style="min-height:200px">${esc(st.ig_caption)}</textarea></div>
-        ${hasVideo() ? `<div class="field"><label class="row" style="gap:6px"><input type="checkbox" data-k="ig_title_on" ${st.ig_title_on ? 'checked' : ''}> 영상 첫 1초 타이틀 (띠 없이 윤곽선)</label>${st.ig_title_on ? `<textarea class="input" data-k="ig_title" rows="2" maxlength="40" placeholder="비우면 자동: ${esc(ig0.reel_title || '')}">${esc(st.ig_title)}</textarea>${hookTitleRow(st.ig_titles, st.ig_title.trim() || ig0.reel_title || '', { busy: st.ig_sug, err: st.ig_sug_err })}${styleControls(st.ig_style)}` : ''}</div>` : ''}
+        ${hasVideo() ? `<div class="field"><label class="row" style="gap:6px"><input type="checkbox" data-k="ig_title_on" ${st.ig_title_on ? 'checked' : ''}> 🎬 영상 타이틀 (인스타그램 릴스 · 영상 내내)</label>${st.ig_title_on ? `<textarea class="input" data-k="ig_title" rows="2" maxlength="40" placeholder="비우면 자동: ${esc(ig0.reel_title || '')}">${esc(st.ig_title)}</textarea>${hookTitleRow(st.ig_titles, st.ig_title.trim() || ig0.reel_title || '', { busy: st.ig_sug, err: st.ig_sug_err })}${styleControls(st.ig_style)}` : ''}<div class="hint">스레드·페이스북은 예약의 공통 타이틀을 그대로 써요 (여기서 고친 타이틀은 인스타그램 릴스에만).</div></div>` : ''}
         <label class="row hint" style="gap:6px"><input type="checkbox" data-k="ig_manual" ${st.ig_manual ? 'checked' : ''}> 인스타그램 앱에서 예전 게시물을 이미 지웠어요 (자동 삭제를 건너뛰어요)</label>
         <div class="hint" style="margin-top:4px">인스타그램은 API로 게시물을 지우지 못할 수 있어요. 그러면 올리기 전에 멈추고 "앱에서 지웠어요 · 올리기" 버튼이 생겨요.</div></div>` : ''}
       ${sel.has('facebook') ? `<div class="card" style="margin-bottom:10px"><b>📘 페이스북</b> <span class="hint">첫 댓글은 Threads 첫 댓글(쿠팡 링크) 그대로</span>
@@ -474,7 +474,7 @@ async function openPreview(id) {
     <div class="hint" style="margin-top:10px">실제 Threads 화면과 글꼴·여백은 조금 다를 수 있어요. 사진을 누르면 크게 봐요. 영상은 소리 트랙까지 무음인 영상으로 올라가요.${pv.permalink ? ` · <a href="${esc(pv.permalink)}" target="_blank" rel="noopener">실제 게시물 열기 ↗</a>` : ''}</div>
     <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn" data-close>닫기</button></div>`, { cls: kids.length ? 'preview-modal wide3' : 'preview-modal' });
   const box = m.el.querySelector('#pvBox');
-  const th = threadsHtml({ username: pv.username, text: pv.post_text, media: pv.media, comment: pv.comment_text, commentImg: pv.comment_image, when, big: true });
+  const th = threadsHtml({ username: pv.username, text: pv.post_text, media: videoPlusOne(pv.platform_media?.threads || pv.media), comment: pv.comment_text, commentImg: pv.comment_image, when, big: true, title: pv.video_title, title_style: pv.video_title_style });
   if (!kids.length) box.innerHTML = th;
   else {
     // 함께 올리는 인스타그램·페이스북도 나란히 (모바일은 옆으로 넘겨 보기)
@@ -482,12 +482,15 @@ async function openPreview(id) {
     const ig = kids.find((k) => k.platform === 'instagram');
     const fb = kids.find((k) => k.platform === 'facebook');
     const st = (k) => ` ${statusBadge(k.status, k.status_label)}${k.permalink ? ` <a href="${esc(k.permalink)}" target="_blank" rel="noopener">게시물 ↗</a>` : ''}`;
+    const fbMedia = videoPlusOne(fb?.media || pv.platform_media?.facebook || pv.media);
+    const fbImg = fbMedia.find((a) => a.asset_type === 'image');
+    const fbCmt = fbMedia.some((a) => a.asset_type === 'video') && fbImg ? { url: fbImg.thumb_url, note: '페이스북은 한 게시물에 영상과 사진을 함께 올릴 수 없어서, 이 사진은 첫 댓글에 붙어요' } : null;
     box.innerHTML = [
       col(`🧵 스레드 ${statusBadge(pv.status, pv.status_label)}`, th),
       ig ? col(`📸 인스타그램 <span class="faint">${esc(ig.account_label || (ig.account_username ? `@${ig.account_username}` : ig.account_name || ''))}${ig.link_no ? ` · 프로필링크 ${linkNoText(ig.link_no)}` : ''}</span>${st(ig)}`,
-        igHtml({ username: ig.account_username || ig.account_name, caption: ig.caption, comment: ig.comment_text, media: ig.media || pv.media, when, big: true, title: ig.reel_title, title_style: ig.reel_title_style })) : '',
+        igHtml({ username: ig.account_username || ig.account_name, caption: ig.caption, comment: ig.comment_text, media: ig.media || pv.platform_media?.instagram || pv.media, when, big: true, title: ig.reel_title, title_style: ig.reel_title_style })) : '',
       fb ? col(`📘 페이스북 <span class="faint">${esc(fb.account_label || fb.account_name || '')}</span>${st(fb)}`,
-        fbHtml({ page: fb.account_name || fb.account_label, text: fb.post_text || pv.post_text, comment: pv.comment_text, media: fb.media || pv.media, when, big: true })) : '',
+        fbHtml({ page: fb.account_name || fb.account_label, text: fb.post_text || pv.post_text, comment: pv.comment_text, media: fbMedia, when, big: true, title: pv.video_title, title_style: pv.video_title_style, commentImg: fbCmt })) : '',
     ].join('');
     bindSocialPreview(box);
   }

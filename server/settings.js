@@ -24,7 +24,7 @@ const DEFAULTS = {
     gemini_call_krw: 2,          // Gemini 분석/검수 1회 추정 비용
     gemini_search_krw: 2,        // Gemini 웹 검색(그라운딩) 1회 추정 비용 — 무료 한도 초과 시 약 53원/회로 조정
     reverse_vision_krw: 6,       // Google Cloud Vision 웹 감지(이미지 역검색) 1회 — 월 1,000회 무료, 이후 1,000회당 약 $3.5
-    reverse_serpapi_krw: 23,     // SerpApi Google Lens 1회 — 요금제에 따라 다름(예: $75/5,000회)
+    reverse_serpapi_krw: 0,      // SerpApi Google Lens 1회 — 무료 요금제(월 250회) 기준 0원. 유료 요금제로 바꾸면 1회 비용으로 다시 설정
     ffmpeg_job_krw: 1,           // 편집 변동 연산비
     storage_job_krw: 1,          // 저장/전송 변동비
     clip_cap_krw: 0,             // 시연 영상 1개 상한 (0 = 따로 두지 않음: 스레드 남은 한도 안에서만). 0보다 크면 영상은 스레드 한도와 따로 계산 (최대 1000)

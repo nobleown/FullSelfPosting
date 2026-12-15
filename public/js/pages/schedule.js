@@ -39,7 +39,7 @@ export async function render({ el, setTitle }) {
     const list = groups[filter] || [];
     el.innerHTML = `
       <div class="page-head"><div><h1>예약 관리</h1><p>모든 시간은 한국 표준시(KST) 기준입니다. 게시 실패 시 파일과 컨테이너를 보존하고 중복 게시 없이 재시도합니다.</p></div><a class="btn" href="#/daily">자동 일상글 →</a></div>
-      ${activeTodo ? `<div class="alert warn" style="margin-bottom:12px"><div class="row between" style="gap:8px;flex-wrap:wrap"><span><b>인포크 미등록 예약 ${activeTodo}건</b> · 인스타그램 릴스 발행 전 인포크에 프로필링크를 등록해야 댓글 DM과 링크 전환이 연결돼요.</span>${filter === 'inpock' ? '' : '<button class="btn sm primary" id="goInpock">인포크 등록할 것 보기 →</button>'}</div></div>` : ''}
+      ${activeTodo ? `<div class="alert warn" style="margin-bottom:12px"><div class="row between" style="gap:8px;flex-wrap:wrap"><span><b>인포크 미등록 예약 ${activeTodo}건</b> · 인스타그램 글이 올라가기 전에 인포크에 같은 번호로 링크를 등록해야 프로필링크로 들어온 분이 제품을 찾을 수 있어요.</span>${filter === 'inpock' ? '' : '<button class="btn sm primary" id="goInpock">인포크 등록할 것 보기 →</button>'}</div></div>` : ''}
       <div class="tabs"><button data-f="active" class="${filter === 'active' ? 'active' : ''}">예약·진행 (${groups.active.length})</button>
         <button data-f="attention" class="${filter === 'attention' ? 'active' : ''}">확인 필요 (${groups.attention.length})</button>
         <button data-f="done" class="${filter === 'done' ? 'active' : ''}">완료·취소 (${groups.done.length})</button>

@@ -2,6 +2,7 @@
 import { api, esc, linkNoText, dt, ago, n, won, errorBox, busy, toast, modal, confirmBox, debounce, empty, icon, statusBadge, toKstInput, fromKstInput, timeDial, timeSuggestions } from '../core.js';
 import { watermarkPanel, watermarkNote } from '../watermark.js';
 import { threadsHtml, bindPreviewMedia, openMedia } from '../threadsPreview.js';
+import { igHtml, fbHtml, bindSocialPreview } from '../socialPreview.js';
 
 const BASE_STEPS = [
   { id: 'discover', label: '상품 발견' },
@@ -1874,6 +1875,9 @@ async function stepPublish(env) {
       <dl class="kv"><dt>게시 계정</dt><dd id="accName">${esc(accName())}</dd><dt>상품</dt><dd>${esc(p().matched?.name || p().title)}</dd><dt>미디어</dt><dd>${media.length}개 ${media.filter((a) => a.ai_generated).length ? `(AI ${media.filter((a) => a.ai_generated).length}개)` : ''}</dd>
         <dt>첫 댓글</dt><dd>${d.comment_text ? '파트너스 링크·공정위 문구 포함' : '없음'}</dd></dl></div>
     <div class="card" id="xpost"></div>
+    <div class="card"><div class="card-head"><div><h2>올라갈 모습 미리보기</h2><div class="hint">스레드 · 인스타그램 · 페이스북에 이렇게 올라가요. 사진을 누르면 크게 보고, 접힌 글을 누르면 펼쳐져요. 실제 화면과 글꼴·여백은 조금 다를 수 있어요.</div></div></div>
+      <div class="hint pv3-swipe">옆으로 넘기면 인스타그램 · 페이스북 미리보기도 있어요 →</div>
+      <div class="pv3" id="pv3"></div></div>
     ${pending.length ? `<div class="alert warn" style="margin-bottom:12px"><b>이 상품은 이미 예약돼 있어요.</b> 여기서 새로 예약하면 같은 상품 글이 하나 더 올라가요. 내용을 바꾸려면 그 예약을 고치세요.
       <div class="stack" style="gap:6px;margin-top:8px">${pending.map((x) => `<div class="row between" style="gap:8px"><span class="num">${esc(dt(x.scheduled_at))} KST ${statusBadge(x.publication_status, x.status_label)}</span><button type="button" class="btn sm primary" data-edit-job="${x.id}">이 예약을 지금 글로 고치기</button></div>`).join('')}</div></div>` : ''}
     <div class="card"><div class="card-head"><h2>${ej ? '예약 시각 (KST)' : '발행 예정 시각 (KST)'}</h2></div>
@@ -1887,7 +1891,27 @@ async function stepPublish(env) {
       <div id="out" style="margin-top:10px"></div></div>
     ${pubs.length ? `<div class="card"><div class="card-head"><h2>이 상품의 발행 기록</h2><a class="btn sm" href="#/schedule">예약 관리</a></div><div class="stack">${pubs.map((x) => `<div class="row between"><span class="num">${dt(x.scheduled_at)}</span>${statusBadge(x.publication_status, x.status_label)}${x.permalink ? `<a href="${esc(x.permalink)}" target="_blank" rel="noopener">게시물 ↗</a>` : ''}</div>${x.last_error_message ? `<div class="hint" style="color:var(--bad)">${esc(x.last_error_message)}</div>` : ''}`).join('')}</div></div>` : ''}`;
   const dial = timeDial(body.querySelector('#timeDial'), { value: t0.slice(11, 16) }); // 오전·오후 없이 0~23시, 맨 위 0·맨 아래 23에서 멈춤
+  // 세 곳 미리보기 (함께 올리기를 켜고 끄거나 인스타그램 본문을 고치면 바로 다시 그림)
+  const drawPv3 = () => {
+    const box = body.querySelector('#pv3');
+    if (!box) return;
+    const x = xp.previewData();
+    const col = (label, sub, inner) => `<div class="pv3-col"><div class="pv3-label">${label}${sub}</div>${inner}</div>`;
+    const off = (on) => (on ? '' : ' <span class="badge">함께 올리기 꺼짐</span>');
+    const none = (what) => `<div class="pv3-empty">${what} 계정을 연결하면 미리보기가 보여요<div style="margin-top:6px"><a href="#/connections?focus=social">API 연결에서 계정 추가</a></div></div>`;
+    box.innerHTML = [
+      col('🧵 스레드', ` <span class="faint">${esc(accName())}</span>`, threadsHtml({ username: preview.username, text: d.post_text, media, comment: d.comment_text, commentImg: commentPic(media) })),
+      x.instagram ? col('📸 인스타그램', ` <span class="faint">${esc(x.instagram.display)}</span>${off(x.instagram.on)}`,
+        igHtml({ username: x.instagram.username, caption: x.instagram.caption, comment: x.instagram.comment, media, off: !x.instagram.on })) : col('📸 인스타그램', '', none('인스타그램')),
+      x.facebook ? col('📘 페이스북', ` <span class="faint">${esc(x.facebook.display)}</span>${off(x.facebook.on)}`,
+        fbHtml({ page: x.facebook.page, text: d.post_text, comment: d.comment_text, media, off: !x.facebook.on })) : col('📘 페이스북', '', none('페이스북 페이지')),
+    ].join('');
+    bindPreviewMedia(box);
+    bindSocialPreview(box);
+  };
+  xp.onChange(drawPv3);
   xp.mount(body.querySelector('#xpost'), { id, actuallyUsed: !!d.actually_used });
+  drawPv3();
   const go = (whenIso, label) => {
     const m = modal(`<div class="hint">${ej ? '예약 수정 확인' : '예약 전 확인'}</div><h2 style="margin:4px 0 12px">${ej ? (label === 'now' ? '고친 글을 지금 바로 올릴까요?' : '예약을 이렇게 바꿀까요?') : label === 'now' ? '지금 바로 올릴까요?' : '이 시간으로 예약할까요?'}</h2>${ej ? '<div class="hint" style="margin:-6px 0 10px">새 예약은 만들지 않아요. 원래 예약 1개가 이 내용·시간으로 바뀌어요.</div>' : ''}
       <div class="grid grid-2"><div class="card" style="padding:12px"><div class="hint">계정</div><b>${esc(accName())}</b></div><div class="card" style="padding:12px;margin:0"><div class="hint">발행 예정 시각</div><b>${label === 'now' ? '즉시' : `${dt(whenIso)} KST`}</b></div></div>
@@ -1926,6 +1950,7 @@ async function stepPublish(env) {
     r.onchange = async () => {
       await env.setAccount(r.value, { rerender: false });
       body.querySelector('#accName').textContent = accName();
+      drawPv3();
     };
   });
 }
@@ -1958,7 +1983,13 @@ function crossState(soc, d, ej, media) {
   st.instagram.caption = withNo(st.instagram.caption);
   let root = null;
   let ctx = {};
+  let onChange = null;
+  let tmr = null;
+  const changed = (later = false) => { clearTimeout(tmr); if (onChange) tmr = setTimeout(onChange, later ? 250 : 0); };
+  // 고정 댓글: 템플릿의 {키워드}·{계정} 채우기 (서버 igcaption.commentText 와 같게)
+  const igComment = () => { const s = igAcct()?.settings || {}; return String(s.comment_block || '').split('{키워드}').join(s.dm_keyword || '').split('{계정}').join(s.handle || '').replace(/[ \t]+$/gm, '').trim(); };
   function draw() {
+    changed();
     if (!root) return;
     if (!soc.length) {
       root.innerHTML = `<div class="card-head"><div><h2>인스타그램 · 페이스북에도 함께 올리기</h2><div class="hint">계정을 연결하면 Threads와 같은 미디어·같은 시각으로 함께 올릴 수 있어요.</div></div></div>
@@ -1987,7 +2018,7 @@ function crossState(soc, d, ej, media) {
     root.querySelectorAll('[data-x-on]').forEach((c) => { c.onchange = () => { st[c.dataset.xOn].on = c.checked; save(); draw(); }; });
     root.querySelectorAll('[data-x-acct]').forEach((c) => { c.onchange = () => { st[c.dataset.xAcct].account_id = Number(c.value); st.instagram.caption = withNo(st.instagram.caption); save(); draw(); }; });
     const ta = root.querySelector('#igCap');
-    if (ta) ta.oninput = () => { st.instagram.caption = ta.value; const n = [...ta.value].length; const l = root.querySelector('#igLen'); l.textContent = `${n.toLocaleString()} / 2,200자`; l.style.color = n > 2200 ? 'var(--bad)' : ''; };
+    if (ta) ta.oninput = () => { st.instagram.caption = ta.value; const n = [...ta.value].length; const l = root.querySelector('#igLen'); l.textContent = `${n.toLocaleString()} / 2,200자`; l.style.color = n > 2200 ? 'var(--bad)' : ''; changed(true); };
     const gen = root.querySelector('#igGen');
     if (gen) gen.onclick = () => busy(gen, async () => {
       try {
@@ -2000,6 +2031,17 @@ function crossState(soc, d, ej, media) {
   }
   return {
     mount(el, c) { root = el; ctx = c; draw(); },
+    /** 미리보기가 다시 그려지게 (켜고 끔·계정·본문 바뀔 때) */
+    onChange(fn) { onChange = fn; },
+    /** 미리보기용: 연결 안 된 곳은 null */
+    previewData() {
+      const fb = fbs.find((a) => a.id === Number(st.facebook.account_id));
+      const ig = igAcct();
+      return {
+        instagram: ig ? { on: st.instagram.on && media.length > 0, display: ig.display, username: ig.username || ig.display, caption: withNo(st.instagram.caption), comment: igComment(), no: linkNoText(linkNo()) } : null,
+        facebook: fb ? { on: st.facebook.on, display: fb.display, page: fb.name || fb.display } : null,
+      };
+    },
     /** 보낼 값: 새 예약은 켠 플랫폼만, 예약 수정은 끈 플랫폼도 알려 취소 */
     targets(editing) {
       const t = {};

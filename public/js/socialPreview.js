@@ -1,0 +1,86 @@
+// 인스타그램·페이스북에 올라갔을 때 모습 (발행 단계 · 예약 관리 미리보기 공통)
+// 서버가 올리는 방식과 같게: 인스타그램은 영상이 있으면 첫 영상 1개(릴스), 아니면 사진 최대 10장(4:5로 맞춤)
+// 페이스북은 영상이 있으면 첫 영상 1개, 아니면 사진 최대 10장. 링크는 첫 댓글.
+import { esc } from './core.js';
+
+const ICON = {
+  heart: '<path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/>',
+  comment: '<path d="M20 12a8 8 0 0 1-11.6 7.1L4 20l.9-4.4A8 8 0 1 1 20 12z"/>',
+  send: '<path d="M21 3 10 14M21 3l-7 18-4-7-7-4z"/>',
+  save: '<path d="M6 3h12v18l-6-4-6 4z"/>',
+  like: '<path d="M7 10v10H4V10zM7 10l4-7a2 2 0 0 1 2 2v4h6a2 2 0 0 1 2 2.3l-1.4 7A2 2 0 0 1 17.6 20H7"/>',
+  share: '<path d="M14 5l7 7-7 7M21 12H9a6 6 0 0 0-6 6"/>',
+};
+const svg = (k, s = 20) => `<svg viewBox="0 0 24 24" width="${s}" height="${s}" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[k]}</svg>`;
+const av = (name, cls = '') => `<div class="sp-av ${cls}">${esc((String(name || 'A').replace(/^@/, '')[0] || 'A').toUpperCase())}</div>`;
+const live = (media) => (media || []).filter((a) => !a.deleted);
+
+/** 올릴 미디어: 영상이 있으면 첫 영상 하나, 아니면 사진 최대 10장 */
+export function platformMedia(media) {
+  const m = live(media);
+  const v = m.find((a) => a.asset_type === 'video');
+  return v ? [v] : m.filter((a) => a.asset_type === 'image').slice(0, 10);
+}
+
+function mediaBox(a, big, cls) {
+  const src = a.asset_type === 'video' ? a.thumb_url : (big && a.url) || a.thumb_url;
+  if (big && a.asset_type === 'video' && a.url) return `<div class="${cls}"><video src="${esc(a.url)}" ${a.thumb_url ? `poster="${esc(a.thumb_url)}"` : ''} playsinline controls preload="metadata"></video></div>`;
+  return `<div class="${cls}" ${src ? `style="--pvbg:url('${esc(src)}')"` : ''} data-pv="${a.id}" data-type="${a.asset_type}" role="button" tabindex="0" title="크게 보기">${src ? `<img src="${esc(src)}" alt="" loading="lazy">` : ''}${a.asset_type === 'video' ? '<span class="badge sp-vid">▶ 영상</span>' : ''}</div>`;
+}
+
+/** 더 보기: 접힌 글을 누르면 펼침 (bindSocialPreview) */
+const fold = (cls, html, on) => `<div class="${cls} ${on ? 'sp-fold' : ''}" ${on ? 'data-fold role="button" tabindex="0" title="눌러서 펼치기"' : ''}>${html}</div>${on ? '<div class="sp-more faint" data-fold-more>... 더 보기</div>' : ''}`;
+
+/**
+ * pv: { username, caption, comment, media, when, big, off, note }
+ * comment: 고정 댓글 (댓글 키워드 DM 안내)
+ */
+export function igHtml(pv) {
+  const media = platformMedia(pv.media);
+  const user = String(pv.username || '내 인스타그램').replace(/^@/, '');
+  const cap = String(pv.caption || '');
+  const reel = media[0]?.asset_type === 'video';
+  return `<div class="sp-phone ig ${pv.big ? 'big' : ''} ${pv.off ? 'off' : ''}">
+    <div class="sp-top">Instagram</div>
+    <div class="sp-head">${av(user, 'ig')}<b class="sp-name">${esc(user)}</b><span class="sp-dots">···</span></div>
+    ${media.length ? `<div class="ig-media">${mediaBox(media[0], pv.big, 'ig-m')}${reel ? '<span class="badge sp-count">릴스</span>' : media.length > 1 ? `<span class="badge sp-count">1/${media.length}</span>` : ''}</div>
+      ${media.length > 1 ? `<div class="ig-dots">${media.map((_, i) => `<i class="${i ? '' : 'on'}"></i>`).join('')}</div>` : ''}
+      ${media.length > 1 && pv.big ? `<div class="ig-strip">${media.slice(1).map((a) => mediaBox(a, false, 'ig-mini')).join('')}</div>` : ''}`
+    : '<div class="ig-media ig-empty"><span>사진·영상이 있어야 인스타그램에 올릴 수 있어요</span></div>'}
+    <div class="sp-icons">${svg('heart')}${svg('comment')}${svg('send')}<span style="margin-left:auto">${svg('save')}</span></div>
+    ${fold('ig-cap', `<b>${esc(user)}</b> ${cap ? esc(cap) : '<span class="faint">인스타그램 본문을 만들면 여기에 보여요.</span>'}`, !pv.big && cap.split('\n').length > 2)}
+    ${pv.comment ? `<div class="ig-cmt"><div class="faint" style="font-size:11.5px">📌 고정 댓글</div><div class="sp-row">${av(user, 'ig sm')}<div style="min-width:0"><b>${esc(user)}</b> <span class="sp-pre">${esc(pv.comment)}</span></div></div></div>` : ''}
+    <div class="faint sp-when">${esc(pv.when || '지금')}</div>
+  </div>`;
+}
+
+/**
+ * pv: { page, text, comment, media, when, big, off }
+ * comment: 첫 댓글 (쿠팡파트너스 링크·광고 표시)
+ */
+export function fbHtml(pv) {
+  const media = platformMedia(pv.media);
+  const page = String(pv.page || '내 페이스북 페이지');
+  const text = String(pv.text || '');
+  const n = media.length;
+  const grid = n <= 1 ? 'one' : n === 2 ? 'two' : n === 3 ? 'three' : 'four';
+  const shown = media.slice(0, 4);
+  return `<div class="sp-phone fb ${pv.big ? 'big' : ''} ${pv.off ? 'off' : ''}">
+    <div class="sp-top">Facebook</div>
+    <div class="sp-head">${av(page, 'fb')}<div style="min-width:0;flex:1"><b class="sp-name">${esc(page)}</b><div class="faint" style="font-size:11.5px">${esc(pv.when || '지금')} · 🌐</div></div><span class="sp-dots">···</span></div>
+    ${fold('fb-text sp-pre', text ? esc(text) : '<span class="faint">글 작성 단계에서 본문이 여기에 표시됩니다.</span>', !pv.big && text.split('\n').length > 5)}
+    ${n ? `<div class="fb-media ${grid}">${shown.map((a, i) => `<div class="fb-cell">${mediaBox(a, pv.big && n === 1, 'fb-m')}${i === 3 && n > 4 ? `<span class="fb-plus">+${n - 4}</span>` : ''}</div>`).join('')}</div>` : ''}
+    <div class="fb-bar"><span>${svg('like', 17)} 좋아요</span><span>${svg('comment', 17)} 댓글 달기</span><span>${svg('share', 17)} 공유하기</span></div>
+    ${pv.comment ? `<div class="fb-cmt">${av(page, 'fb sm')}<div class="fb-bubble"><b>${esc(page)}</b><div class="sp-pre">${esc(pv.comment)}</div></div></div>` : ''}
+  </div>`;
+}
+
+/** 더 보기 펼치기 · 사진 크게 보기 */
+export function bindSocialPreview(box, openMedia) {
+  box.querySelectorAll('[data-fold]').forEach((f) => {
+    const open = () => { f.classList.remove('sp-fold'); f.removeAttribute('data-fold'); f.nextElementSibling?.matches('[data-fold-more]') && f.nextElementSibling.remove(); };
+    f.onclick = open;
+    if (f.nextElementSibling?.matches('[data-fold-more]')) f.nextElementSibling.onclick = open;
+  });
+  if (openMedia) box.querySelectorAll('.sp-phone [data-pv]').forEach((f) => { f.onclick = () => openMedia(f.dataset.pv, f.dataset.type); });
+}

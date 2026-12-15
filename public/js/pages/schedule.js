@@ -1,5 +1,6 @@
 import { api, esc, linkNoText, dt, errorBox, busy, toast, empty, statusBadge, confirmBox, modal, toKstInput, fromKstInput, timeDial, timeSuggestions } from '../core.js';
 import { threadsHtml, bindPreviewMedia } from '../threadsPreview.js';
+import { igHtml, fbHtml, bindSocialPreview } from '../socialPreview.js';
 
 const EDIT_BTNS = [['media', '미디어 변경'], ['post', '본문 변경'], ['comment', '댓글 변경'], ['link', '쿠팡 링크 변경']];
 /** 고칠 수 있는 항목 (서버 publisher.editableParts 와 같은 기준) */
@@ -9,6 +10,7 @@ const fullEditable = (x) => partsOf(x).includes('post');
 const ACTIVE = ['scheduled', 'publishing', 'waiting_media'];
 const ATTN = ['failed', 'verify_needed', 'comment_failed'];
 const PICON = { instagram: '📸', facebook: '📘' };
+const TITLE_NOTE = { ai: '제품 특징으로 지은 제목이에요', user: '직접 고친 제목이에요', name: '상품명으로 만든 제목이에요 (Gemini를 연결하면 "다시 짓기"로 특징 제목을 지어요)', pending: '제품 특징으로 제목을 짓는 중이에요 (1분 안에). 지금은 상품명으로 보여요' };
 const kids = (x) => (x.platforms || []).filter((k) => k.status !== 'cancelled' || x.publication_status === 'cancelled');
 async function copyText(t) {
   try { await navigator.clipboard.writeText(t); toast('복사했어요.'); } catch {
@@ -79,17 +81,20 @@ export async function render({ el, setTitle }) {
   // 인포크 등록할 것: 번호·제목·쿠팡 링크·DM 문구·키워드 (인포크는 공개 API가 없어 직접 등록)
   function inpockView(list) {
     return `<div class="alert info" style="margin-bottom:12px">인포크에는 공개 API가 없어 자동으로 올리지 못해요. 아래 내용을 인포크에 그대로 등록해 주세요.
-        <div class="hint" style="margin-top:4px">① 인포크 링크에 "번호. 제목"으로 쿠팡 링크 추가 ② 인포크 매니저 → 댓글 자동 DM에서 키워드와 DM 문구를 그 인스타그램 게시물에 연결 (게시 후 게시물 주소가 보여요) ③ "등록 완료"</div></div>
+        <div class="hint" style="margin-top:4px">① 인포크 링크에 아래 <b>제목("025. 제목")·쿠팡 링크·사진(게시물 사진)</b>으로 링크 추가 ② 인포크 매니저 → 댓글 자동 DM에서 키워드와 DM 문구를 그 인스타그램 게시물에 연결 (게시 후 게시물 주소가 보여요) ③ "등록 완료"</div></div>
       <label class="row hint" style="margin-bottom:8px"><input type="checkbox" id="inpAll" ${showDone ? 'checked' : ''}> 등록 완료한 것도 보기</label>
       ${list.length ? `<div class="stack">${list.map((i) => `<div class="card" data-inp="${i.id}">
         <div class="row between" style="gap:8px"><div style="min-width:0"><b>프로필링크 ${linkNoText(i.link_no)}번</b> · ${esc(i.account || '')}<div class="hint">${i.scheduled_at ? `${esc(dt(i.scheduled_at))} KST 예약` : ''} · 인스타그램 ${esc(i.ig_status_label)}${i.permalink ? ` · <a href="${esc(i.permalink)}" target="_blank" rel="noopener">게시물 ↗</a>` : ''}</div></div>
           ${i.inpock_status === 'done' ? `<button class="btn sm" data-pact="undone" data-id="${i.id}">등록 전으로</button>` : `<button class="btn sm primary" data-pact="done" data-id="${i.id}">등록 완료</button>`}</div>
-        <dl class="kv" style="margin-top:8px">
-          <dt>제목</dt><dd><span data-v="title">${esc(i.title)}</span> <button class="btn sm ghost" data-copy="title">복사</button></dd>
+        <div class="inp-body">
+        <div class="inp-img">${i.image ? `<img src="${esc(i.image.url)}" alt="" loading="lazy"><a class="btn sm ghost" href="${esc(i.image.file_url)}" download="${esc(i.image.file_name)}">사진 저장</a>${i.image.from_video ? '<div class="hint">영상 첫 장면</div>' : ''}` : '<div class="hint">게시물 사진 없음</div>'}</div>
+        <dl class="kv">
+          <dt>제목</dt><dd><span data-v="title">${esc(i.title)}</span> <button class="btn sm ghost" data-copy="title">복사</button> <button class="btn sm ghost" data-pact="title-edit" data-id="${i.id}">고치기</button> <button class="btn sm ghost" data-pact="title-regen" data-id="${i.id}" data-busy="짓는 중…">다시 짓기</button>
+            <div class="hint">${TITLE_NOTE[i.title_source] || ''}</div></dd>
           <dt>쿠팡 링크</dt><dd><span data-v="link" class="mono" style="word-break:break-all">${esc(i.link || '')}</span> <button class="btn sm ghost" data-copy="link">복사</button></dd>
           <dt>댓글 키워드</dt><dd><span data-v="kw">${esc(i.keyword)}</span> <button class="btn sm ghost" data-copy="kw">복사</button></dd>
           <dt>DM 문구</dt><dd><div data-v="dm" style="white-space:pre-wrap;font-size:13px">${esc(i.dm_text)}</div><button class="btn sm ghost" data-copy="dm">복사</button></dd>
-        </dl></div>`).join('')}</div>` : empty('등록할 것이 없어요.')}`;
+        </dl></div></div>`).join('')}</div>` : empty('등록할 것이 없어요.')}`;
   }
   async function pact(b) {
     const idv = b.dataset.id;
@@ -100,6 +105,17 @@ export async function render({ el, setTitle }) {
       if (a === 'yes') { const url = prompt('확인한 게시물 주소(선택)') || ''; await api.post(`/platform-posts/${idv}/resolve`, { published: true, post_url: url }); }
       if (a === 'no') { if (!(await confirmBox('올라가지 않은 것을 확인했나요? 다시 게시합니다.'))) return; await api.post(`/platform-posts/${idv}/resolve`, { published: false }); }
       if (a === 'done' || a === 'undone') { await busy(b, () => api.post(`/inpock/${idv}/done`, { done: a === 'done' })); }
+      if (a === 'title-regen') { await busy(b, () => api.post(`/inpock/${idv}/title`)); toast('제목을 다시 지었어요.'); }
+      if (a === 'title-edit') {
+        const cur = b.closest('dd').querySelector('[data-v=title]').textContent.replace(/^\d{1,5}\.\s*/, '');
+        const m = modal(`<h2 style="margin-bottom:4px">인포크 제목 고치기</h2><div class="hint" style="margin-bottom:10px">번호("025. ")는 자동으로 붙어요. 제품 특징 + 제품 종류로 ${30}자 안에서 써 주세요.</div>
+          <input class="input" id="tt" maxlength="40" value="${esc(cur)}"><div id="te"></div>
+          <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn" data-close>닫기</button><button class="btn primary" id="ts">저장</button></div>`);
+        m.el.querySelector('#ts').onclick = (e) => busy(e.currentTarget, async () => {
+          try { await api.patch(`/inpock/${idv}`, { title: m.el.querySelector('#tt').value }); m.close(); toast('제목을 고쳤어요.'); load(); } catch (x) { m.el.querySelector('#te').innerHTML = errorBox(x); }
+        });
+        return;
+      }
       if (a === 'view' || a === 'caption') {
         const { post } = await api.get(`/platform-posts/${idv}`);
         const edit = a === 'caption';
@@ -246,11 +262,28 @@ async function openPreview(id) {
   const pv = await api.get(`/publications/${id}/preview`);
   const w = new Date(pv.scheduled_at);
   const when = pv.status === 'published' ? '게시됨' : Number.isNaN(w.getTime()) ? '예약' : `${new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }).format(w)} 예약`;
+  const kids = (pv.platforms || []).filter((k) => k.status !== 'cancelled');
   const m = modal(`<div class="row between" style="margin-bottom:10px;gap:8px"><div style="min-width:0"><h2 style="margin:0">미리보기</h2><div class="hint">${esc(pv.product_title)} · ${esc(pv.account_label || (pv.username ? `@${pv.username}` : '연결된 Threads 계정 없음'))}${pv.account_default ? ' (기본 계정으로 올라가요)' : ''}</div></div>${statusBadge(pv.status, pv.status_label)}</div>
-    <div id="pvBox"></div>
+    <div id="pvBox" ${kids.length ? 'class="pv3"' : ''}></div>
     <div class="hint" style="margin-top:10px">실제 Threads 화면과 글꼴·여백은 조금 다를 수 있어요. 사진을 누르면 크게 봐요. 영상은 소리 트랙까지 무음인 영상으로 올라가요.${pv.permalink ? ` · <a href="${esc(pv.permalink)}" target="_blank" rel="noopener">실제 게시물 열기 ↗</a>` : ''}</div>
-    <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn" data-close>닫기</button></div>`, { cls: 'preview-modal' });
+    <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn" data-close>닫기</button></div>`, { cls: kids.length ? 'preview-modal wide3' : 'preview-modal' });
   const box = m.el.querySelector('#pvBox');
-  box.innerHTML = threadsHtml({ username: pv.username, text: pv.post_text, media: pv.media, comment: pv.comment_text, commentImg: pv.comment_image, when, big: true });
+  const th = threadsHtml({ username: pv.username, text: pv.post_text, media: pv.media, comment: pv.comment_text, commentImg: pv.comment_image, when, big: true });
+  if (!kids.length) box.innerHTML = th;
+  else {
+    // 함께 올리는 인스타그램·페이스북도 나란히 (모바일은 옆으로 넘겨 보기)
+    const col = (label, inner) => `<div class="pv3-col"><div class="pv3-label">${label}</div>${inner}</div>`;
+    const ig = kids.find((k) => k.platform === 'instagram');
+    const fb = kids.find((k) => k.platform === 'facebook');
+    const st = (k) => ` ${statusBadge(k.status, k.status_label)}${k.permalink ? ` <a href="${esc(k.permalink)}" target="_blank" rel="noopener">게시물 ↗</a>` : ''}`;
+    box.innerHTML = [
+      col(`🧵 스레드 ${statusBadge(pv.status, pv.status_label)}`, th),
+      ig ? col(`📸 인스타그램 <span class="faint">${esc(ig.account_label || (ig.account_username ? `@${ig.account_username}` : ig.account_name || ''))}${ig.link_no ? ` · 프로필링크 ${linkNoText(ig.link_no)}` : ''}</span>${st(ig)}`,
+        igHtml({ username: ig.account_username || ig.account_name, caption: ig.caption, comment: ig.comment_text, media: pv.media, when, big: true })) : '',
+      fb ? col(`📘 페이스북 <span class="faint">${esc(fb.account_label || fb.account_name || '')}</span>${st(fb)}`,
+        fbHtml({ page: fb.account_name || fb.account_label, text: pv.post_text, comment: pv.comment_text, media: pv.media, when, big: true })) : '',
+    ].join('');
+    bindSocialPreview(box);
+  }
   bindPreviewMedia(box);
 }

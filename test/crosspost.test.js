@@ -181,6 +181,27 @@ test('동시 예약 → 게시: Threads + 인스타그램(사진 → JPEG 4:5, �
   assert.equal(inp[0].link, LINK);
   assert.equal(inp[0].keyword, '나도');
   assert.ok(inp[0].dm_text.includes(LINK) && inp[0].dm_text.includes(DISC), 'DM 문구에 링크·광고 표시');
+  // 인포크 사진 = 게시물 사진 · 제목은 아직 상품명으로 (작업 루프가 특징 제목을 지음)
+  assert.equal(inp[0].image.asset_id, img);
+  assert.match(inp[0].image.file_name, /^181\.(png|jpe?g)$/);
+  assert.equal(inp[0].title_source, 'pending');
+  let titlePrompt = '';
+  const mt = mockFetch([[/generativelanguage\.googleapis\.com/, (u, o) => { titlePrompt = JSON.stringify(JSON.parse(o.body).contents); return geminiReply({ title: '181. "케이블 홀 있는 콘센트 위 자투리 공간 선반" 🔌' }); }]]);
+  assert.equal(await crosspost.fillTitles(), 1);
+  mt.restore();
+  assert.ok(titlePrompt.includes('케이블 홀') && titlePrompt.includes('욕실 배수구 머리카락 청소 집게'), '확인된 특징 + 사용자 제목 예시');
+  let it = crosspost.inpockList(OWNER)[0];
+  assert.equal(it.title, '181. 케이블 홀 있는 콘센트 위 자투리 공간 선반', '번호·따옴표·이모지 빼고 "번호. 제목"');
+  assert.equal(it.title_source, 'ai');
+  assert.ok(it.dm_text.includes('181. 케이블 홀 있는 콘센트 위 자투리 공간 선반'));
+  assert.equal(await crosspost.fillTitles(), 0, '한 번만 지음');
+  assert.ok(db.one("SELECT id FROM budget_ledger WHERE note = '인포크 목록 제목 짓기' AND product_id = ?", pid), '비용 기록');
+  // 직접 고치기
+  it = crosspost.setTitle(OWNER, igp.id, '  콘센트 위 선반 거치대  ');
+  assert.equal(it.title, '181. 콘센트 위 선반 거치대');
+  assert.equal(it.title_source, 'user');
+  assert.throws(() => crosspost.setTitle(OWNER, igp.id, ' '), (e) => e.code === 'VALIDATION');
+  assert.equal(igcaption.cleanLinkTitle('아주 긴 제목 '.repeat(8)).length <= igcaption.TITLE_MAX, true, '30자 안에서 단어 단위로 자름');
 
   const C = { ...crosspost.COMMENT };
   Object.assign(crosspost.COMMENT, { waitMs: 0, checkMs: 0 });

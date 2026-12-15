@@ -771,5 +771,7 @@ r.get('/platform-posts/:id', (req, res) => {
 });
 r.get('/inpock', (req, res) => res.json({ items: crosspost.inpockList(uid(req), { all: req.query.all === '1' }) }));
 r.post('/inpock/:id/done', (req, res) => res.json({ item: crosspost.inpockDone(uid(req), int(req.params.id), req.body?.done !== false) }));
+r.patch('/inpock/:id', (req, res) => res.json({ item: crosspost.setTitle(uid(req), int(req.params.id), req.body?.title) }));
+r.post('/inpock/:id/title', a(async (req, res) => res.json({ item: await crosspost.regenTitle(uid(req), int(req.params.id)) })));
 
 module.exports = r;

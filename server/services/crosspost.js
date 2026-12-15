@@ -433,15 +433,56 @@ function inpockItem(r) {
   const s = social.igSettings(acct);
   const link = job ? require('./publisher').jobLink(job, p) : null;
   const name = String(cand?.name || p?.title || '').replace(/\s+/g, ' ').trim();
-  const short = [...name].slice(0, 40).join('');
+  // 제목: 제품 특징을 담아 지은 제목 (아직이면 상품명으로 대신) — 인포크 형식 "025. 제목"
+  const short = r.link_title || igcaption.titleFromName(name);
   const no = igcaption.linkNoText(r.link_no);
   return {
-    id: r.id, link_no: r.link_no, link_no_text: no, title: `${no}. ${short}`, product_title: name, link,
+    id: r.id, link_no: r.link_no, link_no_text: no, title: `${no}. ${short}`, title_text: short, title_source: r.link_title ? r.link_title_source || 'ai' : 'pending', product_title: name, link,
+    image: job ? inpockImage(job, no) : null,
     keyword: s.dm_keyword, dm_text: `요청하신 제품 정보 보내드려요 😊\n\n${no}. ${short}\n👉 ${link || '(쿠팡파트너스 링크)'}\n\n${pub.disclosure_text}`,
     account: acct?.username ? `@${acct.username}` : acct?.name || null, scheduled_at: job?.scheduled_at || null,
     ig_status: r.status, ig_status_label: STATUS_LABEL[r.status] || r.status, permalink: r.permalink || null,
     inpock_status: r.inpock_status, done_at: r.inpock_done_at || null,
   };
+}
+/** 인포크 썸네일: 게시물에 들어가는 사진 (표지 → 첫 사진, 영상뿐이면 영상 첫 장면) */
+function inpockImage(job, no) {
+  const ids = db.J(job.media_asset_ids, []).map(Number);
+  const rows = ids.map((id) => db.one('SELECT * FROM media_assets WHERE id = ? AND deleted_at IS NULL', id)).filter(Boolean);
+  const imgs = rows.filter((a) => a.asset_type === 'image');
+  const img = imgs.find((a) => a.is_cover) || imgs[0];
+  if (img) {
+    const ext = String(img.storage_key || '').split('.').pop() || 'jpg';
+    return { asset_id: img.id, url: assets.decorate(img).thumb_url, file_url: `/api/assets/${img.id}/file`, file_name: `${no}.${ext}` };
+  }
+  const vid = rows.find((a) => a.asset_type === 'video');
+  if (vid && vid.thumb_key) return { asset_id: vid.id, url: `/api/assets/${vid.id}/thumb`, file_url: `/api/assets/${vid.id}/thumb`, file_name: `${no}.jpg`, from_video: true };
+  return null;
+}
+/** 제목이 아직 없는 인포크 등록할 것에 제목 짓기 (작업 루프에서 한 번에 2개까지) */
+async function fillTitles({ limit = 2 } = {}) {
+  const rows = db.all(`SELECT * FROM platform_posts WHERE platform = 'instagram' AND inpock_status = 'todo' AND link_title IS NULL AND status != 'cancelled' ORDER BY id LIMIT ?`, limit);
+  for (const r of rows) {
+    const t = await igcaption.linkTitle(r.owner_id, r.product_id, { caption: r.caption || '' });
+    db.run('UPDATE platform_posts SET link_title = ?, link_title_source = ?, updated_at = ? WHERE id = ? AND link_title IS NULL', t.title, t.source, db.now(), r.id);
+  }
+  return rows.length;
+}
+/** 제목 직접 고치기 · 다시 짓기 */
+function setTitle(ownerId, id, title) {
+  const r = getOwned(ownerId, id);
+  if (r.platform !== 'instagram') throw new AppError('VALIDATION', { message: '인스타그램 게시만 인포크 제목이 있어요.' });
+  const t = igcaption.cleanLinkTitle(title);
+  if ([...t].length < 2) throw new AppError('VALIDATION', { message: '제목을 2자 이상 넣어 주세요.', fields: ['title'] });
+  db.run('UPDATE platform_posts SET link_title = ?, link_title_source = ?, updated_at = ? WHERE id = ?', t, 'user', db.now(), id);
+  return inpockItem(db.one('SELECT * FROM platform_posts WHERE id = ?', id));
+}
+async function regenTitle(ownerId, id) {
+  const r = getOwned(ownerId, id);
+  if (r.platform !== 'instagram') throw new AppError('VALIDATION', { message: '인스타그램 게시만 인포크 제목이 있어요.' });
+  const t = await igcaption.linkTitle(ownerId, r.product_id, { caption: r.caption || '' });
+  db.run('UPDATE platform_posts SET link_title = ?, link_title_source = ?, updated_at = ? WHERE id = ?', t.title, t.source, db.now(), id);
+  return inpockItem(db.one('SELECT * FROM platform_posts WHERE id = ?', id));
 }
 function inpockList(ownerId, { all = false } = {}) {
   const rows = db.all(`SELECT pp.* FROM platform_posts pp JOIN publication_jobs pj ON pj.id = pp.publication_id WHERE pp.owner_id = ? AND pp.platform = 'instagram'
@@ -455,4 +496,4 @@ function inpockDone(ownerId, id, done = true) {
   return inpockItem(db.one('SELECT * FROM platform_posts WHERE id = ?', id));
 }
 
-module.exports = { PLATFORMS, STATUS_LABEL, COMMENT, prepare, create, updateFor, editCaption, childrenOf, cancelFor, resetFor, cancel, retry, resolveVerify, process, tick, igImage, mediaPlan, inpockList, inpockItem, inpockDone, getOwned, decorate };
+module.exports = { PLATFORMS, STATUS_LABEL, COMMENT, prepare, create, updateFor, editCaption, childrenOf, cancelFor, resetFor, cancel, retry, resolveVerify, process, tick, igImage, mediaPlan, inpockList, inpockItem, inpockDone, inpockImage, fillTitles, setTitle, regenTitle, getOwned, decorate };

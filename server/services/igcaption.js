@@ -303,4 +303,74 @@ function validate(caption, { actuallyUsed = false, hasAi = false } = {}) {
   return { ok: !issues.length, issues };
 }
 
-module.exports = { USER_EXAMPLE, MAX_CAPTION, MAX_TAGS, getBrief, ensureBrief, analyzeBrief, fill, linkNoText, setLinkNo, assemble, commentText, generate, build, validate, checkParts, normalize };
+// ── 인포크(프로필링크) 목록 제목 ──
+// 사용자가 인포크에 직접 붙여 온 제목 (특징·용도 + 제품 종류, 브랜드·수량 없이)
+const TITLE_EXAMPLES = ['실리콘 냉장고 선반 매트', '재난 비상용품 태양열 휴대용 랜턴 라디오', '욕실 배수구 머리카락 청소 집게', '탈부착 자유 조절 가능한 물 빠짐 수도꼭지 선반',
+  '휴대용 핸디 미니 재봉틀', '모찌 발자국 고양이 털 슬리퍼 커플 실내화', '저자극 부드러운 각질관리 샤워글러브', '자동+충전식 둘 다 챙긴 손세정기'];
+const TITLE_MAX = 30;
+/** 제목 다듬기: 앞 번호·따옴표·괄호·이모지 빼고 30자 안에서 단어 단위로 자르기 */
+function cleanLinkTitle(t) {
+  const s = String(t || '').replace(/\r?\n/g, ' ')
+    .replace(/^\s*(프로필\s*링크\s*)?\d{1,5}\s*[.)·:\-]\s*/, '')
+    .replace(/[\[\]【】「」『』<>"“”'‘’#]/g, ' ')
+    .replace(/\p{Extended_Pictographic}|\uFE0F/gu, ' ')
+    .replace(/\s+/g, ' ').trim();
+  if ([...s].length <= TITLE_MAX) return s;
+  const out = [];
+  for (const w of s.split(' ')) { if ([...[...out, w].join(' ')].length > TITLE_MAX) break; out.push(w); }
+  return out.join(' ') || [...s].slice(0, TITLE_MAX).join('');
+}
+/** AI 없이: 쿠팡 상품명에서 광고 문구·수량·괄호를 뺀 앞부분 */
+function titleFromName(name) {
+  return cleanLinkTitle(require('./coupangmatch').titleQuery(name) || name);
+}
+const TITLE_SCHEMA = { type: 'object', properties: { title: { type: 'string' } }, required: ['title'] };
+/**
+ * 인포크 목록 제목 짓기: 프로필 링크에서 제품을 찾기 쉽게 [특징·용도] + [제품 종류]. 번호("025. ")는 붙이지 않음.
+ * Gemini가 없거나 실패하면 상품명으로 대신. { title, source: 'ai'|'name', model }
+ */
+async function linkTitle(ownerId, productId, { caption = '' } = {}) {
+  const p = db.one('SELECT * FROM products WHERE id = ?', productId);
+  if (!p) throw new AppError('NOT_FOUND');
+  const cand = p.matched_candidate_id ? db.one('SELECT name FROM coupang_candidates WHERE id = ?', p.matched_candidate_id) : null;
+  const name = String(cand?.name || p.title || '').replace(/\s+/g, ' ').trim();
+  const fallback = { title: titleFromName(name), source: 'name', model: null };
+  if (!creds.resolve(ownerId, 'gemini', { required: false })) return fallback;
+  const budget = require('./budget');
+  const cost = settings.getSection('budget').gemini_call_krw || 0;
+  if (!budget.inProbe() && budget.productSpent(productId).remaining < cost) return fallback;
+  const info = db.J(p.attributes, {}).product_info || null;
+  const a = require('./analysis').latest(productId)?.analysis;
+  const features = [...new Set([...(a?.verified_features || []), ...(info?.features || [])].map((x) => String(x).trim()).filter(Boolean))].slice(0, 8);
+  const keyPoints = String(db.J(p.draft, {}).key_points || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+  const prompt = [
+    '인스타그램 프로필 링크(인포크) 목록에 올릴 제품 제목을 하나 지으세요. 사람들이 목록을 훑거나 검색해서 이 제품을 바로 찾을 수 있어야 해요.',
+    '',
+    `[쿠팡 상품명] ${name}`,
+    info?.summary ? `[요약] ${info.summary}` : '',
+    features.length ? `[확인된 특징] ${features.join(' / ')}` : '',
+    keyPoints ? `[강조 포인트] ${keyPoints}` : '',
+    caption ? `[인스타그램 본문 앞부분] ${lines(caption, 8).join(' ⏎ ').slice(0, 500)}` : '',
+    '',
+    '[규칙]',
+    '- 구성: 이 제품만의 특징·용도 1~3개 + 맨 끝에 사람들이 검색하는 제품 종류 이름 (예: 선반, 매트, 집게, 랜턴 라디오)',
+    `- ${TITLE_MAX}자 이내, 띄어쓰기는 자연스럽게, 해요체 문장이 아닌 명사형 제목`,
+    '- 브랜드·모델명·수량·용량 숫자·가격·할인, "최고·역대급·필수템·추천" 같은 과장, 이모지·따옴표·괄호는 넣지 않기 (+ 기호는 괜찮아요)',
+    '- 앞에 번호를 붙이지 않기',
+    '- 확인된 특징에 없는 기능을 지어내지 않기',
+    '',
+    '[이 계정에서 쓰는 제목 예시 — 형식만 참고]',
+    ...TITLE_EXAMPLES.map((x) => `- ${x}`),
+  ].filter((x) => x !== '').join('\n');
+  try {
+    const r = await require('../providers/gemini').generateJSON({ ownerId, parts: [{ text: prompt }], schema: TITLE_SCHEMA, temperature: 0.4, system: '당신은 한국 쇼핑 큐레이션 계정의 상품 목록 편집자입니다. 짧고 찾기 쉬운 상품 제목을 씁니다.' });
+    if (cost) budget.recordSpent({ ownerId, productId, provider: 'gemini', modelId: r.model, krw: cost, note: '인포크 목록 제목 짓기' });
+    const t = cleanLinkTitle(r.json?.title);
+    return [...t].length >= 4 ? { title: t, source: 'ai', model: r.model || null } : fallback;
+  } catch (e) {
+    logError(ownerId, 'igcaption', e, { step: 'link_title', product_id: productId });
+    return fallback;
+  }
+}
+
+module.exports = { USER_EXAMPLE, MAX_CAPTION, MAX_TAGS, TITLE_MAX, getBrief, ensureBrief, analyzeBrief, fill, linkNoText, setLinkNo, cleanLinkTitle, titleFromName, linkTitle, assemble, commentText, generate, build, validate, checkParts, normalize };

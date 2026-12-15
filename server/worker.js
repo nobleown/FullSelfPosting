@@ -84,6 +84,8 @@ if (process.env.NODE_ENV !== 'test') workTick.extras.push(function metricsTick()
 if (process.env.NODE_ENV !== 'test') workTick.extras.push(function linkPrepTick() { return require('./services/linkprep').tick(); });
 // 예전에 저장한 영상을 무음 영상으로 조금씩 바꿈 (1분에 최대 3개)
 if (process.env.NODE_ENV !== 'test') workTick.extras.push(function silentVideoTick() { return require('./services/assets').backfillSilent(); });
+// 인포크 등록할 것: 제품 특징을 담은 목록 제목 짓기 (예약한 인스타그램 게시마다 한 번)
+if (process.env.NODE_ENV !== 'test') workTick.extras.push(function inpockTitleTick() { return require('./services/crosspost').fillTitles(); });
 // 상품 발굴: 주기마다 백그라운드로 한 바퀴 (기다리지 않음)
 if (process.env.NODE_ENV !== 'test') workTick.extras.push(function discoveryTick() { return require('./services/discovery').tick(); });
 

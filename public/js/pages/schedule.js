@@ -1,7 +1,7 @@
 import { api, esc, linkNoText, dt, errorBox, busy, toast, empty, statusBadge, confirmBox, modal, toKstInput, fromKstInput, timeDial, timeSuggestions } from '../core.js';
 import { threadsHtml, bindPreviewMedia } from '../threadsPreview.js';
 import { igHtml, fbHtml, bindSocialPreview } from '../socialPreview.js';
-import { normStyle, styleControls, bindStyleControls } from '../reelStyle.js';
+import { normStyle, styleControls, bindStyleControls, hookTitleRow, bindHookTitleRow } from '../reelStyle.js';
 
 const EDIT_BTNS = [['media', '미디어 변경'], ['post', '본문 변경'], ['comment', '댓글 변경'], ['link', '쿠팡 링크 변경']];
 /** 고칠 수 있는 항목 (서버 publisher.editableParts 와 같은 기준) */
@@ -325,7 +325,7 @@ async function openReupload(id, pre, reload) {
   const ig0 = P.instagram;
   const st = {
     th_post: P.threads.post_text || '', th_comment: P.threads.comment_text || '',
-    ig_caption: ig0?.caption || '', ig_title_on: ig0 ? ig0.video_title !== '' : true, ig_title: ig0 ? ig0.video_title || ig0.reel_title || '' : '', ig_title_edited: false, ig_manual: false, ig_style: normStyle(ig0?.reel_title_style), ig_style_picked: false,
+    ig_caption: ig0?.caption || '', ig_title_on: ig0 ? ig0.video_title !== '' : true, ig_title: ig0 ? ig0.video_title || ig0.reel_title || '' : '', ig_title_edited: false, ig_manual: false, ig_style: normStyle(ig0?.reel_title_style), ig_style_picked: false, ig_titles: ig0?.reel_titles || [], ig_sug: false, ig_sug_err: '',
     fb_post: P.facebook?.post_text || '', fb_edited: false, used: !!info.actually_used, when: 'now', at: toKstInput(null),
   };
   const fbLinked = P.facebook && P.facebook.post_text === P.threads.post_text; // 페이스북 본문 = Threads 본문이면 Threads 본문을 고칠 때 같이
@@ -375,7 +375,7 @@ async function openReupload(id, pre, reload) {
         <div class="field" style="margin-bottom:0"><label>첫 댓글 <span class="hint">[광고] 표시·쿠팡 링크·공정위 문구는 그대로 두세요</span></label><textarea class="input" data-k="th_comment" style="min-height:100px">${esc(st.th_comment)}</textarea></div></div>` : ''}
       ${ig ? `<div class="card" style="margin-bottom:10px"><b>📸 인스타그램</b> <span class="hint">프로필링크 ${linkNoText(ig0.link_no)}번 그대로 (인포크 등록도 그대로)</span>
         <div class="field" style="margin-top:8px"><label>본문 <span class="hint" id="cIg"></span></label><textarea class="input" data-k="ig_caption" style="min-height:200px">${esc(st.ig_caption)}</textarea></div>
-        ${hasVideo() ? `<div class="field"><label class="row" style="gap:6px"><input type="checkbox" data-k="ig_title_on" ${st.ig_title_on ? 'checked' : ''}> 영상 첫 1초 타이틀 (띠 없이 윤곽선)</label>${st.ig_title_on ? `<textarea class="input" data-k="ig_title" rows="2" maxlength="40" placeholder="비우면 자동: ${esc(ig0.reel_title || '')}">${esc(st.ig_title)}</textarea>${styleControls(st.ig_style)}` : ''}</div>` : ''}
+        ${hasVideo() ? `<div class="field"><label class="row" style="gap:6px"><input type="checkbox" data-k="ig_title_on" ${st.ig_title_on ? 'checked' : ''}> 영상 첫 1초 타이틀 (띠 없이 윤곽선)</label>${st.ig_title_on ? `<textarea class="input" data-k="ig_title" rows="2" maxlength="40" placeholder="비우면 자동: ${esc(ig0.reel_title || '')}">${esc(st.ig_title)}</textarea>${hookTitleRow(st.ig_titles, st.ig_title.trim() || ig0.reel_title || '', { busy: st.ig_sug, err: st.ig_sug_err })}${styleControls(st.ig_style)}` : ''}</div>` : ''}
         <label class="row hint" style="gap:6px"><input type="checkbox" data-k="ig_manual" ${st.ig_manual ? 'checked' : ''}> 인스타그램 앱에서 예전 게시물을 이미 지웠어요 (자동 삭제를 건너뛰어요)</label>
         <div class="hint" style="margin-top:4px">인스타그램은 API로 게시물을 지우지 못할 수 있어요. 그러면 올리기 전에 멈추고 "앱에서 지웠어요 · 올리기" 버튼이 생겨요.</div></div>` : ''}
       ${sel.has('facebook') ? `<div class="card" style="margin-bottom:10px"><b>📘 페이스북</b> <span class="hint">첫 댓글은 Threads 첫 댓글(쿠팡 링크) 그대로</span>
@@ -402,6 +402,19 @@ async function openReupload(id, pre, reload) {
     box.querySelectorAll('input[type=checkbox][data-k]').forEach((c) => { c.onchange = () => { st[c.dataset.k] = c.checked; if (c.dataset.k === 'ig_title_on') redraw(); else showPv(); }; });
     box.querySelectorAll('input[name=rw]').forEach((r) => { r.onchange = () => { saveTime(); st.when = r.value; redraw(); }; });
     bindStyleControls(box, () => st.ig_style, (v) => { st.ig_style = v; st.ig_style_picked = true; redraw(); });
+    bindHookTitleRow(box, () => st.ig_titles, {
+      onPick: (t) => { st.ig_title = t; st.ig_title_edited = true; redraw(); },
+      onMore: async () => {
+        if (st.ig_sug) return;
+        st.ig_sug = true; st.ig_sug_err = ''; redraw();
+        try {
+          const r = await api.run(`/products/${info.product.id}/reel-titles`, { actually_used: st.used, avoid: st.ig_titles.map((t) => t.text) });
+          st.ig_titles = r.titles || [];
+          if (r.reel_title) { st.ig_title = r.reel_title; st.ig_title_edited = true; }
+        } catch (x) { st.ig_sug_err = errorBox(x); }
+        st.ig_sug = false; redraw();
+      },
+    });
     const g = box.querySelector('#rg');
     if (g) {
       g.innerHTML = gridHtml(info.media, picked);

@@ -774,6 +774,8 @@ r.post('/social-accounts/:id/test', a(async (req, res) => res.json({ account: aw
 r.put('/social-accounts/:id', a(async (req, res) => res.json({ account: await social.update(uid(req), int(req.params.id), req.body || {}), items: social.list(uid(req)) })));
 r.delete('/social-accounts/:id', (req, res) => res.json({ items: social.remove(uid(req), int(req.params.id)) }));
 r.post('/products/:id/ig-caption', auth.requireFeature('publish'), heavy('ig_caption', (req) => req.params.id, async (req) => require('../services/igcaption').generate(uid(req), int(req.params.id), req.body || {})));
+// 릴스 첫 1초 후킹 타이틀 추천 (상품명 나열 대신, 후보 5개 · 첫 후보를 자동 타이틀로 저장)
+r.post('/products/:id/reel-titles', auth.requireFeature('publish'), heavy('reel_titles', (req) => req.params.id, async (req) => { const b = req.body || {}; return require('../services/reelhook').suggest(uid(req), int(req.params.id), { n: 5, actually_used: !!b.actually_used, avoid: Array.isArray(b.avoid) ? b.avoid : [] }); }));
 r.get('/ig-brief', (req, res) => res.json({ brief: require('../services/igcaption').getBrief(uid(req)) }));
 r.patch('/platform-posts/:id', (req, res) => res.json({ post: crosspost.editCaption(uid(req), int(req.params.id), req.body?.caption, req.body || {}) }));
 r.post('/platform-posts/:id/retry', (req, res) => res.json({ post: crosspost.retry(uid(req), int(req.params.id)) }));

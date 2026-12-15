@@ -12,6 +12,7 @@ const assets = require('./assets');
 const social = require('./social');
 const igcaption = require('./igcaption');
 const reeltitle = require('./reeltitle');
+const reelhook = require('./reelhook');
 const { AppError } = require('../errors');
 const { logError } = require('./logs');
 
@@ -255,15 +256,26 @@ async function fbImage(post, a) {
 }
 
 // ── 인스타그램 릴스 첫 1초 타이틀 ──
-/** 넣을 타이틀: 직접 쓴 것('' = 넣지 않음) → 자동(인스타그램 본문을 쓸 때 지은 타이틀 → 본문 첫 줄이 짧으면 그 줄 → 상품명) */
-function reelTitleFor(r) {
-  if (typeof r.video_title === 'string') return reeltitle.clean(r.video_title);
+/**
+ * 넣을 타이틀 { title, source }: 직접 쓴 것('' = 넣지 않음) → 자동(AI가 지은 후킹 타이틀 → 본문 첫 줄이 짧으면 그 줄 → 상품명).
+ * AI 타이틀이 상품명 나열이면(예전 규칙으로 지은 것) 건너뛴다. 상품명까지 내려오면 게시 전에 후킹 타이틀을 한 번 추천받는다 (ensureHookTitle).
+ */
+function reelTitleInfo(r) {
+  if (typeof r.video_title === 'string') return { title: reeltitle.clean(r.video_title), source: 'manual' };
   const p = r.product_id ? db.one('SELECT title, draft FROM products WHERE id = ?', r.product_id) : null;
   const d = db.J(p?.draft, {});
   const ai = reeltitle.clean(d.ig?.reel_title || d.ig?.parts?.reel_title || '');
-  if (ai) return ai;
+  if (ai && !reelhook.nameLike(ai, p?.title || '')) return { title: ai, source: 'ai' };
   const pub = settings.getSection('publishing');
-  return reeltitle.fromCaption(r.caption, [pub.disclosure_text, pub.ai_label_text]) || reeltitle.fromName(p?.title || '');
+  const cap = reeltitle.fromCaption(r.caption, [pub.disclosure_text, pub.ai_label_text]);
+  if (cap) return { title: cap, source: 'caption' };
+  return { title: reeltitle.fromName(p?.title || ''), source: 'name' };
+}
+const reelTitleFor = (r) => reelTitleInfo(r).title;
+/** 상품명 타이틀이 될 참이면 후킹 타이틀을 한 번 추천받아 둔다 (실패해도 게시는 그대로). 반환: 새로 받았는지 */
+async function ensureHookTitle(post) {
+  if (reelTitleInfo(post).source !== 'name') return false;
+  try { return await reelhook.ensureFor(post); } catch (e) { logError(post.owner_id, 'instagram', e, { platform_post_id: post.id, step: 'reel_title_hook' }); return false; }
 }
 /** 타이틀 스타일: 예약에 고른 것 → 계정에 마지막으로 쓴 것 → 기본 */
 function reelStyleFor(r) {
@@ -308,6 +320,7 @@ async function prepareReels({ hours = 6, limit = 1 } = {}) {
     if (post.containers.reel) continue;
     const job = db.one('SELECT * FROM publication_jobs WHERE id = ?', r.publication_id);
     const m = job ? mediaPlan(job, r) : null;
+    if (m?.video && await ensureHookTitle(post)) Object.assign(post, decorate(r));
     if (!m?.video || !post.reel_title) continue;
     try { const v = await igVideo(post, m.video); if (v.id !== m.video.id) made++; } catch (e) { logError(r.owner_id, 'instagram', e, { platform_post_id: r.id, step: 'reel_title' }); }
   }
@@ -338,6 +351,7 @@ async function igPublish(post, job, acct) {
       try { await assets.ensureSilent(m.video.id); } catch (e) { throw new AppError('FILE_CORRUPT', { message: `영상 #${m.video.id}을 무음 영상으로 바꾸지 못했어요.`, detail: e.detail || e.message }); }
       // 첫 1초 타이틀을 넣은 사본으로 (만들지 못하면 원본으로 올리고 이유를 남김)
       let use = m.video.id;
+      await ensureHookTitle(post);
       try { const v = await igVideo(post, m.video); use = v.id; c.reel_title = v.title || ''; if (v.style) c.reel_title_style = v.style; delete c.title_error; } catch (e) { c.title_error = e.message || '타이틀을 넣지 못했어요'; logError(owner, 'instagram', e, { platform_post_id: post.id, step: 'reel_title' }); }
       c.reel_asset = use;
       c.reel = await ig.createContainer(owner, acct, { media_type: 'REELS', video_url: mediaUrl(use), caption: post.caption, share_to_feed: 'true' });

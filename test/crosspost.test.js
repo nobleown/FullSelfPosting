@@ -472,6 +472,82 @@ test('릴스 첫 1초 타이틀: 다듬기·줄 나누기·자동 문구, 고른
   assert.equal(await rt.apply(src, path.join(dir, 'none.mp4'), '  '), null, '타이틀이 없으면 만들지 않음');
 });
 
+test('릴스 타이틀: 상품명 나열 대신 후킹(어그로) 타이틀 추천 · 과장·써 본 척 거르기 · 게시 전에 비어 있으면 한 번 채움', async () => {
+  const rh = require('../server/services/reelhook');
+  const NAME = '무선 리모컨 전동 접이식 소파베드';
+  assert.equal(rh.nameLike(NAME, `${NAME} 1인용 (그레이)`), true, '상품명 그대로');
+  assert.equal(rh.nameLike('전동 소파베드', NAME), true, '상품명 단어만');
+  assert.equal(rh.nameLike('리모컨 하나로 침대 변신', NAME), false, '후킹형');
+  assert.equal(rh.nameLike('이게 소파라고요?', NAME), false);
+  assert.deepEqual(rh.titleIssues('최저가 소파베드 끝판왕', { name: NAME }), ['근거 없는 과장']);
+  assert.ok(rh.titleIssues('이게 진짜 소파라고요?? 이거 실화인가요 대박', { name: NAME }).length >= 2, '20자 넘음 · 물음표 여러 개');
+  assert.ok(rh.titleIssues('써 보니 침대가 필요 없음', { name: NAME }).includes('써 본 것처럼 보이는 표현'));
+  assert.deepEqual(rh.titleIssues('써 보니 침대가 필요 없음', { name: NAME, actuallyUsed: true }), [], '써 봤으면 괜찮음');
+  assert.ok(rh.TITLE_HOOKS.length >= 8 && rh.rulesPrompt().includes('상품명·스펙을 늘어놓지 않기'));
+
+  const pid = product(NAME);
+  db.run('UPDATE products SET draft = ? WHERE id = ?', JSON.stringify({ ig: { caption: '본문 그대로', comment_text: '댓글' }, post_text: '퇴근하고 거실 소파에 누웠다가 리모컨 하나로 침대 됨' }), pid);
+  let calls = 0; let prompt = '';
+  let m = mockFetch([[/generativelanguage\.googleapis\.com/, (u, o) => {
+    calls++; prompt = JSON.stringify(JSON.parse(o.body));
+    return geminiReply({ titles: [
+      { text: NAME, type: 'misbelief' }, { text: '이게 소파라고요?', type: 'misbelief' }, { text: '역대급 소파베드', type: 'transform' },
+      { text: '버튼 하나로 소파가 침대로', type: 'transform' }, { text: '원룸에 침대 들이지 마세요', type: 'reverse_warn' }, { text: '이게 소파라고요?', type: 'found' },
+    ] });
+  }]]);
+  const r = await rh.suggest(OWNER, pid, { n: 5 });
+  m.restore();
+  assert.equal(calls, 1, '통과한 후보가 2개 이상이면 다시 부르지 않음');
+  assert.match(prompt, /상품명·스펙을 늘어놓지 않기/);
+  assert.match(prompt, /착각 반전/);
+  assert.match(prompt, /리모컨 하나로 침대 됨/, 'Threads 글 장면 참고');
+  assert.deepEqual(r.titles.map((t) => t.text), ['이게 소파라고요?', '버튼 하나로 소파가 침대로', '원룸에 침대 들이지 마세요'], '상품명 나열·과장·겹침 빼기');
+  assert.equal(r.titles[0].type_label, '착각 반전');
+  const d = JSON.parse(db.one('SELECT draft FROM products WHERE id = ?', pid).draft);
+  assert.equal(d.ig.reel_title, '이게 소파라고요?');
+  assert.equal(d.ig.reel_title_kind, 'hook');
+  assert.equal(d.ig.caption, '본문 그대로', '인스타그램 본문·댓글은 그대로');
+  assert.equal(d.post_text, '퇴근하고 거실 소파에 누웠다가 리모컨 하나로 침대 됨');
+  assert.ok(db.one("SELECT id FROM budget_ledger WHERE product_id = ? AND note = '릴스 타이틀 추천'", pid), '비용 기록');
+
+  // 전부 규칙에 안 맞으면 이유를 알려 주고 한 번 다시
+  calls = 0;
+  m = mockFetch([[/generativelanguage\.googleapis\.com/, (u, o) => {
+    calls++; prompt = JSON.stringify(JSON.parse(o.body));
+    return geminiReply({ titles: calls === 1 ? [{ text: '전동 접이식 소파베드', type: 'transform' }] : [{ text: '누르면 침대 되는 소파', type: 'transform' }, { text: '좁은 방은 이게 정답', type: 'our_way' }] });
+  }]]);
+  const r2 = await rh.suggest(OWNER, pid, { n: 3, avoid: ['이게 소파라고요?'] });
+  m.restore();
+  assert.equal(calls, 2);
+  assert.match(prompt, /전동 접이식 소파베드 \(상품명 나열\)/, '뺀 이유를 알려 줌');
+  assert.match(prompt, /이미 본 후보/);
+  assert.deepEqual(r2.titles.map((t) => t.text), ['누르면 침대 되는 소파', '좁은 방은 이게 정답']);
+
+  // 게시 전: 타이틀을 비워 둔 예약이 상품명으로 들어갈 참이면 한 번 추천받아 채움 (예전 규칙 AI 타이틀이 상품명 나열이어도)
+  const pid2 = product(NAME);
+  db.run('UPDATE products SET draft = ? WHERE id = ?', JSON.stringify({ ig: { reel_title: '무선 리모컨 전동 소파베드' } }), pid2);
+  const vid = (await assets.saveBuffer({ ownerId: OWNER, productId: pid2, buffer: makeVideo(dir, 'hook.mp4', { size: '360x640', seconds: 2 }), kind: 'original_video', sourceType: 'upload', rights: 'owned' })).id;
+  const ig = social.list(OWNER, 'instagram')[0];
+  const caption = igcaption.assemble({ hook: '리모컨 하나 눌렀을 뿐인데 거실이 이렇게 달라지네요 😳', empathy: '공감', intro: '소개', features: ['특징 하나', '특징 둘'], checklist: ['하나', '둘', '셋'], closing: '마무리', hashtags: ['소파베드'] }, ig.settings, { disclosure: DISC });
+  const job = publisher.schedule(OWNER, pid2, { scheduled_at: new Date(Date.now() + 3600000).toISOString(), media_asset_ids: [vid], post_text: '소파베드 본문', comment_text: `링크 ${LINK}\n${DISC}`, targets: { instagram: { account_id: ig.id, caption } } });
+  const row = () => db.one("SELECT * FROM platform_posts WHERE publication_id = ? AND platform = 'instagram'", job.id);
+  assert.equal(crosspost.reelTitleFor(row()), require('../server/services/reeltitle').fromName(NAME), '지금은 상품명이 될 참');
+  calls = 0;
+  m = mockFetch([[/generativelanguage\.googleapis\.com/, () => { calls++; return geminiReply({ titles: [{ text: '손 안 대고 침대 변신', type: 'transform' }, { text: '이게 소파라고요?', type: 'misbelief' }] }); }]]);
+  assert.equal(await crosspost.prepareReels({ hours: 2 }), 1);
+  m.restore();
+  assert.equal(calls, 1);
+  assert.equal(crosspost.reelTitleFor(row()), '손 안 대고 침대 변신');
+  assert.ok(db.one("SELECT id FROM media_assets WHERE product_id = ? AND rights_note LIKE '%\"손 안 대고 침대 변신\"%'", pid2), '후킹 타이틀로 사본');
+  // 직접 쓴 타이틀은 그대로 (추천 안 함)
+  db.run("UPDATE platform_posts SET video_title = '내가 쓴 타이틀' WHERE id = ?", row().id);
+  m = mockFetch([[/./, (u) => { throw new Error(`호출되면 안 됨 ${u}`); }]]);
+  assert.equal(crosspost.reelTitleFor(row()), '내가 쓴 타이틀');
+  m.restore();
+  await publisher.cancel(OWNER, job.id); // 뒤 테스트의 작업 루프에 끼지 않게
+  assert.equal(row().status, 'cancelled');
+});
+
 test('릴스 타이틀 미리보기 그림: 영상과 같은 필터로 그린 투명 PNG (휴대폰 강제 다크 모드에도 색 그대로)', async () => {
   const rt = require('../server/services/reeltitle');
   const path = require('node:path');

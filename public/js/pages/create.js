@@ -3,7 +3,7 @@ import { api, esc, linkNoText, dt, ago, n, won, errorBox, busy, toast, modal, co
 import { watermarkPanel, watermarkNote } from '../watermark.js';
 import { threadsHtml, bindPreviewMedia, openMedia } from '../threadsPreview.js';
 import { igHtml, fbHtml, bindSocialPreview } from '../socialPreview.js';
-import { normStyle, styleControls, bindStyleControls } from '../reelStyle.js';
+import { normStyle, styleControls, bindStyleControls, nameLike, hookTitleRow, bindHookTitleRow } from '../reelStyle.js';
 
 const BASE_STEPS = [
   { id: 'discover', label: '상품 발견' },
@@ -1976,6 +1976,8 @@ function crossState(soc, d, ej, media) {
     instagram: { on: ej ? !!kids.instagram && kids.instagram.status !== 'cancelled' : igs.length > 0 && media.length > 0, account_id: kids.instagram?.account_id || pick(igs, pref.ig_acct), caption: kids.instagram?.caption || d.ig?.caption || '',
       // 릴스 첫 1초 타이틀 (영상일 때만): 예약 수정이면 그 예약의 것, 아니면 인스타그램 본문을 쓸 때 지은 것
       title_on: kids.instagram ? kids.instagram.video_title !== '' : true, title: kids.instagram ? kids.instagram.video_title || kids.instagram.reel_title || '' : d.ig?.reel_title || d.ig?.parts?.reel_title || '', title_edited: false,
+      // 후킹 타이틀 후보 (AI 추천) · 예약에 직접 쓴 타이틀이 있으면 자동 추천으로 바꾸지 않음
+      titles: Array.isArray(d.ig?.reel_titles) ? d.ig.reel_titles : [], title_typed: !!(kids.instagram && kids.instagram.video_title),
       // 타이틀 스타일 (위치·색·글꼴): 예약 수정이면 그 예약의 것, 아니면 이 계정에 마지막으로 쓴 것
       title_style: kids.instagram?.reel_title_style || null, style_picked: !!kids.instagram },
     facebook: { on: ej ? !!kids.facebook && kids.facebook.status !== 'cancelled' : fbs.length > 0, account_id: kids.facebook?.account_id || pick(fbs, pref.fb_acct) },
@@ -1995,14 +1997,17 @@ function crossState(soc, d, ej, media) {
   let writing = false;
   let autoTried = false;
   let genErr = '';
+  let suggesting = false;
+  let sugTried = false;
+  let sugErr = '';
   const changed = (later = false) => { clearTimeout(tmr); if (onChange) tmr = setTimeout(onChange, later ? 250 : 0); };
   // 고정 댓글: 템플릿의 {키워드}·{계정} 채우기 (서버 igcaption.commentText 와 같게)
   const igComment = () => { const s = igAcct()?.settings || {}; return withNo(String(s.comment_block || '').split('{키워드}').join(s.dm_keyword || '').split('{계정}').join(s.handle || '').replace(/[ \t]+$/gm, '').trim()); };
   // 타이틀을 비워 두면 서버가 넣을 자동 문구 (본문을 쓸 때 지은 타이틀 → 본문 첫 줄이 짧으면 그 줄 → 상품명)
   const noEmoji = (t) => String(t || '').replace(/\p{Extended_Pictographic}|\uFE0F|\u200D/gu, '').replace(/\s+/g, ' ').trim();
   const autoTitle = () => {
-    const ai = noEmoji(d.ig?.reel_title || d.ig?.parts?.reel_title || ''); // 서버 reelTitleFor 와 같은 순서
-    if (ai) return ai;
+    const ai = noEmoji(d.ig?.reel_title || d.ig?.parts?.reel_title || ''); // 서버 reelTitleInfo 와 같은 순서 (상품명 나열인 AI 타이틀은 건너뜀)
+    if (ai && !nameLike(ai, ctx.title)) return ai;
     const first = noEmoji(String(st.instagram.caption || '').split('\n').map((l) => l.trim()).find(Boolean) || '').replace(/^["'“”]+|["'“”]+$/g, '');
     if (first && [...first].length <= 24) return first;
     let out = '';
@@ -2041,21 +2046,23 @@ function crossState(soc, d, ej, media) {
           ${hasVideo ? `<div style="border:1px solid var(--line);border-radius:10px;padding:10px">
             <label class="row" style="gap:8px"><input type="checkbox" id="igTitleOn" ${st.instagram.title_on ? 'checked' : ''}> <b>영상 첫 1초 타이틀</b> <span class="hint">인스타그램 릴스에만 · 시작부터 약 1초 동안 크게 (띠 없이 윤곽선)</span></label>
             ${st.instagram.title_on ? `<textarea class="input" id="igTitle" rows="2" maxlength="40" style="margin-top:6px;min-height:0" placeholder="비우면 자동: ${esc(autoTitle())}">${esc(st.instagram.title)}</textarea>
+            ${hookTitleRow(st.instagram.titles, typedTitle() || autoTitle(), { busy: suggesting, err: sugErr })}
             <div class="hint">2줄·24자까지 (줄바꿈으로 나눌 수 있어요, 길면 자동으로 두 줄) · 이모지는 영상에 넣지 않아요 · Threads·페이스북 영상은 그대로</div>
             ${styleControls(titleStyle())}
             <div class="hint">고른 스타일은 다음 예약에도 그대로 써요 · 미리보기에서 바로 확인할 수 있어요</div>` : '<div class="hint">타이틀 없이 원본 영상으로 올려요.</div>'}</div>` : ''}
           <div id="igOut">${igOutHtml}</div></div>` : ''}</div>` : ''}
       <div class="hint" style="border-top:1px solid var(--line);padding-top:8px">인스타그램으로 올리면 <a href="#/schedule">예약 관리 → 인포크 등록할 것</a>에 번호·제목·쿠팡 링크·DM 문구가 생겨요. 인포크에 같은 번호로 링크를 올리고 "등록 완료"를 눌러 주세요.</div>`;
-    root.querySelectorAll('[data-x-on]').forEach((c) => { c.onchange = () => { st[c.dataset.xOn].on = c.checked; save(); draw(); autoWrite(); }; });
+    root.querySelectorAll('[data-x-on]').forEach((c) => { c.onchange = () => { st[c.dataset.xOn].on = c.checked; save(); draw(); autoWrite(); autoSuggest(); }; });
     root.querySelectorAll('[data-x-acct]').forEach((c) => { c.onchange = () => { st[c.dataset.xAcct].account_id = Number(c.value); st.instagram.caption = withNo(st.instagram.caption); save(); draw(); }; });
     const ta = root.querySelector('#igCap');
     if (ta) ta.oninput = () => { st.instagram.caption = ta.value; const n = [...ta.value].length; const l = root.querySelector('#igLen'); l.textContent = `${n.toLocaleString()} / 2,200자`; l.style.color = n > 2200 ? 'var(--bad)' : ''; changed(true); };
     const gen = root.querySelector('#igGen');
     if (gen) gen.onclick = () => writeCaption();
     const tOn = root.querySelector('#igTitleOn');
-    if (tOn) tOn.onchange = () => { st.instagram.title_on = tOn.checked; draw(); };
+    if (tOn) tOn.onchange = () => { st.instagram.title_on = tOn.checked; draw(); autoSuggest(); };
     const tt = root.querySelector('#igTitle');
-    if (tt) tt.oninput = () => { st.instagram.title = tt.value; st.instagram.title_edited = true; changed(true); };
+    if (tt) tt.oninput = () => { st.instagram.title = tt.value; st.instagram.title_edited = true; st.instagram.title_typed = !!tt.value.trim(); changed(true); };
+    bindHookTitleRow(root, () => st.instagram.titles, { onPick: (t) => { st.instagram.title = t; st.instagram.title_edited = true; st.instagram.title_typed = false; draw(); }, onMore: () => suggestTitles() });
     bindStyleControls(root, titleStyle, (v) => { st.instagram.title_style = v; st.instagram.style_picked = true; draw(); });
   }
   /** 인스타그램 본문 쓰기 (사용자 예시 구성) — 버튼 또는 비어 있을 때 자동 */
@@ -2065,10 +2072,34 @@ function crossState(soc, d, ej, media) {
     try {
       const r = await api.run(`/products/${ctx.id}/ig-caption`, { account_id: st.instagram.account_id, actually_used: ctx.actuallyUsed });
       st.instagram.caption = withNo(r.caption);
-      if (r.reel_title && !st.instagram.title_edited) st.instagram.title = r.reel_title;
+      if (r.reel_titles?.length) { st.instagram.titles = r.reel_titles; d.ig = { ...(d.ig || {}), reel_title: r.reel_title, reel_titles: r.reel_titles, reel_title_kind: 'hook' }; }
+      if (r.reel_title && !st.instagram.title_typed) st.instagram.title = r.reel_title;
       if (r.issues?.length) genErr = `<div class="alert warn">확인해 주세요: ${esc(r.issues.join(' / '))}</div>`;
     } catch (x) { genErr = errorBox(x); }
     writing = false; draw();
+    autoSuggest(); // 본문에서 후킹 타이틀이 안 나왔으면 따로 추천
+  }
+  /** 후킹 타이틀 추천 (버튼 또는 자동) — 직접 쓴 타이틀은 그대로 두고 후보만 바꿈 */
+  async function suggestTitles() {
+    if (suggesting || !ctx.id) return;
+    suggesting = true; sugErr = ''; draw();
+    try {
+      const r = await api.run(`/products/${ctx.id}/reel-titles`, { actually_used: ctx.actuallyUsed, avoid: st.instagram.titles.map((t) => t.text) });
+      st.instagram.titles = r.titles || [];
+      d.ig = { ...(d.ig || {}), reel_title: r.reel_title, reel_titles: r.titles, reel_title_kind: 'hook' };
+      if (r.reel_title && !st.instagram.title_typed) { st.instagram.title = r.reel_title; st.instagram.title_edited = true; }
+    } catch (x) { sugErr = errorBox(x); }
+    suggesting = false; draw();
+  }
+  /** 영상 타이틀이 비었거나 상품명 나열·예전 규칙 타이틀이면 한 번 자동으로 추천 (본문을 쓰는 중이면 끝난 뒤) */
+  function autoSuggest() {
+    if (sugTried || writing || !ctx.id || !hasVideo || !st.instagram.on || !st.instagram.title_on || !igs.length || locked(kids.instagram) || st.instagram.title_typed) return;
+    if (!String(st.instagram.caption || '').trim()) return; // 본문을 자동으로 쓰면 그때 후킹 타이틀도 같이 나옴
+    const t = typedTitle() || autoTitle();
+    const hook = d.ig?.reel_title_kind === 'hook' && t && !nameLike(t, ctx.title);
+    if (hook) return;
+    sugTried = true;
+    suggestTitles();
   }
   function autoWrite() {
     if (autoTried || !ctx.id || !st.instagram.on || !igs.length || !media.length || locked(kids.instagram) || String(st.instagram.caption || '').trim()) return;
@@ -2076,7 +2107,7 @@ function crossState(soc, d, ej, media) {
     writeCaption();
   }
   return {
-    mount(el, c) { root = el; ctx = c; draw(); autoWrite(); },
+    mount(el, c) { root = el; ctx = c; draw(); autoWrite(); autoSuggest(); },
     /** 미리보기가 다시 그려지게 (켜고 끔·계정·본문 바뀔 때) */
     onChange(fn) { onChange = fn; },
     /** 미리보기용: 연결 안 된 곳은 null */

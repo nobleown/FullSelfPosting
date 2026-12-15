@@ -598,6 +598,12 @@ a.toast { display: block; text-decoration: none; cursor: pointer; }
 .rs-box { display: grid; gap: 6px; margin-top: 8px; }
 .rs-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .rs-k { width: 34px; font-size: 12px; color: var(--muted); flex: none; }
+.rt-sug { margin-top: 8px; }
+.rt-sug .rs-row { align-items: flex-start; }
+.rt-sug .rs-k { padding-top: 9px; }
+.rt-sug .rs-opts { display: flex; flex-wrap: wrap; gap: 6px; flex: 1; min-width: 0; align-items: center; }
+.rt-pick { font-weight: 600; text-align: left; }
+.rt-type { font-size: 11px; color: var(--muted); font-weight: 400; }
 .rs-chip { display: inline-flex; align-items: center; gap: 5px; min-height: 34px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface); color: inherit; font: inherit; font-size: 13px; cursor: pointer; }
 .rs-chip.on { border-color: var(--brand); box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand) 28%, transparent); font-weight: 600; }
 .rs-sw { font-family: 'TA Jua', sans-serif; font-size: 19px; font-weight: 400; line-height: 1; padding: 2px 3px; }

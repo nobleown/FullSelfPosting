@@ -97,6 +97,12 @@ function rowsOf(ownerId, pubId) {
 const canStart = (w, r) => !!r && !!r.platform_post_id && DONE.includes(statusOf(w, r)) && !pending(r);
 
 /** 다시 올리기 화면용: 플랫폼별 지금 내용 + 고를 수 있는 미디어 */
+/** 상품 초안에 저장된 후킹 타이틀 후보 (다시 올리기 화면에서 고르게) */
+function hookTitlesOf(k) {
+  const p = k.product_id ? db.one('SELECT draft FROM products WHERE id = ?', k.product_id) : null;
+  const t = db.J(p?.draft, {}).ig?.reel_titles;
+  return Array.isArray(t) ? t.slice(0, 5) : [];
+}
 function info(ownerId, pubId) {
   const publisher = require('./publisher');
   const crosspost = require('./crosspost');
@@ -116,7 +122,7 @@ function info(ownerId, pubId) {
       id: k.id, eligible: canStart(w, k), status: k.status, status_label: d.status_label, reupload: state(k), permalink: k.permalink || null,
       account: a.label || (a.username ? `@${a.username}` : a.name || null), username: a.username || a.name || null,
       media_asset_ids: db.J(k.media_asset_ids, null)?.map(Number) || jobIds,
-      ...(w === 'instagram' ? { caption: k.caption || '', comment_text: k.comment_text || '', link_no: k.link_no, video_title: k.video_title, reel_title: d.reel_title || '', reel_title_style: d.reel_title_style } : { post_text: k.post_text || job.post_text }),
+      ...(w === 'instagram' ? { caption: k.caption || '', comment_text: k.comment_text || '', link_no: k.link_no, video_title: k.video_title, reel_title: d.reel_title || '', reel_title_style: d.reel_title_style, reel_titles: hookTitlesOf(k) } : { post_text: k.post_text || job.post_text }),
     };
   }
   return { ...base, publication: { ...base.publication, replaced: undefined }, platforms };

@@ -203,16 +203,18 @@ function upgradeStoredBlocks() {
 }
 
 // ── 쓰기 ──
-const PARTS = ['hook', 'empathy', 'intro', 'features', 'checklist', 'closing', 'hashtags', 'reel_title'];
+const PARTS = ['hook', 'empathy', 'intro', 'features', 'checklist', 'closing', 'hashtags', 'reel_titles'];
 function schemaFor(provider) {
   if (provider === 'claude') {
     const str = { type: 'string' };
     const list = { type: 'array', items: { type: 'string' } };
-    return { type: 'object', additionalProperties: false, required: PARTS, properties: { hook: str, empathy: str, intro: str, features: list, checklist: list, closing: str, hashtags: list, reel_title: str } };
+    const titles = { type: 'array', items: { type: 'object', additionalProperties: false, required: ['text', 'type'], properties: { text: str, type: { type: 'string', enum: require('./reelhook').TYPE_IDS } } } };
+    return { type: 'object', additionalProperties: false, required: PARTS, properties: { hook: str, empathy: str, intro: str, features: list, checklist: list, closing: str, hashtags: list, reel_titles: titles } };
   }
   const str = { type: 'STRING' };
   const list = { type: 'ARRAY', items: { type: 'STRING' } };
-  return { type: 'OBJECT', required: PARTS, properties: { hook: str, empathy: str, intro: str, features: list, checklist: list, closing: str, hashtags: list, reel_title: str } };
+  const titles = { type: 'ARRAY', items: { type: 'OBJECT', required: ['text', 'type'], properties: { text: str, type: { type: 'STRING', enum: require('./reelhook').TYPE_IDS } } } };
+  return { type: 'OBJECT', required: PARTS, properties: { hook: str, empathy: str, intro: str, features: list, checklist: list, closing: str, hashtags: list, reel_titles: titles } };
 }
 async function callModel(ownerId, provider, { system, prompt }) {
   if (provider === 'claude') {
@@ -230,7 +232,9 @@ function normalize(j) {
     hook: clean(j?.hook, 120), empathy: clean(j?.empathy, 200), intro: clean(j?.intro, 200),
     features: arr(j?.features, 4, 200), checklist: arr(j?.checklist, 5, 40).map((x) => x.replace(/^[✔️✅☑️\s-]+/u, '')),
     closing: clean(j?.closing, 160), hashtags: arr(j?.hashtags, MAX_TAGS, 30).map((x) => x.replace(/\s+/g, '')),
-    reel_title: require('./reeltitle').clean(j?.reel_title),
+    // 릴스 첫 1초 타이틀: 후킹형 후보 (상품명 나열·과장은 generate 에서 reelhook.pick 으로 거름)
+    reel_titles: (Array.isArray(j?.reel_titles) ? j.reel_titles : []).map((x) => ({ text: require('./reeltitle').clean(typeof x === 'string' ? x : x?.text), type: x?.type || '' })).filter((x) => x.text).slice(0, 5),
+    reel_title: require('./reeltitle').clean(j?.reel_title || (Array.isArray(j?.reel_titles) ? (typeof j.reel_titles[0] === 'string' ? j.reel_titles[0] : j.reel_titles[0]?.text) : '')),
   };
 }
 
@@ -302,12 +306,14 @@ async function generate(ownerId, productId, { account_id, actually_used = false,
     '- checklist: 핵심 장점 4~5개, 각 20자 이내 명사형 (✅ 기호는 서버가 붙임).',
     '- closing: "~고민이었다면 ~눈여겨보셔도 좋겠어요"처럼 권유가 아닌 공감형 마무리 1~2줄, 이모지 1개.',
     `- hashtags: 상품·쓰임새 해시태그 ${MAX_TAGS}개 이하 (# 없이 단어만, 띄어쓰기 없이).`,
-    '- reel_title: 릴스 영상 첫 1초 동안 화면에 크게 들어갈 타이틀. 띄어쓰기 포함 14자 안팎(최대 20자), 이모지·따옴표·물음표 남발 없이, 1초 안에 읽히게 상품의 쓰임새·변화를 한눈에 (예: "콘센트 위 자투리 수납"·"냉장고 칸칸이 물세척"). hook 문장을 그대로 쓰지 않기.',
+    '- reel_titles: 릴스 영상 첫 1초 타이틀 후보 3개 [{ text, type }] — 아래 [릴스 첫 1초 타이틀] 규칙대로, hook 문장을 그대로 쓰지 않기.',
     '',
     actually_used ? '[작성자가 실제로 써 봤어요] 겪은 일을 1인칭으로 써도 돼요. 기간·횟수 같은 숫자는 [꼭 강조할 포인트]에 적힌 것만.'
       : '[작성자는 아직 안 써 봤어요 — 공정위 추천·보증 심사지침] "써 보니"·"샀는데"·"사용해 보니"·"우리 집에 두니" 처럼 써 본 경험으로 쓰지 말고, 상품 설명·쓰임새 소개로만.',
     '- 링크·가격·할인·"최저가"·"1위"·"무조건"·"100%" 금지. 확인된 특징에 없는 기능·숫자는 지어내지 않기.',
     '- 댓글·DM·프로필링크 안내 문장은 쓰지 않기 (고정 문구와 겹침).',
+    '',
+    require('./reelhook').rulesPrompt({ n: 3, actuallyUsed: !!actually_used }),
     brief ? [
       '',
       `[최근 인스타그램 쇼핑 글 흐름 — 반응 상위 ${brief.sample}개 분석, 원리만 참고]`,
@@ -321,19 +327,20 @@ async function generate(ownerId, productId, { account_id, actually_used = false,
   ].filter((x) => x !== '').join('\n');
   let r = await callModel(ownerId, provider, { system, prompt });
   let cost = r.krw;
-  let parts = normalize(r.json);
+  const hookTitles = (pt) => { const t = require('./reelhook').pick(pt.reel_titles.length ? pt.reel_titles : [pt.reel_title], { name: facts.name, actuallyUsed: !!actually_used }); return { ...pt, reel_titles: t, reel_title: t[0]?.text || '' }; };
+  let parts = hookTitles(normalize(r.json));
   let issues = checkParts(parts, { actuallyUsed: !!actually_used, s });
   if (issues.length) {
     const r2 = await callModel(ownerId, provider, { system, prompt: `${prompt}\n\n아래 초안의 문제를 고쳐 다시 쓰세요: ${issues.join(' / ')}\n초안: ${JSON.stringify(parts)}` });
     cost += r2.krw;
-    const parts2 = normalize(r2.json);
+    const parts2 = hookTitles(normalize(r2.json));
     const issues2 = checkParts(parts2, { actuallyUsed: !!actually_used, s });
     if (issues2.length <= issues.length) { parts = parts2; issues = issues2; r = r2; }
   }
   if (cost) budget.recordSpent({ ownerId, productId, provider: r.provider, modelId: r.model, krw: cost, note: '인스타그램 본문 작성', status: r.status });
   const caption = build(parts, acct, { hasAi });
-  products.patch(ownerId, productId, { draft: { ig: { account_id: acct.id, parts, caption, comment_text: commentText(s), reel_title: parts.reel_title || '', issues, made_at: db.now() } } });
-  return { caption, comment_text: commentText(s), reel_title: parts.reel_title || '', parts, issues, next_link_no: s.next_link_no, model: r.model, brief: brief ? { sample: brief.sample, updated_at: brief.updated_at } : null };
+  products.patch(ownerId, productId, { draft: { ig: { account_id: acct.id, parts, caption, comment_text: commentText(s), reel_title: parts.reel_title || '', reel_titles: parts.reel_titles, reel_title_kind: parts.reel_title ? 'hook' : undefined, issues, made_at: db.now() } } });
+  return { caption, comment_text: commentText(s), reel_title: parts.reel_title || '', reel_titles: parts.reel_titles, parts, issues, next_link_no: s.next_link_no, model: r.model, brief: brief ? { sample: brief.sample, updated_at: brief.updated_at } : null };
 }
 
 /** 본문 조립 (광고 표시·AI 표시 포함, 번호는 다음 번호로 미리보기) */

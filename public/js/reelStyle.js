@@ -74,3 +74,30 @@ export function bindStyleControls(root, cur, onPick) {
     b.onclick = () => onPick(normStyle({ ...normStyle(cur()), [b.dataset.rs]: b.dataset.v }));
   });
 }
+
+/** 상품명·스펙을 늘어놓은 타이틀인지 (서버 reelhook.nameLike 와 같게): 상품명 단어가 2개 이상이고 60% 이상 */
+export function nameLike(title, name) {
+  const norm = (s) => String(s || '').replace(/\[[^\]]*\]|\([^)]*\)|【[^】]*】/g, ' ').toLowerCase();
+  const words = (s) => norm(s).split(/[^0-9a-z가-힣]+/).filter(Boolean);
+  const nameWords = new Set(words(name).filter((w) => w.length >= 2));
+  const ws = words(title);
+  if (!ws.length || !nameWords.size) return false;
+  const hit = ws.filter((w) => nameWords.has(w)).length;
+  return hit >= 2 && hit / ws.length >= 0.6;
+}
+
+/**
+ * 후킹 타이틀 추천 줄 (발행 단계·다시 올리기 공용): 후보 칩 + 추천 버튼.
+ * titles: [{ text, type_label }] · cur: 지금 타이틀 · busy: 추천 받는 중 · err: 오류 HTML
+ */
+export function hookTitleRow(titles, cur, { busy = false, err = '' } = {}) {
+  const c = String(cur || '').replace(/\s+/g, ' ').trim();
+  const chips = (titles || []).map((t, i) => `<button type="button" class="rs-chip rt-pick ${c === String(t.text).replace(/\s+/g, ' ').trim() ? 'on' : ''}" data-rt="${i}" title="${esc(t.type_label || '')}">${esc(String(t.text).replace(/\n/g, ' '))}${t.type_label ? `<span class="rt-type">${esc(t.type_label)}</span>` : ''}</button>`).join('');
+  return `<div class="rt-sug"><div class="rs-row"><span class="rs-k">후킹</span><div class="rs-opts">${chips}<button type="button" class="btn sm" data-rt-more ${busy ? 'disabled' : ''}>${busy ? '추천 받는 중…' : titles?.length ? '🔄 다른 타이틀 추천' : '✨ 후킹 타이틀 추천'}</button></div></div>
+    <div class="hint">상품명 나열 대신 반전·경고·변신처럼 스크롤을 멈추게 하는 문구 (사용자가 고른 후킹 첫 줄 유형) · 누르면 타이틀로 들어가요 · 추천 1번에 AI 약 2~20원</div>${err}</div>`;
+}
+export function bindHookTitleRow(root, titles, { onPick, onMore }) {
+  root.querySelectorAll('.rt-pick[data-rt]').forEach((b) => { b.onclick = () => { const t = (titles() || [])[Number(b.dataset.rt)]; if (t) onPick(t.text); }; });
+  const more = root.querySelector('[data-rt-more]');
+  if (more) more.onclick = () => onMore();
+}

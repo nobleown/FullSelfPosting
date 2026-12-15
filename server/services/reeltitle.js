@@ -122,8 +122,8 @@ function units(s, adv = null) {
 }
 
 /** 크기·위치 (픽셀): 글자 크기, 줄 간격, 윤곽선, 줄마다 가운데 y */
-function layout(ls, w, h, { pos = 'center', adv = null, stroke: sk = STROKE } = {}) {
-  let px = Math.round(Math.min(h * SIZE_H, w * SIZE_W));
+function layout(ls, w, h, { pos = 'center', adv = null, stroke: sk = STROKE, px: fixed = 0 } = {}) {
+  let px = fixed || Math.round(Math.min(h * SIZE_H, w * SIZE_W));
   const widest = Math.max(...ls.map((l) => units(l, adv)));
   const fit = (p) => widest * p + 2 * sk * p; // 윤곽선까지 포함한 가로
   if (fit(px) > w * MAX_WIDTH) px = Math.floor((w * MAX_WIDTH) / (widest + 2 * sk));
@@ -139,6 +139,35 @@ function layout(ls, w, h, { pos = 'center', adv = null, stroke: sk = STROKE } = 
 
 const SAFE_PATH = /^[\w./-]+$/;
 const hex = (c) => `0x${String(c).replace('#', '')}`;
+
+/**
+ * 타이틀 그리기 준비 (영상·미리보기 그림 공통): 글꼴·크기·위치를 정하고 drawtext 필터 두 묶음을 만든다.
+ * glow: 윤곽선보다 넓게 그린 검은 판(흐리게 해서 바깥 번짐으로) · main: 글자 + 두꺼운 윤곽선
+ * dir: 줄마다 글자 파일·글꼴 사본을 둘 임시 폴더
+ */
+function drawPlan(ls, st, w, h, dir, on = '', px = 0) {
+  const sty = style(st);
+  const font = fontFor(sty.font, ls);
+  if (!font.file) throw new AppError('ENCODE_FAILED', { message: '타이틀 글꼴을 찾지 못했어요.', detail: 'Korean font missing' });
+  const lay = layout(ls, w, h, { pos: sty.pos, adv: font.adv, stroke: font.stroke, px });
+  const col = COLORS[sty.color];
+  let fontPath = font.file;
+  if (!SAFE_PATH.test(fontPath)) { fontPath = path.join(dir, `font${path.extname(font.file)}`); fs.copyFileSync(font.file, fontPath); }
+  const glow = [];
+  const main = [];
+  ls.forEach((l, i) => {
+    const f = path.join(dir, `t${i}.txt`);
+    fs.writeFileSync(f, l);
+    const base = `drawtext=fontfile=${fontPath}:textfile=${f}:expansion=none:fontsize=${lay.px}:x=(w-tw)/2`;
+    const y = `${lay.centers[i]}-th/2`;
+    glow.push(`${base}:fontcolor=black@${GLOW.alpha}:borderw=${lay.stroke + lay.glow.spread}:bordercolor=black@${GLOW.alpha}:y=${y}+${lay.glow.dy}`);
+    main.push(`${base}:fontcolor=${hex(col.fill)}:borderw=${lay.stroke}:bordercolor=${hex(col.line)}:y=${y}${on ? `:${on}` : ''}`);
+  });
+  // 투명한 판에 번짐을 그려 흐리게 (영상에는 이 판을 겹치고, 미리보기 그림은 이 판 위에 글자까지 그림)
+  const glowSrc = `color=c=black@0:s=${w}x${h}:r=10:d=${SECONDS},format=yuva444p,${glow.join(',')},gblur=sigma=${lay.glow.blur}`;
+  return { sty, font, lay, glowSrc, main };
+}
+
 /**
  * 타이틀을 넣은 새 영상 파일을 만든다 (소리 트랙은 그대로). 타이틀이 없으면 null.
  * st: { pos, color, font } (모르는 값은 기본)
@@ -147,38 +176,56 @@ const hex = (c) => `0x${String(c).replace('#', '')}`;
 async function apply(input, output, title, st = null, { width, height } = {}) {
   const ls = lines(title);
   if (!ls.length) return null;
-  const sty = style(st);
-  const font = fontFor(sty.font, ls);
-  if (!font.file) throw new AppError('ENCODE_FAILED', { message: '타이틀 글꼴을 찾지 못했어요.', detail: 'Korean font missing' });
   const info = await ffmpeg.probe(input);
   const w = width || info.width; const h = height || info.height;
-  const lay = layout(ls, w, h, { pos: sty.pos, adv: font.adv, stroke: font.stroke });
-  const col = COLORS[sty.color];
   // 무음 소리 트랙 표시를 그대로 (없으면 저장할 때 다시 무음 변환을 하게 됨)
   const tag = info.silent_audio ? ['-metadata:s:a:0', `handler_name=${ffmpeg.SILENT_TAG}`, '-metadata:s:a:0', `title=${ffmpeg.SILENT_TAG}`] : [];
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ta-title-'));
   try {
-    let fontPath = font.file;
-    if (!SAFE_PATH.test(fontPath)) { fontPath = path.join(dir, `font${path.extname(font.file)}`); fs.copyFileSync(font.file, fontPath); }
     const on = `enable='lt(t,${SECONDS})'`;
-    const glow = []; // 투명한 판에 윤곽선보다 넓게 그려 흐리게 → 영상 위에 겹침 (처음 1초만)
-    const main = [];
-    ls.forEach((l, i) => {
-      const f = path.join(dir, `t${i}.txt`);
-      fs.writeFileSync(f, l);
-      const base = `drawtext=fontfile=${fontPath}:textfile=${f}:expansion=none:fontsize=${lay.px}:x=(w-tw)/2`;
-      const y = `${lay.centers[i]}-th/2`;
-      glow.push(`${base}:fontcolor=black@${GLOW.alpha}:borderw=${lay.stroke + lay.glow.spread}:bordercolor=black@${GLOW.alpha}:y=${y}+${lay.glow.dy}`);
-      main.push(`${base}:fontcolor=${hex(col.fill)}:borderw=${lay.stroke}:bordercolor=${hex(col.line)}:y=${y}:${on}`);
-    });
-    const graph = `color=c=black@0:s=${w}x${h}:r=10:d=${SECONDS},format=yuva444p,${glow.join(',')},gblur=sigma=${lay.glow.blur}[g];`
-      + `[0:v]setpts=PTS-STARTPTS[b];[b][g]overlay=0:0:eof_action=pass:${on},${main.join(',')},format=yuv420p[v]`;
+    const plan = drawPlan(ls, st, w, h, dir, on);
+    const graph = `${plan.glowSrc}[g];[0:v]setpts=PTS-STARTPTS[b];[b][g]overlay=0:0:eof_action=pass:${on},${plan.main.join(',')},format=yuv420p[v]`;
     await ffmpeg.ff(['-i', input, '-filter_complex', graph, '-map', '[v]', '-map', '0:a?',
       '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-threads', '2', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '96k', ...tag, '-movflags', '+faststart', output], { timeoutMs: 300000 });
+    return { text: ls.join('\n'), lines: ls, font_px: plan.lay.px, seconds: SECONDS, style: plan.sty, font: plan.font.key };
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
-  return { text: ls.join('\n'), lines: ls, font_px: lay.px, seconds: SECONDS, style: sty, font: font.key };
+}
+
+/**
+ * 미리보기용: 영상과 똑같이 그린 타이틀만 있는 투명 PNG (영상 크기 비율 그대로, 가로 최대 540px).
+ * 휴대폰 브라우저의 강제 다크 모드가 글자 색·윤곽선(CSS)을 바꿔 버려도 그림은 그대로 보여서 미리보기는 이걸 겹쳐 쓴다.
+ * 같은 문구·스타일·크기는 메모리에 담아 둔다.
+ */
+const PNG_CACHE = new Map();
+const PNG_MAX = 80;
+function previewSize(width, height) {
+  let w = Math.round(Number(width) || 0); let h = Math.round(Number(height) || 0);
+  if (!(w > 0 && h > 0) || w / h > 3 || h / w > 3) { w = 9; h = 16; }
+  const k = 540 / w; // 가로 540px 기준
+  w = 540; h = Math.round(h * k);
+  if (h > 1280) { w = Math.round((w * 1280) / h); h = 1280; }
+  return { w: w + (w % 2), h: h + (h % 2) };
+}
+async function renderPng(title, st, { width, height, swatch = false } = {}) {
+  const ls = swatch ? ['가'] : lines(title);
+  if (!ls.length) return null;
+  // swatch: 색 고르는 칸의 견본 (128×128 가운데에 큰 "가")
+  const { w, h } = swatch ? { w: 128, h: 128 } : previewSize(width, height);
+  const sty = swatch ? { ...style(st), pos: 'center' } : st;
+  const key = `${ls.join('\n')}\u0000${styleKey(sty)}\u0000${w}x${h}`;
+  if (PNG_CACHE.has(key)) { const v = PNG_CACHE.get(key); PNG_CACHE.delete(key); PNG_CACHE.set(key, v); return v; }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ta-title-png-'));
+  try {
+    const plan = drawPlan(ls, sty, w, h, dir, '', swatch ? 78 : 0);
+    const png = await ffmpeg.ff(['-f', 'lavfi', '-i', `${plan.glowSrc},${plan.main.join(',')},format=rgba`, '-frames:v', '1', '-f', 'image2pipe', '-vcodec', 'png', 'pipe:1'], { binary: true, timeoutMs: 20000 });
+    PNG_CACHE.set(key, png);
+    while (PNG_CACHE.size > PNG_MAX) PNG_CACHE.delete(PNG_CACHE.keys().next().value);
+    return png;
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 /** 상품명에서 짧은 타이틀 (괄호·대괄호·수량 표기 빼고 24자 안에서 단어 단위로) */
@@ -200,4 +247,4 @@ function fromCaption(caption, skip = []) {
   return c && [...c.replace(/\n/g, '')].length <= MAX_LEN && c === clean(first) && [...String(first).replace(/\p{Extended_Pictographic}|️/gu, '').trim()].length <= MAX_LEN ? c : '';
 }
 
-module.exports = { SECONDS, MAX_LEN, MAX_LINES, STYLES, DEFAULT_STYLE, style, styleKey, fontFor, clean, lines, layout, units, apply, fromName, fromCaption };
+module.exports = { SECONDS, MAX_LEN, MAX_LINES, STYLES, DEFAULT_STYLE, style, styleKey, fontFor, clean, lines, layout, units, apply, renderPng, previewSize, fromName, fromCaption };

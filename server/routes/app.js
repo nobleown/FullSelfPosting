@@ -749,6 +749,15 @@ r.post('/publications/:id/open-edit', (req, res) => res.json(publisher.loadIntoP
 r.get('/publications/:id/preview', (req, res) => res.json(publisher.previewInfo(uid(req), int(req.params.id))));
 r.post('/publications/:id/reschedule', (req, res) => res.json({ publication: publisher.reschedule(uid(req), int(req.params.id), req.body.scheduled_at) }));
 // 삭제 후 다시 올리기 (플랫폼별): 지금 내용 불러오기 → 고쳐서 예약 → (게시 직전에 예전 게시물 삭제)
+// 릴스 첫 1초 타이틀 미리보기 그림 (영상에 넣는 것과 같은 글꼴·윤곽선·번짐, 투명 PNG) — 휴대폰 강제 다크 모드에서도 색이 그대로 보이게
+r.get('/reel-title.png', a(async (req, res) => {
+  const q = req.query || {};
+  const text = String(q.t || '').slice(0, 80);
+  const png = await require('../services/reeltitle').renderPng(text, { pos: q.pos, color: q.color, font: q.font }, { width: q.w, height: q.h, swatch: q.swatch === '1' });
+  if (!png) throw new AppError('VALIDATION', { message: '타이틀 문구가 비어 있어요.' });
+  res.setHeader('Cache-Control', 'private, max-age=86400');
+  res.type('png').send(png);
+}));
 r.get('/publications/:id/reupload', (req, res) => res.json(reupload.info(uid(req), int(req.params.id))));
 r.post('/publications/:id/reupload', (req, res) => res.json(reupload.start(uid(req), int(req.params.id), req.body || {})));
 r.post('/publications/:id/reupload/cancel', (req, res) => res.json({ restored: reupload.restore(uid(req), int(req.params.id), req.body?.platform || null) }));

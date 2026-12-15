@@ -472,6 +472,44 @@ test('릴스 첫 1초 타이틀: 다듬기·줄 나누기·자동 문구, 고른
   assert.equal(await rt.apply(src, path.join(dir, 'none.mp4'), '  '), null, '타이틀이 없으면 만들지 않음');
 });
 
+test('릴스 타이틀 미리보기 그림: 영상과 같은 필터로 그린 투명 PNG (휴대폰 강제 다크 모드에도 색 그대로)', async () => {
+  const rt = require('../server/services/reeltitle');
+  const path = require('node:path');
+  assert.deepEqual(rt.previewSize(1080, 1920), { w: 540, h: 960 });
+  assert.deepEqual(rt.previewSize(1080, 1350), { w: 540, h: 676 });
+  assert.deepEqual(rt.previewSize('x', null), { w: 540, h: 960 }, '모르면 9:16');
+  const png = await rt.renderPng('콘센트 위\n미니 선반', { pos: 'center', color: 'red', font: 'round' }, { width: 9, height: 16 });
+  assert.equal(png.subarray(1, 4).toString(), 'PNG');
+  assert.equal(png.readUInt32BE(16), 540);
+  assert.equal(png.readUInt32BE(20), 960);
+  assert.equal(png[25], 6, 'RGBA (투명 배경)');
+  const f = path.join(dir, 'rt-pv.png');
+  require('node:fs').writeFileSync(f, png);
+  const ffmpeg = require('../server/services/ffmpeg');
+  const px = await ffmpeg.ff(['-i', f, '-pix_fmt', 'rgba', '-f', 'rawvideo', 'pipe:1'], { binary: true });
+  const at = (x, y) => { const i = (y * 540 + x) * 4; return [...px.subarray(i, i + 4)]; };
+  assert.equal(at(5, 5)[3], 0, '타이틀 밖은 투명');
+  assert.equal(at(270, 100)[3], 0, '위쪽도 투명 (중앙 위치)');
+  let red = 0; let white = 0;
+  for (let i = 0; i < px.length; i += 4) {
+    if (px[i + 3] < 250) continue;
+    if (px[i] > 220 && px[i + 1] < 80 && px[i + 2] < 80) red++;
+    if (px[i] > 240 && px[i + 1] > 240 && px[i + 2] > 240) white++;
+  }
+  assert.ok(red > 1000 && white > 1000, `흰 글씨 + 빨간 윤곽선 (${white}, ${red})`);
+  const sw = await rt.renderPng('', { color: 'sky', font: 'bold' }, { swatch: true });
+  assert.equal(sw.readUInt32BE(16), 128, '색 견본은 "가" 한 글자 128px');
+  assert.equal(await rt.renderPng('   ', {}, {}), null);
+  assert.equal(await rt.renderPng('콘센트 위\n미니 선반', { pos: 'center', color: 'red', font: 'round' }, { width: 9, height: 16 }), png, '같은 요청은 캐시');
+
+  const app = require('../server/app').createApp();
+  const server = app.listen(0);
+  try {
+    const res = await global.fetch(`http://127.0.0.1:${server.address().port}/api/reel-title.png?t=a`);
+    assert.equal(res.status, 401, '로그인 필요');
+  } finally { server.close(); }
+});
+
 test('릴스 타이틀 스타일: 예약에 저장 · 계정에 기억해 다음 기본으로 · 스타일이 다르면 사본을 새로 만듦', async () => {
   const pid = product('스타일 상품');
   const vid = (await assets.saveBuffer({ ownerId: OWNER, productId: pid, buffer: makeVideo(dir, 'sv.mp4', { size: '360x640', seconds: 2 }), kind: 'original_video', sourceType: 'upload', rights: 'owned' })).id;

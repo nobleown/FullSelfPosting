@@ -585,6 +585,9 @@ a.toast { display: block; text-decoration: none; cursor: pointer; }
 .ig-m::before { content: ''; position: absolute; inset: -24px; background: var(--pvbg) center / cover no-repeat; filter: blur(18px) brightness(.92); }
 .ig-m img, .ig-m video { position: relative; width: 100%; height: 100%; object-fit: contain; display: block; }
 .ig-media { container-type: inline-size; }
+.ig-tw { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
+.ig-title-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; }
+.ig-tw.img-ok .ig-title-t { visibility: hidden; }
 .ig-title { position: absolute; left: 0; right: 0; top: 50%; transform: translateY(-50%); z-index: 2; pointer-events: none; padding: 0 .4em; text-align: center; }
 .ig-title-t { font-weight: 400; line-height: 1.16; font-size: 20px; letter-spacing: 0; word-break: keep-all; }
 .ig-title-tag { position: absolute; right: 6px; top: calc(100% + 6px); font-size: 10.5px; font-weight: 600; color: #fff; background: rgba(0, 0, 0, .6); padding: 1px 6px; border-radius: 8px; font-family: system-ui, sans-serif; }
@@ -599,6 +602,9 @@ a.toast { display: block; text-decoration: none; cursor: pointer; }
 .rs-chip.on { border-color: var(--brand); box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand) 28%, transparent); font-weight: 600; }
 .rs-sw { font-family: 'TA Jua', sans-serif; font-size: 19px; font-weight: 400; line-height: 1; padding: 2px 3px; }
 .rs-font { font-weight: 400; font-size: 14px; }
+.rs-swb { position: relative; display: inline-grid; place-items: center; width: 30px; height: 26px; }
+.rs-swi { position: absolute; left: 50%; top: 50%; width: 40px; height: 40px; transform: translate(-50%, -50%); }
+.rs-swb.img-ok .rs-sw { visibility: hidden; }
 .rs-chip:has(.rs-sw) { padding: 3px 7px; background: repeating-conic-gradient(#c9ced6 0 25%, #eef0f3 0 50%) 0 0 / 10px 10px; }
 .rs-pos { display: inline-block; width: 10px; height: 16px; border: 1.5px solid currentColor; border-radius: 2px; position: relative; opacity: .8; }
 .rs-pos::after { content: ''; position: absolute; left: 1px; right: 1px; height: 3px; background: currentColor; border-radius: 1px; }

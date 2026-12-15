@@ -46,13 +46,25 @@ export function outlineCss(line, r = 0.11, { glow = true } = {}) {
   return [...ring(r, line, 24), ...ring(r / 2, line, 12), ...(glow ? ring(r + 0.06, 'rgba(0,0,0,.6)', 12, 0.14, 0.03) : [])].join(',');
 }
 
+/**
+ * 서버가 영상과 똑같이 그린 타이틀 그림 주소 (투명 PNG).
+ * 휴대폰 브라우저의 강제 다크 모드(삼성 인터넷 등)는 글자 색·윤곽선 효과(CSS)를 바꿔 버리지만 그림은 그대로 둬서, 미리보기는 이 그림을 겹쳐 쓴다.
+ */
+export function titleImgUrl(text, s, { w = 9, h = 16, swatch = false } = {}) {
+  const x = normStyle(s);
+  const q = new URLSearchParams(swatch ? { swatch: '1', color: x.color, font: x.font } : { t: text, pos: x.pos, color: x.color, font: x.font, w: String(w || 9), h: String(h || 16) });
+  return `/api/reel-title.png?${q}`;
+}
+/** 그림이 뜨면 같은 자리의 CSS 글자(대신 보여 주던 것)를 감춤 */
+export const IMG_READY = "this.parentNode.classList.add('img-ok')";
+
 /** 고르는 칸: 위치 3 · 색 6 · 글꼴 2 (data-rs="pos|color|font", data-v="값") */
 export function styleControls(s) {
   const x = normStyle(s);
   const chip = (k, v, on, inner, title = '') => `<button type="button" class="rs-chip ${on ? 'on' : ''}" data-rs="${k}" data-v="${v}" aria-pressed="${on}" ${title ? `title="${esc(title)}" aria-label="${esc(title)}"` : ''}>${inner}</button>`;
   return `<div class="rs-box">
     <div class="rs-row"><span class="rs-k">위치</span>${POSITIONS.map((p) => chip('pos', p.key, x.pos === p.key, `<i class="rs-pos rs-pos-${p.key}"></i>${esc(p.label)}`)).join('')}</div>
-    <div class="rs-row"><span class="rs-k">색</span>${COLORS.map((c) => chip('color', c.key, x.color === c.key, `<span class="rs-sw" style="color:${c.fill};text-shadow:${outlineCss(c.line, 0.1, { glow: false })}">가</span>`, c.label)).join('')}<span class="hint rs-name">${esc(colorOf(x.color).label)}</span></div>
+    <div class="rs-row"><span class="rs-k">색</span>${COLORS.map((c) => chip('color', c.key, x.color === c.key, `<span class="rs-swb"><span class="rs-sw" style="color:${c.fill};text-shadow:${outlineCss(c.line, 0.1, { glow: false })}">가</span><img class="rs-swi" src="${esc(titleImgUrl('', { color: c.key, font: x.font }, { swatch: true }))}" alt="" onload="${IMG_READY}" onerror="this.remove()"></span>`, c.label)).join('')}<span class="hint rs-name">${esc(colorOf(x.color).label)}</span></div>
     <div class="rs-row"><span class="rs-k">글꼴</span>${FONTS.map((f) => chip('font', f.key, x.font === f.key, `<span class="rs-font" style="font-family:${f.family},sans-serif">${esc(f.label)}</span>`)).join('')}</div>
   </div>`;
 }

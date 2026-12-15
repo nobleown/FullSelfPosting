@@ -1980,7 +1980,7 @@ function crossState(soc, d, ej, media) {
   const igAcct = () => igs.find((a) => a.id === Number(st.instagram.account_id));
   const linkNo = () => kids.instagram?.link_no && kids.instagram.account_id === Number(st.instagram.account_id) ? kids.instagram.link_no : igAcct()?.settings?.next_link_no;
   // 본문의 프로필링크 번호를 이번에 들어갈 번호로 보여 줌 (예약할 때 서버가 같은 번호로 확정)
-  const withNo = (t) => { const n = linkNoText(linkNo()); return n ? String(t || '').replace(/(프로필\s*링크\s*)(\d{1,5}|0{3}|\{번호\})/g, `$1${n}`) : String(t || ''); };
+  const withNo = (t) => { const n = linkNoText(linkNo()); return n ? String(t || '').replace(/(프로필\s*링크\s*)(\d{1,5}|0{3}|\{번호\})/g, `$1${n}`).split('{번호}').join(n) : String(t || ''); };
   st.instagram.caption = withNo(st.instagram.caption);
   let root = null;
   let ctx = {};
@@ -1991,7 +1991,8 @@ function crossState(soc, d, ej, media) {
   let genErr = '';
   const changed = (later = false) => { clearTimeout(tmr); if (onChange) tmr = setTimeout(onChange, later ? 250 : 0); };
   // 고정 댓글: 템플릿의 {키워드}·{계정} 채우기 (서버 igcaption.commentText 와 같게)
-  const igComment = () => { const s = igAcct()?.settings || {}; return String(s.comment_block || '').split('{키워드}').join(s.dm_keyword || '').split('{계정}').join(s.handle || '').replace(/[ \t]+$/gm, '').trim(); };
+  const igComment = () => { const s = igAcct()?.settings || {}; return withNo(String(s.comment_block || '').split('{키워드}').join(s.dm_keyword || '').split('{계정}').join(s.handle || '').replace(/[ \t]+$/gm, '').trim()); };
+  const igUsesDm = () => { const s = igAcct()?.settings || {}; return /\{키워드\}/.test(`${s.body_block || ''}\n${s.comment_block || ''}`); };
   function draw() {
     changed();
     if (!root) return;
@@ -2012,12 +2013,12 @@ function crossState(soc, d, ej, media) {
         <div class="hint" style="margin-left:26px">Threads 본문 그대로 + 첫 댓글(쿠팡파트너스 링크·광고 표시)</div>${lockNote(kids.facebook)}</div>` : ''}
       ${igs.length ? `<div class="xp-row" style="padding:10px 0;border-top:1px solid var(--line)">
         <label class="row" style="gap:8px"><input type="checkbox" data-x-on="instagram" ${st.instagram.on ? 'checked' : ''} ${!media.length || locked(kids.instagram) ? 'disabled' : ''}> <b>📸 인스타그램</b> ${sel(igs, st.instagram.account_id, 'instagram')}</label>
-        <div class="hint" style="margin-left:26px">${esc(igMedia)} · 링크 대신 댓글 키워드 DM(인포크)·프로필링크 <b>${esc(linkNoText(linkNo()))}</b>번 안내</div>${lockNote(kids.instagram)}
+        <div class="hint" style="margin-left:26px">${esc(igMedia)} · 링크 대신 ${igUsesDm() ? '댓글 키워드 DM(인포크)·' : ''}프로필링크 <b>${esc(linkNoText(linkNo()))}</b>번 안내</div>${lockNote(kids.instagram)}
         ${st.instagram.on && !locked(kids.instagram) ? `<div class="stack" style="gap:8px;margin-top:8px">
           <div class="row" style="gap:8px;flex-wrap:wrap"><button type="button" class="btn sm primary" id="igGen" ${writing ? 'disabled' : ''}>${writing ? '인스타그램 글 쓰는 중…' : cap ? '인스타그램 본문 다시 만들기' : '인스타그램 본문 만들기 (AI)'}</button>
             <span class="hint">비어 있으면 자동으로 써요 · 사용자 예시 구성 + 최근 인스타그램 쇼핑 글 흐름 (약 2~30원)</span></div>
           <textarea class="input" id="igCap" rows="12" placeholder="인스타그램 본문 — 위 버튼으로 만들거나 직접 써 주세요. 프로필링크 번호는 예약할 때 자동으로 들어가요.">${esc(cap)}</textarea>
-          <div class="hint"><span id="igLen" style="${len > 2200 ? 'color:var(--bad);font-weight:600' : ''}">${len.toLocaleString()} / 2,200자</span> · 해시태그 5개까지 · 쿠팡파트너스 광고 표시 문구 필수 · 고정 댓글: ${esc((igAcct()?.settings?.comment_block || '').replace('{키워드}', igAcct()?.settings?.dm_keyword || '').split('\n')[0])}</div>
+          <div class="hint"><span id="igLen" style="${len > 2200 ? 'color:var(--bad);font-weight:600' : ''}">${len.toLocaleString()} / 2,200자</span> · 해시태그 5개까지 · 쿠팡파트너스 광고 표시 문구 필수 · 고정 댓글: ${esc(igComment().split('\n')[0])}</div>
           <div id="igOut">${igOutHtml}</div></div>` : ''}</div>` : ''}
       <div class="hint" style="border-top:1px solid var(--line);padding-top:8px">인스타그램으로 올리면 <a href="#/schedule">예약 관리 → 인포크 등록할 것</a>에 번호·제목·쿠팡 링크·DM 문구가 생겨요. 인포크에 같은 번호로 링크를 올리고 "등록 완료"를 눌러 주세요.</div>`;
     root.querySelectorAll('[data-x-on]').forEach((c) => { c.onchange = () => { st[c.dataset.xOn].on = c.checked; save(); draw(); autoWrite(); }; });

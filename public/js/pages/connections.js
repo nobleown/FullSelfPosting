@@ -45,7 +45,7 @@ export async function render({ el, setTitle, user, query }) {
         <div style="min-width:0;flex:1">
           <div class="row" style="gap:6px"><span class="badge">${PLAT[x.platform].icon} ${PLAT[x.platform].label}</span><b>${esc(x.display)}</b>${x.is_default ? '<span class="badge brand">⭐ 기본</span>' : ''}${statusBadge(x.status, STATUS_LABEL[x.status] || x.status)}</div>
           <div class="hint">${x.last_tested_at ? `확인 ${dt(x.last_tested_at)}` : '연결 테스트 필요'}${x.token_expires_at ? ` · 토큰 만료 ${dt(x.token_expires_at)} (자동 갱신)` : ''} · 토큰 ${esc(x.masked_token || '')}</div>
-          ${x.platform === 'instagram' ? `<div class="hint">댓글 키워드 <b>"${esc(s.dm_keyword)}"</b> · 바로가기 <b>${esc(s.handle || '-')}</b> · 다음 프로필링크 번호 <b>${esc(linkNoText(s.next_link_no))}</b> · 광고 표시 ${s.disclosure === 'top' ? '본문 맨 앞' : '본문 끝'}</div>` : '<div class="hint">Threads와 같은 본문 + 첫 댓글(쿠팡파트너스 링크·광고 표시)로 올려요.</div>'}
+          ${x.platform === 'instagram' ? `<div class="hint">${/\{키워드\}/.test(`${s.body_block}\n${s.comment_block}`) ? `댓글 키워드 <b>"${esc(s.dm_keyword)}"</b> · ` : ''}계정 <b>${esc(s.handle || '-')}</b> · 다음 프로필링크 번호 <b>${esc(linkNoText(s.next_link_no))}</b> · 광고 표시 ${s.disclosure === 'top' ? '본문 맨 앞' : '본문 끝'}</div>` : '<div class="hint">Threads와 같은 본문 + 첫 댓글(쿠팡파트너스 링크·광고 표시)로 올려요.</div>'}
           ${x.last_error_message ? `<div class="hint" style="color:var(--bad)">${esc(x.last_error_message)}</div>` : ''}
           <div class="row" style="gap:6px;margin-top:6px">
             ${x.is_default ? '' : '<button type="button" class="btn sm" data-s="default">기본으로</button>'}
@@ -57,7 +57,7 @@ export async function render({ el, setTitle, user, query }) {
     };
     return `<div class="card" id="c-social">
       <div class="card-head"><div><h2>인스타그램 · 페이스북 <span class="badge">${list.length}개</span></h2>
-        <div class="hint">연결하면 발행 단계에서 Threads와 <b>같은 미디어·같은 예약 시간</b>으로 함께 올릴 수 있어요. 페이스북은 Threads처럼 본문 + 댓글 링크, 인스타그램은 고정 문구(댓글 키워드 DM · 프로필링크 번호)가 들어간 인스타그램용 본문 + 고정 댓글로 올려요.</div></div></div>
+        <div class="hint">연결하면 발행 단계에서 Threads와 <b>같은 미디어·같은 예약 시간</b>으로 함께 올릴 수 있어요. 페이스북은 Threads처럼 본문 + 댓글 링크, 인스타그램은 고정 문구(프로필링크 번호 안내)가 들어간 인스타그램용 본문 + 고정 댓글로 올려요.</div></div></div>
       ${list.length ? `<div class="stack" style="gap:10px">${list.map(row).join('')}</div>` : '<div class="alert info">아직 연결된 인스타그램·페이스북 계정이 없어요.</div>'}
       <div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap">
         <button type="button" class="acc-add" id="igAddBtn" style="flex:1;min-width:200px">＋ 인스타그램 계정 추가</button>
@@ -67,13 +67,13 @@ export async function render({ el, setTitle, user, query }) {
   }
   const igFields = (s = {}) => `
     <div class="grid grid-2">
-      <div class="field"><label>댓글 키워드 (인포크 자동 DM 키워드와 같게)</label><input class="input" name="dm_keyword" maxlength="20" value="${esc(s.dm_keyword || '나도')}"></div>
+      <div class="field"><label>댓글 키워드 (고정 문구에 {키워드}를 넣어 댓글 DM을 쓸 때만 · 인포크 자동 DM 키워드와 같게)</label><input class="input" name="dm_keyword" maxlength="20" value="${esc(s.dm_keyword || '나도')}"></div>
       <div class="field"><label>바로가기 계정 (비우면 연결한 계정)</label><input class="input" name="handle" maxlength="31" value="${esc(s.handle || '')}" placeholder="@headbuyer.zip"></div>
       <div class="field"><label>다음 프로필링크 번호 (인포크에 이어서 붙일 번호)</label><input class="input" name="next_link_no" inputmode="numeric" autocomplete="off" placeholder="예: 025" value="${esc(linkNoText(s.next_link_no || 1))}"><div class="hint">인포크 마지막 번호 + 1 (024까지 있으면 025). 숫자만 넣으면 돼요 — 점(.)은 인포크 제목에 자동으로 붙어요</div></div>
       <div class="field"><label>쿠팡파트너스 광고 표시 위치</label><select class="input" name="disclosure"><option value="end" ${s.disclosure !== 'top' ? 'selected' : ''}>본문 끝 (해시태그 위)</option><option value="top" ${s.disclosure === 'top' ? 'selected' : ''}>본문 맨 앞 (공정위 지침 권장 위치)</option></select></div>
     </div>`;
   const igBlocks = (s = {}) => `
-    <div class="field"><label>본문 고정 문구 (첫 줄 다음·마무리 다음 두 번 들어가요) — {키워드} {번호} {계정} 자리는 자동으로 채워요</label><textarea class="input" name="body_block" rows="4">${esc(s.body_block || '')}</textarea></div>
+    <div class="field"><label>본문 고정 문구 (첫 줄 다음·마무리 다음 두 번 들어가요) — {번호} {계정} 자리는 자동으로 채워요 ({키워드}를 넣으면 댓글 키워드)</label><textarea class="input" name="body_block" rows="4">${esc(s.body_block || '')}</textarea></div>
     <div class="field"><label>고정 댓글</label><textarea class="input" name="comment_block" rows="2">${esc(s.comment_block || '')}</textarea></div>`;
   const igSettingsOf = (fd) => {
     const o = { dm_keyword: fd.get('dm_keyword'), handle: fd.get('handle'), next_link_no: Number(String(fd.get('next_link_no') || '').trim().replace(/[.\s]+$/, '')), disclosure: fd.get('disclosure') };
@@ -151,7 +151,7 @@ export async function render({ el, setTitle, user, query }) {
   function editSocial(x) {
     const ig = x.platform === 'instagram';
     const m = modal(`<h2 style="margin:0 0 4px">${ig ? '인스타그램 설정' : '페이스북 페이지 수정'} · ${esc(x.display)}</h2>
-      ${ig ? '<p class="hint" style="margin:0 0 12px">인스타그램 본문의 고정 문구·댓글 키워드·프로필링크 번호예요. 번호는 예약할 때마다 1씩 올라가요.</p>' : ''}
+      ${ig ? '<p class="hint" style="margin:0 0 12px">인스타그램 본문의 고정 문구·프로필링크 번호예요. 번호는 예약할 때마다 1씩 올라가요.</p>' : ''}
       <form class="stack" style="gap:12px" autocomplete="off">
         <div class="field"><label>계정 이름</label><input class="input" name="label" maxlength="40" value="${esc(x.label || '')}"></div>
         ${ig ? igFields(x.settings) + igBlocks(x.settings) : ''}

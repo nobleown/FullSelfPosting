@@ -87,12 +87,14 @@ function create(ownerId, job, plan) {
     db.run('DELETE FROM platform_posts WHERE publication_id = ? AND platform = ?', job.id, x.platform);
     let caption = x.caption || null;
     let linkNo = null;
+    let comment = x.comment_text || null;
     if (x.platform === 'instagram') {
       linkNo = social.takeLinkNo(x.account_id);
       caption = igcaption.setLinkNo(caption, linkNo);
+      if (comment) comment = igcaption.setLinkNo(comment, linkNo); // 고정 댓글의 프로필링크 번호도
     }
     const r = db.run(`INSERT INTO platform_posts (owner_id, publication_id, product_id, platform, account_id, caption, comment_text, link_no, inpock_status)
-                      VALUES (?,?,?,?,?,?,?,?,?)`, ownerId, job.id, job.product_id, x.platform, x.account_id, caption, x.comment_text || null, linkNo, x.platform === 'instagram' ? 'todo' : null);
+                      VALUES (?,?,?,?,?,?,?,?,?)`, ownerId, job.id, job.product_id, x.platform, x.account_id, caption, comment, linkNo, x.platform === 'instagram' ? 'todo' : null);
     out.push(rowOf(r.lastInsertRowid));
   }
   if (out.length) console.log(`[publish] 예약 #${job.id} 함께 올리기: ${out.map((x) => `${LABEL[x.platform]}${x.link_no ? `(프로필링크 ${x.link_no})` : ''}`).join(', ')}`);
@@ -175,7 +177,7 @@ function updateFor(ownerId, pubId, targets = {}, { actually_used = false } = {})
     const [x] = prepare(ownerId, p, ids, { [platform]: t }, { actually_used, hasAi });
     if (cur && cur.account_id === x.account_id && cur.link_no && platform === 'instagram') {
       // 같은 계정: 받은 번호 그대로 본문만 바꿈
-      setState(cur.id, { caption: igcaption.setLinkNo(x.caption, cur.link_no), comment_text: x.comment_text, status: 'scheduled', containers: {}, last_error_code: null, last_error_message: null, inpock_status: cur.inpock_status === 'done' ? 'done' : 'todo' });
+      setState(cur.id, { caption: igcaption.setLinkNo(x.caption, cur.link_no), comment_text: x.comment_text ? igcaption.setLinkNo(x.comment_text, cur.link_no) : x.comment_text, status: 'scheduled', containers: {}, last_error_code: null, last_error_message: null, inpock_status: cur.inpock_status === 'done' ? 'done' : 'todo' });
     } else if (cur && platform === 'facebook') {
       setState(cur.id, { account_id: x.account_id, status: 'scheduled', containers: {}, last_error_code: null, last_error_message: null });
     } else {
@@ -360,7 +362,8 @@ async function fbPublish(post, job, acct) {
 async function doComment(post, acct) {
   const job = db.one('SELECT comment_text FROM publication_jobs WHERE id = ?', post.publication_id);
   // 페이스북: Threads 첫 댓글 그대로(쿠팡파트너스 링크·광고 표시) · 인스타그램: 고정 댓글
-  const text = post.platform === 'facebook' ? require('./writer').stripLegacyCommentLines(job?.comment_text || '') : igcaption.upgradeOldBlocks(post.comment_text);
+  const igText = () => { const t = igcaption.upgradeOldBlocks(post.comment_text); return post.link_no && t ? igcaption.setLinkNo(t, post.link_no) : t; };
+  const text = post.platform === 'facebook' ? require('./writer').stripLegacyCommentLines(job?.comment_text || '') : igText();
   if (!text || post.comment_id) { setState(post.id, { status: 'published' }); return; }
   const c = post.containers;
   if (c.comment_next && Date.now() < Date.parse(c.comment_next)) return;
@@ -440,6 +443,7 @@ function inpockItem(r) {
   return {
     id: r.id, link_no: r.link_no, link_no_text: no, title: `${no}. ${short}`, title_text: short, title_source: r.link_title ? r.link_title_source || 'ai' : 'pending', product_title: name, link,
     image: job ? inpockImage(job, no) : null,
+    dm: /\{키워드\}/.test(`${s.body_block}\n${s.comment_block}`), // 고정 문구에 댓글 DM 안내가 있을 때만 인포크 자동 DM 연결
     keyword: s.dm_keyword, dm_text: `요청하신 제품 정보 보내드려요 😊\n\n${no}. ${short}\n👉 ${link || '(쿠팡파트너스 링크)'}\n\n${pub.disclosure_text}`,
     account: acct?.username ? `@${acct.username}` : acct?.name || null, scheduled_at: job?.scheduled_at || null,
     ig_status: r.status, ig_status_label: STATUS_LABEL[r.status] || r.status, permalink: r.permalink || null,

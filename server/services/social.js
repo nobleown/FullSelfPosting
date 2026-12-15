@@ -14,14 +14,15 @@ const { AppError } = require('../errors');
 const PLATFORMS = ['instagram', 'facebook'];
 const LABEL = { instagram: '인스타그램', facebook: '페이스북' };
 
-// 인스타그램 고정 문구 (2026-12-15 이 계정만의 문구로 새로 씀 — 다른 계정 문구·기호를 그대로 쓰지 않기). {키워드} {번호} {계정} 은 게시할 때 채운다
+// 인스타그램 고정 문구 (2026-12-15 이 계정만의 문구로 새로 씀 — 다른 계정 문구·기호를 그대로 쓰지 않기).
+// 같은 날 사용자 요청으로 댓글 DM 안내는 빼고 프로필링크로만 안내. {번호} {계정} (그리고 직접 넣으면 {키워드}) 은 게시할 때 채운다
 // "프로필링크 {번호}" 는 예약할 때 번호를 바꿔 넣는 자리라 그대로 둔다 (igcaption.setLinkNo)
 const IG_DEFAULTS = {
   dm_keyword: '나도',
   handle: '', // 비우면 연결한 계정의 @아이디
   next_link_no: 1, // 다음에 쓸 프로필링크(인포크) 번호
-  body_block: '💬 "{키워드}" 댓글 하나면 제품 링크가 DM으로 쏙 도착해요\n🔔 팔로우 먼저 해 두시면 DM이 놓치지 않고 도착해요\n🔎 프로필링크 {번호}번을 누르면 바로 볼 수 있어요\n🛒 모아보기 : {계정}',
-  comment_block: '💬 "{키워드}" 댓글 하나면 제품 링크가 DM으로 쏙 도착해요\n🔔 팔로우 먼저 해 두시면 DM이 놓치지 않고 도착해요',
+  body_block: '🔎 제품 링크는 프로필링크 {번호}번에 담아 뒀어요\n🛒 {계정} 프로필 위 링크를 누르면 바로 볼 수 있어요',
+  comment_block: '🔗 프로필링크 {번호}번에서 제품을 바로 볼 수 있어요',
   disclosure: 'end', // 공정위 경제적 이해관계 표시 위치: end = 본문 끝(해시태그 위) · top = 본문 맨 앞
 };
 
@@ -241,7 +242,7 @@ async function update(ownerId, id, { label, is_default, access_token, settings }
       if (settings[k] === undefined) continue;
       const t = String(settings[k] || '').replace(/\r/g, '').trim();
       if (!t || t.length > TEMPLATE_MAX) throw new AppError('VALIDATION', { message: `고정 문구는 1~${TEMPLATE_MAX}자로 넣어 주세요.`, fields: [k] });
-      if (/https?:\/\//i.test(t)) throw new AppError('VALIDATION', { message: '인스타그램 고정 문구에는 링크를 넣지 않아요 (링크는 DM·프로필링크로).', fields: [k] });
+      if (/https?:\/\//i.test(t)) throw new AppError('VALIDATION', { message: '인스타그램 고정 문구에는 링크를 넣지 않아요 (링크는 프로필링크로).', fields: [k] });
       if (k === 'body_block' && !t.includes('{번호}')) throw new AppError('VALIDATION', { message: '본문 고정 문구에는 프로필링크 번호 자리 {번호} 가 있어야 해요.', fields: [k] });
       v[k] = t;
     }

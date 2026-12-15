@@ -33,7 +33,7 @@ const fold = (cls, html, on) => `<div class="${cls} ${on ? 'sp-fold' : ''}" ${on
 
 /**
  * pv: { username, caption, comment, media, when, big, off, writing, full } — full: 접지 않고 본문 전체 (발행 전 확인용)
- * comment: 고정 댓글 (댓글 키워드 DM 안내)
+ * comment: 고정 댓글 (프로필링크 번호 안내)
  */
 export function igHtml(pv) {
   const media = platformMedia(pv.media);

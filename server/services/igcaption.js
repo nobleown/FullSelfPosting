@@ -9,7 +9,7 @@ const { logError } = require('./logs');
 
 /**
  * 인스타그램 쇼핑 게시물 본문 (사용자 요청 2026-12-15)
- *  - 고정 문구(댓글 키워드 DM 안내 · 프로필링크 번호 · 바로가기 계정)는 서버가 넣고, 나머지 글만 AI가 쓴다.
+ *  - 고정 문구(프로필링크 번호 안내 · 계정)는 서버가 넣고, 나머지 글만 AI가 쓴다. 댓글 DM 안내는 넣지 않는다 (사용자 요청).
  *  - 사용자가 준 최근 인기 쇼핑 인스타그램 본문(USER_EXAMPLE)의 구성을 먼저 따르고,
  *    수집기가 모은 최근 인스타그램 쇼핑 글의 반응 상위 글을 12시간마다 분석(약 2원)해 요즘 흐름을 더한다.
  *  - 써 보지 않은 상품은 써 본 것처럼 쓰지 않는다 (공정위 추천·보증 심사지침), 링크·가격 단정·최고/1위 표현 금지.
@@ -145,35 +145,58 @@ function assemble(parts, s, { linkNo = null, disclosure = '', aiLabel = '' } = {
   ].map((x) => String(x || '').trim()).filter(Boolean);
   return out.join('\n\n');
 }
-function commentText(s) { return fill(s.comment_block, s, null); }
+/** 고정 댓글 (번호는 미리보기로 다음 번호, 예약할 때 받은 번호로 setLinkNo) */
+function commentText(s, no = s.next_link_no) { return fill(s.comment_block, s, no); }
 
 /**
- * 예전 기본 고정 문구(다른 계정에서 가져온 📌·‼️ 문구)로 만든 글을 지금 문구로 바꾼다 — 줄 단위로, 키워드·번호·계정은 그대로.
- * 직접 고친 다른 줄은 건드리지 않는다.
+ * 예전 기본 고정 문구로 만든 글을 지금 문구로 바꾼다 — 줄 단위로, 번호·계정은 그대로. 직접 고친 다른 줄은 건드리지 않는다.
+ *  - 댓글 DM 안내 줄(📌·‼️ 처음 문구, 💬·🔔 두 번째 문구)은 뺀다 (프로필링크로만 안내)
+ *  - 프로필링크 줄 · 계정 줄은 지금 문구로
  */
+const DM_LINES = [
+  /^📌 댓글에 "[^"\n]{1,20}" 남겨주시면 제품 정보 DM으로 보내드릴게요!(?:\n|$)/gm,
+  /^‼️ 팔로우 후 댓글 남겨주셔야 오류 없이 도착해요(?:\n|$)/gm,
+  /^💬 "[^"\n]{1,20}" 댓글 하나면 제품 링크가 DM으로 쏙 도착해요(?:\n|$)/gm,
+  /^🔔 팔로우 먼저 해 두시면 DM이 놓치지 않고 도착해요(?:\n|$)/gm,
+];
+const linkLine = (a, n) => `🔎 제품 링크는 ${a}${n}번에 담아 뒀어요`;
+const handleLine = (h) => `🛒 ${h} 프로필 위 링크를 누르면 바로 볼 수 있어요`;
 const OLD_LINES = [
-  [/^📌 댓글에 "([^"\n]{1,20})" 남겨주시면 제품 정보 DM으로 보내드릴게요!$/gm, (m, k) => `💬 "${k}" 댓글 하나면 제품 링크가 DM으로 쏙 도착해요`],
-  [/^‼️ 팔로우 후 댓글 남겨주셔야 오류 없이 도착해요$/gm, () => '🔔 팔로우 먼저 해 두시면 DM이 놓치지 않고 도착해요'],
-  [/^📌 또는 (프로필\s*링크\s*)(\d{1,5}|\{번호\})에서 바로 확인 가능해요$/gm, (m, a, n) => `🔎 ${a}${n}번을 누르면 바로 볼 수 있어요`],
-  [/^👉 바로가기 : (.*)$/gm, (m, h) => `🛒 모아보기 : ${h}`],
+  [/^📌 또는 (프로필\s*링크\s*)(\d{1,5}|\{번호\})에서 바로 확인 가능해요$/gm, (m, a, n) => linkLine(a, n)],
+  [/^🔎 (프로필\s*링크\s*)(\d{1,5}|\{번호\})번을 누르면 바로 볼 수 있어요$/gm, (m, a, n) => linkLine(a, n)],
+  [/^👉 바로가기 : (.*)$/gm, (m, h) => handleLine(h)],
+  [/^🛒 모아보기 : (.*)$/gm, (m, h) => handleLine(h)],
   [/^✔️ /gm, () => `${CHECK} `],
 ];
 function upgradeOldBlocks(text) {
-  let t = String(text ?? '');
+  const src = String(text ?? '');
+  let t = src;
+  for (const re of DM_LINES) t = t.replace(re, '');
   for (const [re, fn] of OLD_LINES) t = t.replace(re, fn);
-  return t;
+  return t === src ? src : t.replace(/\n{3,}/g, '\n\n').trim();
 }
 /** 서버가 켜질 때 한 번: 아직 올라가지 않은 인스타그램 예약과 만들어 둔 인스타그램 본문 초안 */
 function upgradeStoredBlocks() {
   let n = 0;
-  for (const r of db.all("SELECT id, caption, comment_text FROM platform_posts WHERE platform = 'instagram' AND platform_post_id IS NULL AND status IN ('scheduled','failed','waiting_media')")) {
-    const c = upgradeOldBlocks(r.caption); const k = upgradeOldBlocks(r.comment_text);
+  // DM 안내 줄만 있던 고정 댓글은 비게 되므로 지금 설정의 고정 댓글로 (번호는 받은 번호)
+  const freshComment = (accountId, no) => {
+    const a = db.one('SELECT * FROM social_accounts WHERE id = ?', accountId);
+    if (!a) return '';
+    const s = social.igSettings(a);
+    return no == null ? commentText(s) : commentText(s, no);
+  };
+  const upComment = (old, accountId, no) => {
+    const k = upgradeOldBlocks(old);
+    return !k.trim() && String(old ?? '').trim() ? freshComment(accountId, no) : k;
+  };
+  for (const r of db.all("SELECT id, account_id, link_no, caption, comment_text FROM platform_posts WHERE platform = 'instagram' AND platform_post_id IS NULL AND status IN ('scheduled','failed','waiting_media')")) {
+    const c = upgradeOldBlocks(r.caption); const k = upComment(r.comment_text, r.account_id, r.link_no);
     if (c !== String(r.caption ?? '') || k !== String(r.comment_text ?? '')) { db.run('UPDATE platform_posts SET caption = ?, comment_text = ?, updated_at = ? WHERE id = ?', c, k, db.now(), r.id); n++; }
   }
   for (const r of db.all(`SELECT id, draft FROM products WHERE draft LIKE '%"ig":%'`)) {
     const d = db.J(r.draft, {});
     if (!d.ig) continue;
-    const c = upgradeOldBlocks(d.ig.caption); const k = upgradeOldBlocks(d.ig.comment_text);
+    const c = upgradeOldBlocks(d.ig.caption); const k = upComment(d.ig.comment_text, d.ig.account_id, undefined);
     if (c !== String(d.ig.caption ?? '') || k !== String(d.ig.comment_text ?? '')) { d.ig = { ...d.ig, caption: c, comment_text: k }; db.run('UPDATE products SET draft = ? WHERE id = ?', db.S(d), r.id); n++; }
   }
   return n;
@@ -259,7 +282,7 @@ async function generate(ownerId, productId, { account_id, actually_used = false,
   const provider = writer.pickWriter(ownerId);
   const system = '당신은 한국 인스타그램 살림·리빙 쇼핑 계정 운영자입니다. 친근한 해요체로, 과장 없이 상품의 쓰임새가 그려지게 씁니다.';
   const prompt = [
-    '인스타그램 쇼핑 게시물 본문의 각 부분을 한국어로 쓰세요. 댓글 키워드 DM 안내·프로필링크 번호·바로가기 계정 같은 고정 문구는 서버가 넣으니 쓰지 마세요.',
+    '인스타그램 쇼핑 게시물 본문의 각 부분을 한국어로 쓰세요. 프로필링크 번호 안내·계정 같은 고정 문구는 서버가 넣으니 쓰지 마세요.',
     '',
     `[상품] ${facts.name}`,
     info?.summary ? `[요약] ${info.summary}` : '',
@@ -289,7 +312,7 @@ async function generate(ownerId, productId, { account_id, actually_used = false,
       brief.summary ? `- 공통점: ${brief.summary}` : '',
       brief.hooks?.length ? `- 첫 줄: ${brief.hooks.join(' / ')}` : '',
       brief.structure?.length ? `- 구성: ${brief.structure.join(' / ')}` : '',
-      brief.dm_triggers?.length ? `- DM·프로필링크를 누르게 만드는 요소(본문 내용으로 궁금증·필요를 만들 때 참고): ${brief.dm_triggers.join(' / ')}` : '',
+      brief.dm_triggers?.length ? `- 링크를 눌러 보고 싶게 만드는 요소(본문 내용으로 궁금증·필요를 만들 때 참고, 댓글·DM 요청은 하지 않기): ${brief.dm_triggers.join(' / ')}` : '',
       brief.tone ? `- 말투: ${brief.tone}` : '',
       brief.avoid?.length ? `- 피할 것: ${brief.avoid.join(' / ')}` : '',
     ].filter(Boolean).join('\n') : '',
@@ -325,7 +348,7 @@ function validate(caption, { actuallyUsed = false, hasAi = false } = {}) {
   const issues = [];
   if (!t) issues.push({ code: 'POST_TEXT_INVALID', message: '인스타그램 본문이 비어 있어요.' });
   if ([...t].length > MAX_CAPTION) issues.push({ code: 'POST_TEXT_INVALID', message: `인스타그램 본문이 ${MAX_CAPTION}자를 넘어요 (${[...t].length}자).` });
-  if (/https?:\/\//i.test(t)) issues.push({ code: 'POST_TEXT_INVALID', message: '인스타그램 본문의 링크는 눌리지 않아요. 링크는 빼 주세요 (DM·프로필링크로 안내).' });
+  if (/https?:\/\//i.test(t)) issues.push({ code: 'POST_TEXT_INVALID', message: '인스타그램 본문의 링크는 눌리지 않아요. 링크는 빼 주세요 (프로필링크로 안내).' });
   if (!writer.hasDisclosure(t, pub.disclosure_text)) issues.push({ code: 'DISCLOSURE_MISSING', message: '인스타그램 본문에 쿠팡파트너스 경제적 이해관계 표시가 없어요.' });
   if ((t.match(/(^|\s)#[^\s#]+/g) || []).length > MAX_TAGS) issues.push({ code: 'POST_TEXT_INVALID', message: `해시태그는 ${MAX_TAGS}개까지만 넣어 주세요.` });
   if (!actuallyUsed) {

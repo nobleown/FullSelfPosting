@@ -23,13 +23,22 @@ export function platformMedia(media) {
   return v ? [v] : m.filter((a) => a.asset_type === 'image').slice(0, 10);
 }
 
+/** 스레드·페이스북에 올릴 미디어: 영상이 있으면 영상 1 + 첫 사진 1 (서버 videotitle.mediaPlan 과 같은 규칙) */
+export function videoPlusOne(media) {
+  const m = live(media);
+  const v = m.find((a) => a.asset_type === 'video');
+  if (!v) return m;
+  const img = m.find((a) => a.asset_type === 'image');
+  return img ? [v, img] : [v];
+}
+
 function mediaBox(a, big, cls) {
   const src = a.asset_type === 'video' ? a.thumb_url : (big && a.url) || a.thumb_url;
   if (big && a.asset_type === 'video' && a.url) return `<div class="${cls}"><video src="${esc(a.url)}" ${a.thumb_url ? `poster="${esc(a.thumb_url)}"` : ''} playsinline controls preload="metadata"></video></div>`;
   return `<div class="${cls}" ${src ? `style="--pvbg:url('${esc(src)}')"` : ''} data-pv="${a.id}" data-type="${a.asset_type}" role="button" tabindex="0" title="크게 보기">${src ? `<img src="${esc(src)}" alt="" loading="lazy">` : ''}${a.asset_type === 'video' ? '<span class="badge sp-vid">▶ 영상</span>' : ''}</div>`;
 }
 
-/** 릴스 첫 1초 타이틀 줄 나누기 (서버 reeltitle.lines 와 같게: 10자보다 길면 가운데에 가까운 띄어쓰기에서) */
+/** 영상 타이틀 줄 나누기 (서버 reeltitle.lines 와 같게: 10자보다 길면 가운데에 가까운 띄어쓰기에서) */
 export function titleLines(t) {
   const c = String(t || '').replace(/\p{Extended_Pictographic}|\uFE0F|\u200D/gu, '').split('\n').map((l) => l.replace(/\s+/g, ' ').trim()).filter(Boolean).slice(0, 2);
   if (!c.length) return [];
@@ -45,10 +54,11 @@ export function titleLines(t) {
 // 글자 폭 어림 (주아체·블랙한산스: 한글 약 0.84, 띄어쓰기 0.3)
 const units = (s) => [...String(s)].reduce((u, ch) => u + (/[\u1100-\u11ff\u3000-\u9fff\uac00-\ud7af]/.test(ch) ? 0.84 : ch === ' ' ? 0.3 : /[A-Z0-9]/.test(ch) ? 0.64 : 0.55), 0) || 1;
 /**
- * 영상 위 타이틀 (처음 1초) — 서버 reeltitle.layout 과 같게: 영상 가로의 13.5% (긴 줄은 윤곽선까지 86% 안), 줄 간격 1.16
+ * 영상 위 타이틀 (영상 내내) — 서버 reeltitle.layout 과 같게: 영상 가로의 13.5% (긴 줄은 윤곽선까지 86% 안), 줄 간격 1.16
  * 4:5 칸 안의 9:16 영상 → 영상 가로 ≈ 칸 가로의 70.3%, 높이는 칸과 같음
+ * 스레드·인스타그램·페이스북 미리보기 공통 (2026-12-16: 세 플랫폼 같은 영상에 영상 내내)
  */
-function titleBox(t, style, m) {
+export function titleBox(t, style, m) {
   const ls = titleLines(t);
   if (!ls.length) return '';
   const s = normStyle(style);
@@ -57,7 +67,7 @@ function titleBox(t, style, m) {
   const cq = Math.min(13.5, 86 / (Math.max(...ls.map(units)) + 2 * f.stroke)) * 0.703;
   // 서버가 영상과 똑같이 그린 타이틀 그림(영상 비율 그대로)을 영상과 같은 자리(object-fit: contain)에 겹침. 그림이 뜨기 전·못 뜨면 CSS 글자로
   const img = titleImgUrl(ls.join('\n'), s, { w: m?.width, h: m?.height });
-  return `<div class="ig-tw" aria-label="영상 첫 1초 타이틀: ${esc(ls.join(' '))}"><img class="ig-title-img" src="${esc(img)}" alt="" onload="${IMG_READY}" onerror="this.remove()"><div class="ig-title" style="top:${(posOf(s.pos).y * 100).toFixed(1)}%"><div class="ig-title-t" style="font-size:${cq.toFixed(2)}cqw;font-family:${f.family},sans-serif;color:${c.fill};text-shadow:${outlineCss(c.line, f.stroke)}">${ls.map(esc).join('<br>')}</div><span class="ig-title-tag ${s.pos === 'bottom' ? 'up' : ''}">처음 1초</span></div></div>`;
+  return `<div class="ig-tw" aria-label="영상 타이틀(영상 내내): ${esc(ls.join(' '))}"><img class="ig-title-img" src="${esc(img)}" alt="" onload="${IMG_READY}" onerror="this.remove()"><div class="ig-title" style="top:${(posOf(s.pos).y * 100).toFixed(1)}%"><div class="ig-title-t" style="font-size:${cq.toFixed(2)}cqw;font-family:${f.family},sans-serif;color:${c.fill};text-shadow:${outlineCss(c.line, f.stroke)}">${ls.map(esc).join('<br>')}</div><span class="ig-title-tag ${s.pos === 'bottom' ? 'up' : ''}">영상 내내</span></div></div>`;
 }
 
 /** 더 보기: 접힌 글을 누르면 펼침 (bindSocialPreview) */
@@ -65,7 +75,7 @@ const fold = (cls, html, on) => `<div class="${cls} ${on ? 'sp-fold' : ''}" ${on
 
 /**
  * pv: { username, caption, comment, media, when, big, off, writing, full, title, title_style } — full: 접지 않고 본문 전체 (발행 전 확인용)
- * title: 릴스 첫 1초 타이틀 (영상일 때만 영상 위에, title_style 의 위치·색·글꼴로)
+ * title: 영상 타이틀 (영상일 때만 영상 위에, title_style 의 위치·색·글꼴로) — 세 플랫폼 공통 · 영상 내내
  * comment: 고정 댓글 (프로필링크 번호 안내)
  */
 export function igHtml(pv) {
@@ -88,8 +98,9 @@ export function igHtml(pv) {
 }
 
 /**
- * pv: { page, text, comment, media, when, big, off }
+ * pv: { page, text, comment, commentImg, media, when, big, off, title, title_style }
  * comment: 첫 댓글 (쿠팡파트너스 링크·광고 표시)
+ * title: 영상 타이틀 (영상 내내) — 페이스북도 영상 1 + 사진 1 (사진은 첫 댓글에 붙음, Meta 제약)
  */
 export function fbHtml(pv) {
   const media = platformMedia(pv.media);
@@ -102,9 +113,9 @@ export function fbHtml(pv) {
     <div class="sp-top">Facebook</div>
     <div class="sp-head">${av(page, 'fb')}<div style="min-width:0;flex:1"><b class="sp-name">${esc(page)}</b><div class="faint" style="font-size:11.5px">${esc(pv.when || '지금')} · 🌐</div></div><span class="sp-dots">···</span></div>
     ${fold('fb-text sp-pre', text ? esc(text) : '<span class="faint">글 작성 단계에서 본문이 여기에 표시됩니다.</span>', !pv.big && !pv.full && text.split('\n').length > 5)}
-    ${n ? `<div class="fb-media ${grid}">${shown.map((a, i) => `<div class="fb-cell">${mediaBox(a, pv.big && n === 1, 'fb-m')}${i === 3 && n > 4 ? `<span class="fb-plus">+${n - 4}</span>` : ''}</div>`).join('')}</div>` : ''}
+    ${n ? `<div class="fb-media ${grid}">${shown.map((a, i) => `<div class="fb-cell">${mediaBox(a, pv.big && n === 1, 'fb-m')}${i === 0 ? titleBox(pv.title, pv.title_style, a) : ''}${i === 3 && n > 4 ? `<span class="fb-plus">+${n - 4}</span>` : ''}</div>`).join('')}</div>` : ''}
     <div class="fb-bar"><span>${svg('like', 17)} 좋아요</span><span>${svg('comment', 17)} 댓글 달기</span><span>${svg('share', 17)} 공유하기</span></div>
-    ${pv.comment ? `<div class="fb-cmt">${av(page, 'fb sm')}<div class="fb-bubble"><b>${esc(page)}</b><div class="sp-pre">${esc(pv.comment)}</div></div></div>` : ''}
+    ${pv.comment ? `<div class="fb-cmt">${av(page, 'fb sm')}<div class="fb-bubble"><b>${esc(page)}</b><div class="sp-pre">${esc(pv.comment)}</div>${pv.commentImg?.url ? `<img class="fb-cimg" src="${esc(pv.commentImg.url)}" alt="" loading="lazy"><div class="faint" style="font-size:11.5px;margin-top:4px">${esc(pv.commentImg.note || '')}</div>` : ''}</div></div>` : ''}
   </div>`;
 }
 
@@ -116,9 +127,4 @@ export function bindSocialPreview(box, openMedia) {
     if (f.nextElementSibling?.matches('[data-fold-more]')) f.nextElementSibling.onclick = open;
   });
   if (openMedia) box.querySelectorAll('.sp-phone [data-pv]').forEach((f) => { f.onclick = () => openMedia(f.dataset.pv, f.dataset.type); });
-  // 크게 보기에서 영상을 틀면 타이틀은 처음 1초에만
-  box.querySelectorAll('.ig-media video').forEach((v) => {
-    const t = v.closest('.ig-media')?.querySelector('.ig-tw');
-    if (t) v.addEventListener('timeupdate', () => { t.style.visibility = v.currentTime < 1 ? '' : 'hidden'; });
-  });
 }

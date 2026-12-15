@@ -1,4 +1,4 @@
-// 릴스 첫 1초 타이틀 스타일 (위치·색·글꼴) — 서버 server/services/reeltitle.js 의 STYLES 와 같게 유지
+// 영상 타이틀 스타일 (위치·색·글꼴) — 서버 server/services/reeltitle.js 의 STYLES 와 같게 유지
 import { esc } from './core.js';
 
 export const POSITIONS = [

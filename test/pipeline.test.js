@@ -352,11 +352,11 @@ test('T22~T24 게시글 생성 → 혼합 캐러셀 게시 → 자동 댓글 →
       if (id === 'c1' && videoPolls++ < 1) return json(200, { id, status: 'IN_PROGRESS' }); // 영상이 맨 앞(c1)
       return json(200, { id, status: 'FINISHED' });
     }],
-    [/threads_publish\?creation_id=c4/, () => json(200, { id: 'POST999' })],
-    [/threads_publish\?creation_id=c5/, () => json(200, { id: 'REPLY111' })],
+    [/threads_publish\?creation_id=c3/, () => json(200, { id: 'POST999' })],
+    [/threads_publish\?creation_id=c4/, () => json(200, { id: 'REPLY111' })],
     [/graph\.threads\.net\/v1\.0\/POST999\?fields=id%2Cpermalink/, () => json(200, { id: 'POST999', permalink: 'https://www.threads.com/@me/post/ABC' })],
   ]);
-  await publisher.tick(); // 컨테이너 3개 생성, 영상 처리 중 → 대기
+  await publisher.tick(); // 컨테이너 생성 (영상 1 + 사진 1), 영상 처리 중 → 대기
   let p = publisher.getOwned(OWNER, pub.id);
   assert.equal(p.publication_status, 'waiting_media');
   const W = { ...publisher.COMMENT };
@@ -373,14 +373,14 @@ test('T22~T24 게시글 생성 → 혼합 캐러셀 게시 → 자동 댓글 →
   assert.equal(p.platform_post_id, 'POST999');
   assert.equal(p.comment_id, 'REPLY111');
   assert.equal(p.permalink, 'https://www.threads.com/@me/post/ABC');
-  assert.equal(created.length, 5, '미디어 3 + 캐러셀 1 + 댓글 1 (재시도 시 재생성 없음)');
-  assert.equal(created[0].media_type, 'VIDEO', '영상이 캐러셀 맨 앞');
-  assert.equal(created[1].media_type, 'IMAGE');
+  assert.equal(created.length, 4, '미디어 2 (영상 1 + 사진 1) + 캐러셀 1 + 댓글 1 (재시도 시 재생성 없음)');
+  assert.equal(created[0].media_type, 'VIDEO', '영상이 캐러셀 맨 앞 (타이틀을 넣은 공통 영상)');
+  assert.equal(created[1].media_type, 'IMAGE', '고른 사진 중 첫 장 1개만 (2026-12-16 미디어 통일)');
   assert.equal(created[0].is_carousel_item, 'true');
   assert.match(created[0].video_url, /^https:\/\/autopilot\.example\.com\/m\//);
-  assert.equal(created[3].media_type, 'CAROUSEL');
-  assert.equal(created[3].children, 'c1,c2,c3');
-  assert.equal(created[4].reply_to_id, 'POST999');
+  assert.equal(created[2].media_type, 'CAROUSEL');
+  assert.equal(created[2].children, 'c1,c2');
+  assert.equal(created[3].reply_to_id, 'POST999');
   assert.throws(() => publisher.schedule(OWNER, productId, { media_asset_ids: [aiImg, finalId, orig], post_text: draft.post_text, comment_text: draft.comment_text }), (e) => e.code === 'ALREADY_PUBLISHED');
 });
 

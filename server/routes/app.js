@@ -731,12 +731,14 @@ r.post('/publications/:id/retry', (req, res) => res.json({ publication: publishe
 r.post('/publications/:id/cancel', (req, res) => res.json({ publication: publisher.cancel(uid(req), int(req.params.id)) }));
 r.get('/publications/:id/edit', (req, res) => res.json(publisher.editInfo(uid(req), int(req.params.id))));
 r.patch('/publications/:id', a(async (req, res) => {
-  const out = req.body.targets && !['media_asset_ids', 'post_text', 'comment_text', 'link_url', 'actually_used', 'scheduled_at', 'account_id'].some((k) => req.body[k] !== undefined)
+  const out = req.body.targets && !['media_asset_ids', 'post_text', 'comment_text', 'link_url', 'actually_used', 'scheduled_at', 'account_id', 'video_title', 'video_title_style'].some((k) => req.body[k] !== undefined)
     ? { publication: publisher.getOwned(uid(req), int(req.params.id)), warnings: [], changed: [] }
     : await publisher.edit(uid(req), int(req.params.id), {
       media_asset_ids: req.body.media_asset_ids, post_text: req.body.post_text, comment_text: req.body.comment_text, link_url: req.body.link_url,
       actually_used: typeof req.body.actually_used === 'boolean' ? req.body.actually_used : undefined,
       scheduled_at: req.body.scheduled_at, account_id: req.body.account_id, finish_full_edit: !!req.body.finish_full_edit,
+      // 영상 타이틀 (2026-12-16): 세 플랫폼 공통 · 영상 내내
+      video_title: req.body.video_title, video_title_style: req.body.video_title_style,
     });
   // 인스타그램·페이스북 함께 올리기 바꾸기 (전체 수정의 "수정 저장")
   if (req.body.targets && typeof req.body.targets === 'object') {
@@ -749,7 +751,7 @@ r.post('/publications/:id/open-edit', (req, res) => res.json(publisher.loadIntoP
 r.get('/publications/:id/preview', (req, res) => res.json(publisher.previewInfo(uid(req), int(req.params.id))));
 r.post('/publications/:id/reschedule', (req, res) => res.json({ publication: publisher.reschedule(uid(req), int(req.params.id), req.body.scheduled_at) }));
 // 삭제 후 다시 올리기 (플랫폼별): 지금 내용 불러오기 → 고쳐서 예약 → (게시 직전에 예전 게시물 삭제)
-// 릴스 첫 1초 타이틀 미리보기 그림 (영상에 넣는 것과 같은 글꼴·윤곽선·번짐, 투명 PNG) — 휴대폰 강제 다크 모드에서도 색이 그대로 보이게
+// 영상 타이틀 미리보기 그림 (영상에 넣는 것과 같은 글꼴·윤곽선·번짐, 투명 PNG) — 휴대폰 강제 다크 모드에서도 색이 그대로 보이게
 r.get('/reel-title.png', a(async (req, res) => {
   const q = req.query || {};
   const text = String(q.t || '').slice(0, 80);
@@ -774,7 +776,7 @@ r.post('/social-accounts/:id/test', a(async (req, res) => res.json({ account: aw
 r.put('/social-accounts/:id', a(async (req, res) => res.json({ account: await social.update(uid(req), int(req.params.id), req.body || {}), items: social.list(uid(req)) })));
 r.delete('/social-accounts/:id', (req, res) => res.json({ items: social.remove(uid(req), int(req.params.id)) }));
 r.post('/products/:id/ig-caption', auth.requireFeature('publish'), heavy('ig_caption', (req) => req.params.id, async (req) => require('../services/igcaption').generate(uid(req), int(req.params.id), req.body || {})));
-// 릴스 첫 1초 후킹 타이틀 추천 (상품명 나열 대신, 후보 5개 · 첫 후보를 자동 타이틀로 저장)
+// 영상 후킹 타이틀 추천 (세 플랫폼 공통 영상에 영상 내내) (상품명 나열 대신, 후보 5개 · 첫 후보를 자동 타이틀로 저장)
 r.post('/products/:id/reel-titles', auth.requireFeature('publish'), heavy('reel_titles', (req) => req.params.id, async (req) => { const b = req.body || {}; return require('../services/reelhook').suggest(uid(req), int(req.params.id), { n: 5, actually_used: !!b.actually_used, avoid: Array.isArray(b.avoid) ? b.avoid : [] }); }));
 r.get('/ig-brief', (req, res) => res.json({ brief: require('../services/igcaption').getBrief(uid(req)) }));
 r.patch('/platform-posts/:id', (req, res) => res.json({ post: crosspost.editCaption(uid(req), int(req.params.id), req.body?.caption, req.body || {}) }));

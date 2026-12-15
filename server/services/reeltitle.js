@@ -6,16 +6,18 @@ const ffmpeg = require('./ffmpeg');
 const { AppError } = require('../errors');
 
 /**
- * 인스타그램 릴스 첫 1초 타이틀 (사용자 요청 2026-12-15)
- * - 인스타그램에 올리는 영상에만, 시작부터 약 1초 동안 크게 넣는다. Threads·페이스북 영상은 그대로.
+ * 영상 타이틀 그리기 (사용자 요청 2026-12-15 → 2026-12-16 확장)
+ * - 2026-12-16: 스레드·페이스북·인스타그램이 같이 쓰는 공통 영상에 "영상 내내" 표시한다 (hold: true).
+ *   인스타그램 릴스 첫 1초만 넣던 예전 방식은 SECONDS(1초) 옵션으로 남아 있다.
  * - 뒤에 띠 없이, 굵은 글자 + 두꺼운 윤곽선 + 옅은 그림자 → 밝은 화면·복잡한 화면에서도 잘 보이게.
- * - 위치(상단·중앙·하단), 색(글자·윤곽선 5가지), 글꼴(둥근체·굵은체)을 고를 수 있다.
+ * - 위치(상단·중앙·하단), 색(글자·윤곽선 6가지), 글꼴(둥근체·굵은체)을 고를 수 있다.
  *   글꼴: 주아체·블랙한산스 (SIL Open Font License, server/assets/fonts). 글꼴에 없는 글자가 있으면 그 타이틀만 나눔 글꼴로.
  * - 최대 2줄, 24자. 이모지는 글꼴에 없어 뺀다 (네모로 나옴).
- * 타이틀 문구: 예약의 video_title (NULL = 자동: 인스타그램 본문을 쓸 때 AI가 지은 타이틀 → 본문 첫 줄(짧을 때) → 상품명, '' = 넣지 않음)
- * 스타일: 예약의 video_title_style (NULL = 인스타그램 계정에 마지막으로 쓴 스타일 → 기본)
+ * - 워터마크(watermark.js)가 켜져 있으면 그 글자 자리를 피해 다른 자리로 (avoid) — 타이틀은 가운데, 워터마크는 모서리.
+ * 타이틀 문구·스타일은 videotitle.js 가 예약(publication_jobs)·인스타그램 예약에서 정한다.
  */
-const SECONDS = 1.0;
+const SECONDS = 1.0;      // 예전 인스타그램 릴스 첫 1초 타이틀
+const PAD = 8;            // 워터마크 자리와 타이틀 사이 여백 (px)
 const MAX_LEN = 24;
 const MAX_LINES = 2;
 const SPLIT_AT = 10;        // 한 줄이 이보다 길면 띄어쓰기에서 두 줄로
@@ -121,8 +123,11 @@ function units(s, adv = null) {
   return Math.max(1, u);
 }
 
-/** 크기·위치 (픽셀): 글자 크기, 줄 간격, 윤곽선, 줄마다 가운데 y */
-function layout(ls, w, h, { pos = 'center', adv = null, stroke: sk = STROKE, px: fixed = 0 } = {}) {
+/**
+ * 크기·위치 (픽셀): 글자 크기, 줄 간격, 윤곽선, 줄마다 가운데 y
+ * avoid: 피할 자리 상자 [{ x, y, w, h }] (워터마크 글자 자리). 고른 자리가 겹치면 가운데 → 상단 → 하단 순으로.
+ */
+function layout(ls, w, h, { pos = 'center', adv = null, stroke: sk = STROKE, px: fixed = 0, avoid = null } = {}) {
   let px = fixed || Math.round(Math.min(h * SIZE_H, w * SIZE_W));
   const widest = Math.max(...ls.map((l) => units(l, adv)));
   const fit = (p) => widest * p + 2 * sk * p; // 윤곽선까지 포함한 가로
@@ -131,10 +136,17 @@ function layout(ls, w, h, { pos = 'center', adv = null, stroke: sk = STROKE, px:
   const lh = Math.round(px * LINE);
   const stroke = Math.max(2, Math.round(px * sk));
   const blockH = lh * ls.length;
-  const y = (POSITIONS[pos] || POSITIONS.center).y;
   const margin = Math.round(h * 0.04) + stroke;
-  const top = Math.min(Math.max(margin, Math.round(h * y - blockH / 2)), Math.max(margin, h - margin - blockH));
-  return { px, lh, stroke, glow: { spread: Math.max(2, Math.round(px * GLOW.spread)), blur: Math.max(1.5, +(px * GLOW.blur).toFixed(1)), dy: Math.max(1, Math.round(px * GLOW.dy)) }, top, centers: ls.map((_, i) => top + i * lh + Math.round(lh / 2)) };
+  const topOf = (p) => Math.min(Math.max(margin, Math.round(h * (POSITIONS[p] || POSITIONS.center).y - blockH / 2)), Math.max(margin, h - margin - blockH));
+  const boxOf = (top) => ({ x: Math.round((w - widest * px) / 2) - stroke, y: top, w: Math.round(widest * px) + 2 * stroke, h: blockH });
+  let use = Object.hasOwn(POSITIONS, pos) ? pos : 'center';
+  if (Array.isArray(avoid) && avoid.length) {
+    const boxes = avoid.filter(Boolean);
+    const clear = (b) => !boxes.some((a) => b.x < a.x + a.w + PAD && a.x < b.x + b.w + PAD && b.y < a.y + a.h + PAD && a.y < b.y + b.h + PAD);
+    use = [use, 'center', 'top', 'bottom'].filter((p, i, all) => all.indexOf(p) === i).find((p) => clear(boxOf(topOf(p)))) || use;
+  }
+  const top = topOf(use);
+  return { px, lh, stroke, pos: use, top, box: boxOf(top), glow: { spread: Math.max(2, Math.round(px * GLOW.spread)), blur: Math.max(1.5, +(px * GLOW.blur).toFixed(1)), dy: Math.max(1, Math.round(px * GLOW.dy)) }, centers: ls.map((_, i) => top + i * lh + Math.round(lh / 2)) };
 }
 
 const SAFE_PATH = /^[\w./-]+$/;
@@ -145,11 +157,11 @@ const hex = (c) => `0x${String(c).replace('#', '')}`;
  * glow: 윤곽선보다 넓게 그린 검은 판(흐리게 해서 바깥 번짐으로) · main: 글자 + 두꺼운 윤곽선
  * dir: 줄마다 글자 파일·글꼴 사본을 둘 임시 폴더
  */
-function drawPlan(ls, st, w, h, dir, on = '', px = 0) {
+function drawPlan(ls, st, w, h, dir, on = '', px = 0, { secs = SECONDS, avoid = null } = {}) {
   const sty = style(st);
   const font = fontFor(sty.font, ls);
   if (!font.file) throw new AppError('ENCODE_FAILED', { message: '타이틀 글꼴을 찾지 못했어요.', detail: 'Korean font missing' });
-  const lay = layout(ls, w, h, { pos: sty.pos, adv: font.adv, stroke: font.stroke, px });
+  const lay = layout(ls, w, h, { pos: sty.pos, adv: font.adv, stroke: font.stroke, px, avoid });
   const col = COLORS[sty.color];
   let fontPath = font.file;
   if (!SAFE_PATH.test(fontPath)) { fontPath = path.join(dir, `font${path.extname(font.file)}`); fs.copyFileSync(font.file, fontPath); }
@@ -164,16 +176,18 @@ function drawPlan(ls, st, w, h, dir, on = '', px = 0) {
     main.push(`${base}:fontcolor=${hex(col.fill)}:borderw=${lay.stroke}:bordercolor=${hex(col.line)}:y=${y}${on ? `:${on}` : ''}`);
   });
   // 투명한 판에 번짐을 그려 흐리게 (영상에는 이 판을 겹치고, 미리보기 그림은 이 판 위에 글자까지 그림)
-  const glowSrc = `color=c=black@0:s=${w}x${h}:r=10:d=${SECONDS},format=yuva444p,${glow.join(',')},gblur=sigma=${lay.glow.blur}`;
+  const glowSrc = `color=c=black@0:s=${w}x${h}:r=10:d=${secs},format=yuva444p,${glow.join(',')},gblur=sigma=${lay.glow.blur}`;
   return { sty, font, lay, glowSrc, main };
 }
 
 /**
  * 타이틀을 넣은 새 영상 파일을 만든다 (소리 트랙은 그대로). 타이틀이 없으면 null.
  * st: { pos, color, font } (모르는 값은 기본)
- * 반환: { text, lines, font_px, seconds, style, font }
+ * hold: true = 영상 내내 (공통 영상) · false = 시작 1초만 (예전 인스타그램 릴스)
+ * avoid: 피할 자리 상자 [{ x, y, w, h }] (워터마크 글자 자리)
+ * 반환: { text, lines, font_px, seconds, hold, pos_used, style, font }
  */
-async function apply(input, output, title, st = null, { width, height } = {}) {
+async function apply(input, output, title, st = null, { width, height, hold = false, avoid = null } = {}) {
   const ls = lines(title);
   if (!ls.length) return null;
   const info = await ffmpeg.probe(input);
@@ -182,12 +196,15 @@ async function apply(input, output, title, st = null, { width, height } = {}) {
   const tag = info.silent_audio ? ['-metadata:s:a:0', `handler_name=${ffmpeg.SILENT_TAG}`, '-metadata:s:a:0', `title=${ffmpeg.SILENT_TAG}`] : [];
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ta-title-'));
   try {
-    const on = `enable='lt(t,${SECONDS})'`;
-    const plan = drawPlan(ls, st, w, h, dir, on);
-    const graph = `${plan.glowSrc}[g];[0:v]setpts=PTS-STARTPTS[b];[b][g]overlay=0:0:eof_action=pass:${on},${plan.main.join(',')},format=yuv420p[v]`;
+    // 영상 내내: 글자 그림자 판도 영상 끝까지 (조금 넉넉히) · 첫 1초: 1초만
+    const secs = hold ? Math.max(SECONDS, Math.round(((Number(info.duration) || 0) + 0.5) * 10) / 10) : SECONDS;
+    const on = hold ? '' : `enable='lt(t,${SECONDS})'`;
+    const plan = drawPlan(ls, st, w, h, dir, on, 0, { secs, avoid });
+    const overlay = `overlay=0:0:eof_action=pass${on ? `:${on}` : ''}`;
+    const graph = `${plan.glowSrc}[g];[0:v]setpts=PTS-STARTPTS[b];[b][g]${overlay},${plan.main.join(',')},format=yuv420p[v]`;
     await ffmpeg.ff(['-i', input, '-filter_complex', graph, '-map', '[v]', '-map', '0:a?',
       '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-threads', '2', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '96k', ...tag, '-movflags', '+faststart', output], { timeoutMs: 300000 });
-    return { text: ls.join('\n'), lines: ls, font_px: plan.lay.px, seconds: SECONDS, style: plan.sty, font: plan.font.key };
+    return { text: ls.join('\n'), lines: ls, font_px: plan.lay.px, seconds: hold ? null : SECONDS, hold: !!hold, pos_used: plan.lay.pos, style: plan.sty, font: plan.font.key };
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

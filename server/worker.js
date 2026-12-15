@@ -86,8 +86,8 @@ if (process.env.NODE_ENV !== 'test') workTick.extras.push(function linkPrepTick(
 if (process.env.NODE_ENV !== 'test') workTick.extras.push(function silentVideoTick() { return require('./services/assets').backfillSilent(); });
 // 인포크 등록할 것: 제품 특징을 담은 목록 제목 짓기 (예약한 인스타그램 게시마다 한 번)
 if (process.env.NODE_ENV !== 'test') workTick.extras.push(function inpockTitleTick() { return require('./services/crosspost').fillTitles(); });
-// 인스타그램 릴스 첫 1초 타이틀: 게시 몇 시간 전에 타이틀 넣은 사본을 미리 만들어 둠 (한 번에 하나)
-if (process.env.NODE_ENV !== 'test') workTick.extras.push(function reelTitleTick() { return require('./services/crosspost').prepareReels(); });
+// 공통 영상 타이틀: 게시 몇 시간 전에 타이틀을 영상 내내 넣은 사본을 미리 만들어 둠 (한 번에 하나 · 세 플랫폼이 같이 씀)
+if (process.env.NODE_ENV !== 'test') workTick.extras.push(function videoTitleTick() { return require('./services/crosspost').prepareTitles(); });
 // 상품 발굴: 주기마다 백그라운드로 한 바퀴 (기다리지 않음)
 if (process.env.NODE_ENV !== 'test') workTick.extras.push(function discoveryTick() { return require('./services/discovery').tick(); });
 

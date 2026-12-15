@@ -312,12 +312,12 @@ test('영상이 있으면 인스타그램 릴스, 처리 대기 후 게시 · �
   db.run('UPDATE publication_jobs SET scheduled_at = ? WHERE id = ?', new Date(Date.now() - 1000).toISOString(), job.id);
   Object.assign(crosspost.COMMENT, { checkMs: 0 });
   let status = 'IN_PROGRESS';
-  let reelParams = null; let igPublishes = 0;
+  let reelParams = null; let igPublishes = 0; let fbVideoUrl = '';
   m = mockFetch([
     [(u, o) => /graph\.instagram\.com.*\/me\/media\?/.test(u) && o.method === 'POST', (u, o) => { reelParams = Object.fromEntries(new URLSearchParams(o.body)); return json(200, { id: 'REEL1' }); }],
     [/graph\.instagram\.com.*\/REEL1\?fields=status_code/, () => json(200, { status_code: status })],
     [/graph\.instagram\.com.*\/me\/media_publish/, () => { igPublishes++; throw new TypeError('fetch failed'); }],
-    [/graph\.facebook\.com.*\/5550001\/videos/, (u, o) => { const f = new URLSearchParams(o.body); assert.equal(f.get('description'), '릴스 본문'); assert.match(f.get('file_url'), /\/m\//); return json(200, { id: 'FBV1' }); }],
+    [/graph\.facebook\.com.*\/5550001\/videos/, (u, o) => { const f = new URLSearchParams(o.body); assert.equal(f.get('description'), '릴스 본문'); assert.match(f.get('file_url'), /\/m\//); fbVideoUrl = f.get('file_url'); return json(200, { id: 'FBV1' }); }],
     [/graph\.facebook\.com.*\/FBV1\?fields=permalink_url/, () => json(200, { permalink_url: '/reel/FBV1' })],
     [/graph\.facebook\.com.*\/FBV1\/comments/, () => json(200, { id: 'FBVC1' })],
   ]);
@@ -326,7 +326,16 @@ test('영상이 있으면 인스타그램 릴스, 처리 대기 후 게시 · �
   assert.equal(reelParams.media_type, 'REELS');
   assert.equal(reelParams.share_to_feed, 'true');
   assert.equal(reelParams.caption, igRow().caption);
-  assert.equal(require('../server/security').verifyMediaToken(reelParams.video_url.split('/m/')[1]), vid);
+  // 인스타그램에만 첫 1초 타이틀을 넣은 사본 (자동: 본문 첫 줄이 짧으면 그 줄) · 페이스북은 원본 영상
+  const reelId = require('../server/security').verifyMediaToken(reelParams.video_url.split('/m/')[1]);
+  assert.notEqual(reelId, vid, '타이틀 사본');
+  const reelAsset = db.one('SELECT * FROM media_assets WHERE id = ?', reelId);
+  assert.ok(reelAsset.rights_note.startsWith(`소재 #${vid}(`) && reelAsset.rights_note.includes('인스타그램 첫 1초 타이틀') && reelAsset.rights_note.includes('"이게 된다고요?"'), reelAsset.rights_note);
+  assert.equal(reelAsset.include_in_post, 0, '게시 목록에는 안 넣음');
+  assert.equal(reelAsset.audio, 'silent', '무음 소리 트랙 그대로');
+  assert.equal(JSON.parse(igRow().containers).reel_title, '이게 된다고요?');
+  assert.equal(require('../server/security').verifyMediaToken(fbVideoUrl.split('/m/')[1]), vid, '페이스북은 원본 영상');
+  assert.equal((await crosspost.igVideo(crosspost.decorate(igRow()), db.one('SELECT * FROM media_assets WHERE id = ?', vid))).id, reelId, '같은 타이틀이면 만든 사본 다시 씀');
   await crosspost.tick(); // 아직 처리 중
   assert.equal(igRow().status, 'waiting_media');
   status = 'FINISHED';
@@ -410,4 +419,31 @@ test('인스타그램 토큰 자동 갱신 · 게시 중 토큰 만료면 계정
     const res2 = await global.fetch(`http://127.0.0.1:${port}/api/inpock`);
     assert.equal(res2.status, 401);
   } finally { server.close(); }
+});
+
+test('릴스 첫 1초 타이틀: 다듬기·줄 나누기·자동 문구, 영상 정중앙에 1초만', async () => {
+  const rt = require('../server/services/reeltitle');
+  assert.equal(rt.clean('  "이게 된다고요? 😳"  '), '이게 된다고요?', '따옴표·이모지 빼기');
+  assert.equal([...rt.clean('가'.repeat(40)).replace(/\n/g, '')].length, 24, '최대 24자');
+  assert.equal(rt.clean('첫 줄\n둘째 줄\n셋째 줄'), '첫 줄\n둘째 줄', '최대 2줄');
+  assert.deepEqual(rt.lines('콘센트 위 자투리 공간 수납템'), ['콘센트 위 자투리', '공간 수납템'], '길면 가운데 가까운 띄어쓰기에서');
+  assert.deepEqual(rt.lines('물세척 매트'), ['물세척 매트']);
+  assert.equal(rt.fromName('[무료배송] 실리콘 냉장고 선반 매트 4P 세트 (투명)'), '실리콘 냉장고 선반 매트 4P 세트');
+  assert.equal(rt.fromCaption('이게 된다고요? 😳\n\n본문'), '이게 된다고요?');
+  assert.equal(rt.fromCaption('냉장고 선반 닦다가 허리 나갈 뻔한 적 있죠? 😳\n본문'), '', '첫 줄이 길면 쓰지 않음');
+  assert.equal(rt.fromCaption(`${DISC}\n짧은 첫 줄`, [DISC]), '짧은 첫 줄', '광고 표시 줄은 건너뜀');
+  // 실제 영상: 0.3초엔 가운데가 바뀌고, 1.5초엔 원본 그대로
+  const path = require('node:path');
+  makeVideo(dir, 'rt-src.mp4', { size: '360x640', seconds: 2 });
+  const src = path.join(dir, 'rt-src.mp4');
+  const out = path.join(dir, 'rt-out.mp4');
+  const info = await rt.apply(src, out, '콘센트 위 자투리 공간 수납템');
+  assert.deepEqual(info.lines, ['콘센트 위 자투리', '공간 수납템']);
+  const ffmpeg = require('../server/services/ffmpeg');
+  const gray = async (f, t) => ffmpeg.ff(['-ss', String(t), '-i', f, '-frames:v', '1', '-vf', 'crop=iw*0.6:ih*0.12:iw*0.2:ih*0.44,scale=32:8,format=gray', '-f', 'rawvideo', 'pipe:1'], { binary: true });
+  const diff = (a, b) => a.reduce((s, v, i) => s + Math.abs(v - b[i]), 0) / a.length;
+  assert.ok(diff(await gray(src, 0.3), await gray(out, 0.3)) > 20, '첫 1초: 가운데에 타이틀');
+  assert.ok(diff(await gray(src, 1.5), await gray(out, 1.5)) < 6, '1초 뒤: 타이틀 없음');
+  assert.equal(Math.round((await ffmpeg.probe(out)).duration), Math.round((await ffmpeg.probe(src)).duration), '길이 그대로');
+  assert.equal(await rt.apply(src, path.join(dir, 'none.mp4'), '  '), null, '타이틀이 없으면 만들지 않음');
 });

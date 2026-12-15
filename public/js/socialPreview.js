@@ -28,11 +28,34 @@ function mediaBox(a, big, cls) {
   return `<div class="${cls}" ${src ? `style="--pvbg:url('${esc(src)}')"` : ''} data-pv="${a.id}" data-type="${a.asset_type}" role="button" tabindex="0" title="크게 보기">${src ? `<img src="${esc(src)}" alt="" loading="lazy">` : ''}${a.asset_type === 'video' ? '<span class="badge sp-vid">▶ 영상</span>' : ''}</div>`;
 }
 
+/** 릴스 첫 1초 타이틀 줄 나누기 (서버 reeltitle.lines 와 같게: 10자보다 길면 가운데에 가까운 띄어쓰기에서) */
+export function titleLines(t) {
+  const c = String(t || '').replace(/\p{Extended_Pictographic}|\uFE0F|\u200D/gu, '').split('\n').map((l) => l.replace(/\s+/g, ' ').trim()).filter(Boolean).slice(0, 2);
+  if (!c.length) return [];
+  if (c.length > 1) return c;
+  const chars = [...c[0]];
+  if (chars.length <= 10) return c;
+  const mid = chars.length / 2;
+  let best = -1;
+  chars.forEach((ch, i) => { if (ch === ' ' && (best < 0 || Math.abs(i - mid) < Math.abs(best - mid))) best = i; });
+  const at = best > 0 ? best : Math.ceil(mid);
+  return [chars.slice(0, at).join('').trim(), chars.slice(at).join('').trim()].filter(Boolean);
+}
+const units = (s) => [...String(s)].reduce((u, ch) => u + (/[\u1100-\u11ff\u3000-\u9fff\uac00-\ud7af]/.test(ch) ? 1 : ch === ' ' ? 0.33 : 0.6), 0) || 1;
+/** 영상 위 타이틀 (처음 1초) — 크기는 영상 가로에 맞춰 서버와 비슷하게 */
+function titleBox(t) {
+  const ls = titleLines(t);
+  if (!ls.length) return '';
+  const cq = Math.min(12, 84 / Math.max(...ls.map(units))) * 0.72; // 4:5 칸 안의 9:16 영상 폭 ≈ 72%
+  return `<div class="ig-title" aria-label="영상 첫 1초 타이틀"><div class="ig-title-t" style="font-size:${cq.toFixed(2)}cqw">${ls.map(esc).join('<br>')}</div><span class="ig-title-tag">처음 1초</span></div>`;
+}
+
 /** 더 보기: 접힌 글을 누르면 펼침 (bindSocialPreview) */
 const fold = (cls, html, on) => `<div class="${cls} ${on ? 'sp-fold' : ''}" ${on ? 'data-fold role="button" tabindex="0" title="눌러서 펼치기"' : ''}>${html}</div>${on ? '<div class="sp-more faint" data-fold-more>... 더 보기</div>' : ''}`;
 
 /**
- * pv: { username, caption, comment, media, when, big, off, writing, full } — full: 접지 않고 본문 전체 (발행 전 확인용)
+ * pv: { username, caption, comment, media, when, big, off, writing, full, title } — full: 접지 않고 본문 전체 (발행 전 확인용)
+ * title: 릴스 첫 1초 타이틀 (영상일 때만 영상 가운데에 보여 줌)
  * comment: 고정 댓글 (프로필링크 번호 안내)
  */
 export function igHtml(pv) {
@@ -43,7 +66,7 @@ export function igHtml(pv) {
   return `<div class="sp-phone ig ${pv.big ? 'big' : ''} ${pv.off ? 'off' : ''}">
     <div class="sp-top">Instagram</div>
     <div class="sp-head">${av(user, 'ig')}<b class="sp-name">${esc(user)}</b><span class="sp-dots">···</span></div>
-    ${media.length ? `<div class="ig-media">${mediaBox(media[0], pv.big, 'ig-m')}${reel ? '<span class="badge sp-count">릴스</span>' : media.length > 1 ? `<span class="badge sp-count">1/${media.length}</span>` : ''}</div>
+    ${media.length ? `<div class="ig-media">${mediaBox(media[0], pv.big, 'ig-m')}${reel && pv.title ? titleBox(pv.title) : ''}${reel ? '<span class="badge sp-count">릴스</span>' : media.length > 1 ? `<span class="badge sp-count">1/${media.length}</span>` : ''}</div>
       ${media.length > 1 ? `<div class="ig-dots">${media.map((_, i) => `<i class="${i ? '' : 'on'}"></i>`).join('')}</div>` : ''}
       ${media.length > 1 && pv.big ? `<div class="ig-strip">${media.slice(1).map((a) => mediaBox(a, false, 'ig-mini')).join('')}</div>` : ''}`
     : '<div class="ig-media ig-empty"><span>사진·영상이 있어야 인스타그램에 올릴 수 있어요</span></div>'}
@@ -83,4 +106,9 @@ export function bindSocialPreview(box, openMedia) {
     if (f.nextElementSibling?.matches('[data-fold-more]')) f.nextElementSibling.onclick = open;
   });
   if (openMedia) box.querySelectorAll('.sp-phone [data-pv]').forEach((f) => { f.onclick = () => openMedia(f.dataset.pv, f.dataset.type); });
+  // 크게 보기에서 영상을 틀면 타이틀은 처음 1초에만
+  box.querySelectorAll('.ig-media video').forEach((v) => {
+    const t = v.closest('.ig-media')?.querySelector('.ig-title');
+    if (t) v.addEventListener('timeupdate', () => { t.style.visibility = v.currentTime < 1 ? '' : 'hidden'; });
+  });
 }

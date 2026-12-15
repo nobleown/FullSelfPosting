@@ -584,6 +584,10 @@ a.toast { display: block; text-decoration: none; cursor: pointer; }
 .ig-m { position: absolute; inset: 0; overflow: hidden; }
 .ig-m::before { content: ''; position: absolute; inset: -24px; background: var(--pvbg) center / cover no-repeat; filter: blur(18px) brightness(.92); }
 .ig-m img, .ig-m video { position: relative; width: 100%; height: 100%; object-fit: contain; display: block; }
+.ig-media { container-type: inline-size; }
+.ig-title { position: absolute; left: 0; right: 0; top: 50%; transform: translateY(-50%); z-index: 2; pointer-events: none; background: rgba(0, 0, 0, .38); padding: .5em .4em; text-align: center; }
+.ig-title-t { color: #fff; font-weight: 800; line-height: 1.3; font-size: 20px; letter-spacing: -.01em; text-shadow: -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000, 1px 1px 0 #000, 0 2px 3px rgba(0, 0, 0, .55); }
+.ig-title-tag { position: absolute; right: 6px; top: calc(100% + 4px); font-size: 10.5px; font-weight: 600; color: #fff; background: rgba(0, 0, 0, .6); padding: 1px 6px; border-radius: 8px; }
 .ig-empty { display: grid; place-items: center; color: var(--muted); font-size: 12px; text-align: center; padding: 12px; }
 .ig-dots { display: flex; justify-content: center; gap: 4px; margin-top: 6px; }
 .ig-dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--border); }

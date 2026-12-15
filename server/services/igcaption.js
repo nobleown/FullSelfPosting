@@ -203,16 +203,16 @@ function upgradeStoredBlocks() {
 }
 
 // ── 쓰기 ──
-const PARTS = ['hook', 'empathy', 'intro', 'features', 'checklist', 'closing', 'hashtags'];
+const PARTS = ['hook', 'empathy', 'intro', 'features', 'checklist', 'closing', 'hashtags', 'reel_title'];
 function schemaFor(provider) {
   if (provider === 'claude') {
     const str = { type: 'string' };
     const list = { type: 'array', items: { type: 'string' } };
-    return { type: 'object', additionalProperties: false, required: PARTS, properties: { hook: str, empathy: str, intro: str, features: list, checklist: list, closing: str, hashtags: list } };
+    return { type: 'object', additionalProperties: false, required: PARTS, properties: { hook: str, empathy: str, intro: str, features: list, checklist: list, closing: str, hashtags: list, reel_title: str } };
   }
   const str = { type: 'STRING' };
   const list = { type: 'ARRAY', items: { type: 'STRING' } };
-  return { type: 'OBJECT', required: PARTS, properties: { hook: str, empathy: str, intro: str, features: list, checklist: list, closing: str, hashtags: list } };
+  return { type: 'OBJECT', required: PARTS, properties: { hook: str, empathy: str, intro: str, features: list, checklist: list, closing: str, hashtags: list, reel_title: str } };
 }
 async function callModel(ownerId, provider, { system, prompt }) {
   if (provider === 'claude') {
@@ -230,13 +230,14 @@ function normalize(j) {
     hook: clean(j?.hook, 120), empathy: clean(j?.empathy, 200), intro: clean(j?.intro, 200),
     features: arr(j?.features, 4, 200), checklist: arr(j?.checklist, 5, 40).map((x) => x.replace(/^[✔️✅☑️\s-]+/u, '')),
     closing: clean(j?.closing, 160), hashtags: arr(j?.hashtags, MAX_TAGS, 30).map((x) => x.replace(/\s+/g, '')),
+    reel_title: require('./reeltitle').clean(j?.reel_title),
   };
 }
 
 /** 지켜야 할 것 검사: 고정 문구와 겹치는 DM·댓글 유도 중복, 링크, 써 보지 않은 경험, 예시 문장 베끼기, 과장 */
 function checkParts(parts, { actuallyUsed, s }) {
   const writer = require('./writer');
-  const body = [parts.hook, parts.empathy, parts.intro, ...parts.features, ...parts.checklist, parts.closing].join('\n');
+  const body = [parts.hook, parts.empathy, parts.intro, ...parts.features, ...parts.checklist, parts.closing, parts.reel_title || ''].join('\n');
   const issues = [];
   if (!parts.hook) issues.push('첫 줄이 비어 있어요');
   if (parts.features.length < 2) issues.push('특징 문단이 2개보다 적어요');
@@ -301,6 +302,7 @@ async function generate(ownerId, productId, { account_id, actually_used = false,
     '- checklist: 핵심 장점 4~5개, 각 20자 이내 명사형 (✅ 기호는 서버가 붙임).',
     '- closing: "~고민이었다면 ~눈여겨보셔도 좋겠어요"처럼 권유가 아닌 공감형 마무리 1~2줄, 이모지 1개.',
     `- hashtags: 상품·쓰임새 해시태그 ${MAX_TAGS}개 이하 (# 없이 단어만, 띄어쓰기 없이).`,
+    '- reel_title: 릴스 영상 첫 1초 동안 화면 정중앙에 크게 들어갈 타이틀. 띄어쓰기 포함 14자 안팎(최대 20자), 이모지·따옴표·물음표 남발 없이, 1초 안에 읽히게 상품의 쓰임새·변화를 한눈에 (예: "콘센트 위 자투리 수납"·"냉장고 칸칸이 물세척"). hook 문장을 그대로 쓰지 않기.',
     '',
     actually_used ? '[작성자가 실제로 써 봤어요] 겪은 일을 1인칭으로 써도 돼요. 기간·횟수 같은 숫자는 [꼭 강조할 포인트]에 적힌 것만.'
       : '[작성자는 아직 안 써 봤어요 — 공정위 추천·보증 심사지침] "써 보니"·"샀는데"·"사용해 보니"·"우리 집에 두니" 처럼 써 본 경험으로 쓰지 말고, 상품 설명·쓰임새 소개로만.',
@@ -330,8 +332,8 @@ async function generate(ownerId, productId, { account_id, actually_used = false,
   }
   if (cost) budget.recordSpent({ ownerId, productId, provider: r.provider, modelId: r.model, krw: cost, note: '인스타그램 본문 작성', status: r.status });
   const caption = build(parts, acct, { hasAi });
-  products.patch(ownerId, productId, { draft: { ig: { account_id: acct.id, parts, caption, comment_text: commentText(s), issues, made_at: db.now() } } });
-  return { caption, comment_text: commentText(s), parts, issues, next_link_no: s.next_link_no, model: r.model, brief: brief ? { sample: brief.sample, updated_at: brief.updated_at } : null };
+  products.patch(ownerId, productId, { draft: { ig: { account_id: acct.id, parts, caption, comment_text: commentText(s), reel_title: parts.reel_title || '', issues, made_at: db.now() } } });
+  return { caption, comment_text: commentText(s), reel_title: parts.reel_title || '', parts, issues, next_link_no: s.next_link_no, model: r.model, brief: brief ? { sample: brief.sample, updated_at: brief.updated_at } : null };
 }
 
 /** 본문 조립 (광고 표시·AI 표시 포함, 번호는 다음 번호로 미리보기) */

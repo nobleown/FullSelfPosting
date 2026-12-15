@@ -283,7 +283,7 @@ async function openPreview(id) {
     box.innerHTML = [
       col(`🧵 스레드 ${statusBadge(pv.status, pv.status_label)}`, th),
       ig ? col(`📸 인스타그램 <span class="faint">${esc(ig.account_label || (ig.account_username ? `@${ig.account_username}` : ig.account_name || ''))}${ig.link_no ? ` · 프로필링크 ${linkNoText(ig.link_no)}` : ''}</span>${st(ig)}`,
-        igHtml({ username: ig.account_username || ig.account_name, caption: ig.caption, comment: ig.comment_text, media: pv.media, when, big: true })) : '',
+        igHtml({ username: ig.account_username || ig.account_name, caption: ig.caption, comment: ig.comment_text, media: pv.media, when, big: true, title: ig.reel_title })) : '',
       fb ? col(`📘 페이스북 <span class="faint">${esc(fb.account_label || fb.account_name || '')}</span>${st(fb)}`,
         fbHtml({ page: fb.account_name || fb.account_label, text: pv.post_text, comment: pv.comment_text, media: pv.media, when, big: true })) : '',
     ].join('');

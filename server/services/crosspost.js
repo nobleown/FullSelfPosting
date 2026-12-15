@@ -11,6 +11,7 @@ const fb = require('../providers/facebook');
 const assets = require('./assets');
 const social = require('./social');
 const igcaption = require('./igcaption');
+const reeltitle = require('./reeltitle');
 const { AppError } = require('../errors');
 const { logError } = require('./logs');
 
@@ -20,7 +21,7 @@ const { logError } = require('./logs');
  * 미디어·예약 시간·쿠팡 링크는 게시할 때 Threads 예약에서 그대로 읽어 온다 (예약 고치기·시간 변경이 자동으로 따라옴).
  *  - 페이스북 페이지: Threads 와 같은 본문 + 첫 댓글(쿠팡파트너스 링크·광고 표시)
  *  - 인스타그램: 인스타그램용 본문(고정 문구 + 프로필링크 번호) + 고정 댓글(키워드 DM 안내). 링크는 인포크(DM·프로필링크)로
- *    영상이 있으면 릴스(첫 영상), 없으면 사진(여러 장이면 캐러셀 최대 10장, JPEG·인스타그램 비율로 맞춤)
+ *    영상이 있으면 릴스(첫 영상, 시작 약 1초 동안 화면 정중앙에 타이틀 — 인스타그램에만), 없으면 사진(여러 장이면 캐러셀 최대 10장, JPEG·인스타그램 비율로 맞춤)
  * Threads 게시가 실패해도 다른 플랫폼은 따로 진행한다. Threads 예약을 취소하면 함께 취소된다.
  */
 const PLATFORMS = ['instagram', 'facebook'];
@@ -39,7 +40,7 @@ const mediaUrl = (assetId) => `${config.publicBaseUrl}/m/${sec.signMediaToken(as
 
 function decorate(r) {
   if (!r) return r;
-  return { ...r, containers: db.J(r.containers, {}), platform_label: LABEL[r.platform], status_label: r.status === 'publishing' && r.platform_post_id ? '게시 완료·댓글 등록 중' : STATUS_LABEL[r.status] || r.status };
+  return { ...r, containers: db.J(r.containers, {}), platform_label: LABEL[r.platform], ...(r.platform === 'instagram' ? { reel_title: reelTitleFor(r) } : {}), status_label: r.status === 'publishing' && r.platform_post_id ? '게시 완료·댓글 등록 중' : STATUS_LABEL[r.status] || r.status };
 }
 function setState(id, patch) {
   const sets = []; const vals = [];
@@ -72,7 +73,9 @@ function prepare(ownerId, p, ids, targets = {}, { actually_used = false, hasAi =
       const caption = String(t.caption || '').replace(/\r\n?/g, '\n').trim();
       const v = igcaption.validate(caption, { actuallyUsed: !!actually_used, hasAi });
       if (!v.ok) throw new AppError(v.issues[0].code, { message: v.issues[0].message, detail: v.issues.slice(1).map((i) => i.message).join(' / ') || undefined });
-      plan.push({ platform, account_id: acct.id, caption, comment_text: igcaption.commentText(acct.settings) });
+      // 릴스 첫 1초 타이틀: 문자열이면 그대로(빈 문자열 = 넣지 않음), 보내지 않으면 자동
+      const videoTitle = typeof t.video_title === 'string' ? reeltitle.clean(t.video_title) : null;
+      plan.push({ platform, account_id: acct.id, caption, comment_text: igcaption.commentText(acct.settings), video_title: videoTitle });
     } else {
       plan.push({ platform, account_id: acct.id });
     }
@@ -93,8 +96,8 @@ function create(ownerId, job, plan) {
       caption = igcaption.setLinkNo(caption, linkNo);
       if (comment) comment = igcaption.setLinkNo(comment, linkNo); // 고정 댓글의 프로필링크 번호도
     }
-    const r = db.run(`INSERT INTO platform_posts (owner_id, publication_id, product_id, platform, account_id, caption, comment_text, link_no, inpock_status)
-                      VALUES (?,?,?,?,?,?,?,?,?)`, ownerId, job.id, job.product_id, x.platform, x.account_id, caption, comment, linkNo, x.platform === 'instagram' ? 'todo' : null);
+    const r = db.run(`INSERT INTO platform_posts (owner_id, publication_id, product_id, platform, account_id, caption, comment_text, link_no, inpock_status, video_title)
+                      VALUES (?,?,?,?,?,?,?,?,?,?)`, ownerId, job.id, job.product_id, x.platform, x.account_id, caption, comment, linkNo, x.platform === 'instagram' ? 'todo' : null, x.platform === 'instagram' ? x.video_title ?? null : null);
     out.push(rowOf(r.lastInsertRowid));
   }
   if (out.length) console.log(`[publish] 예약 #${job.id} 함께 올리기: ${out.map((x) => `${LABEL[x.platform]}${x.link_no ? `(프로필링크 ${x.link_no})` : ''}`).join(', ')}`);
@@ -177,7 +180,7 @@ function updateFor(ownerId, pubId, targets = {}, { actually_used = false } = {})
     const [x] = prepare(ownerId, p, ids, { [platform]: t }, { actually_used, hasAi });
     if (cur && cur.account_id === x.account_id && cur.link_no && platform === 'instagram') {
       // 같은 계정: 받은 번호 그대로 본문만 바꿈
-      setState(cur.id, { caption: igcaption.setLinkNo(x.caption, cur.link_no), comment_text: x.comment_text ? igcaption.setLinkNo(x.comment_text, cur.link_no) : x.comment_text, status: 'scheduled', containers: {}, last_error_code: null, last_error_message: null, inpock_status: cur.inpock_status === 'done' ? 'done' : 'todo' });
+      setState(cur.id, { caption: igcaption.setLinkNo(x.caption, cur.link_no), comment_text: x.comment_text ? igcaption.setLinkNo(x.comment_text, cur.link_no) : x.comment_text, video_title: x.video_title ?? null, status: 'scheduled', containers: {}, last_error_code: null, last_error_message: null, inpock_status: cur.inpock_status === 'done' ? 'done' : 'todo' });
     } else if (cur && platform === 'facebook') {
       setState(cur.id, { account_id: x.account_id, status: 'scheduled', containers: {}, last_error_code: null, last_error_message: null });
     } else {
@@ -242,6 +245,59 @@ async function fbImage(post, a) {
   return igImage(post, a, false);
 }
 
+// ── 인스타그램 릴스 첫 1초 타이틀 ──
+/** 넣을 타이틀: 직접 쓴 것('' = 넣지 않음) → 자동(인스타그램 본문을 쓸 때 지은 타이틀 → 본문 첫 줄이 짧으면 그 줄 → 상품명) */
+function reelTitleFor(r) {
+  if (typeof r.video_title === 'string') return reeltitle.clean(r.video_title);
+  const p = r.product_id ? db.one('SELECT title, draft FROM products WHERE id = ?', r.product_id) : null;
+  const d = db.J(p?.draft, {});
+  const ai = reeltitle.clean(d.ig?.reel_title || d.ig?.parts?.reel_title || '');
+  if (ai) return ai;
+  const pub = settings.getSection('publishing');
+  return reeltitle.fromCaption(r.caption, [pub.disclosure_text, pub.ai_label_text]) || reeltitle.fromName(p?.title || '');
+}
+/**
+ * 인스타그램에 올릴 영상: 타이틀을 넣은 사본 (원본·Threads·페이스북 영상은 그대로).
+ * 같은 영상·같은 타이틀이면 만들어 둔 사본을 다시 쓴다. 반환 { id, title }
+ */
+async function igVideo(post, video) {
+  const title = reelTitleFor(post);
+  if (!title) return { id: video.id, title: '' };
+  await assets.ensureSilent(video.id); // 무음 영상에서 만들어야 사본에도 원래 소리가 없음
+  const src = db.one('SELECT * FROM media_assets WHERE id = ?', video.id);
+  const h = require('node:crypto').createHash('sha256').update(title).digest('hex').slice(0, 10);
+  const tag = `소재 #${src.id}(${String(src.file_hash || '').slice(0, 8)}) 인스타그램 첫 1초 타이틀 ${h}`;
+  const have = db.one("SELECT id FROM media_assets WHERE product_id = ? AND asset_type = 'video' AND deleted_at IS NULL AND rights_note LIKE ? ORDER BY id DESC LIMIT 1", src.product_id, `${tag}%`);
+  if (have) return { id: have.id, title };
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ig-reel-'));
+  try {
+    const out = path.join(dir, 'reel.mp4');
+    await reeltitle.apply(assets.absPath(src.storage_key), out, title);
+    const j = await assets.saveBuffer({ ownerId: post.owner_id, productId: src.product_id, filePath: out, kind: src.kind || 'original_video', sourceType: src.source_type, sourceUrl: src.source_url,
+      rights: src.rights_status, rightsNote: `${tag} "${title.replace(/\n/g, ' ')}"${src.rights_note ? ` (원본: ${String(src.rights_note).slice(0, 120)})` : ''}`, aiGenerated: !!src.ai_generated, model: src.generation_model || null, allowDuplicate: true });
+    db.run('UPDATE media_assets SET include_in_post = 0 WHERE id = ? AND is_cover = 0', j.id);
+    console.log(`[instagram] 릴스 첫 1초 타이틀 사본 #${j.id} (소재 #${src.id}): ${title.replace(/\n/g, ' / ')}`);
+    return { id: j.id, title };
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+/** 게시 몇 시간 전에 미리 만들어 둠 (작업 루프, 한 번에 하나) — 게시 순간에 인코딩을 기다리지 않게 */
+async function prepareReels({ hours = 6, limit = 1 } = {}) {
+  const until = new Date(Date.now() + hours * 3600000).toISOString();
+  const rows = db.all(`SELECT pp.* FROM platform_posts pp JOIN publication_jobs pj ON pj.id = pp.publication_id
+      WHERE pp.platform = 'instagram' AND pp.status = 'scheduled' AND pp.platform_post_id IS NULL AND pj.scheduled_at <= ? ORDER BY pj.scheduled_at LIMIT 20`, until);
+  let made = 0;
+  for (const r of rows) {
+    if (made >= limit) break;
+    const post = decorate(r);
+    if (post.containers.reel) continue;
+    const job = db.one('SELECT * FROM publication_jobs WHERE id = ?', r.publication_id);
+    const m = job ? mediaPlan(job) : null;
+    if (!m?.video || !post.reel_title) continue;
+    try { const v = await igVideo(post, m.video); if (v.id !== m.video.id) made++; } catch (e) { logError(r.owner_id, 'instagram', e, { platform_post_id: r.id, step: 'reel_title' }); }
+  }
+  return made;
+}
+
 /** 게시할 미디어 (Threads 예약에서): 영상이 있으면 첫 영상 하나, 아니면 사진들 */
 function mediaPlan(job) {
   const ids = db.J(job.media_asset_ids, []).map(Number);
@@ -264,7 +320,11 @@ async function igPublish(post, job, acct) {
   if (m.video) {
     if (!c.reel) {
       try { await assets.ensureSilent(m.video.id); } catch (e) { throw new AppError('FILE_CORRUPT', { message: `영상 #${m.video.id}을 무음 영상으로 바꾸지 못했어요.`, detail: e.detail || e.message }); }
-      c.reel = await ig.createContainer(owner, acct, { media_type: 'REELS', video_url: mediaUrl(m.video.id), caption: post.caption, share_to_feed: 'true' });
+      // 첫 1초 타이틀을 넣은 사본으로 (만들지 못하면 원본으로 올리고 이유를 남김)
+      let use = m.video.id;
+      try { const v = await igVideo(post, m.video); use = v.id; c.reel_title = v.title || ''; delete c.title_error; } catch (e) { c.title_error = e.message || '타이틀을 넣지 못했어요'; logError(owner, 'instagram', e, { platform_post_id: post.id, step: 'reel_title' }); }
+      c.reel_asset = use;
+      c.reel = await ig.createContainer(owner, acct, { media_type: 'REELS', video_url: mediaUrl(use), caption: post.caption, share_to_feed: 'true' });
       c.next_check = later(COMMENT.checkMs);
       setState(post.id, { containers: c, status: 'waiting_media' });
       return;
@@ -501,4 +561,4 @@ function inpockDone(ownerId, id, done = true) {
   return inpockItem(db.one('SELECT * FROM platform_posts WHERE id = ?', id));
 }
 
-module.exports = { PLATFORMS, STATUS_LABEL, COMMENT, prepare, create, updateFor, editCaption, childrenOf, cancelFor, resetFor, cancel, retry, resolveVerify, process, tick, igImage, mediaPlan, inpockList, inpockItem, inpockDone, inpockImage, fillTitles, setTitle, regenTitle, getOwned, decorate };
+module.exports = { PLATFORMS, STATUS_LABEL, COMMENT, reelTitleFor, igVideo, prepareReels, prepare, create, updateFor, editCaption, childrenOf, cancelFor, resetFor, cancel, retry, resolveVerify, process, tick, igImage, mediaPlan, inpockList, inpockItem, inpockDone, inpockImage, fillTitles, setTitle, regenTitle, getOwned, decorate };

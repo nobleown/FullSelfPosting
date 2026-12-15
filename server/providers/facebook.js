@@ -82,4 +82,16 @@ async function comment(ownerId, acct, objectId, message) {
   return String(b.id);
 }
 
-module.exports = { managedPages, exchangeToken, page, uploadPhoto, postPhoto, postFeed, postVideo, permalink, comment };
+/** 게시물이 아직 있는지 확인용 (없으면 공급자 오류를 그대로 던짐) */
+async function getPost(ownerId, acct, id) {
+  return call(ownerId, `/${id}`, acct.access_token, { params: { fields: 'id' } });
+}
+
+/** 페이지 게시물(글·사진·영상) 삭제: 페이지 토큰(pages_manage_posts) */
+async function deletePost(ownerId, acct, id) {
+  const body = await call(ownerId, `/${id}`, acct.access_token, { method: 'DELETE' });
+  if (body && body.success === false) throw new AppError('PROVIDER_BAD_RESPONSE', { provider: 'facebook', detail: '삭제 응답 success=false' });
+  return true;
+}
+
+module.exports = { managedPages, exchangeToken, page, uploadPhoto, postPhoto, postFeed, postVideo, permalink, comment, getPost, deletePost };

@@ -40,7 +40,7 @@ const mediaUrl = (assetId) => `${config.publicBaseUrl}/m/${sec.signMediaToken(as
 
 function decorate(r) {
   if (!r) return r;
-  return { ...r, containers: db.J(r.containers, {}), platform_label: LABEL[r.platform], ...(r.platform === 'instagram' ? { reel_title: reelTitleFor(r) } : {}), status_label: r.status === 'publishing' && r.platform_post_id ? '게시 완료·댓글 등록 중' : STATUS_LABEL[r.status] || r.status };
+  return { ...r, containers: db.J(r.containers, {}), platform_label: LABEL[r.platform], ...(r.platform === 'instagram' ? { reel_title: reelTitleFor(r) } : {}), reupload: require('./reupload').state(r), status_label: r.status === 'publishing' && r.platform_post_id ? '게시 완료·댓글 등록 중' : STATUS_LABEL[r.status] || r.status };
 }
 function setState(id, patch) {
   const sets = []; const vals = [];
@@ -113,6 +113,7 @@ function childrenOf(pubIds) {
   for (const r of rows) {
     const d = decorate(r);
     delete d.containers;
+    delete d.replaced;
     if (!m.has(r.publication_id)) m.set(r.publication_id, []);
     m.get(r.publication_id).push(d);
   }
@@ -132,6 +133,8 @@ function resetFor(pubId) {
 function cancel(ownerId, id) {
   const r = getOwned(ownerId, id);
   if (!['scheduled', 'failed'].includes(r.status)) throw new AppError('CONFLICT', { message: '게시가 시작된 건 취소할 수 없어요.' });
+  // 삭제 후 다시 올리기를 기다리는 중(예전 게시물을 아직 안 지움): 취소 = 원래대로 되돌리기
+  if (require('./reupload').restore(ownerId, r.publication_id, r.platform).length) return rowOf(id);
   setState(id, { status: 'cancelled', ...(r.inpock_status === 'todo' ? { inpock_status: 'cancelled' } : {}) });
   return rowOf(id);
 }
@@ -171,6 +174,7 @@ function updateFor(ownerId, pubId, targets = {}, { actually_used = false } = {})
     const t = targets?.[platform];
     if (t === undefined) continue;
     const cur = db.one('SELECT * FROM platform_posts WHERE publication_id = ? AND platform = ?', pubId, platform);
+    if (cur && require('./reupload').pending(cur)) continue; // 삭제 후 다시 올리기 중인 건 그 화면에서만 고침 (예전 게시물 기록을 지키려고)
     const open = cur && ['scheduled', 'failed', 'cancelled'].includes(cur.status) && !cur.platform_post_id;
     if (cur && !open) continue; // 이미 시작·게시된 건 그대로
     if (!t || t.enabled === false) {
@@ -284,23 +288,23 @@ async function igVideo(post, video) {
 async function prepareReels({ hours = 6, limit = 1 } = {}) {
   const until = new Date(Date.now() + hours * 3600000).toISOString();
   const rows = db.all(`SELECT pp.* FROM platform_posts pp JOIN publication_jobs pj ON pj.id = pp.publication_id
-      WHERE pp.platform = 'instagram' AND pp.status = 'scheduled' AND pp.platform_post_id IS NULL AND pj.scheduled_at <= ? ORDER BY pj.scheduled_at LIMIT 20`, until);
+      WHERE pp.platform = 'instagram' AND pp.status = 'scheduled' AND pp.platform_post_id IS NULL AND COALESCE(pp.scheduled_at, pj.scheduled_at) <= ? ORDER BY COALESCE(pp.scheduled_at, pj.scheduled_at) LIMIT 20`, until);
   let made = 0;
   for (const r of rows) {
     if (made >= limit) break;
     const post = decorate(r);
     if (post.containers.reel) continue;
     const job = db.one('SELECT * FROM publication_jobs WHERE id = ?', r.publication_id);
-    const m = job ? mediaPlan(job) : null;
+    const m = job ? mediaPlan(job, r) : null;
     if (!m?.video || !post.reel_title) continue;
     try { const v = await igVideo(post, m.video); if (v.id !== m.video.id) made++; } catch (e) { logError(r.owner_id, 'instagram', e, { platform_post_id: r.id, step: 'reel_title' }); }
   }
   return made;
 }
 
-/** 게시할 미디어 (Threads 예약에서): 영상이 있으면 첫 영상 하나, 아니면 사진들 */
-function mediaPlan(job) {
-  const ids = db.J(job.media_asset_ids, []).map(Number);
+/** 게시할 미디어 (Threads 예약에서, 이 플랫폼만 다시 올릴 때 고른 미디어가 있으면 그것): 영상이 있으면 첫 영상 하나, 아니면 사진들 */
+function mediaPlan(job, post = null) {
+  const ids = db.J(post?.media_asset_ids || job.media_asset_ids, []).map(Number);
   const rows = ids.map((id) => db.one('SELECT * FROM media_assets WHERE id = ? AND deleted_at IS NULL', id)).filter(Boolean);
   const video = rows.find((a) => a.asset_type === 'video');
   return { video: video || null, images: rows.filter((a) => a.asset_type === 'image'), total: ids.length };
@@ -313,7 +317,7 @@ async function igPublish(post, job, acct) {
   c.items = c.items || {};
   post.caption = igcaption.upgradeOldBlocks(post.caption); // 예전 고정 문구로 만든 예약도 지금 문구로
   if (post.link_no) post.caption = igcaption.setLinkNo(post.caption, post.link_no);
-  const m = mediaPlan(job);
+  const m = mediaPlan(job, post);
   if (!m.video && !m.images.length) throw new AppError('VALIDATION', { message: '올릴 사진·영상이 없어요 (예약의 미디어가 지워졌어요).' });
   if (c.next_check && Date.now() < Date.parse(c.next_check)) return;
   let creation;
@@ -359,6 +363,7 @@ async function igPublish(post, job, acct) {
     throw new AppError('PUBLISH_FAILED', { detail: `인스타그램 미디어 처리 ${st.status}: ${st.error_message || ''}` });
   }
   if (st.status !== 'FINISHED') { c.next_check = later(COMMENT.checkMs); setState(post.id, { containers: c, status: 'waiting_media' }); return; }
+  await require('./reupload').removeOld('instagram', post, acct); // 다시 올리기: 새 글이 준비된 뒤 게시 직전에 예전 게시물 삭제 (못 지우면 올리지 않음)
   c.publish_attempted_at = db.now();
   setState(post.id, { containers: c, status: 'publishing' });
   let id;
@@ -377,17 +382,20 @@ async function igPublish(post, job, acct) {
 async function fbPublish(post, job, acct) {
   const owner = post.owner_id;
   const c = post.containers;
-  const m = mediaPlan(job);
-  const text = job.post_text;
+  const m = mediaPlan(job, post);
+  const text = post.post_text || job.post_text; // 페이스북만 다시 올리며 고친 본문이 있으면 그것
+  const clear = () => require('./reupload').removeOld('facebook', post, acct); // 다시 올리기: 게시 직전에 예전 게시물 삭제
   let step = 'prepare'; // prepare → upload(올리지 않은 사진 올리기) → post(게시 요청)
   let id;
   try {
     if (m.video) {
       try { await assets.ensureSilent(m.video.id); } catch (e) { throw new AppError('FILE_CORRUPT', { message: `영상 #${m.video.id}을 무음 영상으로 바꾸지 못했어요.`, detail: e.detail || e.message }); }
+      await clear();
       step = 'post';
       id = await fb.postVideo(owner, acct, mediaUrl(m.video.id), text);
     } else if (m.images.length === 1) {
       const use = await fbImage(post, m.images[0]);
+      await clear();
       step = 'post';
       id = await fb.postPhoto(owner, acct, mediaUrl(use), text);
     } else if (m.images.length > 1) {
@@ -400,9 +408,11 @@ async function fbPublish(post, job, acct) {
         c.photos[a.id] = await fb.uploadPhoto(owner, acct, mediaUrl(use));
         setState(post.id, { containers: c });
       }
+      await clear();
       step = 'post';
       id = await fb.postFeed(owner, acct, text, imgs.map((a) => c.photos[a.id]));
     } else {
+      await clear();
       step = 'post';
       id = await fb.postFeed(owner, acct, text, []);
     }
@@ -474,8 +484,8 @@ async function tick() {
   try {
     const now = db.now();
     const due = db.all(`SELECT pp.id FROM platform_posts pp JOIN publication_jobs pj ON pj.id = pp.publication_id
-        WHERE pp.status IN ('scheduled','publishing','waiting_media') AND pj.scheduled_at <= ? AND (pp.lock_until IS NULL OR pp.lock_until < ?)
-        ORDER BY pj.scheduled_at LIMIT 5`, now, now);
+        WHERE pp.status IN ('scheduled','publishing','waiting_media') AND COALESCE(pp.scheduled_at, pj.scheduled_at) <= ? AND (pp.lock_until IS NULL OR pp.lock_until < ?)
+        ORDER BY COALESCE(pp.scheduled_at, pj.scheduled_at) LIMIT 5`, now, now);
     for (const { id } of due) {
       db.run('UPDATE platform_posts SET lock_until = ? WHERE id = ?', new Date(Date.now() + 3 * 60000).toISOString(), id);
       try { await process(id); } finally { db.run('UPDATE platform_posts SET lock_until = NULL WHERE id = ?', id); }
@@ -502,10 +512,10 @@ function inpockItem(r) {
   const no = igcaption.linkNoText(r.link_no);
   return {
     id: r.id, link_no: r.link_no, link_no_text: no, title: `${no}. ${short}`, title_text: short, title_source: r.link_title ? r.link_title_source || 'ai' : 'pending', product_title: name, link,
-    image: job ? inpockImage(job, no) : null,
+    image: job ? inpockImage(r.media_asset_ids ? { ...job, media_asset_ids: r.media_asset_ids } : job, no) : null,
     dm: /\{키워드\}/.test(`${s.body_block}\n${s.comment_block}`), // 고정 문구에 댓글 DM 안내가 있을 때만 인포크 자동 DM 연결
     keyword: s.dm_keyword, dm_text: `요청하신 제품 정보 보내드려요 😊\n\n${no}. ${short}\n👉 ${link || '(쿠팡파트너스 링크)'}\n\n${pub.disclosure_text}`,
-    account: acct?.username ? `@${acct.username}` : acct?.name || null, scheduled_at: job?.scheduled_at || null,
+    account: acct?.username ? `@${acct.username}` : acct?.name || null, scheduled_at: r.scheduled_at || job?.scheduled_at || null,
     ig_status: r.status, ig_status_label: STATUS_LABEL[r.status] || r.status, permalink: r.permalink || null,
     inpock_status: r.inpock_status, done_at: r.inpock_done_at || null,
   };

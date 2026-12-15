@@ -16,6 +16,7 @@ const templates = require('../services/templates');
 const writer = require('../services/writer');
 const feedbackSvc = require('../services/feedback');
 const publisher = require('../services/publisher');
+const reupload = require('../services/reupload');
 const ffmpeg = require('../services/ffmpeg');
 const tikhub = require('../providers/tikhub');
 const productinfo = require('../services/productinfo');
@@ -747,6 +748,11 @@ r.patch('/publications/:id', a(async (req, res) => {
 r.post('/publications/:id/open-edit', (req, res) => res.json(publisher.loadIntoProduct(uid(req), int(req.params.id))));
 r.get('/publications/:id/preview', (req, res) => res.json(publisher.previewInfo(uid(req), int(req.params.id))));
 r.post('/publications/:id/reschedule', (req, res) => res.json({ publication: publisher.reschedule(uid(req), int(req.params.id), req.body.scheduled_at) }));
+// 삭제 후 다시 올리기 (플랫폼별): 지금 내용 불러오기 → 고쳐서 예약 → (게시 직전에 예전 게시물 삭제)
+r.get('/publications/:id/reupload', (req, res) => res.json(reupload.info(uid(req), int(req.params.id))));
+r.post('/publications/:id/reupload', (req, res) => res.json(reupload.start(uid(req), int(req.params.id), req.body || {})));
+r.post('/publications/:id/reupload/cancel', (req, res) => res.json({ restored: reupload.restore(uid(req), int(req.params.id), req.body?.platform || null) }));
+r.post('/publications/:id/reupload/deleted', (req, res) => res.json(reupload.markDeleted(uid(req), int(req.params.id), String(req.body?.platform || ''))));
 r.post('/publications/:id/resolve', (req, res) => res.json({ publication: publisher.resolveVerify(uid(req), int(req.params.id), req.body) }));
 
 // ── 인스타그램·페이스북 (2026-12-15): 계정 연결 · 인스타그램 본문 · 함께 올리기 · 인포크(프로필링크) 등록할 것 ──

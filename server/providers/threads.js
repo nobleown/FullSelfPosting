@@ -101,4 +101,11 @@ async function getPost(ownerId, id, acct, fields = 'id,permalink,timestamp') {
   return call(ownerId, `/${id}`, { params: { fields }, token: acct?.access_token });
 }
 
-module.exports = { test, refreshToken, exchangeToken, keywordSearch, createContainer, containerStatus, publish, getPost };
+/** 게시물(글·답글) 삭제: threads_delete 권한 필요 (하루 100건) */
+async function deletePost(ownerId, id, acct) {
+  const body = await call(ownerId, `/${id}`, { method: 'DELETE', token: acct?.access_token });
+  if (body && body.success === false) throw new AppError('PROVIDER_BAD_RESPONSE', { provider: 'threads', detail: '삭제 응답 success=false' });
+  return true;
+}
+
+module.exports = { test, refreshToken, exchangeToken, keywordSearch, createContainer, containerStatus, publish, getPost, deletePost };

@@ -12,6 +12,21 @@ const ATTN = ['failed', 'verify_needed', 'comment_failed'];
 const PICON = { instagram: '📸', facebook: '📘' };
 const TITLE_NOTE = { ai: '제품 특징으로 지은 제목이에요', user: '직접 고친 제목이에요', name: '상품명으로 만든 제목이에요 (Gemini를 연결하면 "다시 짓기"로 특징 제목을 지어요)', pending: '제품 특징으로 제목을 짓는 중이에요 (1분 안에). 지금은 상품명으로 보여요' };
 const kids = (x) => (x.platforms || []).filter((k) => k.status !== 'cancelled' || x.publication_status === 'cancelled');
+// 삭제 후 다시 올리기 (2026-12-15): 올라간 글(게시 완료·댓글 실패)만, 이미 기다리는 중이면 안 됨
+const DONE = ['published', 'comment_failed'];
+const canRe = (st, r) => !!r.platform_post_id && DONE.includes(st) && !r.reupload?.waiting_delete;
+const anyRe = (x) => canRe(x.publication_status, x) || kids(x).some((k) => canRe(k.status, k));
+/** 다시 올리기 진행 상황 한 줄 */
+function reNote(r, st, posted) {
+  const re = r.reupload;
+  if (!re) return '';
+  const old = re.old_permalink ? ` <a href="${esc(re.old_permalink)}" target="_blank" rel="noopener">예전 글 ↗</a>` : '';
+  if (re.waiting_delete) return `<div class="hint" style="margin-top:4px">🔁 <b>삭제 후 다시 올리기</b> 예약됨 · 예전 글은 새 글이 준비된 뒤 올리기 직전에 지워요${old}</div>`;
+  const by = re.deleted_by === 'manual' ? ' (앱에서 직접)' : '';
+  if (!posted) return `<div class="hint" style="margin-top:4px">🔁 예전 글을 지웠어요${by} · ${st === 'cancelled' ? '고친 글은 올리지 않고 취소했어요' : st === 'failed' ? '고친 글을 올리지 못했어요 ("재시도"로 다시 올려요)' : '고친 글을 올리는 중이에요'}</div>`;
+  return `<div class="hint" style="margin-top:4px">🔁 삭제 후 다시 올린 글이에요${re.times > 1 ? ` (${re.times}번째)` : ''}</div>`;
+}
+const goneBtn = (attr, id, p, r, st) => (r.reupload?.waiting_delete && st === 'failed' && r.last_error_code === 'DELETE_FAILED' ? `<button class="btn sm primary" ${attr}="gone" data-id="${id}" data-p="${p}">앱에서 지웠어요 · 올리기</button>` : '');
 async function copyText(t) {
   try { await navigator.clipboard.writeText(t); toast('복사했어요.'); } catch {
     const ta = document.createElement('textarea'); ta.value = t; document.body.appendChild(ta); ta.select();
@@ -65,19 +80,25 @@ export async function render({ el, setTitle }) {
     ${kids(x).length ? `<div class="stack" style="gap:6px;margin-top:8px;padding:8px 10px;border:1px solid var(--border);border-radius:10px">${kids(x).map((k) => `<div>
       <div class="row between" style="gap:6px"><span>${PICON[k.platform]} <b>${esc(k.platform_label)}</b> <span class="faint">${esc(k.account_label || (k.account_username ? `@${k.account_username}` : k.account_name || ''))}</span>${k.link_no ? ` · 프로필링크 <b>${linkNoText(k.link_no)}</b>번` : ''}${k.inpock_status === 'todo' ? ' · <span class="badge warn">인포크 등록 전</span>' : k.inpock_status === 'done' ? ' · <span class="badge ok">인포크 등록됨</span>' : ''}</span>${statusBadge(k.status, k.status_label)}</div>
       ${k.last_error_message ? `<div class="hint" style="color:${k.status === 'publishing' ? 'inherit' : 'var(--bad)'}">${esc(k.last_error_message)}</div>` : ''}
+      ${reNote(k, k.status, !!k.platform_post_id)}
       <div class="row" style="gap:6px;margin-top:4px;flex-wrap:wrap">${k.permalink ? `<a class="btn sm ghost" href="${esc(k.permalink)}" target="_blank" rel="noopener">게시물 열기 ↗</a>` : ''}
         ${k.platform === 'instagram' ? `<button class="btn sm ghost" data-pact="view" data-id="${k.id}">본문 보기</button>` : ''}
         ${k.platform === 'instagram' && ['scheduled', 'failed'].includes(k.status) && !k.platform_post_id ? `<button class="btn sm" data-pact="caption" data-id="${k.id}">인스타 본문 변경</button>` : ''}
         ${['failed', 'comment_failed'].includes(k.status) ? `<button class="btn sm primary" data-pact="retry" data-id="${k.id}">${k.status === 'comment_failed' ? '댓글만 재시도' : '재시도'}</button>` : ''}
-        ${['scheduled', 'failed'].includes(k.status) ? `<button class="btn sm ghost danger" data-pact="cancel" data-id="${k.id}">이것만 취소</button>` : ''}
+        ${goneBtn('data-act', x.id, k.platform, k, k.status)}
+        ${canRe(k.status, k) ? `<button class="btn sm" data-act="reup" data-id="${x.id}" data-p="${k.platform}">삭제 후 다시 올리기</button>` : ''}
+        ${['scheduled', 'failed'].includes(k.status) ? `<button class="btn sm ghost danger" data-pact="cancel" data-id="${k.id}" data-re="${k.reupload?.waiting_delete ? 1 : ''}">${k.reupload?.waiting_delete ? '다시 올리기 취소' : '이것만 취소'}</button>` : ''}
         ${k.status === 'verify_needed' ? `<button class="btn sm primary" data-pact="yes" data-id="${k.id}">올라가 있음</button><button class="btn sm" data-pact="no" data-id="${k.id}">안 올라감 → 다시 게시</button>` : ''}</div></div>`).join('')}</div>` : ''}
+    ${reNote(x, x.publication_status, !!x.platform_post_id)}
     ${x.platform_post_id ? `<div class="hint" style="margin-top:6px">게시 ID <span class="mono">${esc(x.platform_post_id)}</span>${x.comment_id ? ` · 댓글 ID <span class="mono">${esc(x.comment_id)}</span>` : ''} ${x.permalink ? `· <a href="${esc(x.permalink)}" target="_blank" rel="noopener">게시물 열기 ↗</a>` : ''}</div>` : ''}
     <div class="row" style="margin-top:10px">
       <button class="btn sm" data-act="preview" data-id="${x.id}">미리보기</button>
       ${fullEditable(x) ? `<button class="btn sm primary" data-act="full" data-id="${x.id}">전체 수정</button>` : ''}
       ${x.publication_status === 'scheduled' ? `<button class="btn sm" data-act="resched" data-id="${x.id}" data-at="${x.scheduled_at}">시간 변경</button>` : ''}
       ${EDIT_BTNS.filter(([k]) => partsOf(x).includes(k)).map(([k, label]) => `<button class="btn sm" data-act="edit" data-part="${k}" data-id="${x.id}">${label}</button>`).join('')}
-      ${['scheduled', 'failed'].includes(x.publication_status) ? `<button class="btn sm danger" data-act="cancel" data-id="${x.id}">예약 취소</button>` : ''}
+      ${goneBtn('data-act', x.id, 'threads', x, x.publication_status)}
+      ${anyRe(x) ? `<button class="btn sm" data-act="reup" data-id="${x.id}" data-p="${canRe(x.publication_status, x) ? 'threads' : ''}">삭제 후 다시 올리기</button>` : ''}
+      ${['scheduled', 'failed'].includes(x.publication_status) ? `<button class="btn sm danger" data-act="cancel" data-id="${x.id}" data-re="${x.reupload?.waiting_delete ? 1 : ''}">${x.reupload?.waiting_delete ? '다시 올리기 취소' : '예약 취소'}</button>` : ''}
       ${['failed', 'comment_failed'].includes(x.publication_status) ? `<button class="btn sm primary" data-act="retry" data-id="${x.id}">${x.publication_status === 'comment_failed' ? '댓글만 재시도' : '재시도'}</button>` : ''}
       ${x.publication_status === 'verify_needed' ? `<button class="btn sm primary" data-act="yes" data-id="${x.id}">Threads에 게시되어 있음</button><button class="btn sm" data-act="no" data-id="${x.id}">게시되지 않음 → 다시 게시</button>` : ''}
     </div></div>`;
@@ -105,7 +126,11 @@ export async function render({ el, setTitle }) {
     try {
       const a = b.dataset.pact;
       if (a === 'retry') await busy(b, () => api.post(`/platform-posts/${idv}/retry`));
-      if (a === 'cancel') { if (!(await confirmBox('이 플랫폼 게시만 취소할까요? (Threads 예약은 그대로)', { ok: '취소', danger: true }))) return; await api.post(`/platform-posts/${idv}/cancel`); }
+      if (a === 'cancel') {
+        const re = b.dataset.re === '1';
+        if (!(await confirmBox(re ? '다시 올리기를 취소할까요? 예전 게시물은 지우지 않고 그대로 둬요.' : '이 플랫폼 게시만 취소할까요? (Threads 예약은 그대로)', { ok: re ? '다시 올리기 취소' : '취소', danger: !re }))) return;
+        await api.post(`/platform-posts/${idv}/cancel`);
+      }
       if (a === 'yes') { const url = prompt('확인한 게시물 주소(선택)') || ''; await api.post(`/platform-posts/${idv}/resolve`, { published: true, post_url: url }); }
       if (a === 'no') { if (!(await confirmBox('올라가지 않은 것을 확인했나요? 다시 게시합니다.'))) return; await api.post(`/platform-posts/${idv}/resolve`, { published: false }); }
       if (a === 'done' || a === 'undone') { await busy(b, () => api.post(`/inpock/${idv}/done`, { done: a === 'done' })); }
@@ -142,7 +167,17 @@ export async function render({ el, setTitle }) {
   async function act2(b) {
     const idv = b.dataset.id;
     try {
-      if (b.dataset.act === 'cancel') { if (!(await confirmBox('예약을 취소할까요? 함께 올릴 인스타그램·페이스북 예약도 취소돼요.', { ok: '예약 취소', danger: true }))) return; await api.post(`/publications/${idv}/cancel`); }
+      if (b.dataset.act === 'cancel') {
+        const re = b.dataset.re === '1';
+        if (!(await confirmBox(re ? '다시 올리기를 취소할까요? 예전 게시물은 지우지 않고 그대로 둬요 (함께 다시 올리려던 인스타그램·페이스북도).' : '예약을 취소할까요? 함께 올릴 인스타그램·페이스북 예약도 취소돼요.', { ok: re ? '다시 올리기 취소' : '예약 취소', danger: !re }))) return;
+        await api.post(`/publications/${idv}/cancel`);
+      }
+      if (b.dataset.act === 'reup') { await busy(b, () => openReupload(idv, b.dataset.p, load)); return; }
+      if (b.dataset.act === 'gone') {
+        const name = { threads: 'Threads', instagram: '인스타그램', facebook: '페이스북' }[b.dataset.p];
+        if (!(await confirmBox(`${name} 앱에서 예전 게시물을 직접 지웠나요?\n지운 것으로 표시하고 고친 글을 바로 올려요. 안 지웠으면 같은 글이 두 개가 돼요.`, { ok: '지웠어요 · 올리기' }))) return;
+        await busy(b, () => api.post(`/publications/${idv}/reupload/deleted`, { platform: b.dataset.p }));
+      }
       if (b.dataset.act === 'retry') await busy(b, () => api.post(`/publications/${idv}/retry`));
       if (b.dataset.act === 'yes') { const url = prompt('확인한 게시물 주소(선택)') || ''; await api.post(`/publications/${idv}/resolve`, { published: true, post_url: url }); }
       if (b.dataset.act === 'no') { if (!(await confirmBox('Threads 프로필에서 게시되지 않은 것을 확인했나요? 다시 게시합니다.'))) return; await api.post(`/publications/${idv}/resolve`, { published: false }); }
@@ -172,6 +207,33 @@ export async function render({ el, setTitle }) {
   }
   await load();
   return () => poll && clearInterval(poll);
+}
+
+/** 미디어 고르기 칸 (누른 순서 번호) */
+function gridHtml(media, picked) {
+  if (!media.length) return '<div class="alert info">고를 수 있는 미디어가 없어요. 새로 올려 주세요.</div>';
+  return `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:8px">${media.map((a) => {
+    const n = picked.indexOf(a.id) + 1;
+    return `<button type="button" data-m="${a.id}" style="position:relative;padding:0;border:2px solid ${n ? 'var(--brand)' : 'var(--border)'};border-radius:10px;overflow:hidden;background:#000;aspect-ratio:3/4;cursor:pointer">
+      ${a.thumb_url ? `<img src="${esc(a.thumb_url)}" alt="" loading="lazy" style="width:100%;height:100%;object-fit:cover;opacity:${n ? 1 : 0.55}">` : '<span class="hint">미리보기 없음</span>'}
+      ${a.asset_type === 'video' ? `<span style="position:absolute;left:4px;bottom:4px;font-size:11px;background:rgba(0,0,0,.7);color:#fff;padding:1px 5px;border-radius:4px">▶ ${Math.round(a.duration || 0)}초</span>` : ''}
+      ${a.ai_generated ? '<span style="position:absolute;right:4px;bottom:4px;font-size:11px;background:rgba(0,0,0,.7);color:#fff;padding:1px 5px;border-radius:4px">AI</span>' : ''}
+      ${n ? `<span style="position:absolute;left:4px;top:4px;min-width:22px;height:22px;border-radius:11px;background:var(--brand);color:#fff;font-weight:700;font-size:12px;display:flex;align-items:center;justify-content:center">${n}</span>` : ''}</button>`;
+  }).join('')}</div><div class="hint" style="margin-top:6px">${picked.length}개 골랐어요</div>`;
+}
+/** 이 상품에 사진·영상 새로 올리기 → { media(새 목록), added(새로 생긴 ID), errs } */
+async function uploadMedia(info, files, refetch) {
+  if (!files.length) { toast('올릴 파일을 골라 주세요.', 'warn'); return null; }
+  const before = new Set(info.media.map((a) => a.id));
+  const errs = [];
+  for (const f of files) {
+    try {
+      if (info.link_mode) await api.upload(`/products/${info.product.id}/link/upload`, f, { timeoutMs: 20 * 60000 });
+      else await api(`/products/${info.product.id}/assets/upload?rights=owned`, { method: 'POST', raw: f, headers: { 'content-type': 'application/octet-stream' } });
+    } catch (x) { errs.push(`${f.name}: ${x.message}`); }
+  }
+  const { media } = await refetch();
+  return { media, added: media.filter((a) => !before.has(a.id) && !a.frame_of).map((a) => a.id), errs };
 }
 
 // ── 예약한 글 고치기: 미디어·본문·댓글·쿠팡 링크 ──
@@ -229,36 +291,160 @@ async function openEdit(id, part, reload) {
     <div class="hint">${info.link_mode ? '올린 원본은 Threads 규격으로 맞춰 저장해요.' : '직접 찍었거나 쓸 권리가 있는 사진·영상만 올려 주세요.'} 영상은 원래 소리를 빼고 무음 영상으로 바꿔 저장해요.</div>${foot()}`, { wide: true });
   const draw = () => {
     const g = m.el.querySelector('#eg');
-    if (!info.media.length) { g.innerHTML = '<div class="alert info">고를 수 있는 미디어가 없어요. 새로 올려 주세요.</div>'; return; }
-    g.innerHTML = `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:8px">${info.media.map((a) => {
-      const n = picked.indexOf(a.id) + 1;
-      return `<button type="button" data-m="${a.id}" style="position:relative;padding:0;border:2px solid ${n ? 'var(--brand)' : 'var(--border)'};border-radius:10px;overflow:hidden;background:#000;aspect-ratio:3/4;cursor:pointer">
-        ${a.thumb_url ? `<img src="${esc(a.thumb_url)}" alt="" loading="lazy" style="width:100%;height:100%;object-fit:cover;opacity:${n ? 1 : 0.55}">` : '<span class="hint">미리보기 없음</span>'}
-        ${a.asset_type === 'video' ? `<span style="position:absolute;left:4px;bottom:4px;font-size:11px;background:rgba(0,0,0,.7);color:#fff;padding:1px 5px;border-radius:4px">▶ ${Math.round(a.duration || 0)}초</span>` : ''}
-        ${a.ai_generated ? '<span style="position:absolute;right:4px;bottom:4px;font-size:11px;background:rgba(0,0,0,.7);color:#fff;padding:1px 5px;border-radius:4px">AI</span>' : ''}
-        ${n ? `<span style="position:absolute;left:4px;top:4px;min-width:22px;height:22px;border-radius:11px;background:var(--brand);color:#fff;font-weight:700;font-size:12px;display:flex;align-items:center;justify-content:center">${n}</span>` : ''}</button>`;
-    }).join('')}</div><div class="hint" style="margin-top:6px">${picked.length}개 골랐어요</div>`;
+    g.innerHTML = gridHtml(info.media, picked);
     g.querySelectorAll('[data-m]').forEach((b) => { b.onclick = () => { const x = Number(b.dataset.m); picked = picked.includes(x) ? picked.filter((y) => y !== x) : [...picked, x]; draw(); }; });
   };
   draw();
   m.el.querySelector('#eu').onclick = (e) => busy(e.currentTarget, async () => {
-    const files = [...m.el.querySelector('#ef').files];
-    if (!files.length) { toast('올릴 파일을 골라 주세요.', 'warn'); return; }
-    const before = new Set(info.media.map((a) => a.id));
-    const errs = [];
-    for (const f of files) {
-      try {
-        if (info.link_mode) await api.upload(`/products/${info.product.id}/link/upload`, f, { timeoutMs: 20 * 60000 });
-        else await api(`/products/${info.product.id}/assets/upload?rights=owned`, { method: 'POST', raw: f, headers: { 'content-type': 'application/octet-stream' } });
-      } catch (x) { errs.push(`${f.name}: ${x.message}`); }
-    }
-    info = await api.get(`/publications/${id}/edit`);
-    picked = [...picked.filter((x) => info.media.some((a) => a.id === x)), ...info.media.filter((a) => !before.has(a.id) && !a.frame_of).map((a) => a.id)];
+    const r = await uploadMedia(info, [...m.el.querySelector('#ef').files], () => api.get(`/publications/${id}/edit`));
+    if (!r) return;
+    info = { ...info, media: r.media };
+    picked = [...picked.filter((x) => info.media.some((a) => a.id === x)), ...r.added];
     m.el.querySelector('#ef').value = '';
     draw();
-    if (errs.length) m.el.querySelector('#ee').innerHTML = errorBox({ message: `${errs.length}개 올리지 못했어요`, detail: errs.join('\n') });
+    if (r.errs.length) m.el.querySelector('#ee').innerHTML = errorBox({ message: `${r.errs.length}개 올리지 못했어요`, detail: r.errs.join('\n') });
   });
   m.el.querySelector('#es').onclick = (e) => busy(e.currentTarget, () => save(m, { media_asset_ids: picked }));
+}
+
+// ── 삭제 후 다시 올리기 (플랫폼별): 지금 내용을 불러와 고친 뒤 올리고, 예전 게시물은 새 글이 준비되면 올리기 직전에 지운다 ──
+const PNAME = { threads: 'Threads', instagram: '인스타그램', facebook: '페이스북' };
+const PEMOJI = { threads: '🧵', instagram: '📸', facebook: '📘' };
+async function openReupload(id, pre, reload) {
+  const info = await api.get(`/publications/${id}/reupload`);
+  const P = info.platforms;
+  const order = ['threads', 'instagram', 'facebook'].filter((w) => P[w]);
+  const ok = order.filter((w) => P[w].eligible);
+  const sel = new Set(ok.includes(pre) ? [pre] : ok.slice(0, 1));
+  const first = () => order.find((w) => sel.has(w)) || ok[0] || order[0];
+  let picked = [...(P[first()]?.media_asset_ids || [])];
+  let mediaTouched = false;
+  let pvOn = false;
+  let dial = null;
+  const ig0 = P.instagram;
+  const st = {
+    th_post: P.threads.post_text || '', th_comment: P.threads.comment_text || '',
+    ig_caption: ig0?.caption || '', ig_title_on: ig0 ? ig0.video_title !== '' : true, ig_title: ig0 ? ig0.video_title || ig0.reel_title || '' : '', ig_title_edited: false, ig_manual: false,
+    fb_post: P.facebook?.post_text || '', fb_edited: false, used: !!info.actually_used, when: 'now', at: toKstInput(null),
+  };
+  const fbLinked = P.facebook && P.facebook.post_text === P.threads.post_text; // 페이스북 본문 = Threads 본문이면 Threads 본문을 고칠 때 같이
+  const m = modal(`<h2 style="margin-bottom:4px">삭제 후 다시 올리기</h2><div class="hint" style="margin-bottom:10px">${esc(info.product.title)} · 지금 올라간 글을 불러왔어요. 고칠 부분만 고쳐 주세요.</div><div id="rb"></div>
+    <div id="re" style="margin-top:10px"></div><div class="row" style="justify-content:flex-end;margin-top:14px;gap:8px;flex-wrap:wrap"><button class="btn" data-close>닫기</button><button class="btn" id="rp">미리보기</button><button class="btn danger" id="rs">삭제 후 다시 올리기</button></div>`, { wide: true });
+  const box = m.el.querySelector('#rb');
+  const rowsOf = (ids) => ids.map((x) => info.media.find((a) => a.id === x)).filter(Boolean).map((a) => ({ ...a, url: `/api/assets/${a.id}/file` }));
+  const mediaFor = (w) => rowsOf(mediaTouched ? picked : P[w].media_asset_ids);
+  const hasVideo = () => mediaFor('instagram').some((a) => a.asset_type === 'video');
+  const saveTime = () => { const d = box.querySelector('#rd'); if (d && dial) st.at = `${d.value}T${dial.get()}`; };
+  const redraw = () => { saveTime(); const sc = m.el.scrollTop; draw(); m.el.scrollTop = sc; };
+  const counters = () => {
+    const c = (sel2, n, max) => { const e = box.querySelector(sel2); if (e) { e.textContent = `${n.toLocaleString()} / ${max.toLocaleString()}자`; e.style.color = n > max ? 'var(--bad)' : ''; } };
+    c('#cTh', [...st.th_post].length, info.max_post);
+    c('#cIg', [...st.ig_caption].length, 2200);
+  };
+  const igTitle = () => (st.ig_title_on && hasVideo() ? (st.ig_title.trim() || ig0?.reel_title || '') : '');
+  const showPv = () => {
+    const el = box.querySelector('#rpv');
+    if (!el || !pvOn) return;
+    const when = st.when === 'now' ? '방금' : '예약';
+    const col = (label, inner) => `<div class="pv3-col"><div class="pv3-label">${label}</div>${inner}</div>`;
+    const cols = [];
+    if (sel.has('threads')) cols.push(col('🧵 스레드', threadsHtml({ username: P.threads.username, text: st.th_post, media: mediaFor('threads'), comment: st.th_comment, when, big: true })));
+    if (sel.has('instagram')) cols.push(col('📸 인스타그램', igHtml({ username: ig0.username, caption: st.ig_caption.replace(/\{번호\}/g, linkNoText(ig0.link_no)), comment: ig0.comment_text, media: mediaFor('instagram'), when, big: true, title: igTitle() })));
+    if (sel.has('facebook')) cols.push(col('📘 페이스북', fbHtml({ page: P.facebook.username, text: st.fb_post, comment: sel.has('threads') ? st.th_comment : P.threads.comment_text, media: mediaFor('facebook'), when, big: true })));
+    el.innerHTML = cols.length ? `<div class="pv3" style="margin-top:14px">${cols.join('')}</div><div class="hint" style="margin-top:6px">실제 화면과 글꼴·여백은 조금 다를 수 있어요.</div>` : '';
+    bindSocialPreview(el);
+    bindPreviewMedia(el);
+  };
+  const draw = () => {
+    const ig = sel.has('instagram');
+    box.innerHTML = `
+      <div class="alert warn" style="margin-bottom:12px"><b>고른 플랫폼의 예전 게시물은 새 글이 준비된 뒤 올리기 직전에 지워요</b>좋아요·댓글·조회수는 되살릴 수 없어요. 예전 게시물을 지우지 못하면 같은 글이 두 개 남지 않게 새 글을 올리지 않고 멈춰요.</div>
+      <div class="field" style="margin-bottom:14px"><label>다시 올릴 플랫폼</label><div class="stack" style="gap:6px">${order.map((w) => {
+        const x = P[w];
+        const why = x.eligible ? '' : x.reupload?.waiting_delete ? '다시 올리기를 기다리는 중' : `${x.status_label || x.status} — 올라간 글만 다시 올릴 수 있어요`;
+        return `<label class="row" style="gap:6px;flex-wrap:wrap;${x.eligible ? '' : 'opacity:.55'}"><input type="checkbox" data-w="${w}" ${sel.has(w) ? 'checked' : ''} ${x.eligible ? '' : 'disabled'}> ${PEMOJI[w]} <b>${PNAME[w]}</b> <span class="faint">${esc(x.account || '')}</span>${why ? ` <span class="hint">(${esc(why)})</span>` : ''}${x.permalink ? ` <a href="${esc(x.permalink)}" target="_blank" rel="noopener" class="hint">지금 글 ↗</a>` : ''}</label>`;
+      }).join('')}</div></div>
+      ${sel.size ? `
+      <div class="field"><label>사진·영상 <span class="hint">${mediaTouched ? '· 고른 플랫폼 모두 이 미디어로 올라가요' : '· 바꾸지 않으면 플랫폼마다 지금 미디어 그대로'}</span></label>
+        <div id="rg"></div>
+        <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap"><input type="file" id="rf" multiple accept="image/*,video/mp4,video/quicktime" style="flex:1;min-width:200px"><button class="btn sm" id="ru" data-busy="올리는 중…">새로 올리기</button></div>
+        <div class="hint" style="margin-bottom:12px">누른 순서대로 올라가요(영상은 맨 앞). 영상은 원래 소리를 빼고 무음 영상으로 바꿔 저장해요.</div></div>
+      ${sel.has('threads') ? `<div class="card" style="margin-bottom:10px"><b>🧵 Threads</b>
+        <div class="field" style="margin-top:8px"><label>본문 <span class="hint" id="cTh"></span></label><textarea class="input" data-k="th_post" style="min-height:120px">${esc(st.th_post)}</textarea></div>
+        <div class="field" style="margin-bottom:0"><label>첫 댓글 <span class="hint">[광고] 표시·쿠팡 링크·공정위 문구는 그대로 두세요</span></label><textarea class="input" data-k="th_comment" style="min-height:100px">${esc(st.th_comment)}</textarea></div></div>` : ''}
+      ${ig ? `<div class="card" style="margin-bottom:10px"><b>📸 인스타그램</b> <span class="hint">프로필링크 ${linkNoText(ig0.link_no)}번 그대로 (인포크 등록도 그대로)</span>
+        <div class="field" style="margin-top:8px"><label>본문 <span class="hint" id="cIg"></span></label><textarea class="input" data-k="ig_caption" style="min-height:200px">${esc(st.ig_caption)}</textarea></div>
+        ${hasVideo() ? `<div class="field"><label class="row" style="gap:6px"><input type="checkbox" data-k="ig_title_on" ${st.ig_title_on ? 'checked' : ''}> 영상 첫 1초 타이틀 (화면 정중앙)</label>${st.ig_title_on ? `<textarea class="input" data-k="ig_title" rows="2" maxlength="40" placeholder="비우면 자동: ${esc(ig0.reel_title || '')}">${esc(st.ig_title)}</textarea>` : ''}</div>` : ''}
+        <label class="row hint" style="gap:6px"><input type="checkbox" data-k="ig_manual" ${st.ig_manual ? 'checked' : ''}> 인스타그램 앱에서 예전 게시물을 이미 지웠어요 (자동 삭제를 건너뛰어요)</label>
+        <div class="hint" style="margin-top:4px">인스타그램은 API로 게시물을 지우지 못할 수 있어요. 그러면 올리기 전에 멈추고 "앱에서 지웠어요 · 올리기" 버튼이 생겨요.</div></div>` : ''}
+      ${sel.has('facebook') ? `<div class="card" style="margin-bottom:10px"><b>📘 페이스북</b> <span class="hint">첫 댓글은 Threads 첫 댓글(쿠팡 링크) 그대로</span>
+        <div class="field" style="margin-top:8px;margin-bottom:0"><label>본문</label><textarea class="input" data-k="fb_post" style="min-height:110px">${esc(st.fb_post)}</textarea></div></div>` : ''}
+      <label class="row hint" style="gap:6px;margin-bottom:10px"><input type="checkbox" data-k="used" ${st.used ? 'checked' : ''}> 이 상품을 실제로 사용해 봤어요 (체크하지 않으면 써 본 것처럼 쓴 표현은 올릴 수 없어요 — 공정위 추천·보증 심사지침)</label>
+      <div class="field"><label>올리는 시간 (KST)</label><div class="row" style="gap:14px;flex-wrap:wrap"><label class="row" style="gap:6px"><input type="radio" name="rw" value="now" ${st.when === 'now' ? 'checked' : ''}> 지금 바로</label><label class="row" style="gap:6px"><input type="radio" name="rw" value="later" ${st.when === 'later' ? 'checked' : ''}> 예약</label></div>
+        ${st.when === 'later' ? `<div class="grid grid-2" style="margin-top:8px"><div class="field"><label>날짜</label><input class="input" type="date" id="rd" value="${st.at.slice(0, 10)}"></div><div class="field"><label>시간 (0~23시)</label><div id="rt"></div></div></div>` : ''}</div>
+      <div id="rpv"></div>` : '<div class="alert info">다시 올릴 수 있는 플랫폼이 없어요. 올라간 글(게시 완료)만 다시 올릴 수 있어요.</div>'}`;
+    bind();
+  };
+  const bind = () => {
+    box.querySelectorAll('[data-w]').forEach((c) => { c.onchange = () => { if (c.checked) sel.add(c.dataset.w); else sel.delete(c.dataset.w); if (!mediaTouched) picked = [...(P[first()]?.media_asset_ids || [])]; redraw(); }; });
+    box.querySelectorAll('textarea[data-k]').forEach((t) => {
+      t.oninput = () => {
+        const k = t.dataset.k;
+        st[k] = t.value;
+        if (k === 'ig_title') st.ig_title_edited = true;
+        if (k === 'fb_post') st.fb_edited = true;
+        if (k === 'th_post' && fbLinked && !st.fb_edited) { st.fb_post = t.value; const f = box.querySelector('textarea[data-k=fb_post]'); if (f) f.value = t.value; }
+        counters();
+        showPv();
+      };
+    });
+    box.querySelectorAll('input[type=checkbox][data-k]').forEach((c) => { c.onchange = () => { st[c.dataset.k] = c.checked; if (c.dataset.k === 'ig_title_on') redraw(); else showPv(); }; });
+    box.querySelectorAll('input[name=rw]').forEach((r) => { r.onchange = () => { saveTime(); st.when = r.value; redraw(); }; });
+    const g = box.querySelector('#rg');
+    if (g) {
+      g.innerHTML = gridHtml(info.media, picked);
+      g.querySelectorAll('[data-m]').forEach((b) => { b.onclick = () => { const x = Number(b.dataset.m); picked = picked.includes(x) ? picked.filter((y) => y !== x) : [...picked, x]; mediaTouched = true; redraw(); }; });
+    }
+    const up = box.querySelector('#ru');
+    if (up) {
+      up.onclick = (e) => busy(e.currentTarget, async () => {
+        const r = await uploadMedia(info, [...box.querySelector('#rf').files], () => api.get(`/publications/${id}/edit`));
+        if (!r) return;
+        info.media = r.media;
+        if (r.added.length) { picked = [...picked.filter((x) => info.media.some((a) => a.id === x)), ...r.added]; mediaTouched = true; }
+        redraw();
+        if (r.errs.length) m.el.querySelector('#re').innerHTML = errorBox({ message: `${r.errs.length}개 올리지 못했어요`, detail: r.errs.join('\n') });
+      });
+    }
+    dial = st.when === 'later' && box.querySelector('#rt') ? timeDial(box.querySelector('#rt'), { value: st.at.slice(11, 16) }) : null;
+    counters();
+    showPv();
+  };
+  draw();
+  m.el.querySelector('#rp').onclick = (e) => { pvOn = !pvOn; e.currentTarget.textContent = pvOn ? '미리보기 닫기' : '미리보기'; const el = box.querySelector('#rpv'); if (el && !pvOn) el.innerHTML = ''; showPv(); if (pvOn) box.querySelector('#rpv')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); };
+  m.el.querySelector('#rs').onclick = (e) => busy(e.currentTarget, async () => {
+    const out = m.el.querySelector('#re');
+    out.innerHTML = '';
+    if (!sel.size) { out.innerHTML = errorBox({ message: '다시 올릴 플랫폼을 골라 주세요.' }); return; }
+    saveTime();
+    const at = st.when === 'later' ? fromKstInput(st.at) : null;
+    const names = order.filter((w) => sel.has(w)).map((w) => PNAME[w]).join('·');
+    if (!(await confirmBox(`${names}의 예전 게시물을 지우고 고친 글로 다시 올릴까요?\n${at ? `${dt(at)} (KST)에` : '지금 바로'} 새 글이 준비되면 예전 게시물을 지우고 올려요.\n좋아요·댓글·조회수는 되살릴 수 없어요.`, { ok: '삭제 후 다시 올리기', danger: true }))) return;
+    const body = { platforms: order.filter((w) => sel.has(w)), actually_used: st.used, scheduled_at: at };
+    if (mediaTouched) body.media_asset_ids = picked;
+    if (sel.has('threads')) body.threads = { post_text: st.th_post, comment_text: st.th_comment };
+    if (sel.has('instagram')) {
+      body.instagram = { caption: st.ig_caption, deleted_manually: st.ig_manual };
+      if (hasVideo()) body.instagram.video_title = st.ig_title_on ? (st.ig_title_edited ? (st.ig_title.trim() || null) : (ig0.video_title || null)) : '';
+    }
+    if (sel.has('facebook')) body.facebook = { post_text: st.fb_post };
+    try {
+      await api.post(`/publications/${id}/reupload`, body);
+      m.close();
+      toast(at ? '다시 올리기를 예약했어요. 그 시간에 새 글이 준비되면 예전 게시물을 지우고 올려요.' : '다시 올리기를 시작했어요. 새 글이 준비되면 예전 게시물을 지우고 올려요.', '', { ms: 7000 });
+      reload();
+    } catch (x) { out.innerHTML = errorBox(x); }
+  });
 }
 
 // ── 미리보기: Threads에 올라갔을 때 모습 ──
@@ -283,9 +469,9 @@ async function openPreview(id) {
     box.innerHTML = [
       col(`🧵 스레드 ${statusBadge(pv.status, pv.status_label)}`, th),
       ig ? col(`📸 인스타그램 <span class="faint">${esc(ig.account_label || (ig.account_username ? `@${ig.account_username}` : ig.account_name || ''))}${ig.link_no ? ` · 프로필링크 ${linkNoText(ig.link_no)}` : ''}</span>${st(ig)}`,
-        igHtml({ username: ig.account_username || ig.account_name, caption: ig.caption, comment: ig.comment_text, media: pv.media, when, big: true, title: ig.reel_title })) : '',
+        igHtml({ username: ig.account_username || ig.account_name, caption: ig.caption, comment: ig.comment_text, media: ig.media || pv.media, when, big: true, title: ig.reel_title })) : '',
       fb ? col(`📘 페이스북 <span class="faint">${esc(fb.account_label || fb.account_name || '')}</span>${st(fb)}`,
-        fbHtml({ page: fb.account_name || fb.account_label, text: pv.post_text, comment: pv.comment_text, media: pv.media, when, big: true })) : '',
+        fbHtml({ page: fb.account_name || fb.account_label, text: fb.post_text || pv.post_text, comment: pv.comment_text, media: fb.media || pv.media, when, big: true })) : '',
     ].join('');
     bindSocialPreview(box);
   }

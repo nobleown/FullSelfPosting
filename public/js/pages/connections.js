@@ -223,6 +223,7 @@ export async function render({ el, setTitle, user, query }) {
         <li>추가할 계정으로 Threads 앱 로그인 → 설정 → 계정 → 웹사이트 권한 → 초대 <b>수락</b></li>
         <li>개발자 앱 → 사용 사례 “Threads API 액세스” → 설정 → <b>사용자 토큰 생성기</b>에서 그 계정 옆 “액세스 토큰 생성” → 아래에 붙여넣기</li>
       </ol>
+      <p class="hint" style="margin:-6px 0 14px">"삭제 후 다시 올리기"를 쓰려면 사용 사례 권한에 <b>threads_delete</b>도 추가한 뒤 토큰을 만들어 주세요 (없으면 예전 글을 Threads 앱에서 직접 지우고 "앱에서 지웠어요 · 올리기"를 누르면 돼요).</p>
       <form class="stack" id="accAdd" style="gap:12px" autocomplete="off">
         <div class="field"><label>추가할 Threads 계정의 액세스 토큰 (장기 토큰, 보통 TH로 시작)</label><input ${SECRET} name="access_token" required placeholder="TH로 시작하는 토큰 붙여넣기"></div>
         <div class="field"><label>계정 이름 (선택)</label><input class="input" type="text" name="acc_name" maxlength="40" autocomplete="off" data-lpignore="true" data-1p-ignore placeholder="예: 살림 계정 · 비우면 @아이디로 표시"></div>

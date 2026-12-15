@@ -32,6 +32,7 @@ function decorate(p) {
     status_label: p.publication_status === 'publishing' && p.platform_post_id ? '게시 완료·댓글 등록 중' : STATUS_LABEL[p.publication_status] || p.publication_status,
     media_asset_ids: db.J(p.media_asset_ids, []),
     platform_container_ids: db.J(p.platform_container_ids, {}),
+    reupload: require('./reupload').state(p), // 삭제 후 다시 올리기 중이면 요약
   };
 }
 
@@ -171,6 +172,8 @@ async function process(pubId) {
     }
     setState(p.id, { platform_container_ids: c });
     // 4) 게시 — 응답 유실 시 재게시하지 않고 확인 필요 상태로 전환
+    // 다시 올리기: 새 글이 준비된 뒤 게시 직전에 예전 글(첫 댓글 → 본문)을 지움. 못 지우면 올리지 않음 (같은 글 두 개 방지)
+    await require('./reupload').removeOld('threads', p, acct);
     c.publish_attempted_at = db.now();
     setState(p.id, { platform_container_ids: c });
     let postId;
@@ -366,7 +369,11 @@ function resolveVerify(ownerId, id, { published, post_url }) {
 
 function cancel(ownerId, id) {
   const p = getOwned(ownerId, id);
+  const re = require('./reupload');
   if (p.publication_status !== 'scheduled' && p.publication_status !== 'failed') throw new AppError('CONFLICT', { message: '게시가 시작된 예약은 취소할 수 없습니다.' });
+  // 삭제 후 다시 올리기를 기다리는 중(예전 게시물을 아직 안 지움): 취소 = 원래대로 되돌리기 (함께 다시 올리던 인스타그램·페이스북도)
+  const back = re.restore(ownerId, id);
+  if (back.includes('threads')) return decorate(db.one('SELECT * FROM publication_jobs WHERE id = ?', id));
   setState(id, { publication_status: 'cancelled' });
   require('./crosspost').cancelFor(id); // 함께 올릴 인스타그램·페이스북도 취소
   return decorate(db.one('SELECT * FROM publication_jobs WHERE id = ?', id));
@@ -551,7 +558,9 @@ function previewInfo(ownerId, id) {
   const byDefault = !acct;
   if (!acct) acct = db.one('SELECT username, label FROM threads_accounts WHERE owner_id = ? ORDER BY is_default DESC, id LIMIT 1', ownerId) || null; // accounts.resolve 와 같은 순서
   const rows = job.media_asset_ids.map((x) => db.one('SELECT * FROM media_assets WHERE id = ? AND owner_id = ?', x, ownerId)).filter(Boolean);
-  const media = rows.map((a) => ({ id: a.id, asset_type: a.asset_type, thumb_url: assets.decorate(a).thumb_url, url: `/api/assets/${a.id}/file`, width: a.width, height: a.height, duration: a.duration, ai_generated: !!a.ai_generated, deleted: !!a.deleted_at }));
+  const one = (a) => ({ id: a.id, asset_type: a.asset_type, thumb_url: assets.decorate(a).thumb_url, url: `/api/assets/${a.id}/file`, width: a.width, height: a.height, duration: a.duration, ai_generated: !!a.ai_generated, deleted: !!a.deleted_at });
+  const mediaOf = (ids) => ids.map((x) => db.one('SELECT * FROM media_assets WHERE id = ? AND owner_id = ?', x, ownerId)).filter(Boolean).map(one);
+  const media = rows.map(one);
   // 첫 댓글에 붙는 사진 (게시할 때 commentImage 와 같은 순서, 미리보기라 새로 만들지는 않음)
   let commentImg = null;
   const made = job.platform_container_ids?.comment_image;
@@ -569,7 +578,8 @@ function previewInfo(ownerId, id) {
     id: job.id, product_title: p.title, username: acct?.username || null, account_label: acct?.label || null, account_default: byDefault && !!acct,
     post_text: job.post_text, comment_text: writer.stripLegacyCommentLines(job.comment_text || ''), media, comment_image: commentImg,
     scheduled_at: job.scheduled_at, status: job.publication_status, status_label: job.status_label, link: jobLink(job, p), permalink: job.permalink || null,
-    platforms: require('./crosspost').childrenOf([job.id]).get(job.id) || [],
+    // 인스타그램·페이스북만 다시 올리며 미디어·본문을 바꿨으면 그 플랫폼 미리보기는 그것으로
+    platforms: (require('./crosspost').childrenOf([job.id]).get(job.id) || []).map((k) => (k.media_asset_ids ? { ...k, media: mediaOf(db.J(k.media_asset_ids, [])) } : k)),
   };
 }
 
@@ -584,7 +594,7 @@ function list(ownerId) {
       LEFT JOIN threads_accounts ta ON ta.id = pj.account_id WHERE pj.owner_id = ? ORDER BY pj.scheduled_at DESC LIMIT 200`, ownerId).map(decorate);
   // 함께 올리는 인스타그램·페이스북 상태
   const kids = require('./crosspost').childrenOf(rows.map((x) => x.id));
-  for (const x of rows) x.platforms = kids.get(x.id) || [];
+  for (const x of rows) { x.platforms = kids.get(x.id) || []; delete x.replaced; }
   return rows;
 }
 
@@ -603,4 +613,4 @@ async function tick() {
   }
 }
 
-module.exports = { commentImage, COMMENT, videoFirst, schedule, edit, editInfo, editableParts, jobLink, loadIntoProduct, previewInfo, process, retry, resolveVerify, cancel, reschedule, list, getOwned, tick, STATUS_LABEL, decorate };
+module.exports = { commentImage, COMMENT, videoFirst, checkMedia, dedupeKey, usedOf, schedule, edit, editInfo, editableParts, jobLink, loadIntoProduct, previewInfo, process, retry, resolveVerify, cancel, reschedule, list, getOwned, tick, STATUS_LABEL, decorate };

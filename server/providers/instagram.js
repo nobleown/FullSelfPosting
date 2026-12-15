@@ -63,4 +63,15 @@ async function refreshToken(ownerId, token) {
   return { access_token: r.body.access_token, expires_in: r.body.expires_in || null };
 }
 
-module.exports = { me, createContainer, containerStatus, publish, getMedia, comment, publishingLimit, refreshToken };
+/**
+ * 게시물 삭제 시도. 메타는 2025-12 "IG Media Deleting API"를 페이스북 로그인 방식으로 안내했고,
+ * 이 앱이 쓰는 인스타그램 로그인 방식(graph.instagram.com)에서 되는지는 확인되지 않아
+ * 거부되면 호출한 쪽이 "앱에서 직접 지우기"로 안내한다.
+ */
+async function deleteMedia(ownerId, acct, id) {
+  const body = await call(ownerId, `/${id}`, acct, { method: 'DELETE' });
+  if (body && body.success === false) throw new AppError('PROVIDER_BAD_RESPONSE', { provider: 'instagram', detail: '삭제 응답 success=false' });
+  return true;
+}
+
+module.exports = { me, createContainer, containerStatus, publish, getMedia, comment, publishingLimit, refreshToken, deleteMedia };

@@ -412,7 +412,7 @@ async function checkComments(ownerId, cfg, stats, { max = 6 } = {}) {
  * posts: 이 상품으로 묶인 글 [{platform, username, posted_at, like_count, reply_count, repost_count, share_count, save_count, follower_count, comments_checked, intent_count}]
  * baseOf(post): 그 계정의 평소 반응(중앙값) 또는 null
  */
-function computeScores({ posts, baseOf = () => null, globalBase = null, novelty = 50, commodity = false, best = null, now = Date.now(), thresholds }) {
+function computeScores({ posts, baseOf = () => null, globalBase = null, novelty = 50, commodity = false, best = null, price = null, priceCfg = null, now = Date.now(), thresholds }) {
   const th = thresholds || settings.DEFAULTS.discovery.thresholds;
   const kr = posts.filter((p) => KR.includes(p.platform));
   const ov = posts.filter((p) => OVERSEAS.includes(p.platform));
@@ -481,7 +481,18 @@ function computeScores({ posts, baseOf = () => null, globalBase = null, novelty 
   const stage = kr30 >= 8 || best ? 'saturated' : kr30 <= 2 ? 'early' : 'rising';
   const passed = Object.fromEntries(Object.entries(th).map(([k, v]) => [k, scores[k] >= v]));
   const qualified = stage !== 'saturated' && Object.values(passed).every(Boolean);
-  const total = Math.round((scores.interest + scores.needs + scores.trend + scores.unique) / 4);
+  const rawTotal = (scores.interest + scores.needs + scores.trend + scores.unique) / 4;
+  const pNum = Number(price);
+  const minPrice = Number(priceCfg?.min_recommended_price) || 15000;
+  const sweetMin = Number(priceCfg?.sweet_spot_min) || 25000;
+  const sweetMax = Number(priceCfg?.sweet_spot_max) || 150000;
+  let priceDelta = 0;
+  if (Number.isFinite(pNum) && pNum > 0) {
+    if (pNum < 5000) priceDelta = -15;
+    else if (pNum < minPrice) priceDelta = -10;
+    else if (pNum >= sweetMin && pNum <= sweetMax) priceDelta = 8;
+  }
+  const total = Math.round(clamp(rawTotal + priceDelta, 0, 100));
 
   const reasons = [];
   if (bestRatio && bestRatio >= 2) reasons.push(`평소보다 ${bestRatio >= 10 ? Math.round(bestRatio) : bestRatio.toFixed(1)}배 반응`);
@@ -492,6 +503,8 @@ function computeScores({ posts, baseOf = () => null, globalBase = null, novelty 
   else if (ov30) reasons.push(`${ovName}에서도 인기`);
   if (kr30 <= 3 && !best) reasons.push(kr30 ? `국내 소개 계정 아직 ${kr30}개` : '국내에 아직 소개 전');
   if (best) reasons.push(`쿠팡 베스트 ${best}위 (이미 흔함)`);
+  if (priceDelta > 0) reasons.push(`고단가 수익권 (${Math.round(pNum).toLocaleString('ko-KR')}원)`);
+  else if (priceDelta < 0) reasons.push(`저단가 감점 (${Math.round(pNum).toLocaleString('ko-KR')}원 · 수수료 낮음)`);
 
   const metrics = {
     kr7, kr30, kr_prev: krPrev, overseas: ov30, posts: posts.length, best_ratio: bestRatio ? Math.round(bestRatio * 10) / 10 : null, best_eng: bestEng,
@@ -522,7 +535,7 @@ function scoreAll(ownerId, cfg) {
     const rank = cp?.coupang_product_id ? best[cp.coupang_product_id]?.rank || null : null;
     return [d.id, computeScores({
       posts: byProduct.get(d.id) || [], baseOf: (p) => bases.get(`${p.platform}:${String(p.username || '').toLowerCase()}`) || null, globalBase,
-      novelty: d.novelty, commodity: !!d.commodity, best: rank, thresholds: cfg.thresholds,
+      novelty: d.novelty, commodity: !!d.commodity, best: rank, price: cp?.price || null, priceCfg: cfg, thresholds: cfg.thresholds,
     })];
   });
   // 한 번에 저장: 상품마다 따로 저장하면 500건 × 디스크 기록으로 서버가 20초쯤 멈춰 사이트가 응답하지 않았음
@@ -634,8 +647,11 @@ async function coupangMatch(ownerId, cfg, stats) {
 function refreshToday(ownerId, cfg) {
   const today = kstDate();
   const have = db.one("SELECT COUNT(*) AS c FROM discovery_products WHERE owner_id = ? AND recommended_on = ? AND status != 'dismissed'", ownerId, today).c;
+  const minPrice = Number(cfg?.min_recommended_price) || 15000;
   const pool = (q, n) => (n > 0 ? db.all(`SELECT id FROM discovery_products WHERE owner_id = ? AND status = 'new' AND coupang_status = 'found' AND stage != 'saturated'
-      AND recommended_on IS NULL AND last_seen_at >= ? ${q} ORDER BY total_score DESC LIMIT ?`, ownerId, iso(Date.now() - 30 * DAY), n) : []);
+      AND recommended_on IS NULL AND last_seen_at >= ? ${q}
+      ORDER BY (COALESCE(CAST(json_extract(coupang, '$.price') AS INTEGER), ?) >= ?) DESC, total_score DESC LIMIT ?`,
+  ownerId, iso(Date.now() - 30 * DAY), minPrice, minPrice, n) : []);
   // 조건 충족 상품은 목표의 2배까지, 나머지는 목표 개수까지만 채움
   const picks = pool('AND qualified = 1', cfg.daily_target * 2 - have);
   const after = have + picks.length;

@@ -205,30 +205,51 @@ function summary(v) {
 export async function render({ el, setTitle }) {
   setTitle('상품 발굴');
   let tab = 'today';
+  let min30k = false;
+  let sortBy = 'score';
   try { tab = sessionStorage.getItem('ta.disc.tab') || 'today'; } catch { /* 기본값 */ }
   el.innerHTML = `
     <div class="page-head"><div><h1>상품 발굴</h1><p>검색어 없이 실제 반응으로 찾아요. 반응이 컸던 계정을 계속 추적하고, 도우인·샤오홍슈에서 먼저 뜬 상품과 "어디서 사요" 같은 구매 문의 댓글을 모아
       <b>유니크·트렌드·니즈·관심</b> 네 점수가 높은 상품을 매일 10개 이상 추천해요. 쿠팡에서 같은 상품이 확인된 것만 올라와요.</p></div>
       <div class="row"><button class="btn" id="dSet">${icon('spark')}발굴 설정</button><button class="btn primary" id="dRun" data-busy="찾는 중… (몇 분 걸려요)">지금 찾기</button></div></div>
     <div class="card" id="dSum"><div class="skeleton"></div></div>
-    <div class="tabs" id="dTabs"><button data-tab="today">오늘의 추천</button><button data-tab="recent">지난 7일</button><button data-tab="all">후보 전체</button></div>
-    <div id="dList"><div class="skeleton"></div></div>`;
+    <div class="row between" style="gap:8px;flex-wrap:wrap;align-items:center">
+      <div class="tabs" id="dTabs" style="margin-bottom:0"><button data-tab="today">오늘의 추천</button><button data-tab="recent">지난 7일</button><button data-tab="all">후보 전체</button></div>
+      <div class="row" style="gap:8px;align-items:center">
+        <label class="row" style="gap:4px;font-size:13px;cursor:pointer"><input type="checkbox" id="dMin30k"> 3만 원 이상만 보기</label>
+        <select id="dSort" class="input" style="width:auto;padding:4px 8px;font-size:13px"><option value="score">추천 점수순</option><option value="price_desc">가격 높은 순</option></select>
+      </div>
+    </div>
+    <div id="dList" style="margin-top:10px"><div class="skeleton"></div></div>`;
   let timer = null;
   let polls = 0;
+  let lastView = null;
+  function drawList() {
+    if (!lastView || !el.isConnected) return;
+    const v = lastView;
+    const list = el.querySelector('#dList');
+    let items = v.items || [];
+    if (min30k) items = items.filter((d) => Number(d.coupang?.price || 0) >= 30000);
+    if (sortBy === 'price_desc') items = [...items].sort((a, b) => Number(b.coupang?.price || 0) - Number(a.coupang?.price || 0));
+    const note = tab === 'all' ? '<div class="hint" style="margin-bottom:10px">아직 추천 목록에 오르지 않은 후보까지 점수 순으로 보여줘요. 쿠팡에서 같은 상품을 찾은 후보만 만들 수 있어요.</div>' : '';
+    const filterNote = min30k ? `<div class="hint" style="margin-bottom:8px">3만 원 이상 상품 ${n(items.length)}개 표시 중 (전체 ${n(v.items.length)}개)</div>` : '';
+    list.innerHTML = items.length ? `${note}${filterNote}<div class="stack" style="gap:12px">${items.map((d) => card(d, v.thresholds)).join('')}</div>`
+      : empty(min30k ? '3만 원 이상 조건에 맞는 상품이 없어요.' : (tab === 'today' ? '오늘 추천할 상품을 아직 찾는 중이에요.' : '보여줄 상품이 없어요.'),
+        min30k ? '"3만 원 이상만 보기"를 해제하면 전체 추천을 볼 수 있어요.' : (v.running ? '지금 발굴 중이에요. 끝나면 자동으로 새로고침돼요.' : '서버가 15분마다 자동으로 발굴해요. 처음에는 계정을 모으고 상품을 묶는 데 한두 시간 걸릴 수 있어요.'));
+  }
   async function load() {
     el.querySelectorAll('#dTabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
     let v;
     try { v = await api.get(`/discovery?tab=${tab}`); } catch (x) { el.querySelector('#dList').innerHTML = errorBox(x); return; }
     if (!el.isConnected) return;
+    lastView = v;
     el.querySelector('#dSum').innerHTML = summary(v);
-    const list = el.querySelector('#dList');
-    const note = tab === 'all' ? '<div class="hint" style="margin-bottom:10px">아직 추천 목록에 오르지 않은 후보까지 점수 순으로 보여줘요. 쿠팡에서 같은 상품을 찾은 후보만 만들 수 있어요.</div>' : '';
-    list.innerHTML = v.items.length ? `${note}<div class="stack" style="gap:12px">${v.items.map((d) => card(d, v.thresholds)).join('')}</div>`
-      : empty(tab === 'today' ? '오늘 추천할 상품을 아직 찾는 중이에요.' : '보여줄 상품이 없어요.',
-        v.running ? '지금 발굴 중이에요. 끝나면 자동으로 새로고침돼요.' : '서버가 15분마다 자동으로 발굴해요. 처음에는 계정을 모으고 상품을 묶는 데 한두 시간 걸릴 수 있어요.');
+    drawList();
     clearTimeout(timer);
     if (v.running && polls < 40) { polls += 1; timer = setTimeout(() => { if (el.isConnected) load(); }, 15000); }
   }
+  el.querySelector('#dMin30k').addEventListener('change', (e) => { min30k = e.currentTarget.checked; drawList(); });
+  el.querySelector('#dSort').addEventListener('change', (e) => { sortBy = e.currentTarget.value; drawList(); });
   el.querySelector('#dTabs').addEventListener('click', (e) => {
     const b = e.target.closest('[data-tab]');
     if (!b) return;

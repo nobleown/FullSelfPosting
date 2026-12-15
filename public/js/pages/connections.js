@@ -115,7 +115,7 @@ export async function render({ el, setTitle, user, query }) {
     const m = modal(`<h2 style="margin:0 0 4px">페이스북 페이지 추가</h2>
       <p class="hint" style="margin:0 0 12px">페이스북은 <b>페이지</b>에만 API로 올릴 수 있어요 (개인 프로필은 불가). 페이지가 없으면 페이스북에서 먼저 만들어 주세요.</p>
       <ol class="hint" style="margin:0 0 14px;padding-left:18px;line-height:1.7">
-        <li>먼저 앱 대시보드 → <b>사용 사례</b> → 사용 사례 추가 → <b>"페이지의 모든 항목 관리"</b>(Manage everything on your Page) 추가 → 맞춤 설정에서 pages_manage_posts · pages_read_engagement 옆 "추가" (pages_show_list · pages_manage_engagement는 기본 포함). 이 사용 사례가 없으면 그래프 API 탐색기 권한 목록에 페이지 권한이 안 나와요. 추가할 수 없다고 나오면 페이스북용 앱을 새로 만들어도 돼요 (비즈니스 유형)</li>
+        <li>먼저 앱 대시보드 → <b>사용 사례</b> → 사용 사례 추가 → <b>"페이지의 모든 항목 관리"</b>(Manage everything on your Page) 추가 → 맞춤 설정에서 pages_manage_posts · pages_read_engagement · <b>pages_read_user_content</b> 옆 "추가" (pages_show_list · pages_manage_engagement는 기본 포함. 댓글 권한 pages_manage_engagement가 pages_read_user_content를 함께 요구해서, 빠지면 "Invalid Scopes: pages_read_user_content" 오류가 나요). 이 사용 사례가 없으면 그래프 API 탐색기 권한 목록에 페이지 권한이 안 나와요. 추가할 수 없다고 나오면 페이스북용 앱을 새로 만들어도 돼요 (비즈니스 유형)</li>
         <li>Meta 개발자 → 도구 → <b>그래프 API 탐색기</b> → 그 앱 선택 → 권한 추가: pages_show_list · pages_manage_posts · pages_manage_engagement · pages_read_engagement → "Generate Access Token"으로 페이지 선택·허용</li>
         <li>나온 사용자 토큰을 붙여넣고, 아래 <b>앱 ID·앱 시크릿</b>을 함께 넣으면 만료되지 않는 페이지 토큰으로 바꿔 저장해요 (시크릿은 변환에만 쓰고 저장하지 않아요)</li>
       </ol>

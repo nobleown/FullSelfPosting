@@ -38,7 +38,7 @@ const patch = { video: {}, image: {} };
 for (const id of Object.keys(m.video)) patch.video[id] = { pricing_verified: true };
 for (const id of Object.keys(m.image)) patch.image[id] = { pricing_verified: true };
 settings.saveSection('models', { ...patch, default_image_model: 'fal-ai/gpt-image-1.5/edit' }); // 기존 시나리오는 저가 모델 기준
-settings.saveSection('budget', { gemini_cost_verified: true, video_cap_krw: 100 }); // 기존 100원 시나리오 검증 (기본값 150원은 별도 테스트)
+settings.saveSection('budget', { gemini_cost_verified: true, video_cap_krw: 100, thread_cap_krw: 250 }); // 기존 100원 시나리오 검증 (기본값은 별도 테스트). 예전 시나리오는 스레드 250원 한도 기준이라 명시적으로 낮춰 둔다
 settings.saveSection('production', { operator_review_required: false, feature_ai_video: true, default_image_count: 2, effect_image_model: 'fal-ai/gpt-image-1.5/edit' }); // 영상 코드 회귀 테스트용 (서비스 기본값은 영상 끔), 기존 시나리오는 이미지 2장
 
 const NOW = Math.floor(Date.now() / 1000);
@@ -1409,6 +1409,22 @@ test('이미지 생성이 콘텐츠 필터에 걸리면 장면 연출 없이 1�
   assert.ok(!prompts[1].includes('real-use review photo') && !prompts[1].includes('hook image') && prompts[1].includes('Preserve'), '재시도는 장면·역할 연출 없는 기본 지시문');
 });
 
+test('스레드 한도 기본 500원·video_cap_krw가 더 높으면 함께 올라감', () => {
+  const budget = require('../server/services/budget');
+  const prev = settings.getSection('budget');
+  try {
+    assert.equal(settings.DEFAULTS.budget.thread_cap_krw, 500, '기본 최저값 500원');
+    settings.saveSection('budget', { thread_cap_krw: 500, video_cap_krw: 500 });
+    assert.equal(budget.threadCap(null, { count: 0 }), 500, '이미지 없어도 기본 500원');
+    settings.saveSection('budget', { thread_cap_krw: 250, video_cap_krw: 500 });
+    assert.equal(budget.threadCap(null, { count: 0 }), 500, '제작 1건 상한 500원이 더 높으면 스레드 한도도 500원');
+    settings.saveSection('budget', { thread_cap_krw: 250, video_cap_krw: 400 });
+    assert.equal(budget.threadCap(null, { count: 0 }), 400, 'video_cap_krw가 최저값보다 높으면 그만큼 보장');
+  } finally {
+    settings.saveSection('budget', { thread_cap_krw: prev.thread_cap_krw, video_cap_krw: prev.video_cap_krw });
+  }
+});
+
 test('스레드 1개 총비용 상한 = 이미지 외 비용 + 장수 × 3회 시도: 이미지 계획·예약·글 작성 모두 남은 금액 안에서만', async () => {
   const budget = require('../server/services/budget');
   const pid = Number(db.run("INSERT INTO products (owner_id, title, stage) VALUES (?, '상한 테스트', 'produce')", OWNER).lastInsertRowid);
@@ -1427,7 +1443,10 @@ test('스레드 1개 총비용 상한 = 이미지 외 비용 + 장수 × 3회 �
   assert.equal(budget.threadCap(null, { count: 0 }), 250, '이미지 없으면 운영자 최저값(250원)');
   assert.equal(budget.threadCap(pid, { count: 0 }), cap1, '이미 만든 장수 기준 상한은 줄지 않음');
   settings.saveSection('budget', { thread_cap_krw: 999 });
-  assert.equal(budget.threadCap(null, { count: 0 }), 250, '운영자 최저값은 최대 250원');
+  assert.equal(budget.threadCap(null, { count: 0 }), 999, '운영자 최저값은 999원까지 그대로 반영');
+  settings.saveSection('budget', { thread_cap_krw: 5000 });
+  assert.equal(budget.threadCap(null, { count: 0 }), budget.MAX_THREAD_CAP_KRW, '최대 1500원으로 제한');
+  settings.saveSection('budget', { thread_cap_krw: 250 });
   // 상한 근처까지 쓴 상품: 남은 20원 → 이미지 제작 불가, 글은 저가 모델로
   budget.recordSpent({ ownerId: OWNER, productId: pid, provider: 'fal', modelId: 'x', krw: cap1 - 20, note: '테스트' });
   const ps = budget.productSpent(pid);

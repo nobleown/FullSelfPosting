@@ -192,7 +192,7 @@ function start(ownerId, pubId, body = {}) {
     if (!post) throw new AppError('VALIDATION', { message: 'Threads 본문이 비어 있어요.' });
     const comment = body.threads?.comment_text !== undefined ? writer.stripLegacyCommentLines(norm(body.threads.comment_text)) : (job.comment_text || '');
     const ids = mediaFor('threads');
-    const v = writer.validateDraft({ post_text: post, comment_text: comment, actually_used: used, link_url: link, hasAiMedia: aiOf.threads, reviews });
+    const v = writer.validateDraft({ post_text: post, comment_text: comment, actually_used: used, link_url: link, hasAiMedia: aiOf.threads, reviews, key_points: String(db.J(p.draft, {}).key_points || '') });
     if (!v.ok) fail(v);
     const dedupe = publisher.dedupeKey(ownerId, p.id, ids, post, job.account_id);
     const dup = db.one('SELECT * FROM publication_jobs WHERE dedupe_key = ? AND id != ?', dedupe, job.id);
@@ -217,7 +217,7 @@ function start(ownerId, pubId, body = {}) {
     const k = kids.facebook;
     const text = body.facebook?.post_text !== undefined ? norm(body.facebook.post_text) : (k.post_text || jobPost);
     if (!text) throw new AppError('VALIDATION', { message: '페이스북 본문이 비어 있어요.' });
-    const v = writer.validateDraft({ post_text: text, comment_text: jobComment, actually_used: used, link_url: link, hasAiMedia: aiOf.facebook, reviews });
+    const v = writer.validateDraft({ post_text: text, comment_text: jobComment, actually_used: used, link_url: link, hasAiMedia: aiOf.facebook, reviews, key_points: String(db.J(p.draft, {}).key_points || '') });
     if (!v.ok) fail(v);
     plan.facebook = { text, ids: mediaFor('facebook') };
   }

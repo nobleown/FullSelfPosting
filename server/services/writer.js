@@ -35,6 +35,28 @@ const STYLES = {
 };
 
 /**
+ * 각도 자동 선택 (2026-12-16 사용자 요청: 글 작성 화면의 체크박스 제거)
+ * 사용자가 매번 옵션을 켜고 끄지 않아도 AI가 상품 특성·최신 트렌드에 맞춰 가장 어울리는 각도를 스스로 고르고
+ * 필요하면 한 후보 안에서 자연스럽게 섞어 후보 3개를 만든다. 안 써 본 경험·목격담은 어떤 각도에서도 지어내지 않는다(공정위).
+ */
+const AUTO_ANGLES = [
+  { id: '인물 썰', how: '주변 사람 한 명과의 일상 장면을 먼저 보여 주고, 그 사람이 이 상품이 필요한 이유·발견으로 이어 가기' },
+  { id: '생활 공감', how: '이 물건을 쓸 사람이라면 누구나 겪는 불편·상황을 1인칭 공감으로 먼저 던지고 해결로 이어 가기' },
+  { id: '반전·어그로', how: '편견 깨짐·억울·손해·반전 스펙·질투처럼 첫 줄에서 스크롤을 멈추게 하는 어그로로 시작해 확인된 특징으로 반전 주기' },
+  { id: '발견·고민해결', how: '이런 게 있었네·이걸로 정함처럼 고민이 풀린 발견의 순간을 보여 주기' },
+];
+function autoAnglePrompt({ actuallyUsed = false, avoid = [] } = {}) {
+  return [
+    '[각도 자동 선택 — AI가 상품·트렌드에 맞춰 스스로 판단]',
+    `후보 ${CANDIDATES}개는 아래 각도 중 이 상품의 특성·잘 맞는 사람·위 최신 트렌드에 가장 어울리는 것을 AI가 직접 골라 서로 다르게 배분하되, 필요하면 한 후보 안에서 자연스럽게 섞어도 돼요(예: 생활 공감으로 시작해 반전·어그로로 꺾기). 가장 반응이 좋을 각도를 우선 고르고, ${CANDIDATES}개가 같은 각도로 겹치지 않게 하세요.`,
+    ...AUTO_ANGLES.map((a) => `- ${a.id}: ${a.how}`),
+    '- angle 에 고른 각도 이름을 적기(섞었으면 주 각도).',
+    actuallyUsed ? '' : '- 어떤 각도든 작성자는 이 상품을 써 보지 않았어요(공정위). 사용 경험·다른 사람이 쓰는 걸 직접 봤다는 목적담·"써보니"·"샀더니" 같은 표현은 지어내지 말고, 발견·고민 해결·앞으로의 일("~할 듯")로 쓰기.',
+    avoid.length ? `- 최근 글에 쓴 인물(${avoid.join('·')})은 '인물 썰' 각도에서 빼기.` : '',
+  ].filter(Boolean).concat(['']);
+}
+
+/**
  * 본문 모양 (사용자 설계안 2026-12-08: 전개를 획일적으로 묶지 않음): 2~4줄(2026-12-13 사용자 요청 "최대 4줄", 예전 2~6줄), 첫 줄 바로 다음 빈 줄 한 번은 허용,
  * 공백 포함 글자 수 상한(운영자 설정 publishing.post_max_chars, 줄바꿈 제외)만 지킨다. post_lines 는 권장 줄 수(서버가 다듬을 때 기준).
  */
@@ -372,6 +394,25 @@ function findFakeReview(text, { attributed = false } = {}) {
   for (const l of lines) for (const { re, duration, cart } of FAKE_REVIEW_RES) { const m = l.match(re); if (m && !(duration && /고민|찾|망설|기다|검색|알아보|구경|보기만/.test(l)) && !(cart && /찜|장바구니|담아|저장|캡처/.test(l))) hits.push(m[0].trim()); }
   return [...new Set(hits)];
 }
+/**
+ * 사용자가 "강조할 포인트·추가 요청"에 직접 적어 넣은 사용 경험(예: "제가 써보니")은
+ * 작성자 본인이 밝힌 진술이므로 그 말이 든 줄에 한해 허용한다 (2026-12-16 — 실사용 체크박스 제거 후).
+ * 사용자가 적지 않은 줄·표현은 그대로 걸러서 허위 체험담을 막는다.
+ */
+function findFakeReviewKeyAware(text, { attributed = false, terms = [], userText = '' } = {}) {
+  const at = attributed ? reviewLines(text) : new Set();
+  const lines = String(text || '').split('\n').filter((l, i) => !at.has(i));
+  const user = String(userText || '');
+  if (!terms.length || !user) return findFakeReview(text, { attributed });
+  const out = [];
+  for (const l of lines) {
+    const hits = findFakeReview(l, { attributed: false });
+    if (!hits.length) continue;
+    const keyLine = terms.some((x) => hasKeyTerm(l, x));
+    for (const h of hits) if (!(keyLine && user.includes(h))) out.push(h);
+  }
+  return [...new Set(out)];
+}
 /** 전해 들은 말투가 리뷰를 출처로 말하는 줄에만 있나 */
 const hearsayOnlyAttributed = (text) => { const at = reviewLines(text); return String(text || '').split('\n').every((l, i) => !humanize.hearsay(l) || at.has(i)); };
 
@@ -410,7 +451,7 @@ function hasDisclosure(text, disclosure) {
   return t.includes(disclosure) || (/쿠팡\s*파트너스/.test(t) && /수수료/.test(t));
 }
 
-function validateDraft({ post_text, comment_text, actually_used = false, link_url, hasAiMedia = false, reviews = false }) {
+function validateDraft({ post_text, comment_text, actually_used = false, link_url, hasAiMedia = false, reviews = false, key_points = '' }) {
   const pub = settings.getSection('publishing');
   const issues = [];
   if (!post_text || !String(post_text).trim()) issues.push({ code: 'POST_TEXT_INVALID', message: '본문이 비어 있습니다.' });
@@ -423,7 +464,10 @@ function validateDraft({ post_text, comment_text, actually_used = false, link_ur
     if (!/#광고|\[광고\]|\(광고\)/.test(String(post_text || '')) && !hasDisclosure(post_text, pub.disclosure_text)) issues.push({ code: 'DISCLOSURE_MISSING', message: '본문에 광고 표시(#광고)가 없습니다.' });
   } else if (!hasDisclosure(post_text, pub.disclosure_text)) issues.push({ code: 'DISCLOSURE_MISSING', message: '본문에 쿠팡파트너스 경제적 이해관계 고지가 없습니다.' });
   if (!actually_used) {
-    const hits = findFakeReview(`${post_text}\n${comment_text || ''}`, { attributed: reviews });
+    const src = `${post_text}\n${comment_text || ''}`;
+    const hits = String(key_points || '').trim()
+      ? findFakeReviewKeyAware(src, { attributed: reviews, terms: keyTerms(key_points), userText: key_points })
+      : findFakeReview(src, { attributed: reviews });
     if (hits.length) issues.push({ code: 'FAKE_REVIEW_RISK', message: `실사용 후기로 오인될 수 있는 표현: ${hits.join(', ')}` });
   }
   if (link_url) {
@@ -739,7 +783,9 @@ function screenCandidate(text, ctx, { fit = true } = {}) {
     }
   }
   if (!ctx.actuallyUsed) {
-    const hits = findFakeReview(t, { attributed: ctx.reviews });
+    const hits = String(ctx.keyPoints || '').trim()
+      ? findFakeReviewKeyAware(t, { attributed: ctx.reviews, terms: ctx.keyTerms || keyTerms(ctx.keyPoints), userText: ctx.keyPoints })
+      : findFakeReview(t, { attributed: ctx.reviews });
     if (hits.length) issues.push({ code: 'FAKE_REVIEW_RISK', message: `써 보지 않은 사용 경험처럼 보여요: ${hits.join(', ')}` });
   }
   const first = bodyLines(t)[0] || '';
@@ -828,7 +874,7 @@ function judgeSchema(kind) {
  * 후보 심사: 자연스러움 35 · 후킹 20 · 상품 연관성 15 · 클릭 유도 15 · 차별성 10 · 트렌드 반영 5 = 100점 (2026-12-11 자연스러움 비중 ↑).
  * 경험 조작·확인 안 된 효능·가격 단정은 점수와 상관없이 탈락(fail). 점수 합계는 서버가 낸다.
  */
-async function judge(ownerId, provider, { posts, comments, facts, tone, actuallyUsed, insight, story = false, closing = false }) {
+async function judge(ownerId, provider, { posts, comments, facts, tone, actuallyUsed, insight, story = false, closing = false, autoAngle = false }) {
   const good = story ? (actuallyUsed ? hooks.STORY_EXAMPLES.slice(0, 2) : hooks.NOT_USED_STORY_EXAMPLES.slice(0, 2)) : (actuallyUsed ? hooks.BODY_EXAMPLES.slice(0, 2) : hooks.NOT_USED_EXAMPLES.slice(0, 2));
   const prompt = [
     '아래는 한 상품을 소개하는 Threads 쇼핑 글 후보와 첫 댓글 첫 줄 후보예요. 실제 Threads 사용자가 스크롤하다 본다고 생각하고 엄격하게 채점하세요. 무난한 글은 70점대예요. 90점 이상은 친구가 쓴 것처럼 자연스럽고 첫 줄에서 멈추게 되는 글에만 주세요.',
@@ -839,7 +885,8 @@ async function judge(ownerId, provider, { posts, comments, facts, tone, actually
     `[말투 설정] ${tone}`,
     `[작성자 실사용] ${actuallyUsed ? '써 봄(작성자가 실제로 써 봤다고 체크함 — 1인칭 사용 경험은 정상이고 탈락 사유가 아님)' : '써 보지 않음(사용 경험을 지어내면 탈락. 보자마자 반응·고민 해결로 쓴 글이 정상)'}`,
     insight?.summary ? `[요즘 반응 좋은 글의 공통점] ${insight.summary}` : '',
-    story ? '[이번 글은 주변 사람 이야기로 시작하는 형식] 첫 줄에 인물이 나오고 일상 장면이 자연스러운지, 인물이 상품 설명을 대신 읽어 주는 사람처럼 억지스럽지 않은지, 모바일에서 3~4줄(최대 4줄)로 호흡이 잘 끊기는지 본다. 인물이 어색하거나 설명 대리인 같으면 natural 20점 이하.' : '',
+    story && !autoAngle ? '[이번 글은 주변 사람 이야기로 시작하는 형식] 첫 줄에 인물이 나오고 일상 장면이 자연스러운지, 인물이 상품 설명을 대신 읽어 주는 사람처럼 억지스럽지 않은지, 모바일에서 3~4줄(최대 4줄)로 호흡이 잘 끊기는지 본다. 인물이 어색하거나 설명 대리인 같으면 natural 20점 이하.' : '',
+    autoAngle ? '[이번 글은 각도 자동 선택 형식] 후보마다 고른 각도(인물 썰·생활 공감·반전·어그로·발견·고민해결)에 맞게 썼는지, 인물·장면이 상품 설명 대리인처럼 억지스럽지 않은지, 모바일에서 3~4줄(최대 4줄)로 호흡이 잘 끊기는지 본다. 각도와 맞지 않거나 억지스러우면 natural 20점 이하.' : '',
     `[자연스러운 글 예 — ${story ? '인물 장면 → 궁금해진 점 → 이거 → 반응 한마디' : '상황 → 불편 → 이거 → 반응 한마디'}가 말하듯 이어짐] ${good.map((e) => `"${e.replace(/\n/g, ' ⏎ ')}"`).join(' / ')}`,
     '',
     '[본문 채점 기준]',
@@ -903,8 +950,12 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   // 작성 계정(상품에 고른 Threads 계정 → 기본 계정)의 페르소나를 회원 기본 위에 덮는다
   const acctId = db.J(p.options, {}).account_id || require('./accounts').resolve(ownerId, null, { required: false })?.id || null; // personaOf 는 남의/지워진 계정이면 null
   const per = { ...getPersona(ownerId), ...(require('./accounts').personaOf(ownerId, acctId) || {}), ...(persona || {}) };
-  const st = STYLES[style || per.style] || STYLES.hook;
-  if (st.requiresUsed && !actually_used) throw new AppError('FAKE_REVIEW_RISK', { message: '실사용 후기형은 실제로 사용한 경우에만 쓸 수 있습니다.', hint: '“실제로 사용해 봤습니다”를 체크하거나 다른 스타일을 선택하세요.' });
+  let st = STYLES[style || per.style] || STYLES.hook;
+  if (st.requiresUsed && !actually_used) {
+    // 체크박스가 없어진 뒤(2026-12-16)에는 자동 모드에서 실사용 후기형 대신 기본 결로 쓴다 (허위 체험담 방지)
+    if (story === 'auto') st = STYLES.hook;
+    else throw new AppError('FAKE_REVIEW_RISK', { message: '실사용 후기형은 실제로 사용한 경우에만 쓸 수 있습니다.', hint: '“실제로 사용해 봤습니다”를 체크하거나 다른 스타일을 선택하세요.' });
+  }
   // 운영 점검(probe) 비용은 상품 한도에 넣지 않으므로(budget.asProbe) 상품 한도 대신 점검용 여유분으로 판단
   const capLeft = () => (budget.inProbe() ? PROBE_LEFT_KRW : budget.productSpent(productId).remaining);
   const left = capLeft();
@@ -942,10 +993,13 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   const hookProof = [...hooks.proofFacts(p), ...reviewsSvc.proof(bestReviews)];
   const forced = format && PATTERNS[format] ? format : null;
   const closing = !forced; // 마지막 줄 클로징 후킹 규칙 (2026-12-14). 사용자가 포맷을 직접 고르면 그 포맷의 맺음이 우선
-  // 주변 인물 이야기로 쓰기 (2026-12-13 사용자 요청, 기본 켬). 체크 상태는 이 상품에 기억, 포맷을 직접 고르면 그 포맷이 우선
+  // 각도 자동 선택(2026-12-16): 화면은 story:'auto' 로 보낸다 → AI가 인물 썰·생활 공감·반전·어그로·발견·고민해결 중 최적을 골라 배분
+  // (예전 boolean story 는 기존 호출·테스트 호환을 위해 그대로 둔다)
+  const autoRequest = story === 'auto';
+  const autoAngle = autoRequest && !forced;
   const storyPref = db.J(p.options, {}).story !== false;
-  const storyOn = story !== undefined ? !!story : storyPref;
-  if (story !== undefined && storyOn !== storyPref) products.patch(ownerId, productId, { options: { story: storyOn } });
+  const storyOn = autoRequest ? true : (story !== undefined ? !!story : storyPref);
+  if (story !== undefined && !autoRequest && storyOn !== storyPref) products.patch(ownerId, productId, { options: { story: storyOn } });
   const useStory = storyOn && !forced;
   const recentChars = hooks.recentCharacters(recentFirst);
   const learned = feedback.prefs(ownerId);
@@ -977,11 +1031,11 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   // 반응 상위 스레드 글 3개의 첫 2줄 — 문장·상품은 베끼지 않고 어그로 강도와 호흡만 참고하게 (2026-12-16 사용자 요청)
   const tension = pl.posts.slice(0, 3);
   const prompt = [
-    `Threads 쇼핑 게시물 본문 ${CANDIDATES}개를 한국어로 써 주세요. ${useStory ? '주변 사람과 있었던 일상 이야기로 시작해 제품이 궁금해지게 만드는, 친구한테 말하듯 쓴 짧은 글이요.' : '친구한테 말하듯 사람이 툭 적은 짧은 글이요.'}`,
+    `Threads 쇼핑 게시물 본문 ${CANDIDATES}개를 한국어로 써 주세요. ${autoAngle ? '주변 인물 썰·생활 공감·반전·어그로·발견·고민 해결 중 이 상품 특성과 최신 트렌드에 가장 어울리는 각도를 AI가 스스로 판단해 후보마다 다르게 배분·혼합한, 친구한테 말하듯 쓴 짧은 글이요.' : useStory ? '주변 사람과 있었던 일상 이야기로 시작해 제품이 궁금해지게 만드는, 친구한테 말하듯 쓴 짧은 글이요.' : '친구한테 말하듯 사람이 툭 적은 짧은 글이요.'}`,
     '',
     `[상품] ${f.name}`,
     keyPoints ? `[사용자 요청 — ${CANDIDATES}개 후보 모두 반드시 반영] "${keyPoints}"` : '',
-    keyPoints ? `- 이 말의 핵심 표현${keyWords.length ? `(${keyWords.join('·')})` : ''}을 본문 안에 사용자가 적은 그대로 넣기. 다른 말로 바꾸거나 빼지 않기. 장면·인물도 이 말에 맞춰 정하기(말에 사람·출처가 나오면 그 이야기로).\n- 사용자가 직접 적은 표현이라, 이 말이 든 줄은 "~다는"·"~대" 같은 전해 들은 투여도 괜찮아요(그 줄만 예외).` : '',
+    keyPoints ? `- 이 말의 핵심 표현${keyWords.length ? `(${keyWords.join('·')})` : ''}을 본문 안에 사용자가 적은 그대로 넣기. 다른 말로 바꾸거나 빼지 않기. 장면·인물도 이 말에 맞춰 정하기(말에 사람·출처가 나오면 그 이야기로).\n- 사용자가 직접 적은 표현이라, 이 말이 든 줄은 "~다는"·"~대" 같은 전해 들은 투여도 괜찮아요(그 줄만 예외).\n- 사용자가 강조 포인트에 직접 쓴 사용 경험(예: "써보니")도 본인이 적은 말이니 그 줄은 그대로 살려도 돼요(그 줄만 예외).` : '',
     ...(bestReviews ? reviewsSvc.prompt(bestReviews, { actuallyUsed: actually_used }) : [
       features.length ? `[특징] ${features.slice(0, 5).join(' / ')} — 이 중 1~2개만, 평소 쓰는 말로 바꿔서(예: 월넛 → 나무, 접이식 → 접히는). 설명서 말을 그대로 옮기지 않기` : '[특징] 상품명에서 알 수 있는 범위만, 평소 쓰는 말로(예: 월넛 → 나무, 접이식 → 접히는)',
       info?.target_users?.length ? `[잘 맞는 사람] ${info.target_users.slice(0, 3).join(' / ')}` : '',
@@ -992,7 +1046,12 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
     creative ? `[같이 올라가는 이미지] ${creative.scene_ko || creative.scene} — 본문이 이 장면과 어긋나지 않게` : '',
     '',
     '[쓰는 순서]',
-    ...(useStory ? [
+    ...(autoAngle ? [
+      `1. 후보마다 먼저 각도(angle)와 장면(scene) 정하기: 위 4가지 각도 중 이 상품과 최신 흐름에 가장 잘 맞는 것을 골라 ${CANDIDATES}개가 서로 다른 각도가 되게. '인물 썰'이면 인물과 일상 장면, 다른 각도면 그 각도에 맞는 상황·인물.`,
+      `2. 첫 줄은 그 각도의 장면에서 제일 답답하거나 웃기거나 놀란 순간·어그로를 짧은 한마디로(제품 이름·배경 설명으로 시작하지 않기). 이어서 궁금해진 점 → 이거 → ${closing ? '마지막 줄은 클로징 후킹(아래 [마지막 줄] 규칙)으로 댓글·공유·구매 충동을 부르는 한 방' : '반응 한마디'}. 특징은 장면 안에서 자연스럽게.`,
+      '3. 모바일 스레드에서 한눈에 보이게 3~4줄: 한 줄은 한 호흡, 문장·구절이 끝나는 곳에서 줄바꾸기(문장 중간에서 끊지 않기).',
+      '4. 소리 내 읽어 보고 어색한 단어·억지로 끼운 말·이유 없는 ㅋㅋ·ㅠㅠ는 빼기.',
+    ] : useStory ? [
       `1. 후보마다 인물과 장면부터 정하기(scene): 작성자 주변 사람 중 이 상품이 어울리는 사람 한 명 + 그 사람과의 일상 한 장면. ${CANDIDATES}개는 서로 다른 사람으로.`,
       `2. 첫 줄은 그 인물이 나오는 장면 한 줄(제품 이름보다 사람이 먼저)에 편견 깨짐·억울·손해·반전·질투 중 하나를 꽂고, 이어서 궁금해진 점 → 이거 → ${closing ? '마지막 줄은 클로징 후킹(아래 [마지막 줄] 규칙)으로 댓글·공유·구매 충동을 부르는 한 방' : '반응 한마디'}. 특징은 장면 안에서 자연스럽게.`,
       '3. 모바일 스레드에서 한눈에 보이게 3~4줄: 한 줄은 한 호흡, 문장·구절이 끝나는 곳에서 줄바꾸기(문장 중간에서 끊지 않기).',
@@ -1008,7 +1067,11 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
     `[작성자] ${per.tone}${per.age !== '무관' ? ` · ${per.age}` : ''}${per.gender !== '무관' ? ` · ${per.gender}` : ''}${per.job !== '무관' ? ` · ${per.job}` : ''}`,
     ...humanize.tonePrompt(per.tone, { example: register !== 'banmal' }), // 반말 계열은 아래 본문 예시가 말투 예시를 겸함
     '',
-    ...(useStory ? hooks.storyPrompt({ actuallyUsed: actually_used, reviews: !!bestReviews, register, seed: productId, avoid: recentChars }) : hooks.stancePrompt({ actuallyUsed: actually_used, reviews: !!bestReviews, register, seed: productId })),
+    ...(autoAngle ? autoAnglePrompt({ actuallyUsed: actually_used, avoid: recentChars }) : []),
+    ...(useStory ? [
+      ...(autoAngle ? ['[인물 이야기 지침 — 위 4가지 각도 중 "인물 썰" 각도를 고른 후보에 특히 적용. 다른 각도 후보도 공정위 규칙(안 써 본 경험·목격담 금지)은 똑같이 지켜요.]'] : []),
+      ...hooks.storyPrompt({ actuallyUsed: actually_used, reviews: !!bestReviews, register, seed: productId, avoid: recentChars }),
+    ] : hooks.stancePrompt({ actuallyUsed: actually_used, reviews: !!bestReviews, register, seed: productId })),
     ...(closing ? hooks.closingPrompt({ actuallyUsed: actually_used, register, seed: productId, recent: recentClosings }) : []),
     forced ? `[이번 글 포맷 — 사용자가 직접 고름: ${PATTERNS[forced].label}] ${PATTERNS[forced].how} (예시 문장은 쓰지 말고 결만)` : '',
     st !== STYLES.hook ? `[글 방향 — ${st.label}] ${st.prompt}` : '',
@@ -1031,7 +1094,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
     '',
     `[첫 댓글 맨 위 한 줄 — 후보마다 comment] 그 본문 바로 아래 첫 댓글의 맨 위 한 줄. 본문에 나온 ${useStory ? '인물·' : ''}장면·물건을 그대로 이어받아 "그거 여기 있음"처럼 아래 링크를 가리키기(새 이야기 금지${closing ? ' — 본문 마지막 줄이 갖고 싶거나 어디서 사는지 궁금하게 끝나면 댓글이 그 답이 되게' : ''}). 25자 안팎, 이모지·해시태그 없이, 본문과 같은 말투(${per.tone}). ${actually_used ? '본 걸 이어받아도 돼요.' : '"~네서 본"·"써 본" 같은 본 경험은 쓰지 않기(공정위).'} ([광고]·링크는 서버가 넣어요) 예) "${commentEx}"(문장은 가져오지 않기)`,
     '',
-    `[출력] candidates(scene·angle·text·comment — ${useStory ? '인물과 장면' : '장면'}을 먼저 정하고 그 장면으로 본문, 그 본문에 이어지는 첫 댓글 한 줄) · topic(10자 이내)`,
+    `[출력] candidates(scene·angle·text·comment — ${autoAngle ? '각도와 장면' : useStory ? '인물과 장면' : '장면'}을 먼저 정하고 그 장면으로 본문, 그 본문에 이어지는 첫 댓글 한 줄) · topic(10자 이내)`,
   ].filter((x) => x !== null && x !== undefined && x !== false).filter((x, i, arr) => !(x === '' && arr[i - 1] === '')).join('\n');
   const system = '당신은 Threads에 일상 이야기를 쓰는 사람입니다. 친구한테 말하듯 자연스럽게, 설명서 말이나 억지로 끼운 단어 없이 소리 내 읽어도 어색하지 않은 한국어로 씁니다. 공정거래위원회 추천·보증 심사지침을 지키고 확인된 사실만 씁니다.';
 
@@ -1040,7 +1103,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   const remaining = () => capLeft() - spent();
   // 남은 금액이 Claude 1회 비용(약 40원)보다 적으면 저가 모델(Gemini)로 작성
   const writerProvider = left < 40 ? 'gemini' : pickWriter(ownerId);
-  const ctx = { shape, tone: per.tone, actuallyUsed: actually_used, copyRefs, recentFirst, ownBodies, forced, reviews: !!bestReviews, story: useStory, closing, recentClosings, keyTerms: keyWords };
+  const ctx = { shape, tone: per.tone, actuallyUsed: actually_used, copyRefs, recentFirst, ownBodies, forced, reviews: !!bestReviews, story: useStory, closing, recentClosings, keyTerms: keyWords, keyPoints }; 
   const r1 = await callWriter(ownerId, writerProvider, { system, prompt });
   costs.push({ ...r1, note: '후보 작성' });
   const first = rawCandidates(r1.json).slice(0, CANDIDATES);
@@ -1111,7 +1174,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   const judgeNeed = judgeProvider === 'gemini' ? (settings.getSection('budget').gemini_call_krw || 0) : 25;
   if (posts.length && judgeProvider && remaining() >= judgeNeed) {
     try {
-      const j = await judge(ownerId, judgeProvider, { posts, comments: cmsJudge, facts, tone: per.tone, actuallyUsed: actually_used, insight, story: useStory, closing });
+      const j = await judge(ownerId, judgeProvider, { posts, comments: cmsJudge, facts, tone: per.tone, actuallyUsed: actually_used, insight, story: useStory, closing, autoAngle });
       costs.push({ ...j, note: '후보 심사' });
       judgeModel = j.model; judged = true;
       const scored = applyScores(posts, j.json?.posts);
@@ -1143,7 +1206,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   // 짝 댓글이 없으면 상품 소개 줄로 (parts 가 비면 buildComment 가 직전 초안의 예전 첫 줄을 되살리므로 여기서 직접 채움)
   const commentParts = normalizeCommentParts({ hook: bestHook?.text || '', uses: [], register: humanize.toneOf(per.tone).register }) || { ...fallbackCommentParts(p), register: humanize.toneOf(per.tone).register };
   const d = assemble({ post: cleaned, comment: buildComment(p, tpl, commentParts), link: aff.shorten_url, hasAi, pub, commentHasLink: true });
-  const v = validateDraft({ ...d, actually_used, link_url: aff.shorten_url, hasAiMedia: hasAi, reviews: !!bestReviews });
+  const v = validateDraft({ ...d, actually_used, link_url: aff.shorten_url, hasAiMedia: hasAi, reviews: !!bestReviews, key_points: keyPoints });
   // 화면에는 엄선한 3개만: 최고점 → 첫 줄 유형이 다른 통과 후보 → (모자라면) 남은 통과 후보 → 문제 적은 후보
   const typeOf = (c) => humanize.hookFrame(c.text)?.id || c.angle || c.text;
   const showList = [chosen];
@@ -1155,7 +1218,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   ok.forEach((c) => addShow(c, false));
   [...all].sort((x, y) => (x.fatal.length - y.fatal.length) || ((y.score ?? -1) - (x.score ?? -1))).forEach((c) => addShow(c, false));
   const draft = {
-    ...d, generated_text: cleaned, actually_used, story: useStory, style: style || per.style,
+    ...d, generated_text: cleaned, actually_used, story: useStory, story_mode: autoAngle ? 'auto' : null, style: style || per.style,
     pattern: forced, pattern_label: forced ? PATTERNS[forced].label : null, format_forced: !!forced,
     candidates: showList.map((c) => ({ text: c.text, comment: pairOf(c)?.text || null, comment_ok: !!(pairOf(c) && pairOf(c).ok && !pairOf(c).fail), angle: c.angle || null, scene: c.scene || null, polished: !!c.polished, score: c.score ?? null, scores: c.scores || null, note: c.note || null, fail: c.fail || null,
       issues: [...c.fatal, ...c.soft].map((i) => i.message).slice(0, 3), ok: !c.fatal.length && !c.fail, round: c.round })),
@@ -1193,7 +1256,7 @@ function pickCandidate(ownerId, productId, index) {
   const parts = swap ? { ...(d.comment_parts || {}), hook: c.comment, uses: d.comment_parts?.uses || [] } : null;
   const commentText = swap ? buildComment(p, d.comment_template || 1, parts) : (d.comment_text || '');
   const out = assemble({ post: c.text, comment: commentText, link: aff.shorten_url, hasAi, pub, commentHasLink: true });
-  const v = validateDraft({ post_text: out.post_text, comment_text: out.comment_text, actually_used: !!d.actually_used, link_url: aff.shorten_url, hasAiMedia: hasAi, reviews: d.basis === 'reviews' });
+  const v = validateDraft({ post_text: out.post_text, comment_text: out.comment_text, actually_used: !!d.actually_used, link_url: aff.shorten_url, hasAiMedia: hasAi, reviews: d.basis === 'reviews', key_points: d.key_points || '' });
   feedback.record(ownerId, productId, 'pick', { before, after: c.text, score: c.score });
   const options = Array.isArray(d.comment_hook_options) ? d.comment_hook_options.map((o) => ({ ...o, paired: o.cand_idx === Number(index) })).sort((x, y) => (y.paired - x.paired)) : d.comment_hook_options;
   const draft = { ...d, post_text: out.post_text, ...(swap ? { comment_text: out.comment_text, comment_parts: normalizeCommentParts(parts) } : {}), comment_hook_options: options, generated_text: c.text, chosen_index: Number(index), shape: { ...(d.shape || postShape(pub)), fixed_by: null }, validation: v,
@@ -1212,7 +1275,7 @@ function pickCommentHook(ownerId, productId, index) {
   const aff = db.J(p.affiliate, {});
   const comment = buildComment(p, d.comment_template || 1, parts);
   const hasAi = !!db.one("SELECT id FROM media_assets WHERE product_id = ? AND ai_generated = 1 AND include_in_post = 1 AND deleted_at IS NULL LIMIT 1", productId);
-  const v = validateDraft({ post_text: d.post_text, comment_text: comment, actually_used: !!d.actually_used, link_url: aff.shorten_url, hasAiMedia: hasAi, reviews: d.basis === 'reviews' });
+  const v = validateDraft({ post_text: d.post_text, comment_text: comment, actually_used: !!d.actually_used, link_url: aff.shorten_url, hasAiMedia: hasAi, reviews: d.basis === 'reviews', key_points: d.key_points || '' });
   feedback.record(ownerId, productId, 'comment_pick', { before: d.comment_parts?.hook || '', after: h.text, score: h.score });
   const draft = { ...d, comment_text: comment, comment_parts: normalizeCommentParts(parts), validation: v };
   products.patch(ownerId, productId, { draft });
@@ -1236,4 +1299,4 @@ function assemble({ post, comment, link, hasAi, pub = settings.getSection('publi
   return { post_text: body, comment_text: cmt };
 }
 
-module.exports = { pickWriter, keyTerms, keyMissing, KEY_PENALTY, usesSourceMedia, linkPrompt, QUALITY_EXAMPLES, PASS_SCORE, RUBRIC, CANDIDATES, similarity, bodyOnly, recentBodies, screenCandidate, screenCommentHook, applyScores, pickCandidate, pickCommentHook, COMMENT_FORMATS, COMMENT_FORMAT_IDS, stripLegacyCommentLines, refreshLegacyComment, cleanLegacyComments, cleanRepeatedLinks, collapseLinkLines, COMMENT_PAIR_EX, PATTERNS, FORMAT_IDS, enabledFormats, postShape, shapeIssues, fitShape, splitNatural, generate, references, assemble, validateDraft, findFakeReview, hasDisclosure, buildComment, getPersona, savePersona, STYLES, COMMENT_TEMPLATES, MAX_POST };
+module.exports = { pickWriter, keyTerms, keyMissing, KEY_PENALTY, usesSourceMedia, linkPrompt, QUALITY_EXAMPLES, PASS_SCORE, RUBRIC, CANDIDATES, similarity, bodyOnly, recentBodies, screenCandidate, screenCommentHook, applyScores, pickCandidate, pickCommentHook, COMMENT_FORMATS, COMMENT_FORMAT_IDS, stripLegacyCommentLines, refreshLegacyComment, cleanLegacyComments, cleanRepeatedLinks, collapseLinkLines, COMMENT_PAIR_EX, PATTERNS, FORMAT_IDS, enabledFormats, postShape, shapeIssues, fitShape, splitNatural, generate, references, assemble, validateDraft, findFakeReview, findFakeReviewKeyAware, hasDisclosure, buildComment, getPersona, savePersona, STYLES, AUTO_ANGLES, autoAnglePrompt, COMMENT_TEMPLATES, MAX_POST };

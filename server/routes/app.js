@@ -436,7 +436,7 @@ r.post('/products/:id/assets/reorder', (req, res) => {
   db.tx(() => ids.forEach((id, i) => db.run('UPDATE media_assets SET sort_order = ? WHERE id = ? AND product_id = ? AND owner_id = ?', i + 1, id, pid, uid(req))));
   res.json({ items: assets.listForProduct(pid, uid(req)) });
 });
-r.patch('/assets/:id', (req, res) => {
+r.patch('/assets/:id', a(async (req, res) => {
   const asset = assets.getOwned(int(req.params.id), uid(req));
   const sets = [];
   const vals = [];
@@ -458,8 +458,11 @@ r.patch('/assets/:id', (req, res) => {
   if (req.body.is_cover) db.run('UPDATE media_assets SET is_cover = 0 WHERE product_id = ?', asset.product_id);
   if (req.body.is_cover !== undefined) { sets.push('is_cover = ?'); vals.push(req.body.is_cover ? 1 : 0); }
   if (sets.length) db.run(`UPDATE media_assets SET ${sets.join(', ')} WHERE id = ?`, ...vals, asset.id);
-  res.json({ asset: assets.decorate(db.one('SELECT * FROM media_assets WHERE id = ?', asset.id)) });
-});
+  // 영상 첫 썸네일 시점(초): 그 시점 프레임을 뽑아 thumb_key 미리보기도 갱신 (null = 기본)
+  let updated = db.one('SELECT * FROM media_assets WHERE id = ?', asset.id);
+  if (req.body.thumb_sec !== undefined) updated = await assets.setThumbSec(uid(req), asset.id, req.body.thumb_sec);
+  res.json({ asset: assets.decorate(updated) });
+}));
 // 소재 지우기 (?with_frames=1 이면 영상에서 캡처한 사진도 함께)
 r.delete('/assets/:id', (req, res) => {
   const deleted = assets.remove(uid(req), int(req.params.id), { withFrames: req.query.with_frames === '1' });
@@ -658,8 +661,8 @@ r.post('/products/:id/draft/validate', (req, res) => {
   const ids = (req.body.media_asset_ids || []).map(Number);
   const hasAi = ids.length ? !!db.one(`SELECT id FROM media_assets WHERE id IN (${ids.map(() => '?').join(',')}) AND ai_generated = 1`, ...ids) : false;
   const comment = writer.stripLegacyCommentLines(req.body.comment_text); // 예전 양식 안내 줄(👇👇 …)은 저장하지 않음
-  const v = writer.validateDraft({ post_text: req.body.post_text, comment_text: comment, actually_used: !!req.body.actually_used, link_url: aff.shorten_url, hasAiMedia: hasAi, reviews: require('../services/reviews').usedFor(p) });
   const prevDraft = typeof p.draft === 'string' ? db.J(p.draft, {}) : (p.draft || {});
+  const v = writer.validateDraft({ post_text: req.body.post_text, comment_text: comment, actually_used: !!req.body.actually_used, link_url: aff.shorten_url, hasAiMedia: hasAi, reviews: require('../services/reviews').usedFor(p), key_points: prevDraft.key_points || '' });
   // 학습: AI가 쓴 본문을 사용자가 고쳤으면 (고치기 전 → 후) 기록. 한 글감은 마지막 수정만 남김
   if (prevDraft.generated_text) {
     const after = writer.bodyOnly(req.body.post_text);

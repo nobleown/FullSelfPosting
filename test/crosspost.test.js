@@ -729,3 +729,71 @@ test('공통 영상 타이틀: 워터마크(모서리·가운데 아래)와 자�
     await publisher.cancel(OWNER, job.id);
   }
 });
+
+test('영상 첫 썸네일 시점(thumb_sec): 인스타 릴스 thumb_offset(ms) · 스레드·페이스북은 지정 시점 앞프레임 사본 · 옵션 끄면 원래 영상', async () => {
+  const pid = product('썸네일 지정 상품');
+  const vid = (await assets.saveBuffer({ ownerId: OWNER, productId: pid, buffer: makeVideo(dir, 'thumb-src.mp4', { size: '360x640', seconds: 3 }), kind: 'original_video', sourceType: 'upload', rights: 'owned' })).id;
+  const saved = await assets.setThumbSec(OWNER, vid, 2.0);
+  assert.equal(saved.thumb_sec, 2);
+  assert.match(saved.thumb_url, /\?s=2$/, '썸네일 주소에 시점이 붙어 캐시가 갱신됨');
+  const img = await image(pid, 'thumb-src.png', 'green', '800x800');
+  const ig = social.list(OWNER, 'instagram')[0];
+  const fb = social.list(OWNER, 'facebook')[0];
+  const caption = igcaption.assemble({ hook: '현관 정리가 이렇게 쉬워졌어요', empathy: '공감', intro: '소개', features: ['특징 하나', '특징 둘'], checklist: ['하나', '둘', '셋'], closing: '마무리', hashtags: ['현관정리'] }, ig.settings, { disclosure: DISC });
+  const job = publisher.schedule(OWNER, pid, { scheduled_at: new Date(Date.now() - 1000).toISOString(), media_asset_ids: [img, vid], post_text: '썸네일 지정 본문',
+    comment_text: `링크 ${LINK}\n${DISC}`, video_title: '썸네일 확인 영상', video_title_style: { pos: 'top', color: 'white', font: 'round' },
+    targets: { instagram: { account_id: ig.id, caption }, facebook: { account_id: fb.id } } });
+  const W = { ...crosspost.COMMENT }; const WP = { ...publisher.COMMENT };
+  Object.assign(crosspost.COMMENT, { waitMs: 0, checkMs: 0 });
+  Object.assign(publisher.COMMENT, { waitMs: 0, checkMs: 0 });
+  let igParams = null; let fbVideo = ''; let thVideo = '';
+  const m = mockFetch([
+    [(u, o) => /graph\.threads\.net.*\/777\/threads\?/.test(u) && o.method === 'POST', (u) => {
+      const q = new URL(u).searchParams;
+      if (q.get('video_url')) thVideo = q.get('video_url');
+      return json(200, { id: q.get('reply_to_id') ? 'TCTH' : 'THTH' });
+    }],
+    [/graph\.threads\.net.*\/THTH\?fields=id%2Cstatus/, () => json(200, { status: 'FINISHED' })],
+    [/graph\.threads\.net.*\/(THTH|TCTH)\?fields=id%2Cstatus/, () => json(200, { status: 'FINISHED' })],
+    [/threads_publish\?creation_id=THTH/, () => json(200, { id: 'TPOSTTH' })],
+    [/threads_publish\?creation_id=TCTH/, () => json(200, { id: 'REPLYTH' })],
+    [/graph\.threads\.net.*TPOSTTH\?/, () => json(200, { id: 'TPOSTTH', permalink: 'https://www.threads.net/@x/post/th' })],
+    [(u, o) => /graph\.instagram\.com.*\/me\/media\?/.test(u) && o.method === 'POST', (u, o) => { igParams = Object.fromEntries(new URLSearchParams(o.body)); return json(200, { id: 'REELTH' }); }],
+    [/graph\.instagram\.com.*\/REELTH\?fields=status_code/, () => json(200, { status_code: 'FINISHED' })],
+    [/graph\.instagram\.com.*\/me\/media_publish/, () => json(200, { id: 'IGPTH' })],
+    [/graph\.instagram\.com.*\/IGPTH\?fields=permalink/, () => json(200, { permalink: 'https://www.instagram.com/reel/IGPTH/' })],
+    [/graph\.instagram\.com.*\/IGPTH\/comments/, () => json(200, { id: 'IGCTH' })],
+    [/graph\.facebook\.com.*\/5550001\/videos/, (u, o) => { fbVideo = new URLSearchParams(o.body).get('file_url'); return json(200, { id: 'FBVTH' }); }],
+    [/graph\.facebook\.com.*\/FBVTH\?fields=permalink_url/, () => json(200, { permalink_url: '/reel/FBVTH' })],
+    [/graph\.facebook\.com.*\/FBVTH\/comments/, () => json(200, { id: 'FBCTH' })],
+  ]);
+  try {
+    for (let i = 0; i < 5; i++) { await publisher.tick(); await crosspost.tick(); }
+  } finally {
+    Object.assign(crosspost.COMMENT, W); Object.assign(publisher.COMMENT, WP); m.restore();
+  }
+  const sec = require('../server/security');
+  const ffmpeg = require('../server/services/ffmpeg');
+  const aid = (u) => sec.verifyMediaToken(String(u).split('/m/')[1]);
+  assert.ok(igParams && fbVideo && thVideo, '세 플랫폼 모두 영상 게시');
+  assert.equal(igParams.media_type, 'REELS');
+  assert.equal(igParams.thumb_offset, '2000', '인스타그램 릴스 thumb_offset = 2초 × 1000ms');
+  const igAsset = aid(igParams.video_url); const fbAsset = aid(fbVideo); const thAsset = aid(thVideo);
+  assert.notEqual(igAsset, vid, '인스타그램은 타이틀 사본 + thumb_offset (앞프레임을 붙이지 않음)');
+  assert.match(db.one('SELECT rights_note FROM media_assets WHERE id = ?', igAsset).rights_note, /공통 영상 타이틀/);
+  assert.doesNotMatch(db.one('SELECT rights_note FROM media_assets WHERE id = ?', igAsset).rights_note, /썸네일 앞프레임/);
+  assert.notEqual(fbAsset, igAsset, '페이스북은 앞프레임을 붙인 별도 사본');
+  assert.match(db.one('SELECT rights_note FROM media_assets WHERE id = ?', fbAsset).rights_note, /공통 영상 썸네일 앞프레임/);
+  assert.equal(thAsset, fbAsset, '스레드와 페이스북은 같은 앞프레임 사본을 씀');
+  const titled = db.one('SELECT * FROM media_assets WHERE id = ?', igAsset);
+  const lead = db.one('SELECT * FROM media_assets WHERE id = ?', fbAsset);
+  const leadInfo = await ffmpeg.probe(assets.absPath(lead.storage_key));
+  assert.ok(leadInfo.duration > Number(titled.duration) + 0.08, `앞프레임만큼 길어짐 (${titled.duration} → ${leadInfo.duration})`);
+  // 옵션을 끄면 스레드·페이스북도 앞프레임 사본을 쓰지 않음
+  const thumblead = require('../server/services/thumblead');
+  const src = db.one('SELECT * FROM media_assets WHERE id = ?', vid);
+  db.run('UPDATE products SET options = ? WHERE id = ?', JSON.stringify({ thumb_lead: false }), pid);
+  assert.equal(await thumblead.ensure(job, igAsset, src), null, '옵션 끄면 원본 타임라인 그대로');
+  db.run('UPDATE products SET options = ? WHERE id = ?', JSON.stringify({ thumb_lead: true }), pid);
+  assert.equal(await thumblead.ensure(job, igAsset, src), fbAsset, '옵션 켜면 같은 사본 재사용');
+});

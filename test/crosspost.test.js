@@ -797,3 +797,46 @@ test('영상 첫 썸네일 시점(thumb_sec): 인스타 릴스 thumb_offset(ms) 
   db.run('UPDATE products SET options = ? WHERE id = ?', JSON.stringify({ thumb_lead: true }), pid);
   assert.equal(await thumblead.ensure(job, igAsset, src), fbAsset, '옵션 켜면 같은 사본 재사용');
 });
+
+test('인스타그램 본문 검사: "~잖아요" 연속 반복·같은 말끝 연달아 반복·AI 설명서 말투를 잡는다 (스레드 공통 검사 포함)', () => {
+  const humanize = require('../server/services/humanize');
+  const s = { dm_keyword: '나도' };
+  const bad = {
+    hook: '설거지는 매일 쌓이는데 식기세척기 놓을 자리는 없잖아요. 🍳',
+    empathy: '타공이나 설치가 필요하다고 하면 시작도 전에 포기하게 되잖아요. 🧼',
+    intro: '이 미니 식기세척기는 설치 부담은 줄이고, 1~2인 가구 주방에 맞는 3인용 세척 공간을 만들어 주는 제품이에요.',
+    features: ['작은 크기라 주방 한쪽에 올려두기 좋아요.', '전원만 꽂으면 바로 사용할 수 있어요.'],
+    checklist: ['3인용 세척', '간편 설치', '작은 크기'],
+    closing: '주방이 좁아서 고민이었다면 한번 살펴보셔도 좋겠어요.',
+    hashtags: ['식기세척기'], reel_title: '',
+  };
+  const issues = igcaption.checkParts(bad, { actuallyUsed: false, s });
+  assert.ok(issues.includes('"~잖아요" 같은 표현이 반복돼요. 한 번 이하로 줄이고 다른 말투로 바꾸세요'), JSON.stringify(issues));
+  assert.ok(issues.includes('같은 말끝이 연달아 반복돼요. 문장 끝맺음을 자연스럽게 섞어 주세요'), JSON.stringify(issues));
+  assert.ok(issues.includes('AI 설명서 같은 말투를 빼고 사람이 말하듯 자연스럽게 고치세요'), JSON.stringify(issues));
+
+  // 자연스러운 본문은 통과
+  const clean = {
+    hook: '설거지는 매일 쌓이는데 식기세척기 놓을 자리가 없어서 고민이었어요. 🍳',
+    empathy: '주방이 좁으면 식기세척기는 엄두도 안 나죠.',
+    intro: '이 미니 식기세척기는 1~2인 가구 주방에 맞는 3인용 세척 공간을 담았어요.',
+    features: ['작은 크기라 조리대 한쪽에도 자리를 잡아요.', '전원만 꽂으면 설치가 끝나요.'],
+    checklist: ['3인용 세척', '간편 설치', '작은 크기'],
+    closing: '주방이 좁아 늘 고민이었다면 한번 살펴보세요.',
+    hashtags: ['식기세척기'], reel_title: '',
+  };
+  assert.deepEqual(igcaption.checkParts(clean, { actuallyUsed: false, s }), []);
+
+  // 잖아요 없이 같은 말끝(~해요)만 연달아 반복해도 잡는다
+  const same = { ...clean, features: ['작은 크기라 조리대 한쪽에 딱 들어가서 편해요.', '전원만 꽂으면 설치가 간단해요.'] };
+  const sameIssues = igcaption.checkParts(same, { actuallyUsed: false, s });
+  assert.ok(sameIssues.includes('같은 말끝이 연달아 반복돼요. 문장 끝맺음을 자연스럽게 섞어 주세요'), JSON.stringify(sameIssues));
+  assert.ok(!sameIssues.some((x) => x.includes('"~잖아요" 같은 표현이 반복돼요')), JSON.stringify(sameIssues));
+
+  // 스레드·페이스북 본문 검사(humanize.detect)도 같은 문제를 잡는다
+  const d = humanize.detect('설거지는 매일 쌓이는데 자리가 없잖아요. 🍳\n타공이 필요하면 시작도 전에 포기하게 되잖아요.');
+  assert.ok(d.issues.some((i) => i.code === 'AI_REPEAT_ENDING' && /"~잖아요" 같은 표현이 반복돼요/.test(i.message)), JSON.stringify(d.issues));
+  assert.ok(d.issues.some((i) => i.code === 'AI_REPEAT_ENDING' && /같은 말끝이 연달아 반복돼요/.test(i.message)), JSON.stringify(d.issues));
+  const d2 = humanize.detect('이 제품은 주방에 놓고 사용할 수 있어요.');
+  assert.ok(d2.issues.some((i) => i.code === 'AI_CATALOG'), JSON.stringify(d2.issues));
+});

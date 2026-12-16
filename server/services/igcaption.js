@@ -293,7 +293,10 @@ function normalize(j) {
 /** 지켜야 할 것 검사: 고정 문구와 겹치는 DM·댓글 유도 중복, 링크, 써 보지 않은 경험, 예시 문장 베끼기, 과장 */
 function checkParts(parts, { actuallyUsed, s }) {
   const writer = require('./writer');
+  const humanize = require('./humanize');
   const body = [parts.hook, parts.empathy, parts.intro, ...parts.features, ...parts.checklist, parts.closing, parts.reel_title || ''].join('\n');
+  // 말끝 반복·AI 설명서 말투 검사는 실제 본문 문장만 (체크리스트 명사형·영상 타이틀 제외)
+  const spoken = [parts.hook, parts.empathy, parts.intro, ...(parts.features || []), parts.closing].join('\n');
   const issues = [];
   if (!parts.hook) issues.push('첫 줄이 비어 있어요');
   // 첫 줄 끝 이모지 1개 (2026-12-16): 없으면 붙이고(assemble), 이렇게 모델에게도 한 번 더 알려 준다
@@ -309,6 +312,7 @@ function checkParts(parts, { actuallyUsed, s }) {
   }
   const copied = EXAMPLE_SENTENCES.filter((x) => body.includes(x));
   if (copied.length) issues.push('예시 문장을 그대로 쓰지 마세요');
+  for (const it of humanize.speechIssues(spoken)) issues.push(it.message);
   return issues;
 }
 
@@ -354,13 +358,18 @@ async function generate(ownerId, productId, { account_id, actually_used = false,
     USER_EXAMPLE,
     '',
     '- hook: 더보기 전에 보이는 첫 줄 1~2문장. "~했을 뿐인데 ~가 이렇게 달라지네요"처럼 작은 변화·전후 대비로 궁금하게, 맨 끝에 이모지 1개 (상품·쓰임새에 어울리는 것).',
-    '- empathy: 누구나 겪는 불편 2줄 ("~잖아요"로 공감), 끝에 이모지 1개.',
+    '- empathy: 생활 속 불편을 사람 말투로 1~2줄, 끝에 이모지 1개. 같은 어미("~잖아요"·"~거든요"·"~있어요"·"~해요" 등)를 연달아 쓰지 않기.',
     '- intro: "이 ○○는" 으로 시작해 무엇을 해 주는지 1~2줄.',
     '- features: 쓰임새·구조·장점 문단 2~4개. 문단마다 1~2줄, 줄바꿈은 \\n, 문단 끝에 어울리는 이모지 0~1개.',
     '- checklist: 핵심 장점 4~5개, 각 20자 이내 명사형 (✅ 기호는 서버가 붙임).',
     '- closing: "~고민이었다면 ~눈여겨보셔도 좋겠어요"처럼 권유가 아닌 공감형 마무리 1~2줄, 이모지 1개.',
     `- hashtags: 상품·쓰임새 해시태그 ${MAX_TAGS}개 이하 (# 없이 단어만, 띄어쓰기 없이).`,
     '- reel_titles: 영상 위에 계속 띄울 타이틀 후보 3개 [{ text, type }] — 아래 [영상 타이틀] 규칙대로, hook 문장을 그대로 쓰지 않기.',
+    '',
+    '[사람이 쓴 것처럼 자연스럽게]',
+    '- "~잖아요"는 글 전체에서 최대 1번만 쓰거나 아예 쓰지 않기 (두 줄 연속 금지).',
+    '- 앞뒤 문장·줄의 끝맺음이 같은 어미(~잖아요·~거든요·~있어요·~해요·~돼요·~네요·~고요)로 연달아 반복되지 않게 자연스럽게 변주하기.',
+    '- "~만들어 주는 제품이에요"·"~하는 제품이에요"·"~사용할 수 있어요"·"~부담이 덜하고요" 같은 AI 상품 설명서·요약투 금지. 사람이 직접 소개하듯 담백하고 자연스러운 구어체로 쓰기.',
     '',
     actually_used ? '[작성자가 실제로 써 봤어요] 겪은 일을 1인칭으로 써도 돼요. 기간·횟수 같은 숫자는 [꼭 강조할 포인트]에 적힌 것만.'
       : '[작성자는 아직 안 써 봤어요 — 공정위 추천·보증 심사지침] "써 보니"·"샀는데"·"사용해 보니"·"우리 집에 두니" 처럼 써 본 경험으로 쓰지 말고, 상품 설명·쓰임새 소개로만.',

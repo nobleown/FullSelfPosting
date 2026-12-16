@@ -1741,15 +1741,23 @@ async function stepWrite(env) {
   const accLabel = (() => { const a = env.accounts.find((x) => x.id === preview.account_id); return a ? (a.label || `@${a.username}`) : null; })();
   const d = p().draft || {};
   let useReviews = !!p().options?.use_reviews;
-  const st = { style: d.style || persona.style, tpl: d.comment_template || persona.comment_template };
+  const st = { style: d.style || persona.style, tpl: d.comment_template || persona.comment_template, mode: persona.mode === 'custom' ? 'custom' : 'auto' };
+  const autoMode = st.mode === 'auto';
   let validation = d.validation || null;
   gate.ok = () => validation?.ok;
   gate.msg = '본문을 만들고 검사를 통과해야 발행으로 넘어갈 수 있어요.';
   const chips = (name, opts, cur) => opts.map((v) => `<button type="button" class="pchip ${cur === v ? 'on' : ''}" data-p="${name}" data-v="${esc(v)}">${cur === v ? '✓ ' : ''}${esc(v)}</button>`).join('');
   body.innerHTML = `
     ${!p().affiliate?.shorten_url ? '<div class="alert bad" style="margin-bottom:12px"><b>파트너스 링크가 없어요.</b>쿠팡 매칭 단계에서 동일 상품을 선택하세요.</div>' : ''}
-    <div class="card"><div class="card-head"><div><h2>계정 글쓰기 페르소나${accLabel ? ` · ${esc(accLabel)}` : ''}</h2><div class="hint">${accLabel ? (hasAccPersona ? '이 계정에 저장된 말투예요. 위에서 작성 계정을 바꾸면 그 계정의 말투로 바뀌어요.' : '이 계정은 아직 따로 정한 말투가 없어 회원 기본 말투를 보여줘요. 저장하면 이 계정 전용 말투가 돼요.') : '저장하면 다음 글부터 자동 적용돼요.'}</div></div><button class="btn sm" id="savePersona">이 계정에 저장</button></div>
-      <div class="stack" id="persona">
+    <div class="card"><div class="card-head"><div><h2>계정 글쓰기 페르소나${accLabel ? ` · ${esc(accLabel)}` : ''}</h2><div class="hint">${accLabel ? (hasAccPersona ? '이 계정에 저장된 페르소나예요. 위에서 작성 계정을 바꾸면 그 계정의 페르소나로 바뀌어요.' : '이 계정은 아직 따로 정한 페르소나가 없어 회원 기본을 보여줘요. 저장하면 이 계정 전용이 돼요.') : '저장하면 다음 글부터 자동 적용돼요.'}</div></div><button class="btn sm" id="savePersona">이 계정에 저장</button></div>
+      <div class="field" style="margin-bottom:4px"><label>캐릭터·말투 방식</label>
+        <div class="row" style="gap:6px">
+          <button type="button" class="pchip ${st.mode === 'auto' ? 'on' : ''}" data-pm="auto">${st.mode === 'auto' ? '✓ ' : ''}🤖 AI 완전자동</button>
+          <button type="button" class="pchip ${st.mode === 'custom' ? 'on' : ''}" data-pm="custom">${st.mode === 'custom' ? '✓ ' : ''}🎭 캐릭터 설정</button>
+        </div>
+        <div class="hint" style="margin-top:6px" id="pmHint">${st.mode === 'auto' ? 'AI가 시간대·트렌드에 맞춰 반응이 가장 잘 나오는 캐릭터와 말투를 자동으로 골라 써요.' : '아래에 고른 캐릭터·말투를 그대로 써요.'}</div>
+      </div>
+      <div class="stack" id="persona" style="${autoMode ? 'display:none' : ''}">
         <div><div class="hint">연령</div><div class="chips">${chips('age', ['20대', '30대', '40대 초반', '40대 후반', '50대+', '무관'], persona.age)}</div></div>
         <div><div class="hint">성별</div><div class="chips">${chips('gender', ['남자', '여자', '무관'], persona.gender)}</div></div>
         <div><div class="hint">직업</div><div class="chips">${chips('job', ['직장인', '자영업', '사업', '주부', '학생', '무관'], persona.job)}</div></div>
@@ -1772,7 +1780,16 @@ async function stepWrite(env) {
       <textarea class="input" id="cmt" style="min-height:120px;margin-top:10px">${esc(d.comment_text || '')}</textarea>
       <div id="val" style="margin-top:10px"></div></div>`;
   const post = body.querySelector('#post'); const cmt = body.querySelector('#cmt');
-  const personaVal = () => Object.fromEntries([...body.querySelectorAll('#persona .pchip.on')].map((b) => [b.dataset.p, b.dataset.v]));
+  const personaVal = () => ({ ...Object.fromEntries([...body.querySelectorAll('#persona .pchip.on')].map((b) => [b.dataset.p, b.dataset.v])), mode: st.mode });
+  // 캐릭터·말투 방식: AI 완전자동(디폴트)이면 캐릭터 칩을 접고, 캐릭터 설정을 누를 때만 펼침
+  body.querySelectorAll('[data-pm]').forEach((b) => {
+    b.onclick = () => {
+      st.mode = b.dataset.pm === 'custom' ? 'custom' : 'auto';
+      body.querySelectorAll('[data-pm]').forEach((x) => { x.classList.toggle('on', x === b); x.textContent = `${x === b ? '✓ ' : ''}${x.dataset.pm === 'custom' ? '🎭 캐릭터 설정' : '🤖 AI 완전자동'}`; });
+      body.querySelector('#persona').style.display = st.mode === 'custom' ? '' : 'none';
+      body.querySelector('#pmHint').textContent = st.mode === 'auto' ? 'AI가 시간대·트렌드에 맞춰 반응이 가장 잘 나오는 캐릭터와 말투를 자동으로 골라 써요.' : '아래에 고른 캐릭터·말투를 그대로 써요.';
+    };
+  });
   // 본문 기준: 2~4줄(최대 4줄) · 첫 줄 다음 빈 줄 1개까지 · 공백 포함 100자 이내(줄바꿈 제외, 광고 고지 줄 제외)
   const shape = { min: d.shape?.minLines || 2, max: d.shape?.maxLines || 4, chars: d.shape?.max || 100 };
   const disc = (t) => /파트너스 활동|수수료를 제공|^#광고$|AI로 연출|^https?:\/\//.test(t);

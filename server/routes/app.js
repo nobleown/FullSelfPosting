@@ -701,7 +701,7 @@ r.put('/persona', a(async (req, res) => {
   const b = req.body || {};
   // 계정을 지정하면 그 계정의 말투로 저장 (글 스타일·댓글 양식은 회원 기본에 저장)
   if (b.account_id) {
-    await accounts.update(uid(req), int(b.account_id), { persona: { age: b.age, gender: b.gender, job: b.job, tone: b.tone, style: b.style } });
+    await accounts.update(uid(req), int(b.account_id), { persona: { age: b.age, gender: b.gender, job: b.job, tone: b.tone, style: b.style, mode: b.mode } });
     const base = writer.getPersona(uid(req));
     writer.savePersona(uid(req), { ...base, style: b.style || base.style, comment_template: b.comment_template || base.comment_template });
     return res.json({ persona: { ...writer.getPersona(uid(req)), ...(accounts.personaOf(uid(req), int(b.account_id)) || {}) }, account_persona: true });

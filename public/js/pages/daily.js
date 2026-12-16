@@ -43,11 +43,13 @@ export async function render({ el, setTitle }) {
   }
 
   function schCard(s) {
+    const auto = s.persona_mode !== 'custom';
     return `<div class="acc-row" data-sch="${s.id}" style="flex-direction:column;gap:6px">
-      <div class="row between" style="width:100%"><div class="row" style="gap:6px"><b>${esc(s.name || accName(s))}</b>${s.name ? `<span class="faint">${esc(accName(s))}</span>` : ''}</div>
+      <div class="row between" style="width:100%"><div class="row" style="gap:6px"><b>${esc(s.name || accName(s))}</b>${s.name ? `<span class="faint">${esc(accName(s))}</span>` : ''}
+        <span class="badge ${auto ? 'brand' : ''}">${auto ? '🤖 AI 완전자동' : '🎭 캐릭터 설정'}</span></div>
         ${s.enabled ? '<span class="badge ok">켜짐</span>' : '<span class="badge">꺼짐</span>'}</div>
-      <div class="hint">${s.days.map((d) => DAYS[d]).join('·')}요일 · ${s.times.join(', ')}${s.jitter_min ? ` (±${s.jitter_min}분)` : ''} · ${TONE_LABEL[s.tone] || s.tone} · ${s.mode === 'review' ? '승인 후 발행' : '자동 발행'}</div>
-      ${s.persona ? `<div class="hint">캐릭터: ${esc(s.persona)}</div>` : ''}
+      <div class="hint">${s.days.map((d) => DAYS[d]).join('·')}요일 · ${s.times.join(', ')}${s.jitter_min ? ` (±${s.jitter_min}분)` : ''} · ${auto ? 'AI가 시간대·트렌드에 맞춰 화자·말투를 골라요' : TONE_LABEL[s.tone] || s.tone} · ${s.mode === 'review' ? '승인 후 발행' : '자동 발행'}</div>
+      ${!auto && s.persona ? `<div class="hint">캐릭터: ${esc(s.persona)}</div>` : ''}
       ${s.topics.length ? `<div class="chips">${s.topics.slice(0, 8).map((t) => `<span class="badge">${esc(t)}</span>`).join('')}${s.topics.length > 8 ? `<span class="faint">+${s.topics.length - 8}</span>` : ''}</div>` : ''}
       <div class="row" style="gap:6px"><button type="button" class="btn sm" data-a="edit">수정</button><button type="button" class="btn sm" data-a="toggle">${s.enabled ? '끄기' : '켜기'}</button>
         <button type="button" class="btn sm" data-a="preview" data-busy="쓰는 중…">지금 한 편 써보기</button><span class="spacer"></span><button type="button" class="btn sm ghost danger" data-a="del">삭제</button></div>
@@ -101,7 +103,8 @@ export async function render({ el, setTitle }) {
   }
 
   function editSchedule(s) {
-    const v = s || { account_id: (data.accounts.find((a) => a.is_default) || data.accounts[0]).id, days: [1, 2, 3, 4, 5], times: ['08:30', '21:00'], jitter_min: 15, tone: 'casual', mode: 'auto', topics: [], persona: '', name: '', enabled: true };
+    const v = s || { account_id: (data.accounts.find((a) => a.is_default) || data.accounts[0]).id, days: [1, 2, 3, 4, 5], times: ['08:30', '21:00'], jitter_min: 15, tone: 'casual', mode: 'auto', persona_mode: 'auto', topics: [], persona: '', name: '', enabled: true };
+    const auto = v.persona_mode !== 'custom';
     const m = modal(`
       <h2 style="margin:0 0 4px">${s ? '스케줄 수정' : '새 일상글 스케줄'}</h2>
       <p class="hint" style="margin:0 0 14px">계정마다 따로 만들 수 있어요. 시간은 한국 시간이에요.</p>
@@ -113,25 +116,45 @@ export async function render({ el, setTitle }) {
           <div class="field"><label>시간 (쉼표로 여러 개, 하루 최대 4번)</label><input class="input" name="times" value="${esc(v.times.join(', '))}" placeholder="08:30, 21:00"></div>
           <div class="field"><label>시간 흔들기</label><select class="input" name="jitter_min">${[0, 10, 15, 30].map((j) => `<option value="${j}" ${Number(v.jitter_min) === j ? 'selected' : ''}>${j ? `±${j}분` : '정확히 그 시간'}</option>`).join('')}</select></div>
         </div>
-        <div class="field"><label>계정 캐릭터 (선택)</label><input class="input" name="persona" maxlength="200" value="${esc(v.persona || '')}" placeholder="예: 30대 자취 직장인, 살림·요리에 관심 많음"></div>
-        <div class="field"><label>주제 (쉼표·줄바꿈으로 구분, 비우면 기본 주제)</label><textarea class="input" name="topics" rows="2" placeholder="${esc(data.default_topics.join(', '))}">${esc((v.topics || []).join(', '))}</textarea></div>
-        <div class="grid grid-2">
-          <div class="field"><label>말투</label><select class="input" name="tone">${Object.entries(TONE_LABEL).map(([k, l]) => `<option value="${k}" ${v.tone === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
-          <div class="field"><label>발행 방식</label><select class="input" name="mode"><option value="auto" ${v.mode === 'auto' ? 'selected' : ''}>자동 발행 (써서 바로 올림)</option><option value="review" ${v.mode === 'review' ? 'selected' : ''}>승인 후 발행 (하루 전에 써두고 승인한 글만)</option></select></div>
+        <div class="field"><label>캐릭터·말투 방식</label>
+          <input type="hidden" name="persona_mode" value="${auto ? 'auto' : 'custom'}">
+          <div class="row" style="gap:6px">
+            <button type="button" class="pchip ${auto ? 'on' : ''}" data-pm="auto">${auto ? '✓ ' : ''}🤖 AI 완전자동</button>
+            <button type="button" class="pchip ${auto ? '' : 'on'}" data-pm="custom">${auto ? '' : '✓ '}🎭 캐릭터 설정</button>
+          </div>
+          <div class="hint" style="margin-top:6px" id="pmHint">${auto ? 'AI가 시간대·트렌드에 맞춰 반응이 가장 잘 나오는 캐릭터와 말투를 자동으로 골라 써요.' : '아래에 적은 캐릭터·말투를 매번 그대로 써요.'}</div>
         </div>
+        <div id="customBox" class="stack" style="gap:12px;${auto ? 'display:none' : ''}">
+          <div class="field"><label>계정 캐릭터 (선택)</label><input class="input" name="persona" maxlength="200" value="${esc(v.persona || '')}" placeholder="예: 30대 자취 직장인, 살림·요리에 관심 많음"></div>
+          <div class="field"><label>말투</label><select class="input" name="tone">${Object.entries(TONE_LABEL).map(([k, l]) => `<option value="${k}" ${v.tone === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+        </div>
+        <div class="field"><label>주제 (쉼표·줄바꿈으로 구분, 비우면 기본 주제)</label><textarea class="input" name="topics" rows="2" placeholder="${esc(data.default_topics.join(', '))}">${esc((v.topics || []).join(', '))}</textarea></div>
+        <div class="field"><label>발행 방식</label><select class="input" name="mode"><option value="auto" ${v.mode === 'auto' ? 'selected' : ''}>자동 발행 (써서 바로 올림)</option><option value="review" ${v.mode === 'review' ? 'selected' : ''}>승인 후 발행 (하루 전에 써두고 승인한 글만)</option></select></div>
         <label class="row" style="gap:8px"><input type="checkbox" name="enabled" ${v.enabled ? 'checked' : ''}> 스케줄 켜기</label>
-        <p class="hint" style="margin:0">글 형식(공감 한 줄·가벼운 질문·짧은 에피소드·생활 팁·오늘의 기분·취향 토크·소소한 행복)과 주제는 최근 글과 겹치지 않게 돌아가며 써요. "좋아요 눌러줘·맞팔" 같은 반응 요청 문구는 노출이 줄어서 쓰지 않아요. 글 1편 비용은 약 10~30원이에요.</p>
+        <p class="hint" style="margin:0">글 형식(공감 저격 한 줄·밸런스 게임·웃픈 반전·저장각 꿀팁·세대·취향 투표·역추천 요청·소비 공감·소소한 행복 등)과 주제는 최근 글과 겹치지 않게 돌아가며 써요. 첫 줄은 일기처럼 시작하지 않고 공감·궁금증·반전으로 시작해요. "좋아요 눌러줘·맞팔" 같은 반응 요청 문구는 노출이 줄어서 쓰지 않아요. 글 1편 비용은 약 10~30원이에요.</p>
         <div class="fout"></div>
         <div class="row" style="justify-content:flex-end"><button type="button" class="btn" data-close>취소</button><button class="btn primary" data-busy="저장 중…">저장</button></div>
       </form>`, { wide: true });
     const form = m.el.querySelector('form');
+    const pmInput = form.querySelector('[name=persona_mode]');
+    const customBox = form.querySelector('#customBox');
+    const pmHint = form.querySelector('#pmHint');
+    form.querySelectorAll('[data-pm]').forEach((b) => {
+      b.onclick = () => {
+        const mode = b.dataset.pm === 'custom' ? 'custom' : 'auto';
+        pmInput.value = mode;
+        form.querySelectorAll('[data-pm]').forEach((x) => { x.classList.toggle('on', x === b); x.textContent = `${x === b ? '✓ ' : ''}${x.dataset.pm === 'custom' ? '🎭 캐릭터 설정' : '🤖 AI 완전자동'}`; });
+        customBox.style.display = mode === 'custom' ? '' : 'none';
+        pmHint.textContent = mode === 'custom' ? '아래에 적은 캐릭터·말투를 매번 그대로 써요.' : 'AI가 시간대·트렌드에 맞춰 반응이 가장 잘 나오는 캐릭터와 말투를 자동으로 골라 써요.';
+      };
+    });
     form.onsubmit = (e) => {
       e.preventDefault();
       const fd = new FormData(form);
       const body = {
         account_id: Number(fd.get('account_id')), name: fd.get('name'), days: fd.getAll('days').map(Number),
         times: String(fd.get('times') || '').split(/[,\s]+/).filter(Boolean).map((t) => (/^\d:\d\d$/.test(t) ? `0${t}` : t)),
-        jitter_min: Number(fd.get('jitter_min')), persona: fd.get('persona'), topics: fd.get('topics'), tone: fd.get('tone'), mode: fd.get('mode'), enabled: !!fd.get('enabled'),
+        jitter_min: Number(fd.get('jitter_min')), persona: fd.get('persona'), topics: fd.get('topics'), tone: fd.get('tone'), mode: fd.get('mode'), persona_mode: fd.get('persona_mode'), enabled: !!fd.get('enabled'),
       };
       busy(e.submitter, async () => {
         try {

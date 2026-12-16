@@ -149,7 +149,9 @@ async function update(ownerId, id, { label, memo, persona, is_default, access_to
   if (memo !== undefined) patchRow(id, { memo: String(memo || '').trim().slice(0, 200) || null });
   if (persona !== undefined) {
     const P = persona && typeof persona === 'object' ? persona : null;
-    const clean = P ? Object.fromEntries(Object.entries({ age: P.age, gender: P.gender, job: P.job, tone: P.tone, style: P.style }).filter(([, v]) => typeof v === 'string' && v.trim()).map(([k, v]) => [k, v.trim().slice(0, 30)])) : null;
+    const clean = P ? Object.fromEntries(Object.entries({ age: P.age, gender: P.gender, job: P.job, tone: P.tone, style: P.style, mode: P.mode }).filter(([, v]) => typeof v === 'string' && v.trim()).map(([k, v]) => [k, v.trim().slice(0, 30)])) : null;
+    // 화자·말투 방식: 'custom' 일 때만 저장한 캐릭터를 쓰고 그 밖에는 AI 완전자동
+    if (clean && clean.mode) clean.mode = clean.mode === 'custom' ? 'custom' : 'auto';
     patchRow(id, { persona: clean && Object.keys(clean).length ? db.S(clean) : null });
   }
   if (access_token) {

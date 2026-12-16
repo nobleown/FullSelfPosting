@@ -2,6 +2,13 @@ import { api, esc, linkNoText, dt, errorBox, busy, toast, statusBadge, confirmBo
 
 const PERSONA_OPTS = { age: ['20대', '30대', '40대 초반', '40대 후반', '50대+', '무관'], gender: ['남자', '여자', '무관'], job: ['직장인', '자영업', '사업', '주부', '학생', '무관'], tone: ['스레드 썰체', '발랄한 해요체', '친근한 반말', '다정한 존댓말', '담백한 정보체', '유머러스'] };
 const PERSONA_LABEL = { age: '연령', gender: '성별', job: '직업', tone: '말투' };
+/** 화자·말투 방식: auto(디폴트, AI가 고름) / custom(저장한 캐릭터) */
+const personaModeOf = (p) => (p && p.mode === 'custom' ? 'custom' : 'auto');
+const personaSummary = (p) => {
+  if (!p) return '';
+  const vals = ['age', 'gender', 'job', 'tone'].map((k) => p[k]).filter(Boolean);
+  return personaModeOf(p) === 'custom' ? `🎭 캐릭터 설정${vals.length ? ` · ${vals.join(' · ')}` : ''}` : '🤖 AI 완전자동';
+};
 
 const FIELD_LABEL = { api_key: 'API Key', access_token: 'Access Token (장기 토큰)', user_id: 'Threads 사용자 ID', access_key: 'Access Key', secret_key: 'Secret Key', channel_id: '채널 아이디 (선택)' };
 /** 비밀값이 아닌 선택 항목: 지금 값을 그대로 보여주고, 지우고 저장하면 뺀다 */
@@ -200,7 +207,7 @@ export async function render({ el, setTitle, user, query }) {
           <div style="min-width:0;flex:1">
             <div class="row" style="gap:6px"><b>${esc(x.display)}</b>${x.label && x.username ? `<span class="faint">@${esc(x.username)}</span>` : ''}${x.is_default ? '<span class="badge brand">⭐ 기본</span>' : ''}${statusBadge(x.status, STATUS_LABEL[x.status] || x.status)}</div>
             <div class="hint">${x.last_tested_at ? `확인 ${dt(x.last_tested_at)}` : '연결 테스트 필요'}${x.token_expires_at ? ` · 토큰 만료 ${dt(x.token_expires_at)} (자동 갱신)` : ''} · 토큰 ${esc(x.masked_token || '')}${{ granted: ' · 조회수·반응 권한 있음', missing_permission: ' · <b style="color:#b45309">조회수·반응 권한 없음</b>', token_error: ' · <b style="color:#b45309">토큰 오류</b>' }[x.insights] || ''}</div>
-            ${x.persona ? `<div class="hint">말투: ${esc(Object.values(x.persona).join(' · '))}</div>` : ''}${x.memo ? `<div class="hint">메모: ${esc(x.memo)}</div>` : ''}
+            ${x.persona ? `<div class="hint">글쓰기 페르소나: ${esc(personaSummary(x.persona))}</div>` : ''}${x.memo ? `<div class="hint">메모: ${esc(x.memo)}</div>` : ''}
             ${x.last_error_message ? `<div class="hint" style="color:var(--bad)">${esc(x.last_error_message)}</div>` : ''}
             <div class="row" style="gap:6px;margin-top:6px">
               ${x.is_default ? '' : '<button type="button" class="btn sm" data-a="default">기본으로</button>'}
@@ -258,22 +265,43 @@ export async function render({ el, setTitle, user, query }) {
   }
   function editAccount(x) {
     const per = x.persona || {};
+    const mode = personaModeOf(per);
     const sel = (k) => `<div class="field"><label>${PERSONA_LABEL[k]}</label><select class="input" name="p_${k}"><option value="">회원 기본 사용</option>${PERSONA_OPTS[k].map((o) => `<option ${per[k] === o ? 'selected' : ''}>${o}</option>`).join('')}</select></div>`;
     const m = modal(`<h2 style="margin:0 0 4px">계정 수정 · ${esc(x.username ? `@${x.username}` : x.display)}</h2>
-      <p class="hint" style="margin:0 0 14px">이 계정으로 쇼핑글을 쓸 때 아래 말투가 적용돼요. 비워 두면 회원 기본 페르소나를 써요.</p>
+      <p class="hint" style="margin:0 0 14px">이 계정으로 쇼핑글을 쓸 때 적용되는 화자·말투예요. 비워 두면 회원 기본 페르소나를 써요.</p>
       <form class="stack" style="gap:12px">
         <div class="grid grid-2"><div class="field"><label>계정 이름</label><input class="input" name="label" maxlength="40" value="${esc(x.label || '')}" placeholder="${esc(x.username ? `@${x.username}` : '')}"></div>
           <div class="field"><label>메모 (선택)</label><input class="input" name="memo" maxlength="200" value="${esc(x.memo || '')}" placeholder="예: 주방·살림 위주"></div></div>
-        <div><b>글쓰기 페르소나</b><div class="grid grid-2" style="margin-top:6px">${['age', 'gender', 'job', 'tone'].map(sel).join('')}</div></div>
+        <div><b>글쓰기 페르소나</b>
+          <input type="hidden" name="p_mode" value="${mode}">
+          <div class="row" style="gap:6px;margin-top:6px">
+            <button type="button" class="pchip ${mode === 'auto' ? 'on' : ''}" data-pm="auto">${mode === 'auto' ? '✓ ' : ''}🤖 AI 완전자동</button>
+            <button type="button" class="pchip ${mode === 'custom' ? 'on' : ''}" data-pm="custom">${mode === 'custom' ? '✓ ' : ''}🎭 캐릭터 설정</button>
+          </div>
+          <div class="hint" style="margin-top:6px" id="pmHint">${mode === 'auto' ? 'AI가 상품·타깃·최신 트렌드에 맞춰 반응이 가장 잘 나오는 캐릭터와 말투를 자동으로 골라 써요.' : '아래에 고른 캐릭터·말투를 그대로 써요.'}</div>
+          <div class="grid grid-2" id="pmFields" style="margin-top:6px;${mode === 'custom' ? '' : 'display:none'}">${['age', 'gender', 'job', 'tone'].map(sel).join('')}</div>
+        </div>
         <div class="field"><label>토큰 교체 (선택 · 같은 계정의 새 토큰)</label><input ${SECRET} name="access_token" placeholder="${esc(x.masked_token || '')} (바꿀 때만 입력)"></div>
         <div class="fout"></div>
         <div class="row" style="justify-content:flex-end"><button type="button" class="btn" data-close>취소</button><button class="btn primary" data-busy="저장 중…">저장</button></div>
       </form>`, { wide: true });
     const form = m.el.querySelector('form');
+    const pmInput = form.querySelector('[name=p_mode]');
+    const pmFields = form.querySelector('#pmFields');
+    const pmHint = form.querySelector('#pmHint');
+    form.querySelectorAll('[data-pm]').forEach((b) => {
+      b.onclick = () => {
+        const next = b.dataset.pm === 'custom' ? 'custom' : 'auto';
+        pmInput.value = next;
+        form.querySelectorAll('[data-pm]').forEach((y) => { y.classList.toggle('on', y === b); y.textContent = `${y === b ? '✓ ' : ''}${y.dataset.pm === 'custom' ? '🎭 캐릭터 설정' : '🤖 AI 완전자동'}`; });
+        pmFields.style.display = next === 'custom' ? '' : 'none';
+        pmHint.textContent = next === 'custom' ? '아래에 고른 캐릭터·말투를 그대로 써요.' : 'AI가 상품·타깃·최신 트렌드에 맞춰 반응이 가장 잘 나오는 캐릭터와 말투를 자동으로 골라 써요.';
+      };
+    });
     form.onsubmit = (e) => {
       e.preventDefault();
       const fd = new FormData(form);
-      const body = { label: fd.get('label'), memo: fd.get('memo'), persona: Object.fromEntries(['age', 'gender', 'job', 'tone'].map((k) => [k, fd.get(`p_${k}`)]).filter(([, v]) => v)) };
+      const body = { label: fd.get('label'), memo: fd.get('memo'), persona: { ...Object.fromEntries(['age', 'gender', 'job', 'tone'].map((k) => [k, fd.get(`p_${k}`)]).filter(([, v]) => v)), mode: fd.get('p_mode') } };
       if (fd.get('access_token')) body.access_token = fd.get('access_token');
       busy(e.submitter, async () => {
         try {

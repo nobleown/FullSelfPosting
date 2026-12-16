@@ -221,7 +221,11 @@ async function prepare({ hours = 6, limit = 1 } = {}) {
     }
     let b = null;
     try { b = await require('./bgm').ensure(j, v ? { id: v.id } : video); } catch (e) { logError(j.owner_id, 'publish', e, { publication_id: j.id, step: 'bgm' }); }
-    if (v?.made || b?.made) made++;
+    // 게시 정각의 Threads·Facebook 인코딩(thumb_sec 앞프레임 사본)도 미리 만들어 둔다
+    const base = b ? { id: b.id } : v ? { id: v.id } : video;
+    let lead = null;
+    try { lead = await require('./thumblead').ensureInfo(j, base, video); } catch (e) { logError(j.owner_id, 'publish', e, { publication_id: j.id, step: 'thumb_lead' }); }
+    if (v?.made || b?.made || lead?.made) made++;
   }
   return made;
 }

@@ -663,10 +663,11 @@ async function tick() {
   ticking = true;
   try {
     const due = db.all(`SELECT id FROM publication_jobs WHERE publication_status IN ('scheduled','publishing','waiting_media') AND scheduled_at <= ? AND (lock_until IS NULL OR lock_until < ?) ORDER BY scheduled_at LIMIT 5`, db.now(), db.now());
-    for (const { id } of due) {
+    // 예약 여러 건을 동시에 진행 (한 건의 인코딩·업로드·대기가 다른 건을 막지 않게)
+    await Promise.allSettled(due.map(async ({ id }) => {
       db.run('UPDATE publication_jobs SET lock_until = ? WHERE id = ?', new Date(Date.now() + 3 * 60000).toISOString(), id);
       try { await process(id); } finally { db.run('UPDATE publication_jobs SET lock_until = NULL WHERE id = ?', id); }
-    }
+    }));
   } finally {
     ticking = false;
   }

@@ -89,11 +89,19 @@ function markAudio(asset, state) {
   return asset;
 }
 
+const silentInflight = new Map(); // 같은 영상을 두 플랫폼이 동시에 무음 변환하지 않게 (인코딩 한 번)
 /**
  * 이미 저장된 영상을 무음 영상으로 바꾼다 (예전에 올린 영상: 게시 직전·일괄 변환). 바꿨으면 true.
  * encode=false 면 화면을 다시 인코딩해야 하는 파일은 바꾸지 않고 실패 (일괄 변환은 가볍게만)
  */
-async function ensureSilent(assetId, { encode = true } = {}) {
+function ensureSilent(assetId, opts = {}) {
+  const key = `${assetId}:${opts.encode === false ? 0 : 1}`;
+  if (silentInflight.has(key)) return silentInflight.get(key);
+  const p = ensureSilentNow(assetId, opts).finally(() => silentInflight.delete(key));
+  silentInflight.set(key, p);
+  return p;
+}
+async function ensureSilentNow(assetId, { encode = true } = {}) {
   const a = db.one('SELECT * FROM media_assets WHERE id = ?', assetId);
   if (!a || a.asset_type !== 'video') return false;
   const file = absPath(a.storage_key);

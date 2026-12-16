@@ -202,8 +202,9 @@ async function apply(input, output, title, st = null, { width, height, hold = fa
     const plan = drawPlan(ls, st, w, h, dir, on, 0, { secs, avoid });
     const overlay = `overlay=0:0:eof_action=pass${on ? `:${on}` : ''}`;
     const graph = `${plan.glowSrc}[g];[0:v]setpts=PTS-STARTPTS[b];[b][g]${overlay},${plan.main.join(',')},format=yuv420p[v]`;
-    await ffmpeg.ff(['-i', input, '-filter_complex', graph, '-map', '[v]', '-map', '0:a?',
-      '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-threads', '2', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '96k', ...tag, '-movflags', '+faststart', output], { timeoutMs: 300000 });
+    // 메모리 512MB 서버(CPU 16코어 노출): 스레드·필터 스레드를 1로, x264 도 짧은 미리보기로 묶는다 (ffmpeg.silentAudio·linkimport 와 같은 기준)
+    await ffmpeg.ff(['-threads', '1', '-i', input, '-filter_threads', '1', '-filter_complex_threads', '1', '-filter_complex', graph, '-map', '[v]', '-map', '0:a?',
+      '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-threads', '1', '-x264-params', 'rc-lookahead=5:mbtree=0:sync-lookahead=0', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '96k', ...tag, '-movflags', '+faststart', output], { timeoutMs: 300000 });
     return { text: ls.join('\n'), lines: ls, font_px: plan.lay.px, seconds: hold ? null : SECONDS, hold: !!hold, pos_used: plan.lay.pos, style: plan.sty, font: plan.font.key };
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

@@ -144,6 +144,7 @@ test('쇼핑글 페르소나: 기본이 AI 완전자동, personaPrompt 가 auto/
 test('쇼핑글 작성: auto 면 화자·말투를 AI가 고르고 말투 검사로 탈락시키지 않음, custom 은 기존 그대로', async () => {
   const mkProduct = (title) => Number(db.run("INSERT INTO products (owner_id, title, affiliate) VALUES (?, ?, ?)", U, title, JSON.stringify({ shorten_url: 'https://link.coupang.com/a/PA1', sub_id: 'testauto' })).lastInsertRowid);
   const prompts = [];
+  const polishPrompts = [];
   const mk = mockFetch([
     [/generateContent/, (u, o) => {
       const text = JSON.parse(o.body).contents[0].parts[0].text;
@@ -152,6 +153,7 @@ test('쇼핑글 작성: auto 면 화자·말투를 AI가 고르고 말투 검사
         // auto 검증용: 해요체 후보 (예전엔 고정 말투 검사에서 탈락)
         return geminiReply({ topic: '미니 가습기', candidates: [{ scene: '건조한 현관', angle: '발견', text: '현관문 열자마자 훈훈한 바람이 나와요\n무선이라 선이 없어서 훨씬 깔끔해요\n겨울에 이거 하나면 될 것 같아요', comment: '현관 추운 집이면 여기' }] });
       }
+      if (text.includes('[다듬을 후보]')) polishPrompts.push(text);
       return json(400, { error: { message: 'stop' } });
     }],
   ]);
@@ -163,6 +165,15 @@ test('쇼핑글 작성: auto 면 화자·말투를 AI가 고르고 말투 검사
     assert.ok(wp.includes('[작성자 — AI 완전자동: 고정 캐릭터 없음]') && wp.includes('AI가 직접 정해'), 'auto 지시문');
     assert.ok(!wp.includes('[말투 — 반드시 지키기'), 'auto 는 고정 말투 지시 없음');
     assert.ok(wp.includes('본문의 화자가 쓴 그 말투 그대로'), '첫 댓글도 본문 화자 말투를 이어받기');
+    // TOP 3 문체 순서 지시: 후보 1번 수다 반말체 → 후보 2번 친근한 해요체 → 후보 3번 감탄·반문 반말체
+    const i1 = wp.indexOf('후보 1번'), i2 = wp.indexOf('후보 2번'), i3 = wp.indexOf('후보 3번');
+    assert.ok(i1 >= 0 && i2 > i1 && i3 > i2 && wp.includes('수다 반말체') && wp.includes('친근한 해요체') && wp.includes('감탄·반문 반말체'), 'TOP 3 문체 순서 지시');
+    assert.ok(wp.includes('각 후보의 comment') && wp.includes('같은 문체'), '첫 댓글도 같은 문체');
+    assert.ok(wp.includes('도우인·샤오홍슈·타오바오·웨이보') && wp.includes('해외 플랫폼 이름은 본문과 첫 댓글에 절대 쓰지 말기'), '해외 플랫폼 이름 금지 지시');
+    assert.ok(wp.includes('음슴체(~함·~임·~됨)는 연속 2줄 이상 쓰지 않고'), '음슴체 남발 금지 지시');
+    assert.ok(polishPrompts.length > 0, '다듬기 프롬프트를 받음');
+    assert.ok(polishPrompts[0].includes('음슴체가 2줄 이상 겹치면') && polishPrompts[0].includes('해외 플랫폼 이름은 본문과 첫 댓글에 절대 쓰지 말고'), '다듬기 지시문');
+    assert.ok(polishPrompts[0].includes('후보별 지정 문체') && polishPrompts[0].includes('후보마다 문체가 달라도 정상'), '다듬기 문체 다양성 존중');
     assert.ok(d1.post_text.includes('훈훈한 바람'), d1.post_text);
     assert.ok(!d1.human_check.issues.some((i) => i.code === 'AI_TONE'), JSON.stringify(d1.human_check.issues));
     assert.ok((d1.candidates || []).every((c) => !c.issues.some((m) => m.includes('존댓말 문장이 섞여'))));

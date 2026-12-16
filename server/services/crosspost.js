@@ -498,10 +498,11 @@ async function tick() {
     const due = db.all(`SELECT pp.id FROM platform_posts pp JOIN publication_jobs pj ON pj.id = pp.publication_id
         WHERE pp.status IN ('scheduled','publishing','waiting_media') AND COALESCE(pp.scheduled_at, pj.scheduled_at) <= ? AND (pp.lock_until IS NULL OR pp.lock_until < ?)
         ORDER BY COALESCE(pp.scheduled_at, pj.scheduled_at) LIMIT 5`, now, now);
-    for (const { id } of due) {
+    // 인스타그램·페이스북·여러 예약을 동시에 진행 (한 플랫폼의 업로드·대기가 다른 플랫폼을 막지 않게)
+    await Promise.allSettled(due.map(async ({ id }) => {
       db.run('UPDATE platform_posts SET lock_until = ? WHERE id = ?', new Date(Date.now() + 3 * 60000).toISOString(), id);
       try { await process(id); } finally { db.run('UPDATE platform_posts SET lock_until = NULL WHERE id = ?', id); }
-    }
+    }));
   } finally { ticking = false; }
 }
 

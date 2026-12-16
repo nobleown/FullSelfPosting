@@ -39,9 +39,9 @@ const inflight = new Map();
 
 /**
  * Threads·Facebook 발행용 영상 사본. 이미 만든 것이 있으면 재사용.
- * 반환: 새 영상 소재 id (앞프레임을 붙이지 않으면 null)
+ * 반환: { id, made } (새로 만들었으면 made: true) · 앞프레임을 붙이지 않으면 null
  */
-async function ensure(job, video, original) {
+async function ensureInfo(job, video, original) {
   const want = wanted(job, original);
   if (!want) return null;
   const src = db.one('SELECT * FROM media_assets WHERE id = ? AND deleted_at IS NULL', Number(video?.id ?? video));
@@ -52,7 +52,7 @@ async function ensure(job, video, original) {
   const key = crypto.createHash('sha256').update([src.id, String(src.file_hash || ''), secKey, HOLD, V].join('|')).digest('hex').slice(0, 10);
   const tag = `소재 #${src.id}(${String(src.file_hash || '').slice(0, 8)}) ${TAG} ${key}`;
   const have = db.one("SELECT * FROM media_assets WHERE product_id IS ? AND asset_type = 'video' AND deleted_at IS NULL AND rights_note LIKE ? ORDER BY id DESC LIMIT 1", src.product_id, `${tag}%`);
-  if (have) return have.id;
+  if (have) return { id: have.id, made: false };
   if (inflight.has(tag)) return inflight.get(tag);
   const p = (async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ta-thumblead-'));
@@ -67,7 +67,7 @@ async function ensure(job, video, original) {
       });
       db.run('UPDATE media_assets SET include_in_post = 0, is_cover = 0, audio = ? WHERE id = ?', src.audio === 'bgm' ? 'bgm' : 'silent', saved.id);
       console.log(`[publish] 썸네일 앞프레임 영상 사본 #${saved.id} (소재 #${src.id}, ${made.at.toFixed(2)}초 장면 ${HOLD}초 앞고정)`);
-      return saved.id;
+      return { id: saved.id, made: true };
     } catch (e) {
       logError(job?.owner_id || src.owner_id, 'publish', e, { product_id: src.product_id, step: 'thumb_lead' });
       return null;
@@ -79,4 +79,10 @@ async function ensure(job, video, original) {
   return p;
 }
 
-module.exports = { TAG, HOLD, V, enabled, wanted, ensure };
+/** 발행용 영상 소재 id (앞프레임을 붙이지 않으면 null) — 이미 만든 사본이면 재사용 */
+async function ensure(job, video, original) {
+  const r = await ensureInfo(job, video, original);
+  return r ? r.id : null;
+}
+
+module.exports = { TAG, HOLD, V, enabled, wanted, ensure, ensureInfo };

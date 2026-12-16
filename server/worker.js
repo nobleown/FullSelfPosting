@@ -59,9 +59,14 @@ function scheduledCollect() {
  */
 async function publishTick() {
   require('./services/lag').mark('worker:publish');
-  try { await publisher.tick(); } catch (e) { logError(null, 'worker', e, { part: 'publisher' }); }
-  try { await require('./services/crosspost').tick(); } catch (e) { logError(null, 'worker', e, { part: 'crosspost' }); }
-  try { await require('./services/daily').publishDue(); } catch (e) { logError(null, 'worker', e, { part: 'daily_publish' }); }
+  // 세 플랫폼(Threads·인스타그램·페이스북)과 일상글이 서로를 기다리지 않게 병렬로 실행하고, 실패는 구간별로 기록
+  const parts = [
+    ['publisher', () => publisher.tick()],
+    ['crosspost', () => require('./services/crosspost').tick()],
+    ['daily_publish', () => require('./services/daily').publishDue()],
+  ];
+  const results = await Promise.allSettled(parts.map(([, run]) => Promise.resolve().then(run)));
+  results.forEach((r, i) => { if (r.status === 'rejected') logError(null, 'worker', r.reason, { part: parts[i][0] }); });
 }
 
 /** 오래 걸린 구간은 서버 로그에 남긴다 (제작 지연 원인 추적) */

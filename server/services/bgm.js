@@ -306,6 +306,7 @@ async function mixTo({ input, out, trackFile, duration, volume = 0.3, fadeOut = 
   return { duration: D, volume: vol, fade_out: fo, mixed_original: !!info.audible };
 }
 
+const inflight = new Map(); // 같은 사본을 두 플랫폼이 동시에 만들지 않게 (인코딩 한 번)
 /**
  * 이 영상에 BGM 을 깐 사본. (이미 만든 사본이 있으면 그것)
  * 반환 { id, track, made, volume } · BGM 을 쓰지 않으면(끔·0곡·이미지 등) null
@@ -336,24 +337,29 @@ async function ensure(job, video) {
   const tag = `소재 #${fresh.id}(${String(fresh.file_hash || '').slice(0, 8)}) ${TAG} ${key}`;
   const have = db.one("SELECT * FROM media_assets WHERE product_id IS ? AND asset_type = 'video' AND deleted_at IS NULL AND rights_note LIKE ? ORDER BY id DESC LIMIT 1", fresh.product_id, `${tag}%`);
   if (have) return { id: have.id, track: decorate(track), made: false, volume };
+  if (inflight.has(tag)) return inflight.get(tag);
 
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ta-bgm-'));
-  try {
-    const out = path.join(dir, 'bgm.mp4');
-    const mixed = await mixTo({ input: assets.absPath(fresh.storage_key), out, trackFile, duration: fresh.duration || null, volume, fadeOut });
-    const saved = await assets.saveBuffer({
-      ownerId: j.owner_id, productId: fresh.product_id, filePath: out, kind: fresh.kind || 'original_video',
-      sourceType: 'bgm_mix', sourceUrl: fresh.source_url, rights: fresh.rights_status,
-      rightsNote: `${tag} "${track.title}" (${moodLabel(track.mood)}, 볼륨 ${mixed.volume}${mixed.fade_out ? `, 끝 ${mixed.fade_out}초 페이드아웃` : ''})${fresh.rights_note ? ` (원본: ${String(fresh.rights_note).slice(0, 120)})` : ''}`,
-      aiGenerated: !!fresh.ai_generated, model: fresh.generation_model || null, allowDuplicate: true, keepAudio: true,
-    });
-    db.run('UPDATE media_assets SET include_in_post = 0, is_cover = 0, audio = ? WHERE id = ?', 'bgm', saved.id);
-    db.run('UPDATE bgm_tracks SET used_count = used_count + 1, last_used_at = ? WHERE id = ?', db.now(), track.id);
-    console.log(`[bgm] BGM 영상 사본 #${saved.id} (소재 #${fresh.id}, #${track.id} "${track.title}", ${Math.round(mixed.duration * 10) / 10}초, 볼륨 ${mixed.volume})`);
-    return { id: saved.id, track: decorate(track), made: true, volume: mixed.volume };
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
+  const p = (async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ta-bgm-'));
+    try {
+      const out = path.join(dir, 'bgm.mp4');
+      const mixed = await mixTo({ input: assets.absPath(fresh.storage_key), out, trackFile, duration: fresh.duration || null, volume, fadeOut });
+      const saved = await assets.saveBuffer({
+        ownerId: j.owner_id, productId: fresh.product_id, filePath: out, kind: fresh.kind || 'original_video',
+        sourceType: 'bgm_mix', sourceUrl: fresh.source_url, rights: fresh.rights_status,
+        rightsNote: `${tag} "${track.title}" (${moodLabel(track.mood)}, 볼륨 ${mixed.volume}${mixed.fade_out ? `, 끝 ${mixed.fade_out}초 페이드아웃` : ''})${fresh.rights_note ? ` (원본: ${String(fresh.rights_note).slice(0, 120)})` : ''}`,
+        aiGenerated: !!fresh.ai_generated, model: fresh.generation_model || null, allowDuplicate: true, keepAudio: true,
+      });
+      db.run('UPDATE media_assets SET include_in_post = 0, is_cover = 0, audio = ? WHERE id = ?', 'bgm', saved.id);
+      db.run('UPDATE bgm_tracks SET used_count = used_count + 1, last_used_at = ? WHERE id = ?', db.now(), track.id);
+      console.log(`[bgm] BGM 영상 사본 #${saved.id} (소재 #${fresh.id}, #${track.id} "${track.title}", ${Math.round(mixed.duration * 10) / 10}초, 볼륨 ${mixed.volume})`);
+      return { id: saved.id, track: decorate(track), made: true, volume: mixed.volume };
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  })().finally(() => inflight.delete(tag));
+  inflight.set(tag, p);
+  return p;
 }
 
 module.exports = {

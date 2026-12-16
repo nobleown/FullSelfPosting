@@ -249,12 +249,14 @@ async function prependFrame(input, out, { atSec = 0, hold = 0.12 } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ta-lead-'));
   try {
     const frame = path.join(dir, 'frame.png');
-    await ff(['-ss', sec.toFixed(3), '-i', input, '-frames:v', '1', frame], { timeoutMs: 30000 });
+    // 메모리 512MB 서버(CPU 16코어 노출): 프레임 추출과 본 인코딩 모두 스레드·필터 스레드를 1로 묶는다 (linkimport·silentAudio 와 같은 기준)
+    await ff(['-threads', '1', '-ss', sec.toFixed(3), '-i', input, '-filter_threads', '1', '-filter_complex_threads', '1', '-frames:v', '1', frame], { timeoutMs: 30000 });
     const graph = `[0:v]fps=${fps},scale=${w}:${h},setsar=1,format=yuv420p[v0];[1:v]fps=${fps},scale=${w}:${h},setsar=1,format=yuv420p[v1];[v0][v1]concat=n=2:v=1:a=0[v]`;
-    const args = ['-loop', '1', '-t', String(holdSec), '-i', frame, '-i', input,
+    const args = ['-threads', '1', '-loop', '1', '-t', String(holdSec), '-i', frame, '-threads', '1', '-i', input,
+      '-filter_threads', '1', '-filter_complex_threads', '1',
       '-filter_complex', info.has_audio ? `${graph};[1:a]adelay=${ms}:all=1[a]` : graph, '-map', '[v]'];
     if (info.has_audio) args.push('-map', '[a]', '-c:a', 'aac', '-b:a', '128k');
-    args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-threads', '2', '-pix_fmt', 'yuv420p');
+    args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-threads', '1', '-x264-params', 'rc-lookahead=5:mbtree=0:sync-lookahead=0', '-pix_fmt', 'yuv420p');
     if (!info.has_audio) args.push('-an');
     args.push('-movflags', '+faststart', out);
     await ff(args, { timeoutMs: 300000 });

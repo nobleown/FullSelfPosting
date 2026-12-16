@@ -5,6 +5,7 @@ const settings = require('../settings');
 const creds = require('../credentials');
 const accounts = require('./accounts');
 const humanize = require('./humanize');
+const hooks = require('./hooks');
 const threads = require('../providers/threads');
 const { AppError } = require('../errors');
 const { logError } = require('./logs');
@@ -19,22 +20,49 @@ const { logError } = require('./logs');
 const KST = 9 * 3600000;
 const DAY_KO = ['일', '월', '화', '수', '목', '금', '토'];
 const TONES = { casual: '편한 반말, 친구한테 말하듯', warm: '다정하고 따뜻한 말투(반말)', witty: '살짝 위트 있고 가벼운 말투(반말)', calm: '차분하고 담백한 말투(반말)' };
+/**
+ * 일상글 형식 (2026-12-16 개편): 밋밋한 일기 대신 스크롤을 멈추고 공감·댓글·저장·공유를 부르는 형식만 쓴다.
+ * aim = 이 형식이 노리는 반응 · hook = 첫 줄을 여는 방식 (예시 소재가 아니라 결만 준다)
+ */
 const FORMATS = [
-  { id: 'relatable', label: '공감 한 줄', guide: '누구나 "아 나도" 하게 되는 사소한 일상 순간을 1~3줄로.' },
-  { id: 'question', label: '가벼운 질문', guide: '부담 없이 답할 수 있는 질문 하나로 대화를 연다 (예: 다들 ~할 때 어떻게 해?).' },
-  { id: 'episode', label: '짧은 에피소드', guide: '오늘 있었던 듯한 짧은 이야기 3~5줄. 마지막에 작은 반전이나 감상.' },
-  { id: 'tip', label: '소소한 생활 팁', guide: '확실히 알려진 생활 요령 하나를 경험담처럼 짧게 (의학·금융 조언 금지).' },
-  { id: 'mood', label: '오늘의 기분', guide: '요일·시간·계절 분위기와 지금 기분을 짧고 감성적으로.' },
-  { id: 'opinion', label: '가벼운 취향 토크', guide: '음식·날씨·습관 같은 가벼운 취향 하나를 말하고 다른 사람 생각을 묻는다 (정치·종교·혐오 금지).' },
-  { id: 'list', label: '요즘 소소한 행복', guide: '요즘 좋았던 작은 것 2~3가지를 짧은 줄로 (번호·글머리표 없이).' },
+  { id: 'relatable_punch', label: '공감 저격 한 줄', aim: '공감·좋아요', hook: '"○○한 사람만 아는"처럼 읽는 사람을 콕 집는 한 줄로 시작 (상황 설명으로 시작하지 않기)',
+    guide: '누구나 겪지만 말로는 잘 안 하는 사소한 순간을 1~2줄로 저격. 인사·근황·설명 없이 바로 그 장면. 마지막은 짧은 여운이나 한 줄 질문으로.' },
+  { id: 'balance_game', label: '밸런스 게임', aim: '댓글·투표', hook: 'A vs B, 두 선택지만 던지는 첫 줄',
+    guide: '평생 하나만 고르라면 같은, 정답이 없고 취향이 갈리는 가벼운 논쟁. 어느 쪽도 비하하지 않고 마지막에 "다들 어느 쪽?"처럼 고르게.' },
+  { id: 'fail_story', label: '웃픈 일상 반전', aim: '댓글·공유', hook: '실패·민망함이 먼저 보이는 장면 한 줄 (결과부터)',
+    guide: '오늘 있었던 듯한 짧은 실패담 2~3줄. 마지막에 자기 비하나 예상 밖 반전으로 웃기게. 아픈 이야기·피해 이야기·다른 사람 흉은 금지.' },
+  { id: 'save_tip', label: '저장각 꿀팁', aim: '저장·공유', hook: '"이거 모르면 계속 손해"처럼 저장할 이유를 첫 줄에',
+    guide: '정말 통하는 생활 요령 하나를 경험담처럼 구체적으로(재료·순서·타이밍 중 한 가지). 의학·금융·법률 조언 금지, 확인 안 된 사실 금지.' },
+  { id: 'gen_vote', label: '세대·취향 투표', aim: '댓글', hook: '"○○부터 ○○까지"처럼 세대·취향 차이가 갈리는 지점을 한 줄로',
+    guide: '세대·지역·취향에 따라 갈리는 사소한 차이를 던지고 어느 쪽인지 묻기. 누구도 무시하지 않는 가벼운 소재로.' },
+  { id: 'reverse_rec', label: '역추천 요청', aim: '댓글·저장', hook: '내 물건·습관의 아쉬운 점을 한 줄로 털어놓기',
+    guide: '내가 쓰는 물건이나 방식의 불만을 말하고 "다들 뭐 씀?"처럼 다른 사람 추천을 구하기. 브랜드·제품·링크 언급 없이, 받은 추천을 저장하고 싶게.' },
+  { id: 'spend_talk', label: '소비 공감', aim: '공감·댓글', hook: '산 물건·쓴 돈에 대한 후회나 뿌듯함을 한 줄로 (가격·브랜드 없이)',
+    guide: '소비 습관·충동구매·잘 산 물건 이야기를 공감 가게. 가격·브랜드·구매처·링크 금지, 특정 제품 추천 금지.' },
+  { id: 'small_joy', label: '소소한 행복', aim: '좋아요·저장', hook: '아주 작은 장면 하나를 감각으로 (소리·온도·냄새)',
+    guide: '요즘 좋았던 작은 것 1~2가지를 짧은 줄로. 감성 과잉·시적인 척 금지, 구체적인 장면 하나.' },
+  { id: 'commute_pain', label: '출퇴근·직장 공감', aim: '공감·댓글', hook: '출근·퇴근·회사에서 다들 겪는 그 장면을 한 줄로',
+    guide: '직장·학교·출퇴근의 웃픈 공통 경험. 특정 회사·사람을 지칭하지 않고, 마지막에 가벼운 질문이나 자기 합리화.' },
+  { id: 'mood_weather', label: '계절·날씨 잡담', aim: '공감·댓글', hook: '오늘 날씨·계절에서 몸으로 느껴지는 것 하나',
+    guide: '계절·날씨·요일 분위기에 붙은 지금 기분. 날씨 수치·예보를 단정하지 말고 느낌으로. 짧은 질문 하나로 맺기.' },
 ];
-const DEFAULT_TOPICS = ['출근길', '퇴근 후', '주말 계획', '오늘 점심', '날씨', '잠', '커피', '집안일', '소소한 행복', '요즘 빠진 것', '월요병', '야식', '산책', '정리정돈', '운동 다짐'];
+const DEFAULT_TOPICS = ['출근길', '퇴근 후', '점심메뉴', '회사 밥', '자취 살림', '집안일', '빨래', '설거지', '장보기', '소비 습관', '충동구매', '잘 산 물건', '아까운 지출',
+  '카페', '커피', '야식', '배달음식', '편의점', '주말 루틴', '아침 루틴', '잠', '피로', '불면', '날씨', '계절 옷', '월요병', '금요일', '휴가 계획', '운동 다짐', '산책',
+  '정리정돈', '휴대폰', '유튜브', '반려동물', '가족', '친구 약속'];
+/** 첫 줄 후킹 규칙 (일기처럼 시작하는 밋밋한 글을 막는다) */
+const HOOK_RULES = [
+  '첫 줄이 이 글의 전부예요. "오늘 ~했다"·"요즘 ~한 편"처럼 일기를 시작하듯 쓰지 말고, 궁금증·공감·반전·손해·투표 중 하나로 바로 시작하세요.',
+  '첫 줄은 8~22자. 읽는 사람이 "나 얘긴데?" 또는 "뭐지?" 하고 멈추는 말. 인사·날씨 보고·근황 보고로 시작 금지.',
+  '첫 줄에서 결론이나 반전을 살짝 흘리고, 둘째 줄에서 이유·장면을 풀어 주세요.',
+];
+const SYSTEM = '당신은 Threads에 매일 짧은 일상을 올리는 한국인입니다. 광고·홍보 없이, 사람 냄새 나는 글을 씁니다.';
+const SYSTEM_AUTO = '당신은 Threads에 매일 짧은 일상을 올리는 한국인입니다. 글마다 주제·요일·시간대에 가장 잘 맞는 화자와 말투를 스스로 골라, 그 사람이 실제로 쓴 것처럼 씁니다. 광고·홍보 없이 사람 냄새 나는 글만 씁니다.';
 const BANNED_BAIT = /(좋아요\s?(눌러|부탁|해\s?줘)|팔로우\s?(하면|해\s?줘|부탁)|맞팔|선팔|리포스트\s?(해\s?줘|부탁)|공유\s?부탁|댓글\s?(달면|달아\s?주면)\s?\S*\s?(드림|줌|준다))/;
 
 // ---------------- 스케줄 ----------------
 function decorateSchedule(r) {
   if (!r) return null;
-  return { ...r, enabled: !!r.enabled, days: db.J(r.days, []), times: db.J(r.times, []), topics: db.J(r.topics, []) };
+  return { ...r, enabled: !!r.enabled, days: db.J(r.days, []), times: db.J(r.times, []), topics: db.J(r.topics, []), persona_mode: r.persona_mode === 'custom' ? 'custom' : 'auto' };
 }
 
 function normalize(ownerId, input = {}, prev = null) {
@@ -50,7 +78,9 @@ function normalize(ownerId, input = {}, prev = null) {
   const topics = (Array.isArray(v.topics) ? v.topics : String(v.topics || '').split(/[,\n]/)).map((t) => String(t).trim()).filter(Boolean).slice(0, 30).map((t) => t.slice(0, 40));
   const tone = TONES[v.tone] ? v.tone : 'casual';
   const mode = v.mode === 'review' ? 'review' : 'auto';
-  return { account_id: accountId, name: String(v.name || '').trim().slice(0, 40) || null, enabled: v.enabled === false || v.enabled === 0 ? 0 : 1, days, times, jitter_min: jitter, persona: String(v.persona || '').trim().slice(0, 200) || null, topics, tone, mode };
+  // 화자·말투 방식: auto = AI 완전자동(디폴트, AI가 시간대·트렌드에 맞춰 화자·말투를 고름) / custom = 캐릭터 설정(아래 persona·tone 사용)
+  const persona_mode = v.persona_mode === 'custom' ? 'custom' : 'auto';
+  return { account_id: accountId, name: String(v.name || '').trim().slice(0, 40) || null, enabled: v.enabled === false || v.enabled === 0 ? 0 : 1, days, times, jitter_min: jitter, persona: String(v.persona || '').trim().slice(0, 200) || null, topics, tone, mode, persona_mode };
 }
 
 function listSchedules(ownerId) {
@@ -64,15 +94,15 @@ function scheduleOwned(ownerId, id) {
 }
 function createSchedule(ownerId, input) {
   const n = normalize(ownerId, input);
-  const id = Number(db.run(`INSERT INTO daily_schedules (owner_id, account_id, name, enabled, days, times, jitter_min, persona, topics, tone, mode) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-    ownerId, n.account_id, n.name, n.enabled, db.S(n.days), db.S(n.times), n.jitter_min, n.persona, db.S(n.topics), n.tone, n.mode).lastInsertRowid);
+  const id = Number(db.run(`INSERT INTO daily_schedules (owner_id, account_id, name, enabled, days, times, jitter_min, persona, topics, tone, mode, persona_mode) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+    ownerId, n.account_id, n.name, n.enabled, db.S(n.days), db.S(n.times), n.jitter_min, n.persona, db.S(n.topics), n.tone, n.mode, n.persona_mode).lastInsertRowid);
   return scheduleOwned(ownerId, id);
 }
 function updateSchedule(ownerId, id, input) {
   const prev = scheduleOwned(ownerId, id);
   const n = normalize(ownerId, input, prev);
-  db.run(`UPDATE daily_schedules SET account_id=?, name=?, enabled=?, days=?, times=?, jitter_min=?, persona=?, topics=?, tone=?, mode=?, updated_at=? WHERE id=?`,
-    n.account_id, n.name, n.enabled, db.S(n.days), db.S(n.times), n.jitter_min, n.persona, db.S(n.topics), n.tone, n.mode, db.now(), id);
+  db.run(`UPDATE daily_schedules SET account_id=?, name=?, enabled=?, days=?, times=?, jitter_min=?, persona=?, topics=?, tone=?, mode=?, persona_mode=?, updated_at=? WHERE id=?`,
+    n.account_id, n.name, n.enabled, db.S(n.days), db.S(n.times), n.jitter_min, n.persona, db.S(n.topics), n.tone, n.mode, n.persona_mode, db.now(), id);
   // 설정이 바뀌면 아직 만들지 않은 예정 글은 다시 계획 (계정·시간 변경 반영)
   db.run("DELETE FROM daily_posts WHERE schedule_id = ? AND status = 'pending'", id);
   if (!n.enabled) db.run("UPDATE daily_posts SET status = 'cancelled' WHERE schedule_id = ? AND status IN ('review','scheduled')", id);
@@ -148,6 +178,75 @@ function pickTopic(pool, recentTopics, rand = Math.random) {
   return (ok.length ? ok : list)[Math.floor(rand() * (ok.length || list.length))];
 }
 
+/**
+ * 최신 인기 쇼핑 스레드 분석(hooks.get)을 일상글에 가볍게 참고한다.
+ * - 분석은 쇼핑 글에서 나온 것이라 소재·상품·문장을 가져오지 않고, 표현·텐션·전개 원리만 본다.
+ * - DB 캐시가 없거나 오래됐거나 형식이 달라도 절대 실패하지 않는다(빈 목록).
+ */
+function trendHint(ownerId) {
+  let h = null;
+  try { h = hooks.get(ownerId); } catch { return []; }
+  if (!h || typeof h !== 'object') return [];
+  const list = (v, n) => (Array.isArray(v) ? v : []).map((x) => String(typeof x === 'object' ? (x?.how || x?.kind || '') : x || '').replace(/\s+/g, ' ').trim()).filter(Boolean).slice(0, n);
+  const out = [];
+  const ex = list(h.new_expressions, 6);
+  if (ex.length) out.push(`요즘 자주 보이는 표현(어울릴 때만, 억지로 넣지 않기): ${ex.join(', ')}`);
+  const tr = (Array.isArray(h.triggers) ? h.triggers : []).filter((x) => x && x.kind && x.how).slice(0, 3).map((x) => `${String(x.kind).slice(0, 12)}=${String(x.how).slice(0, 60)}`);
+  if (tr.length) out.push(`반응을 부르는 결: ${tr.join(' / ')}`);
+  const hu = list(h.humor, 2);
+  if (hu.length) out.push(`웃음 포인트: ${hu.join(' / ')}`);
+  const st = list(h.structure, 2);
+  if (st.length) out.push(`전개: ${st.join(' / ')}`);
+  const en = list(h.endings, 2);
+  if (en.length) out.push(`끝맺음: ${en.join(' / ')}`);
+  const ad = list(h.ad_tone, 3);
+  if (ad.length) out.push(`피할 광고투(일상글에도 금지): ${ad.join(' / ')}`);
+  return out;
+}
+
+/**
+ * 일상글 지시문 (순수 함수 — DB 없이도 만들 수 있게 분리, 테스트 대상)
+ * persona_mode === 'custom' 일 때만 스케줄에 저장한 캐릭터·말투를 고정하고,
+ * 'auto'(디폴트)면 시간대·요일·주제에 가장 공감을 끌 화자와 말투를 AI가 직접 고른다.
+ */
+function composePrompt({ schedule = {}, at = Date.now(), topic, fmt, firstLines = [], recentTexts = [], trend = [] } = {}) {
+  const s = schedule || {};
+  const auto = s.persona_mode !== 'custom';
+  const kp = kstParts(at);
+  const f = fmt || FORMATS[0];
+  const personaLines = auto
+    ? [
+      '[화자 — AI가 고름] 아래 주제·요일·시간대에서 가장 공감을 끌 화자를 직접 정하세요(예: 월요일 아침이면 출근 전쟁 중인 사회초년생, 밤 야식이면 자취 몇 년 차). 나이·직업·상황은 글마다 달라도 되고, 정한 화자로 첫 줄부터 끝까지 일관되게.',
+      '[말투 — AI가 고름] 그 화자가 실제로 쓸 법한 말투(친한 친구에게 말하듯 반말·썰체 등)를 골라 한 글 안에서 같게. 고정된 캐릭터를 흉내 내지 말고 지금 시간대·주제에 가장 자연스러운 목소리로.',
+    ]
+    : [
+      `계정 캐릭터: ${s.persona || '평범한 20~30대, 소소한 일상을 기록하는 사람'}`,
+      `말투: ${TONES[s.tone] || TONES.casual}`,
+    ];
+  const prompt = [
+    'Threads에 올릴 짧은 일상글을 한국어로 쓰세요. 목표는 스크롤을 멈추게 하고, 공감·댓글·저장을 부르는 것.',
+    `게시 시각: ${DAY_KO[kp.dow]}요일 ${timeOfDay(kp.hh)} (${pad(kp.hh)}:${pad(kp.mi)}), 계절: ${season(at)}`,
+    `주제: ${topic}`,
+    `형식: ${f.label} — ${f.guide} (이번 글의 목표: ${f.aim})`,
+    `첫 줄 여는 법: ${f.hook}`,
+    ...personaLines,
+    '[첫 줄]',
+    ...HOOK_RULES.map((r) => `- ${r}`),
+    '분량: 40~200자, 짧은 줄바꿈 2~4줄. 이모지 0~2개, 해시태그 없음, 링크 없음, 상품·브랜드·광고 언급 없음.',
+    '사실을 지어내지 마세요: 날씨·뉴스·특정 장소·숫자를 단정하지 말고 누구에게나 있을 법한 일로.',
+    '정치·종교·혐오·성적인 내용, 의학·금융 조언 금지.',
+    '"좋아요 눌러줘", "팔로우하면", "맞팔", "댓글 달면" 같은 반응 요청 문구는 절대 금지 (노출이 줄어요). 대신 자연스럽게 공감·의견을 나누고 싶게 만드세요.',
+    ...humanize.RULES.slice(0, 6),
+    trend.length ? `[요즘 스레드에서 반응 좋은 결 — 원리만 참고, 소재·문장 복사 금지]\n${trend.map((x) => `- ${x}`).join('\n')}` : '',
+    firstLines.length ? `이 계정의 최근 글 첫 줄(비슷하게 시작하지 말 것):\n${firstLines.slice(0, 8).map((x) => `- ${x}`).join('\n')}` : '',
+    recentTexts.length ? `최근 글(내용·표현 반복 금지):\n${recentTexts.slice(0, 5).map((x) => `- ${String(x).replace(/\n/g, ' / ').slice(0, 120)}`).join('\n')}` : '',
+  ];
+  return { system: auto ? SYSTEM_AUTO : SYSTEM, prompt: prompt.filter(Boolean).join('\n'), auto };
+}
+
+/** 일기처럼 시작하는 밋밋한 첫 줄 (다시 쓰기 요청 대상) */
+const WEAK_HOOK = /^(오늘|어제|요즘)\s*(은|는|도|좀|했|이|에)?\s/;
+
 async function writeText(ownerId, { system, prompt }) {
   const schema = { required: ['post_text', 'topic'], props: { post_text: '게시할 본문', topic: '이번 글의 주제 한두 단어' } };
   if (require('../providers/claude').configured(ownerId)) {
@@ -163,31 +262,17 @@ async function writeText(ownerId, { system, prompt }) {
 /** 일상글 1개 생성 (사람 느낌 검사 → 문제 있으면 1회 다시 쓰기 → 서버 정리) */
 async function generatePost(postId) {
   const p = db.one('SELECT * FROM daily_posts WHERE id = ?', postId);
-  const s = p.schedule_id ? decorateSchedule(db.one('SELECT * FROM daily_schedules WHERE id = ?', p.schedule_id)) : { topics: [], tone: 'casual', persona: null, mode: 'auto' };
+  const s = p.schedule_id ? decorateSchedule(db.one('SELECT * FROM daily_schedules WHERE id = ?', p.schedule_id)) : { topics: [], tone: 'casual', persona: null, mode: 'auto', persona_mode: 'auto' };
   const at = new Date(p.scheduled_at).getTime();
-  const kp = kstParts(at);
   const recent = recentOf(p.account_id);
   const recentTexts = recent.map((r) => r.post_text);
   const recentFormats = db.all("SELECT generated_by FROM daily_posts WHERE account_id = ? AND generated_by LIKE '%|%' ORDER BY id DESC LIMIT 5", p.account_id).map((r) => String(r.generated_by).split('|')[1]);
   const fmt = pickFormat(recentFormats);
+  // 주제: 사용자가 적어 둔 목록은 화자·말투와 별개로 존중하고, 비었으면 기본 주제로
   const topic = pickTopic(s.topics || [], recent.map((r) => r.topic));
   const firstLines = recentTexts.map((t) => String(t).split('\n').find((x) => x.trim()) || '').filter(Boolean);
-  const system = '당신은 Threads에서 꾸준히 일상을 올리는 평범한 한국인 사용자입니다. 광고·홍보 없이, 사람 냄새 나는 짧은 글을 씁니다.';
-  const prompt = [
-    'Threads에 올릴 짧은 일상글을 한국어로 쓰세요.',
-    `계정 캐릭터: ${s.persona || '평범한 20~30대, 소소한 일상을 기록하는 사람'}`,
-    `말투: ${TONES[s.tone] || TONES.casual}`,
-    `게시 시각: ${DAY_KO[kp.dow]}요일 ${timeOfDay(kp.hh)} (${pad(kp.hh)}:${pad(kp.mi)}), 계절: ${season(at)}`,
-    `주제: ${topic}`,
-    `형식: ${fmt.label} — ${fmt.guide}`,
-    '분량: 40~200자, 짧은 줄바꿈. 이모지 0~2개, 해시태그 없음, 링크 없음, 상품·브랜드·광고 언급 없음.',
-    '사실을 지어내지 마세요: 날씨·뉴스·특정 장소·숫자를 단정하지 말고 누구에게나 있을 법한 일로.',
-    '정치·종교·혐오·성적인 내용, 의학·금융 조언 금지.',
-    '"좋아요 눌러줘", "팔로우하면", "맞팔", "댓글 달면" 같은 반응 요청 문구는 절대 금지 (노출이 줄어요). 대신 자연스럽게 공감·의견을 나누고 싶게 만드세요.',
-    ...humanize.RULES.slice(0, 6),
-    firstLines.length ? `이 계정의 최근 글 첫 줄(비슷하게 시작하지 말 것):\n${firstLines.slice(0, 8).map((x) => `- ${x}`).join('\n')}` : '',
-    recentTexts.length ? `최근 글(내용·표현 반복 금지):\n${recentTexts.slice(0, 5).map((x) => `- ${String(x).replace(/\n/g, ' / ').slice(0, 120)}`).join('\n')}` : '',
-  ].filter(Boolean).join('\n');
+  const trend = trendHint(p.owner_id);
+  const { system, prompt } = composePrompt({ schedule: s, at, topic, fmt, firstLines, recentTexts, trend });
   let r = await writeText(p.owner_id, { system, prompt });
   let krw = r.krw;
   let text = String(r.json?.post_text || '').trim();
@@ -197,6 +282,8 @@ async function generatePost(postId) {
     if (BANNED_BAIT.test(t)) issues.push({ code: 'BAIT', message: '반응 요청 문구' });
     if ([...t].length > 300) issues.push({ code: 'TOO_LONG', message: '300자 초과' });
     if (/https?:\/\//.test(t)) issues.push({ code: 'LINK', message: '링크 포함' });
+    const first = String(t).split('\n').map((x) => x.trim()).find(Boolean) || '';
+    if (WEAK_HOOK.test(first)) issues.push({ code: 'WEAK_HOOK', message: '첫 줄이 일기처럼 시작해요' });
     if (humanize.copiedFrom(t, recentTexts, 14).length) issues.push({ code: 'REPEAT', message: '최근 글과 같은 문장' });
     return issues;
   };
@@ -354,5 +441,5 @@ function nextRuns(ownerId, limit = 10) {
   return out.sort((a, b) => a.at.localeCompare(b.at)).slice(0, limit);
 }
 
-module.exports = { generateDue, publishDue, TONES, FORMATS, DEFAULT_TOPICS, BANNED_BAIT, listSchedules, createSchedule, updateSchedule, deleteSchedule, upcomingSlots, plan, generatePost, publishPost, tick,
+module.exports = { generateDue, publishDue, TONES, FORMATS, DEFAULT_TOPICS, HOOK_RULES, BANNED_BAIT, WEAK_HOOK, composePrompt, trendHint, listSchedules, createSchedule, updateSchedule, deleteSchedule, upcomingSlots, plan, generatePost, publishPost, tick,
   listPosts, approve, cancelPost, resolveVerify, previewNow, nextRuns, kstToUtc, jitterMs };

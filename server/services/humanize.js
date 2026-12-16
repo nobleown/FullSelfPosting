@@ -223,6 +223,8 @@ const TONES = {
 /** 예전·직접 입력 말투도 가장 가까운 기준으로 */
 function toneOf(label = '') {
   const t = String(label || '');
+  // AI 완전자동: 화자·말투를 AI가 글마다 고르므로 고정 말투 검사(존댓말·반말 섞임)를 하지 않는다
+  if (/자동/.test(t)) return { label: t, register: 'auto', guide: [] };
   if (TONES[t]) return { label: t, ...TONES[t] };
   if (/썰/.test(t)) return { label: t, ...TONES['스레드 썰체'], label_base: '스레드 썰체' };
   if (/발랄|톡톡|후킹/.test(t)) return { label: t, ...TONES['발랄한 해요체'], label_base: '발랄한 해요체' };

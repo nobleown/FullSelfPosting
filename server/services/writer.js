@@ -200,6 +200,31 @@ function bodyOnly(text, pub = settings.getSection('publishing')) {
   return String(text || '').split('\n').filter((l) => { const t = l.trim(); return !(drop.some((d) => t && (t === d || (t.length >= 10 && d.includes(t)) || t.includes(d))) || /^#광고$/.test(t) || /^(👉\s*)?https?:\/\/\S+$/.test(t)); })
     .join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
+/**
+ * 다시 만들기 때 피해야 할 직전 초안 정보 (2026-12-16).
+ * 최근에 고른 후보 3개와 지금 화면에 있는 post_text 를 모아 첫 줄·장면·인물·마지막 줄을 뽑는다.
+ */
+function previousDraftInfo(prevDraft, pub = settings.getSection('publishing')) {
+  const d = prevDraft && typeof prevDraft === 'object' ? prevDraft : {};
+  const cands = (Array.isArray(d.candidates) ? d.candidates : []).slice(0, 3);
+  const raw = [d.post_text || d.generated_text, ...cands.map((c) => c?.text)].map((t) => bodyOnly(t, pub)).filter(Boolean);
+  const seen = new Set();
+  const bodies = raw.filter((t) => { const k = t.replace(/\s+/g, ''); if (seen.has(k)) return false; seen.add(k); return true; }).slice(0, 4);
+  const uniq = (xs) => [...new Set(xs.map((x) => String(x || '').replace(/\s+/g, ' ').trim()).filter(Boolean))];
+  const firsts = uniq(bodies.map((b) => bodyLines(b)[0])).slice(0, 4);
+  const scenes = uniq(cands.map((c) => c?.scene)).slice(0, 3);
+  const angles = uniq(cands.map((c) => c?.angle)).slice(0, 3);
+  const chars = hooks.recentCharacters([...bodies, ...scenes]);
+  const closings = uniq(bodies.map(hooks.closingLine)).slice(0, 4);
+  return { bodies, firsts, scenes, angles, chars, closings };
+}
+/** 새 후보가 직전 초안과 가장 겹치는 정도 (본문 전체와 첫 줄 둘 다 본다) */
+function maxPrevOverlap(text, prevBodies = []) {
+  const t = String(text || '').trim();
+  if (!t || !prevBodies.length) return 0;
+  const first = bodyLines(t)[0] || '';
+  return prevBodies.reduce((m, b) => Math.max(m, similarity(t, b), similarity(first, bodyLines(b)[0] || '')), 0);
+}
 /** 이 계정의 최근 본문 100개 (글감·예약·게시 글, 최신순) — 비슷한 글 반복 방지 */
 function recentBodies(ownerId, exceptProductId, limit = 100) {
   const pub = settings.getSection('publishing');
@@ -700,6 +725,7 @@ const CANDIDATES = 3;      // 작성 후보 수 (5개 → 3개)
 const SHOW_CANDIDATES = 3; // 화면에 보여 줄 후보 (첫 줄 유형이 겹치지 않게)
 const PASS_SCORE = 90;
 const KEY_PENALTY = 25;    // 사용자가 적은 강조 포인트가 빠진 후보 감점
+const PREV_OVERLAP = 0.45; // 바로 전 초안과 이만큼 겹치면 다시 만들기에서 다듬기·순위 하향
 const PROBE_LEFT_KRW = 150; // 운영 점검 1회 글 작성 여유분 (작성·다듬기·심사 약 50원)
 const RUBRIC = { hook: 20, natural: 35, relevance: 15, click: 15, fresh: 10, trend: 5 };
 // 후보를 바로 빼는 문제 (점수와 상관없이)
@@ -791,8 +817,10 @@ function screenCandidate(text, ctx, { fit = true } = {}) {
   const first = bodyLines(t)[0] || '';
   const dup = (ctx.ownBodies || []).find((b) => similarity(first, bodyLines(b)[0] || '') >= 0.6 || similarity(t, b) >= 0.55);
   if (dup) issues.push({ code: 'DUP_OWN', message: `이 계정 최근 글과 너무 비슷해요: "${bodyLines(dup)[0] || ''}"` });
+  const prevOverlap = ctx.prevBodies?.length ? maxPrevOverlap(t, ctx.prevBodies) : 0;
+  if (prevOverlap >= PREV_OVERLAP) issues.push({ code: 'PREV_DRAFT_OVERLAP', message: '방금 만든 초안과 비슷해요 — 다른 장면·표현으로 다시 골라 보세요' });
   const fatal = issues.filter((i) => FATAL.has(i.code));
-  return { text: t, shaped, issues, fatal, soft: issues.filter((i) => !FATAL.has(i.code)) };
+  return { text: t, shaped, issues, fatal, soft: issues.filter((i) => !FATAL.has(i.code)), prevOverlap };
 }
 
 /** 첫 댓글 첫 줄 후보 검사 */
@@ -818,11 +846,12 @@ function polishSchema(kind) {
   }
   return { type: 'OBJECT', required: ['items'], properties: { items: { type: 'ARRAY', items: { type: 'OBJECT', required: ['n', 'text'], properties: { n: { type: 'INTEGER' }, text: { type: 'STRING' } } } } } };
 }
-async function polish(ownerId, provider, { cands, shape, tone, actuallyUsed, reviews, story = false, closing = false, keyPoints = '', keyWords = [], mustKey = false }) {
+async function polish(ownerId, provider, { cands, shape, tone, actuallyUsed, reviews, story = false, closing = false, keyPoints = '', keyWords = [], mustKey = false, prevBodies = [], freshIdx = [] }) {
   const prompt = [
-    `아래 Threads 쇼핑 글 후보를 소리 내 읽듯 하나씩 읽고, 사람이 쓴 것처럼 어색한 곳만 고쳐 주세요. 새로 쓰지 말고 장면·${story ? '인물·' : ''}내용·입장은 그대로 두세요.${story ? ' 줄 나눔은 모바일 스레드에서 보기 좋게 3~4줄(최대 4줄, 문장·구절이 끝나는 자연스러운 곳에서 끊고, 한 줄은 한 호흡인 25자 안팎)로만 맞추고 그 밖엔 그대로 두세요.' : ' 줄 나눔도 그대로 두세요.'}`,
+    `아래 Threads 쇼핑 글 후보를 소리 내 읽듯 하나씩 읽고, 사람이 쓴 것처럼 어색한 곳만 고쳐 주세요. 새로 쓰지 말고 장면·${story ? '인물·' : ''}내용·입장은 그대로 두세요.${story ? ' 줄 나눔은 모바일 스레드에서 보기 좋게 3~4줄(최대 4줄, 문장·구절이 끝나는 자연스러운 곳에서 끊고, 한 줄은 한 호흡인 25자 안팎)로만 맞추고 그 밖엔 그대로 두세요.' : ' 줄 나눔도 그대로 두세요.'}${freshIdx.length ? ' 단, 직전 초안과 겹치는 후보(아래 [다시 만들기])는 장면·인물·첫 줄·끝맺음을 완전히 새로 써도 됩니다.' : ''}`,
     '',
     '[고칠 것]',
+    ...(prevBodies.length && freshIdx.length ? [`- [다시 만들기 — 겹친 후보 새로 쓰기] ${freshIdx.map((i) => `${i + 1}번`).join(', ')} 후보는 방금 만든 초안과 겹쳐요. 이 후보만은 장면·인물·첫 줄·끝맺음을 직전과 완전히 다르게 새로 쓰기(표현만 바꾸지 말 것). 직전 첫 줄·끝맺음: ${prevBodies.slice(0, 4).map((b) => `"${bodyLines(b)[0] || ''}" / "${hooks.closingLine(b)}"`).join(' · ')}`] : []),
     '- 상품 설명서 말(스펙·소재·규격 용어)을 그대로 끼워 넣은 곳 → 평소에 쓰는 말로(예: 월넛 액자 → 나무 액자)',
     '- 첫 줄의 후킹·어그로(반전·질투·억울함·도발 질문)와 마지막 줄의 강한 한 방은 얌전하게 깎지 말고 그대로 살리거나 더 날카로운 구어체로. 첫 줄을 인사·배경 설명·상품 소개로 바꾸지 않기',
     '- 첫 줄이 "○○네 갔더니 ~가 있더라" 같은 평범한 방문 일기·상황 중계면 → 인물은 그대로 두고 첫 줄만 편견 깨짐·억울·손해·반전·질투 중 하나로',
@@ -933,7 +962,8 @@ function applyCommentScores(list, rows) {
     return x ? { ...c, score: Math.max(0, Math.min(100, Math.round(Number(x.score) || 0))), fail: String(x.fail || '').trim().slice(0, 80) || null } : c;
   });
 }
-const rank = (a, b) => (b.score ?? -1) - (a.score ?? -1) || (a.fatal?.length || 0) - (b.fatal?.length || 0) || (a.soft?.length || 0) - (b.soft?.length || 0);
+const staleDraft = (c) => ((Number(c.prevOverlap) || 0) >= PREV_OVERLAP || (c.soft || []).some((i) => i.code === 'PREV_DRAFT_OVERLAP') ? 1 : 0);
+const rank = (a, b) => (staleDraft(a) - staleDraft(b)) || (b.score ?? -1) - (a.score ?? -1) || (a.fatal?.length || 0) - (b.fatal?.length || 0) || (a.soft?.length || 0) - (b.soft?.length || 0);
 
 /** 화면에 보여 줄 최신 분석 상태 */
 function trendState(insight, pl) {
@@ -967,6 +997,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   const shape = postShape(pub);
   const hasAi = !!db.one("SELECT id FROM media_assets WHERE product_id = ? AND ai_generated = 1 AND include_in_post = 1 AND deleted_at IS NULL LIMIT 1", productId);
   const prevDraft = typeof p.draft === 'string' ? db.J(p.draft, {}) : (p.draft || {});
+  const prevInfo = previousDraftInfo(prevDraft, pub); // 다시 만들기: 직전 후보·본문에서 첫 줄·장면·인물·끝맺음
   // 학습: 게시 전 글감을 다시 만들면 앞 글은 마음에 덜 든 글로 기록
   if (prevDraft.generated_text && !db.one('SELECT 1 FROM publication_jobs WHERE product_id = ? AND platform_post_id IS NOT NULL LIMIT 1', productId)) {
     feedback.record(ownerId, productId, 'regen', { before: bodyOnly(prevDraft.post_text, pub) || prevDraft.generated_text });
@@ -982,9 +1013,9 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   // 원본 영상·사진으로 게시하면 AI 이미지가 없으니 이미지용 후킹 콘셉트를 만들지 않는다 (원본 영상·사진에 맞춰 씀)
   if (!linkMode) { try { creative = await creativeSvc.ensure(ownerId, productId); } catch { creative = null; } }
   const recentFirst = creativeSvc.recentFirstLines(ownerId, productId, 10);
-  const recentTypes = [...new Set(recentFirst.map((x) => humanize.hookFrame(x)?.id).filter(Boolean))]; // 최근 글에서 쓴 첫 줄 유형 → 이번엔 빼고 보여 줌
+  const recentTypes = [...new Set([...recentFirst, ...prevInfo.firsts].map((x) => humanize.hookFrame(x)?.id).filter(Boolean))]; // 최근 글·직전 초안에서 쓴 첫 줄 유형 → 이번엔 빼고 보여 줌
   const ownBodies = recentBodies(ownerId, productId, 100);
-  const recentClosings = ownBodies.slice(0, 12).map(hooks.closingLine).filter(Boolean); // 최근 글 마지막 줄 — 같은 표현·끝말 반복 방지
+  const recentClosings = [...new Set([...prevInfo.closings, ...ownBodies.slice(0, 12).map(hooks.closingLine).filter(Boolean)])]; // 최근 글·직전 초안 마지막 줄 — 같은 표현·끝말 반복 방지
   // 쿠팡 베스트 리뷰: 본문 만들기에서 "쿠팡 베스트 리뷰로 쓰기"를 체크했고 리뷰가 충분할 때만 본문의 기초 (아니면 지금 방식)
   const reviewsOn = use_reviews !== undefined ? !!use_reviews : reviewsSvc.optedIn(p);
   if (use_reviews !== undefined && reviewsOn !== reviewsSvc.optedIn(p)) products.patch(ownerId, productId, { options: { use_reviews: reviewsOn } }); // 체크 상태를 이 상품에 기억
@@ -1001,7 +1032,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   const storyOn = autoRequest ? true : (story !== undefined ? !!story : storyPref);
   if (story !== undefined && !autoRequest && storyOn !== storyPref) products.patch(ownerId, productId, { options: { story: storyOn } });
   const useStory = storyOn && !forced;
-  const recentChars = hooks.recentCharacters(recentFirst);
+  const recentChars = [...new Set([...hooks.recentCharacters(recentFirst), ...prevInfo.chars])];
   const learned = feedback.prefs(ownerId);
   const perf = feedback.performance(ownerId);
   const features = [...(a?.verified_features || []), ...(info?.features || [])];
@@ -1030,6 +1061,14 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   ].filter(Boolean) : [];
   // 반응 상위 스레드 글 3개의 첫 2줄 — 문장·상품은 베끼지 않고 어그로 강도와 호흡만 참고하게 (2026-12-16 사용자 요청)
   const tension = pl.posts.slice(0, 3);
+  const regen = prevInfo.bodies.length > 0;
+  const clip = (s, max = 30) => [...String(s || '').replace(/\s+/g, ' ').trim()].slice(0, max).join('');
+  // 다시 만들기: 직전 초안의 첫 줄·장면·인물·끝맺음을 프롬프트에 명시해 같은 글이 반복되지 않게 한다
+  const prevPrompt = regen ? [
+    '[방금 만든 초안 — 다시 만들기이므로 아래 표현·인물·장면·첫 줄·끝맺음과 겹치지 않게 완전히 다른 접근으로 새로 쓰기]',
+    `- 이전 첫 줄: ${prevInfo.firsts.map((x) => `"${clip(x)}"`).join(' / ')}${prevInfo.scenes.length ? ` · 장면: ${prevInfo.scenes.map((x) => `"${clip(x)}"`).join(' / ')}` : ''}${prevInfo.angles.length ? ` · 각도: ${prevInfo.angles.map((x) => clip(x, 12)).join('·')}` : ''}${prevInfo.chars.length ? ` · 인물: ${prevInfo.chars.join('·')}` : ''}${prevInfo.closings.length ? ` · 끝맺음: ${prevInfo.closings.map((x) => `"${clip(x)}"`).join(' / ')}` : ''}`,
+    '- 셋 다 새 각도·장소·인물·첫 줄·끝맺음으로.',
+  ] : [];
   const prompt = [
     `Threads 쇼핑 게시물 본문 ${CANDIDATES}개를 한국어로 써 주세요. ${autoAngle ? '주변 인물 썰·생활 공감·반전·어그로·발견·고민 해결 중 이 상품 특성과 최신 트렌드에 가장 어울리는 각도를 AI가 스스로 판단해 후보마다 다르게 배분·혼합한, 친구한테 말하듯 쓴 짧은 글이요.' : useStory ? '주변 사람과 있었던 일상 이야기로 시작해 제품이 궁금해지게 만드는, 친구한테 말하듯 쓴 짧은 글이요.' : '친구한테 말하듯 사람이 툭 적은 짧은 글이요.'}`,
     '',
@@ -1063,6 +1102,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
       '4. 소리 내 읽어 보고 어색한 단어·억지로 끼운 말·이유 없는 ㅋㅋ·ㅠㅠ는 빼기.',
     ]),
     ...(forced || useStory ? [] : hooks.firstLineBrief({ avoid: recentTypes })),
+    ...prevPrompt,
     '',
     `[작성자] ${per.tone}${per.age !== '무관' ? ` · ${per.age}` : ''}${per.gender !== '무관' ? ` · ${per.gender}` : ''}${per.job !== '무관' ? ` · ${per.job}` : ''}`,
     ...humanize.tonePrompt(per.tone, { example: register !== 'banmal' }), // 반말 계열은 아래 본문 예시가 말투 예시를 겸함
@@ -1077,12 +1117,12 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
     st !== STYLES.hook ? `[글 방향 — ${st.label}] ${st.prompt}` : '',
     learned?.edits?.length ? `[사용자가 직접 고친 예 — 이 취향대로] ${learned.edits.slice(0, 2).map((x) => `"${x.before}" → "${x.after}"`).join(' / ')}` : '',
     perf?.best?.length ? `[내 계정에서 반응 좋았던 첫 줄] ${perf.best.slice(0, 2).map((x) => `"${x.first}"`).join(' / ')}` : '',
-    recentFirst.length ? `[이 계정 최근 글 첫 줄 — 비슷하게 시작하지 않기] ${recentFirst.slice(0, 4).map((x) => `"${x}"`).join(' / ')}` : '',
+    recentFirst.length ? `${regen ? '[최근 글 첫 줄 — 다르게]' : '[이 계정 최근 글 첫 줄 — 비슷하게 시작하지 않기]'} ${recentFirst.slice(0, 4).map((x) => `"${x}"`).join(' / ')}` : '',
     insight?.summary ? `[요즘 스레드 흐름 — 원리만] ${insight.summary}${insight.new_expressions?.length ? ` · 요즘 표현(어울릴 때만): ${insight.new_expressions.slice(0, 4).join(', ')}` : ''}` : '',
-    insightParts.length ? '[요즘 터지는 쇼핑 스레드 공식 — 리포스트·댓글·좋아요 상위 글 분석] 첫 줄·심리·유머·전개·클릭 이유·끝맺음·피할 광고투를 이 글에 적용' : '',
+    insightParts.length ? (regen ? '[요즘 공식]' : '[요즘 터지는 쇼핑 스레드 공식 — 리포스트·댓글·좋아요 상위 글 분석] 첫 줄·심리·유머·전개·클릭 이유·끝맺음·피할 광고투를 이 글에 적용') : '',
     insightParts.length ? `- ${insightParts.join(' | ')}` : '',
-    tension.length ? `[최근 반응 터진 스레드 글 텐션 참고 — 문장·상품 복사 금지, 어그로 강도와 호흡만 참고] ${tension.map((r, i) => `${i + 1}) ${firstLines(r.text, 2)}`).join(' / ')}` : '',
-    chosenRefs.length ? `[사용자가 고른 참고 글 — 리듬만, 문장은 가져오지 않기] ${chosenRefs.map((r) => `"${firstLines(r.text, 3)}"`).join(' / ')}` : '',
+    tension.length ? `${regen ? '[반응 터진 텐션 — 복사 금지]' : '[최근 반응 터진 스레드 글 텐션 참고 — 문장·상품 복사 금지, 어그로 강도와 호흡만 참고]'} ${tension.map((r, i) => `${i + 1}) ${firstLines(r.text, 2)}`).join(' / ')}` : '',
+    chosenRefs.length ? `${regen ? '[사용자가 고른 참고 글]' : '[사용자가 고른 참고 글 — 리듬만, 문장은 가져오지 않기]'} ${chosenRefs.map((r) => `"${firstLines(r.text, 3)}"`).join(' / ')}` : '',
     '',
     '[꼭 지킬 것]',
     useStory
@@ -1103,7 +1143,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   const remaining = () => capLeft() - spent();
   // 남은 금액이 Claude 1회 비용(약 40원)보다 적으면 저가 모델(Gemini)로 작성
   const writerProvider = left < 40 ? 'gemini' : pickWriter(ownerId);
-  const ctx = { shape, tone: per.tone, actuallyUsed: actually_used, copyRefs, recentFirst, ownBodies, forced, reviews: !!bestReviews, story: useStory, closing, recentClosings, keyTerms: keyWords, keyPoints }; 
+  const ctx = { shape, tone: per.tone, actuallyUsed: actually_used, copyRefs, recentFirst, ownBodies, forced, reviews: !!bestReviews, story: useStory, closing, recentClosings, keyTerms: keyWords, keyPoints, prevBodies: prevInfo.bodies };
   const r1 = await callWriter(ownerId, writerProvider, { system, prompt });
   costs.push({ ...r1, note: '후보 작성' });
   const first = rawCandidates(r1.json).slice(0, CANDIDATES);
@@ -1112,17 +1152,19 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   //    다듬은 글이 문제가 더 많아지면 원래 글을 씀. 그래도 모양이 안 맞으면 마지막에만 서버가 줄을 맞춤(fitShape)
   let texts = first.map((c) => c.text);
   const polished = first.map(() => false);
+  const freshIdx = texts.map((t, i) => (maxPrevOverlap(humanize.cleanup(t), prevInfo.bodies) >= PREV_OVERLAP ? i : -1)).filter((i) => i >= 0);
   const polishNeed = writerProvider === 'claude' ? 15 : (settings.getSection('budget').gemini_call_krw || 0);
   if (remaining() >= polishNeed) {
     try {
-      const pr = await polish(ownerId, writerProvider, { cands: first, shape, tone: per.tone, actuallyUsed: actually_used, reviews: !!bestReviews, story: useStory, closing, keyPoints, keyWords });
+      const pr = await polish(ownerId, writerProvider, { cands: first, shape, tone: per.tone, actuallyUsed: actually_used, reviews: !!bestReviews, story: useStory, closing, keyPoints, keyWords, prevBodies: prevInfo.bodies, freshIdx });
       costs.push({ ...pr, note: '후보 다듬기' });
       texts = texts.map((t, i) => {
         const nt = pr.texts[i];
         if (!nt || nt === t) return t;
-        const before = screenCandidate(t, ctx, { fit: false }).fatal.length;
-        const after = screenCandidate(nt, ctx, { fit: false }).fatal.length;
-        if (after > before) return t;
+        const was = screenCandidate(t, ctx, { fit: false });
+        const now = screenCandidate(nt, ctx, { fit: false });
+        if (now.fatal.length > was.fatal.length) return t;
+        if (now.prevOverlap >= PREV_OVERLAP && was.prevOverlap < PREV_OVERLAP) return t;
         polished[i] = true;
         return nt;
       });
@@ -1133,14 +1175,15 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
     const idx = texts.map((t, i) => (keyMissing(screenCandidate(t, ctx, { fit: false }).text, keyWords).length ? i : -1)).filter((i) => i >= 0);
     if (idx.length && remaining() >= polishNeed) {
       try {
-        const kr = await polish(ownerId, writerProvider, { cands: idx.map((i) => ({ ...first[i], text: texts[i] })), shape, tone: per.tone, actuallyUsed: actually_used, reviews: !!bestReviews, story: useStory, closing, keyPoints, keyWords, mustKey: true });
+        const stillFresh = idx.map((i, k) => (maxPrevOverlap(texts[i], prevInfo.bodies) >= PREV_OVERLAP ? k : -1)).filter((k) => k >= 0);
+        const kr = await polish(ownerId, writerProvider, { cands: idx.map((i) => ({ ...first[i], text: texts[i] })), shape, tone: per.tone, actuallyUsed: actually_used, reviews: !!bestReviews, story: useStory, closing, keyPoints, keyWords, mustKey: true, prevBodies: prevInfo.bodies, freshIdx: stillFresh });
         costs.push({ ...kr, note: '강조 포인트 보정' });
         idx.forEach((i, k) => {
           const nt = kr.texts[k];
           if (!nt || nt === texts[i]) return;
           const was = screenCandidate(texts[i], ctx, { fit: false });
           const now = screenCandidate(nt, ctx, { fit: false });
-          if (keyMissing(now.text, keyWords).length < keyMissing(was.text, keyWords).length && now.fatal.length <= was.fatal.length) { texts[i] = nt; polished[i] = true; }
+          if (keyMissing(now.text, keyWords).length < keyMissing(was.text, keyWords).length && now.fatal.length <= was.fatal.length && !(now.prevOverlap >= PREV_OVERLAP && was.prevOverlap < PREV_OVERLAP)) { texts[i] = nt; polished[i] = true; }
         });
       } catch (e) { console.warn(`[writer] 강조 포인트 보정 실패 #${productId}: ${e.code || e.message}`); }
     }
@@ -1187,10 +1230,10 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   const passing = () => all.filter((c) => !c.fatal.length && !c.fail).sort(rank);
   // 5) 최종 선택: 검사·심사를 통과한 최고점 → 없으면 문제가 가장 적은 후보 (경고와 함께)
   const ok = passing();
-  const fallbackPick = [...all].sort((x, y) => (x.fatal.length - y.fatal.length) || ((y.score ?? -1) - (x.score ?? -1)))[0];
+  const fallbackPick = [...all].sort((x, y) => (x.fatal.length - y.fatal.length) || (staleDraft(x) - staleDraft(y)) || ((y.score ?? -1) - (x.score ?? -1)))[0];
   const chosen = ok[0] || fallbackPick;
   const cleaned = chosen.text;
-  const aiIssues = chosen.issues.filter((i) => !['LINES_PREF', 'LINE_LONG', 'CLOSING_WEAK', 'CLOSING_REPEAT', 'KEYPOINT_MISSING'].includes(i.code)); // 줄 수·줄 길이·마지막 줄·강조 포인트는 보기 좋게 하는 참고 안내(AI 느낌 검사와 별개)
+  const aiIssues = chosen.issues.filter((i) => !['LINES_PREF', 'LINE_LONG', 'CLOSING_WEAK', 'CLOSING_REPEAT', 'KEYPOINT_MISSING', 'PREV_DRAFT_OVERLAP'].includes(i.code)); // 줄 수·줄 길이·마지막 줄·강조 포인트·직전 초안 겹침은 보기 좋게 하는 참고 안내(AI 느낌 검사와 별개)
   const check = { ok: !aiIssues.length, issues: aiIssues };
   // 첫 댓글 첫 줄: 고른 본문과 짝으로 쓴 줄(본문과 이어져야 하므로). 짝이 검사를 못 넘으면 상품명으로(다른 본문의 줄을 가져오면 본문과 따로 놀아서). 예전 응답 형식이면 점수 높은 줄
   const chosenIdx = all.indexOf(chosen);
@@ -1216,7 +1259,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   };
   ok.forEach((c) => addShow(c, true));
   ok.forEach((c) => addShow(c, false));
-  [...all].sort((x, y) => (x.fatal.length - y.fatal.length) || ((y.score ?? -1) - (x.score ?? -1))).forEach((c) => addShow(c, false));
+  [...all].sort((x, y) => (x.fatal.length - y.fatal.length) || (staleDraft(x) - staleDraft(y)) || ((y.score ?? -1) - (x.score ?? -1))).forEach((c) => addShow(c, false));
   const draft = {
     ...d, generated_text: cleaned, actually_used, story: useStory, story_mode: autoAngle ? 'auto' : null, style: style || per.style,
     pattern: forced, pattern_label: forced ? PATTERNS[forced].label : null, format_forced: !!forced,
@@ -1299,4 +1342,4 @@ function assemble({ post, comment, link, hasAi, pub = settings.getSection('publi
   return { post_text: body, comment_text: cmt };
 }
 
-module.exports = { pickWriter, keyTerms, keyMissing, KEY_PENALTY, usesSourceMedia, linkPrompt, QUALITY_EXAMPLES, PASS_SCORE, RUBRIC, CANDIDATES, similarity, bodyOnly, recentBodies, screenCandidate, screenCommentHook, applyScores, pickCandidate, pickCommentHook, COMMENT_FORMATS, COMMENT_FORMAT_IDS, stripLegacyCommentLines, refreshLegacyComment, cleanLegacyComments, cleanRepeatedLinks, collapseLinkLines, COMMENT_PAIR_EX, PATTERNS, FORMAT_IDS, enabledFormats, postShape, shapeIssues, fitShape, splitNatural, generate, references, assemble, validateDraft, findFakeReview, findFakeReviewKeyAware, hasDisclosure, buildComment, getPersona, savePersona, STYLES, AUTO_ANGLES, autoAnglePrompt, COMMENT_TEMPLATES, MAX_POST };
+module.exports = { pickWriter, keyTerms, keyMissing, KEY_PENALTY, PREV_OVERLAP, previousDraftInfo, maxPrevOverlap, usesSourceMedia, linkPrompt, QUALITY_EXAMPLES, PASS_SCORE, RUBRIC, CANDIDATES, similarity, bodyOnly, recentBodies, screenCandidate, screenCommentHook, applyScores, pickCandidate, pickCommentHook, COMMENT_FORMATS, COMMENT_FORMAT_IDS, stripLegacyCommentLines, refreshLegacyComment, cleanLegacyComments, cleanRepeatedLinks, collapseLinkLines, COMMENT_PAIR_EX, PATTERNS, FORMAT_IDS, enabledFormats, postShape, shapeIssues, fitShape, splitNatural, generate, references, assemble, validateDraft, findFakeReview, findFakeReviewKeyAware, hasDisclosure, buildComment, getPersona, savePersona, STYLES, AUTO_ANGLES, autoAnglePrompt, COMMENT_TEMPLATES, MAX_POST };

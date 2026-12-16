@@ -677,6 +677,7 @@ async function stepMedia(env) {
   let analysis = env.data().analysis;
   const prod = caps.production;
   const saved = p().options || {};
+  let thumbLead = saved.thumb_lead !== false; // 스레드·페이스북도 첫 썸네일 맞추기 (기본 켜짐)
   const o = {
     use_real_video: false, ai_image: saved.ai_image ?? prod.default_ai_image, ai_video: false,
     image_count: saved.image_count || prod.default_image_count, duration: saved.duration ?? prod.default_duration ?? 5, quality: saved.quality || prod.default_quality,
@@ -749,7 +750,7 @@ async function stepMedia(env) {
         <div id="planBox" style="margin-top:14px"></div>
       </div>
       <div id="jobPanel"></div>
-      <div class="card task-card" id="taskPick"><div class="card-head"><div><h2><span class="task-no">2</span>게시할 이미지 고르기</h2><div class="hint">선택한 순서대로 캐러셀에 올라가요. 2~4개를 권장해요.</div></div><span id="pickBadge"></span></div><div id="pick"></div></div>`;
+      <div class="card task-card" id="taskPick"><div class="card-head"><div><h2><span class="task-no">2</span>게시할 이미지 고르기</h2><div class="hint">선택한 순서대로 캐러셀에 올라가요. 2~4개를 권장해요. 영상은 원하는 장면을 첫 썸네일(커버)로 정할 수 있어요.</div></div><span id="pickBadge"></span></div><div id="pick"></div><div id="thumbOpt" style="margin-top:10px"></div></div>`;
 
     body.querySelector('#reimp').onclick = (e) => busy(e.currentTarget, async () => {
       const r = await api.post(`/products/${id}/coupang/images`);
@@ -1157,6 +1158,7 @@ async function stepMedia(env) {
       return `<div class="media ${a.include_in_post ? 'picked' : 'excluded'}">
         <div class="frame" data-view="${a.id}" data-type="${a.asset_type}">${a.thumb_url ? `<img src="${a.thumb_url}" alt="" loading="lazy">` : ''}${a.asset_type === 'video' ? '<div class="play"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z" fill="currentColor"/></svg></div>' : ''}${order ? `<span class="order">${order}</span>` : ''}${a.ai_generated ? '<span class="tag badge brand">AI</span>' : ''}</div>
         <div class="meta"><div class="row"><span class="badge">${a.generation_model === 'photo-motion' ? '사진 움직임 영상' : a.kind === 'final_video' && a.ai_generated ? 'AI 시연 영상' : KIND[a.kind] || a.kind}</span>${a.validation_status !== 'unchecked' ? statusBadge(a.validation_status, ({ pass: '검수 통과', review: '확인 필요', fail: '불합격', approved: '승인', error: '검수 오류' })[a.validation_status]) : ''}</div>
+          ${a.asset_type === 'video' ? `<button type="button" class="btn sm" data-thumb="${a.id}" title="영상의 원하는 장면을 첫 화면(커버)으로 지정">🖼 첫 썸네일${a.thumb_sec != null ? ` · ${Number(a.thumb_sec).toFixed(1)}초` : ''}</button>` : ''}
           ${a.quality_score != null ? `<span class="faint">품질 ${a.quality_score}점${a.cost_krw ? ` · ${won(a.cost_krw)}` : ''}</span>` : ''}
           ${needsApprove ? `<button class="btn sm" data-approve="${a.id}">확인 후 사용 승인</button>` : ''}
           ${a.kind === 'ai_image' ? `<button class="btn sm" data-regen="${a.id}" title="마음에 들지 않으면 다시 만들기">↻ 다시 만들기</button>` : ''}
@@ -1170,6 +1172,14 @@ async function stepMedia(env) {
     box.querySelectorAll('[data-include]').forEach((b) => { b.onclick = async () => { await api.patch(`/assets/${b.dataset.include}`, { include_in_post: b.dataset.on !== '1' }); await refreshAssets(); drawPick(); }; });
     box.querySelectorAll('[data-regen]').forEach((b) => { b.onclick = () => regen(Number(b.dataset.regen)); });
     box.querySelectorAll('[data-vid]').forEach((b) => { b.onclick = () => videoModal(Number(b.dataset.vid)); });
+    box.querySelectorAll('[data-thumb]').forEach((b) => { b.onclick = () => openThumbPicker(env.assets.find((x) => String(x.id) === b.dataset.thumb), async () => { await refreshAssets(); drawPick(); }); });
+    const to = body.querySelector('#thumbOpt');
+    if (to) {
+      const hasVid = list.some((a) => a.asset_type === 'video');
+      to.innerHTML = hasVid ? `<label class="row hint" style="cursor:pointer;align-items:flex-start"><input type="checkbox" id="thumbLead" ${thumbLead ? 'checked' : ''}> <span><b>스레드·페이스북도 첫 썸네일 맞추기</b> — 켜면 지정한 시점의 정지 장면을 발행용 영상 맨 앞에 아주 짧게(약 0.12초) 붙여 첫 화면을 맞춰요(인스타그램 릴스는 thumb_offset 으로 처리). 끄면 스레드·페이스북은 영상 첫 장면이 그대로 보여요.</span></label>` : '';
+      const tl = to.querySelector('#thumbLead');
+      if (tl) tl.onchange = async () => { thumbLead = tl.checked; try { await api.patch(`/products/${id}`, { options: { thumb_lead: thumbLead } }); } catch (x) { toast(x.message, 'bad'); } };
+    }
     box.querySelector('#photoVid')?.addEventListener('click', (e) => busy(e.currentTarget, () => makePhotoVideo(null, box.querySelector('#photoOut'))));
     box.querySelectorAll('[data-approve]').forEach((b) => { b.onclick = async () => { try { await api.patch(`/assets/${b.dataset.approve}`, { approve: true }); await refreshAssets(); drawPick(); } catch (x) { toast(x.message, 'bad'); } }; });
     box.querySelectorAll('[data-del]').forEach((b) => { b.onclick = async () => { if (await confirmBox('삭제할까요?', { ok: '삭제', danger: true })) { await api.del(`/assets/${b.dataset.del}`); await refreshAssets(); draw(); } }; });
@@ -1397,6 +1407,7 @@ async function stepLinkMedia(env, { importMode = false } = {}) {
   let linkInput = '';
   const fileLbl = importMode ? '파일 첨부' : '파일로 직접 넣기';
   const isLinkAsset = (a) => a.source_type === 'douyin' || a.source_type === 'xiaohongshu';
+  let thumbLead = p().options?.thumb_lead !== false;
   const running = () => p().attributes?.link_prep?.status === 'running' && p().attributes?.link_prep?.step === 'media';
   const included = () => env.assets.filter((a) => a.include_in_post);
   let busyMsg = '';
@@ -1410,7 +1421,8 @@ async function stepLinkMedia(env, { importMode = false } = {}) {
       <div class="frame" data-view="${a.id}" data-type="${a.asset_type}" title="${canCap(a) ? '눌러서 재생 · 원하는 장면을 캡처' : '크게 보기'}">${a.thumb_url ? `<img src="${a.thumb_url}" alt="" loading="lazy">` : ''}${a.asset_type === 'video' ? '<div class="play"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z" fill="currentColor"/></svg></div>' : ''}
         <button type="button" class="media-x" data-del="${a.id}" title="지우기" aria-label="지우기">×</button></div>
       <div class="meta"><div class="row"><span class="badge">${esc(label)}</span></div>
-        <span class="faint">${a.width || '?'}×${a.height || '?'}${a.asset_type === 'video' && a.duration ? ` · ${Math.round(a.duration)}초` : ''}</span></div>
+        <span class="faint">${a.width || '?'}×${a.height || '?'}${a.asset_type === 'video' && a.duration ? ` · ${Math.round(a.duration)}초` : ''}</span>
+        ${a.asset_type === 'video' ? `<button type="button" class="btn sm" data-thumb="${a.id}" title="영상의 원하는 장면을 첫 화면(커버)으로 지정">🖼 첫 썸네일${a.thumb_sec != null ? ` · ${Number(a.thumb_sec).toFixed(1)}초` : ''}</button>` : ''}</div>
       <div class="acts ${canCap(a) && !a.clip_range && a.duration > 1.5 ? 'acts3' : ''}"><button data-include="${a.id}" data-on="${a.include_in_post ? 1 : 0}">${a.include_in_post ? '✓ 게시' : '게시 안 함'}</button>${canCap(a) ? `<button data-cap="${a.id}" title="영상에서 원하는 장면을 골라 사진으로">📸 캡처</button>` : ''}${a.asset_type === 'video' && !a.clip_range && a.duration > 1.5 ? `<button data-clip="${a.id}" title="필요한 구간만 잘라 게시용 영상으로">✂ 자르기</button>` : ''}</div></div>`;
   const fmtS = (x) => `${Number(x).toFixed(1)}초`;
   const own = (a) => (isLinkAsset(a) && /직접 올림/.test(a.rights_note || '') ? ' (직접 올림)' : '');
@@ -1459,7 +1471,8 @@ async function stepLinkMedia(env, { importMode = false } = {}) {
         ${cp.length ? `<div class="media-grid">${cp.map((a) => card(a, labelOf(a))).join('')}</div>` : `<div class="hint">${p().matched_candidate_id ? '쿠팡 상품 이미지가 없어요.' : '쿠팡 상품을 고르면 자동으로 가져와요.'}</div>`}
         <details style="margin-top:10px"><summary>내 사진·영상 직접 올리기 (직접 촬영·소유)</summary>
           <div class="stack" style="margin-top:8px"><input type="file" id="ownFiles" multiple accept="image/jpeg,image/png,image/webp,video/mp4,video/quicktime" class="input"><button class="btn sm" id="ownUp" data-busy="올리는 중…">올리기</button></div></details>
-      </div>`;
+      </div>
+      ${env.assets.some((a) => a.asset_type === 'video') ? `<div class="card"><label class="row hint" style="cursor:pointer;align-items:flex-start"><input type="checkbox" id="thumbLead" ${thumbLead ? 'checked' : ''}> <span><b>스레드·페이스북도 첫 썸네일 맞추기</b> — 켜면 지정한 시점의 정지 장면을 발행용 영상 맨 앞에 아주 짧게(약 0.12초) 붙여 첫 화면을 맞춰요(인스타그램 릴스는 thumb_offset 으로 처리). 끄면 스레드·페이스북은 영상 첫 장면이 그대로 보여요.</span></label></div>` : ''}`;
     body.querySelectorAll('[data-view]').forEach((f) => {
       f.onclick = (e) => {
         if (e.target.closest('[data-del]')) return;
@@ -1468,6 +1481,9 @@ async function stepLinkMedia(env, { importMode = false } = {}) {
       };
     });
     body.querySelectorAll('[data-cap]').forEach((b) => { b.onclick = () => openCapture(env.assets.find((x) => String(x.id) === b.dataset.cap)); });
+    body.querySelectorAll('[data-thumb]').forEach((b) => { b.onclick = () => openThumbPicker(env.assets.find((x) => String(x.id) === b.dataset.thumb), async () => { await refresh(); }); });
+    const tl = body.querySelector('#thumbLead');
+    if (tl) tl.onchange = async () => { thumbLead = tl.checked; try { await api.patch(`/products/${id}`, { options: { thumb_lead: thumbLead } }); } catch (x) { toast(x.message, 'bad'); } };
     body.querySelectorAll('[data-del]').forEach((b) => {
       b.onclick = async (e) => {
         e.stopPropagation();
@@ -1646,6 +1662,66 @@ async function stepLinkMedia(env, { importMode = false } = {}) {
   return undefined;
 }
 
+/**
+ * 영상 첫 썸네일(커버) 시점 고르기 (2026-12-16 사용자 요청)
+ * 영상을 보며 원하는 장면을 첫 화면으로 지정하면 그 시점 프레임을 뽑아 미리보기 썸네일도 갱신한다.
+ */
+function openThumbPicker(a, onSaved) {
+  if (!a) return;
+  const total = Number(a.duration) || 0;
+  let cur = a.thumb_sec != null ? Number(a.thumb_sec) : null;
+  let val = cur == null ? 0 : cur;
+  let dur = total;
+  const r1 = (x) => Math.round(x * 10) / 10;
+  const m = modal(`<h3 style="margin:0 0 6px">영상 첫 썸네일 시점</h3>
+    <div class="hint" style="margin-bottom:8px">영상을 재생하거나 막대를 움직여 <b>첫 화면(커버)</b>으로 보여 줄 장면을 고르세요. 고른 시점의 화면이 썸네일로 보이고, 재생은 처음(0초)부터 돼요. 인스타그램 릴스는 그 장면이 커버로 지정되고, 스레드·페이스북은 그 장면을 아주 짧게 앞에 붙여 커버를 맞춰요.</div>
+    <video id="tpV" src="/api/assets/${a.id}/file" controls playsinline preload="auto" style="width:100%;max-height:46vh;background:#000;border-radius:10px;display:block"></video>
+    <div class="row" style="gap:8px;margin-top:8px;align-items:center;flex-wrap:wrap">
+      <span class="faint" style="font-variant-numeric:tabular-nums" id="tpNow">현재 0.0초</span>
+      <button type="button" class="btn sm primary" id="tpUse">현재 재생 위치로 지정</button>
+      <button type="button" class="btn sm" id="tpReset">기본(앞부분)으로</button>
+    </div>
+    <label class="row" style="gap:8px;align-items:center;margin-top:10px"><span style="flex:none;min-width:6.5em;white-space:nowrap">썸네일 시점</span><input type="range" id="tpR" min="0" max="${Math.max(0.1, total || 5)}" step="0.1" style="flex:1"><input class="input" id="tpN" type="number" min="0" max="${total || ''}" step="0.1" style="width:82px;flex:none"><span class="faint">초</span></label>
+    <div class="row" style="gap:10px;align-items:center;margin-top:8px">
+      <img id="tpPrev" src="${esc(a.thumb_url || '')}" alt="현재 썸네일" style="width:54px;height:72px;object-fit:cover;border-radius:8px;background:#eee;flex:none">
+      <span class="hint" id="tpInfo" style="flex:1;min-width:0"></span>
+    </div>
+    <div id="tpOut"></div>
+    <div class="row" style="justify-content:flex-end;gap:8px;margin-top:12px;flex-wrap:wrap"><button type="button" class="btn" data-close>닫기</button><button type="button" class="btn primary" id="tpOk" data-busy="썸네일 뽑는 중…">이 장면을 첫 썸네일로</button></div>`);
+  const $ = (s) => m.el.querySelector(s);
+  const v = $('#tpV');
+  const paint = () => {
+    $('#tpR').value = val; $('#tpN').value = val.toFixed(1);
+    $('#tpInfo').textContent = cur == null ? `지금은 기본 썸네일(앞부분 자동)${dur ? ` · 영상 ${dur.toFixed(1)}초` : ''}` : `지정한 시점 ${cur.toFixed(1)}초${dur ? ` / ${dur.toFixed(1)}초` : ''}`;
+  };
+  const setVal = (x, seek = true) => {
+    val = Math.max(0, Math.min(dur || 99999, r1(Number(x) || 0)));
+    if (seek) { v.pause(); try { v.currentTime = val; } catch { /* 아직 불러오는 중 */ } }
+    paint();
+  };
+  const showNow = () => { $('#tpNow').textContent = `현재 ${(v.currentTime || 0).toFixed(1)}초${dur ? ` / ${dur.toFixed(1)}초` : ''}`; };
+  v.addEventListener('loadedmetadata', () => { if (Number.isFinite(v.duration) && v.duration > 0) { dur = r1(v.duration); $('#tpR').max = dur; $('#tpN').max = dur; } if (cur != null) setVal(cur, true); else paint(); });
+  v.addEventListener('timeupdate', showNow);
+  v.addEventListener('seeked', showNow);
+  $('#tpR').oninput = (e) => setVal(e.target.value);
+  $('#tpN').onchange = (e) => setVal(e.target.value);
+  $('#tpUse').onclick = () => setVal(v.currentTime || 0, false);
+  const save = async (value, btn) => busy(btn, async () => {
+    try {
+      const r = await api.patch(`/assets/${a.id}`, { thumb_sec: value });
+      cur = r.asset?.thumb_sec != null ? Number(r.asset.thumb_sec) : null;
+      if (cur != null) val = cur;
+      if (r.asset?.thumb_url) $('#tpPrev').src = `${r.asset.thumb_url}${r.asset.thumb_url.includes('?') ? '&' : '?'}t=${Date.now()}`;
+      paint();
+      toast(value == null ? '기본 썸네일(앞부분)으로 되돌렸어요.' : `${Number(value).toFixed(1)}초 장면을 첫 썸네일로 정했어요.`);
+      if (onSaved) await onSaved(r.asset);
+    } catch (x) { $('#tpOut').innerHTML = errorBox(x); }
+  });
+  $('#tpReset').onclick = (e) => save(null, e.currentTarget);
+  $('#tpOk').onclick = (e) => save(val, e.currentTarget);
+  paint();
+}
+
 function assetMini(a) {
   return `<div class="media"><div class="frame" style="aspect-ratio:1">${a.thumb_url ? `<img src="${a.thumb_url}" alt="" loading="lazy">` : ''}${a.is_cover ? '<span class="tag badge brand">대표</span>' : ''}</div>
     <div class="meta"><span class="faint">${esc(a.source_type === 'coupang' ? '쿠팡 원문' : a.source_type)} · ${a.width || '?'}×${a.height || '?'}</span>
@@ -1665,7 +1741,7 @@ async function stepWrite(env) {
   const accLabel = (() => { const a = env.accounts.find((x) => x.id === preview.account_id); return a ? (a.label || `@${a.username}`) : null; })();
   const d = p().draft || {};
   let useReviews = !!p().options?.use_reviews;
-  const st = { style: d.style || persona.style, tpl: d.comment_template || persona.comment_template, used: !!d.actually_used };
+  const st = { style: d.style || persona.style, tpl: d.comment_template || persona.comment_template };
   let validation = d.validation || null;
   gate.ok = () => validation?.ok;
   gate.msg = '본문을 만들고 검사를 통과해야 발행으로 넘어갈 수 있어요.';
@@ -1682,8 +1758,7 @@ async function stepWrite(env) {
     ${p().attributes?.creative ? `<div class="concept-card" style="margin-bottom:14px"><b>🎯 이번 콘셉트 · ${esc(p().attributes.creative.label)}</b><div class="hint" style="margin-top:4px">이미지 장면(${esc(p().attributes.creative.scene_ko || '')})과 어울리게 본문을 써요. 최근 글과 다른 방식으로 시작해요.</div></div>` : ''}
     <div class="card"><div class="card-head"><div><h2>본문 만들기</h2><div class="hint" id="genHint"></div></div></div>
       <div class="row" style="gap:8px"><span class="hint">글 방향</span><select class="input" id="fmtPick" style="flex:1;min-width:0;width:auto"><option value="">자동 (최신 트렌드로 새로 쓰기)</option>${formats.map((f) => `<option value="${f.id}" ${d.format_forced && d.pattern === f.id ? 'selected' : ''}>포맷 지정 · ${f.no}. ${esc(f.label)}</option>`).join('')}</select></div>
-      <label class="row hint" style="margin-top:10px"><input type="checkbox" id="used" ${st.used ? 'checked' : ''}> 이 상품을 직접 써 봤거나, 쓰는 걸 직접 봤어요 (실제로 겪은 상품만 체크하세요. 체크하면 겪은 일을 경험담으로 쓰고, 체크하지 않으면 지어낸 경험 없이 "이런 게 있었네"·"이걸로 정함"처럼 발견·고민 해결로 써요)</label>
-      <label class="row hint" style="margin-top:6px"><input type="checkbox" id="story" ${p().options?.story !== false ? 'checked' : ''}> 주변 인물 이야기로 쓰기 (친구·사촌언니·옆집 엄마·시어머니 같은 주변 사람을 먼저 보여 주고, 모바일에서 보기 좋게 최대 4줄로 써요)</label>
+      <div class="hint" style="margin-top:10px">AI가 상품 특성과 최신 트렌드에 맞춰 <b>주변 인물 썰 · 생활 공감 · 반전·어그로 · 발견·고민 해결</b> 중 가장 어울리는 각도를 스스로 골라 후보 3개를 만들어요. 실제로 써 보지 않은 상품의 경험담은 지어내지 않아요(공정위 기준). 직접 써 본 내용이 있으면 아래 <b>강조할 포인트·추가 요청</b>에 적어 주세요.</div>
       ${rv ? `<div class="rv-opt" id="rvCard"><label class="row" style="gap:8px;align-items:center;cursor:pointer"><input type="checkbox" id="useRv" ${useReviews ? 'checked' : ''}><b>쿠팡 베스트 리뷰로 쓰기</b><span class="badge">선택</span>${rv.coupang_url ? `<a class="faint" style="margin-left:auto;font-size:12.5px" href="${esc(rv.coupang_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">쿠팡 리뷰 열기 ↗</a>` : ''}</label>
         <div id="rvWrap" ${useReviews ? '' : 'hidden'}><div class="hint" style="margin:6px 0 10px">쿠팡 상품 페이지의 <b>상품 리뷰(베스트순)</b>를 캡처해 올리거나 글을 복사해 붙여 넣으면, 구매자들이 실제로 말한 장점·쓰는 장면을 기초로 본문을 써요. 리뷰가 ${rv.min_reviews}개보다 적으면 지금 방식으로 써요. 서버에서는 쿠팡 페이지가 막혀 있어 리뷰를 직접 넣어 주셔야 해요.</div><div id="rvBody"></div></div></div>` : ''}
       <div class="row" style="margin-top:10px"><input class="input" id="extra" placeholder="강조할 포인트·추가 요청 (선택) 예: 혼자 논다, 집중력, 질리지 않음" style="flex:1;min-width:200px">
@@ -1696,7 +1771,7 @@ async function stepWrite(env) {
       <div id="cmtHooks"></div>
       <textarea class="input" id="cmt" style="min-height:120px;margin-top:10px">${esc(d.comment_text || '')}</textarea>
       <div id="val" style="margin-top:10px"></div></div>`;
-  const post = body.querySelector('#post'); const cmt = body.querySelector('#cmt'); const used = body.querySelector('#used');
+  const post = body.querySelector('#post'); const cmt = body.querySelector('#cmt');
   const personaVal = () => Object.fromEntries([...body.querySelectorAll('#persona .pchip.on')].map((b) => [b.dataset.p, b.dataset.v]));
   // 본문 기준: 2~4줄(최대 4줄) · 첫 줄 다음 빈 줄 1개까지 · 공백 포함 100자 이내(줄바꿈 제외, 광고 고지 줄 제외)
   const shape = { min: d.shape?.minLines || 2, max: d.shape?.maxLines || 4, chars: d.shape?.max || 100 };
@@ -1722,13 +1797,13 @@ async function stepWrite(env) {
   };
   const validate = debounce(async () => {
     try {
-      const r = await api.post(`/products/${id}/draft/validate`, { post_text: post.value, comment_text: cmt.value, actually_used: used.checked, media_asset_ids: preview.media.map((a) => a.id) });
+      const r = await api.post(`/products/${id}/draft/validate`, { post_text: post.value, comment_text: cmt.value, actually_used: false, media_asset_ids: preview.media.map((a) => a.id) });
       validation = r.validation;
       if (typeof r.comment_text === 'string' && r.comment_text !== cmt.value) { cmt.value = r.comment_text; sync(); } // 서버가 뺀 예전 안내 줄 반영
     } catch { validation = null; }
     drawVal();
   }, 450);
-  post.oninput = () => { sync(); validate(); }; cmt.oninput = () => { sync(); validate(); }; used.onchange = validate;
+  post.oninput = () => { sync(); validate(); }; cmt.oninput = () => { sync(); validate(); };
   body.querySelectorAll('#persona .pchip').forEach((b) => { b.onclick = () => { body.querySelectorAll(`#persona .pchip[data-p="${b.dataset.p}"]`).forEach((x) => { x.classList.toggle('on', x === b); x.textContent = `${x === b ? '✓ ' : ''}${x.dataset.v}`; }); }; });
   body.querySelector('#savePersona').onclick = async () => { await api.put('/persona', { ...personaVal(), style: st.style, comment_template: st.tpl, account_id: preview.account_id || undefined }); toast(accLabel ? `${accLabel} 계정의 말투로 저장했어요.` : '페르소나를 저장했어요. 다음 글부터 적용돼요.'); };
   body.querySelectorAll('[data-tpl]').forEach((b) => {
@@ -1788,8 +1863,8 @@ async function stepWrite(env) {
     if (!gh) return;
     const nrv = rv?.reviews?.items?.length || 0;
     gh.textContent = useReviews && rv?.enough
-      ? `쿠팡 베스트 리뷰 ${nrv}개에서 구매자들이 공통으로 말한 장점·장면을 기초로, 장면을 먼저 정하고 친구한테 말하듯 후보 3개를 써요(리뷰 문장은 옮기지 않고, 실제로 사용해 봤다고 체크하지 않으면 써 본 것처럼 쓰지 않아요). 어색한 말을 한 번 더 다듬고, 자연스러움 위주 100점 기준으로 심사해 점수 순으로 보여 줘요.`
-      : `후보마다 인물·장면(누가·언제·무엇이 궁금하거나 불편한지)을 먼저 정하고, 주변 사람 이야기로 시작해 제품이 궁금해지게 친구한테 말하듯 모바일에서 보기 좋은 최대 4줄 후보 3개를 써요(인물 이야기를 끄면 예전 방식). 상품 설명서 말·억지로 끼운 단어·넘치는 글자 수는 한 번 더 다듬고(줄을 잘라 내지 않고), 자연스러움 위주 100점 기준으로 심사해 점수 순으로 보여 줘요. 강조할 포인트를 적으면 그 말을 후보마다 본문에 그대로 넣어요(빠지면 점수를 깎고 경고해요).${useReviews && rv ? ' (리뷰가 부족하면 지금 방식으로 써요)' : ''}`;
+      ? `쿠팡 베스트 리뷰 ${nrv}개에서 구매자들이 공통으로 말한 장점·장면을 기초로, 장면을 먼저 정하고 친구한테 말하듯 후보 3개를 써요(리뷰 문장은 옮기지 않고, 실제로 써 보지 않았으면 써 본 것처럼 쓰지 않아요). 어색한 말을 한 번 더 다듬고, 자연스러움 위주 100점 기준으로 심사해 점수 순으로 보여 줘요.`
+      : `AI가 상품 특성과 최신 트렌드에 맞춰 주변 인물 썰·생활 공감·반전·어그로·발견·고민 해결 중 가장 어울리는 각도를 스스로 골라 후보 3개를 서로 다른 각도로 써요. 장면을 먼저 정하고 친구한테 말하듯 모바일에서 보기 좋은 최대 4줄로 쓰고, 상품 설명서 말·억지로 끼운 단어·넘치는 글자 수는 한 번 더 다듬어요(줄을 잘라 내지 않고). 자연스러움 위주 100점 기준으로 심사해 점수 순으로 보여 줘요. 강조할 포인트를 적으면 그 말을 후보마다 본문에 그대로 넣어요(빠지면 점수를 깎고 경고해요).${useReviews && rv ? ' (리뷰가 부족하면 지금 방식으로 써요)' : ''}`;
   };
   // 쿠팡 베스트 리뷰: 체크하면 캡처·붙여넣기 → 리뷰 목록 · 충분하면 글쓰기의 기초
   let rvBusy = '';
@@ -1842,7 +1917,7 @@ async function stepWrite(env) {
   if (d.post_text && (d.candidates || d.benchmark || d.human_check)) showGen(d);
   body.querySelector('#gen').onclick = (e) => busy(e.currentTarget, async () => {
     try {
-      const r = await api.run(`/products/${id}/write`, { style: st.style, format: body.querySelector('#fmtPick')?.value || undefined, comment_template: st.tpl, persona: personaVal(), actually_used: used.checked, extra: body.querySelector('#extra').value, use_reviews: useReviews, story: body.querySelector('#story').checked });
+      const r = await api.run(`/products/${id}/write`, { style: st.style, format: body.querySelector('#fmtPick')?.value || undefined, comment_template: st.tpl, persona: personaVal(), actually_used: false, extra: body.querySelector('#extra').value, use_reviews: useReviews, story: 'auto' });
       post.value = r.draft.post_text; cmt.value = r.draft.comment_text; validation = r.draft.validation; sync(); drawVal();
       showGen(r.draft);
     } catch (x) { body.querySelector('#genOut').innerHTML = errorBox(x); }

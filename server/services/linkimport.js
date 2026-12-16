@@ -606,8 +606,13 @@ async function brightness(file) {
   const px = await ffmpeg.ff(['-i', file, '-vf', 'scale=1:1:flags=area,format=gray', '-f', 'rawvideo', 'pipe:1'], { binary: true, timeoutMs: 30000 });
   return px?.length ? px[0] : 0;
 }
-/** 영상 첫 장면 캡처 (검은 화면이면 조금 뒤 장면) → JPEG */
-async function firstFrame(file, duration, out) {
+/** 영상 첫 장면 캡처 (검은 화면이면 조금 뒤 장면) → JPEG. atSec 이 있으면 그 시점 장면을 그대로 씀 */
+async function firstFrame(file, duration, out, atSec = null) {
+  if (atSec != null && Number.isFinite(Number(atSec)) && Number(atSec) >= 0) {
+    const t = duration && duration > 0.2 ? Math.min(Number(atSec), Math.max(0, duration - 0.1)) : Number(atSec);
+    await ffmpeg.ff(['-ss', String(t), '-i', file, '-frames:v', '1', '-vf', "scale='min(1440,iw)':-2", '-q:v', '2', out], { timeoutMs: 60000 });
+    return t;
+  }
   let at = 0;
   for (const t of [0, 0.3, 0.8, 1.5]) {
     if (duration && t > duration - 0.1) break;

@@ -231,4 +231,37 @@ async function silentAudio(input, dir, ext = 'mp4', { duration = null, encode = 
   }
 }
 
-module.exports = { silentAudio, SILENT_TAG, available, probe, dhash, hamming, thumbnail, decideFraming, framingFilter, normalizeClip, imageMotion, concat, extractFrames, validateOutputSpec, ff, ENC };
+/**
+ * 영상 맨 앞에 지정한 시점(atSec)의 정지 프레임을 hold 초 동안 붙인다 (2026-12-16).
+ * Threads·Facebook 처럼 thumb_offset 을 지원하지 않는 곳에서 첫 썸네일을 맞추는 용도.
+ * 원래 소리는 hold 만큼 뒤로 밀어 화면과 맞춘다 (소리가 없으면 무음 영상).
+ */
+async function prependFrame(input, out, { atSec = 0, hold = 0.12 } = {}) {
+  const info = await probe(input);
+  if (!info.width || !info.height) throw new AppError('FILE_CORRUPT', { message: '영상 크기를 확인하지 못했어요.' });
+  const w = info.width - (info.width % 2);
+  const h = info.height - (info.height % 2);
+  const fps = Number(info.fps) > 0 ? Number(info.fps) : 30;
+  const dur = Number(info.duration) || 0;
+  const sec = Math.max(0, Math.min(Number(atSec) || 0, dur > 0.2 ? dur - 0.1 : 0));
+  const holdSec = Math.max(0.05, Math.min(Number(hold) || 0.12, 1));
+  const ms = Math.round(holdSec * 1000);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ta-lead-'));
+  try {
+    const frame = path.join(dir, 'frame.png');
+    await ff(['-ss', sec.toFixed(3), '-i', input, '-frames:v', '1', frame], { timeoutMs: 30000 });
+    const graph = `[0:v]fps=${fps},scale=${w}:${h},setsar=1,format=yuv420p[v0];[1:v]fps=${fps},scale=${w}:${h},setsar=1,format=yuv420p[v1];[v0][v1]concat=n=2:v=1:a=0[v]`;
+    const args = ['-loop', '1', '-t', String(holdSec), '-i', frame, '-i', input,
+      '-filter_complex', info.has_audio ? `${graph};[1:a]adelay=${ms}:all=1[a]` : graph, '-map', '[v]'];
+    if (info.has_audio) args.push('-map', '[a]', '-c:a', 'aac', '-b:a', '128k');
+    args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-threads', '2', '-pix_fmt', 'yuv420p');
+    if (!info.has_audio) args.push('-an');
+    args.push('-movflags', '+faststart', out);
+    await ff(args, { timeoutMs: 300000 });
+    return { out, at: Number(sec.toFixed(3)), hold: holdSec };
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+module.exports = { silentAudio, SILENT_TAG, available, probe, dhash, hamming, thumbnail, decideFraming, framingFilter, normalizeClip, imageMotion, concat, extractFrames, validateOutputSpec, prependFrame, ff, ENC };

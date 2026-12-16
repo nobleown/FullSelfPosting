@@ -27,6 +27,12 @@ function mediaUrl(assetId) {
   return `${config.publicBaseUrl}/m/${sec.signMediaToken(assetId, 24 * 3600)}`;
 }
 
+/** 사용자가 글 작성 때 적은 강조 포인트(허용된 직접 진술 예외 판단용, 2026-12-16) */
+const keyPointsOf = (p) => {
+  const d = typeof p?.draft === 'string' ? db.J(p.draft, {}) : (p?.draft || {});
+  return String(d?.key_points || '');
+};
+
 function decorate(p) {
   return p && {
     ...p,
@@ -62,6 +68,8 @@ async function postedMedia(p) {
   if (!video) return rows.map((a) => a.id);
   let use = video.id;
   try { const v = await require('./videotitle').publishVideo(p, video); if (v) use = v.id; } catch (e) { logError(p.owner_id, 'publish', e, { publication_id: p.id, step: 'video_title' }); }
+  // 첫 썸네일 시점(thumb_sec)이 있으면 그 장면을 앞에 붙인 사본으로 (Threads 는 thumb_offset 이 없음)
+  try { const lead = await require('./thumblead').ensure(p, use, video); if (lead) use = lead; } catch (e) { logError(p.owner_id, 'publish', e, { publication_id: p.id, step: 'thumb_lead' }); }
   const img = rows.find((a) => a.asset_type === 'image');
   return [use, ...(img ? [img.id] : [])];
 }
@@ -87,7 +95,7 @@ function schedule(ownerId, productId, { scheduled_at, media_asset_ids, post_text
   const ids = videoFirst(ownerId, (media_asset_ids || []).map(Number));
   const hasAi = checkMedia(ownerId, p, ids);
   const aff = db.J(p.affiliate, {});
-  const v = writer.validateDraft({ post_text, comment_text, actually_used, link_url: aff.shorten_url, hasAiMedia: hasAi, reviews: require('./reviews').usedFor(p) });
+  const v = writer.validateDraft({ post_text, comment_text, actually_used, link_url: aff.shorten_url, hasAiMedia: hasAi, reviews: require('./reviews').usedFor(p), key_points: keyPointsOf(p) });
   if (!v.ok) {
     const first = v.issues[0];
     throw new AppError(first.code, { message: first.message, detail: v.issues.slice(1).map((i) => i.message).join(' / ') || undefined });
@@ -266,7 +274,9 @@ async function commentImage(p) {
 
 /** 본문 영상의 첫 장면(검은 화면이면 조금 뒤) → JPEG 소재 (게시 목록에는 넣지 않음, 한 번 만들면 재사용) */
 async function videoFrame(p, vid) {
-  const tag = `영상 #${vid.id} 첫 장면 · 첫 댓글용`;
+  const ts = Number(vid.thumb_sec);
+  const hasSec = Number.isFinite(ts) && ts >= 0 && vid.thumb_sec != null;
+  const tag = `영상 #${vid.id} ${hasSec ? `${ts.toFixed(1)}초 장면` : '첫 장면'} · 첫 댓글용`;
   const have = db.one("SELECT * FROM media_assets WHERE product_id = ? AND asset_type = 'image' AND deleted_at IS NULL AND rights_note LIKE ? ORDER BY id DESC LIMIT 1", p.product_id, `%${tag}%`);
   if (THREADS_IMG(have)) return have.id;
   const fs = require('node:fs');
@@ -275,7 +285,7 @@ async function videoFrame(p, vid) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cmt-frame-'));
   try {
     const out = path.join(dir, 'frame.jpg');
-    await require('./linkimport').firstFrame(assets.absPath(vid.storage_key), Number(vid.duration) || 0, out);
+    await require('./linkimport').firstFrame(assets.absPath(vid.storage_key), Number(vid.duration) || 0, out, hasSec ? ts : null);
     // AI 영상이면 캡처도 AI 생성물로 표시를 유지
     const a = await assets.saveBuffer({ ownerId: p.owner_id, productId: p.product_id, buffer: fs.readFileSync(out), kind: 'original_image',
       sourceType: vid.source_type, sourceUrl: vid.source_url, rights: vid.rights_status, rightsNote: `${tag}${vid.rights_note ? ` (원본: ${vid.rights_note})` : ''}`,
@@ -520,7 +530,7 @@ async function edit(ownerId, id, patch = {}) {
     if (cpid && cpid !== String(r.productId)) warnings.push(`이 상품에 연결된 쿠팡 상품(${cpid})과 다른 상품(${r.productId})의 링크예요. 성과 메뉴의 쿠팡 클릭은 상품에 연결된 쿠팡 상품 기준으로 모여요.`);
   }
   const used = patch.actually_used !== undefined ? !!patch.actually_used : usedOf(job, p);
-  const v = writer.validateDraft({ post_text: post, comment_text: comment, actually_used: used, link_url: link, hasAiMedia: hasAi, reviews: require('./reviews').usedFor(p) });
+  const v = writer.validateDraft({ post_text: post, comment_text: comment, actually_used: used, link_url: link, hasAiMedia: hasAi, reviews: require('./reviews').usedFor(p), key_points: keyPointsOf(p) });
   if (!v.ok) {
     const first = v.issues[0];
     throw new AppError(first.code, { message: first.message, detail: v.issues.slice(1).map((i) => i.message).join(' / ') || undefined });
@@ -583,7 +593,7 @@ function loadIntoProduct(ownerId, id) {
   ids.forEach((x, i) => db.run('UPDATE media_assets SET include_in_post = 1, sort_order = ? WHERE id = ?', -1000 + i, x));
   const used = usedOf(job, p);
   const hasAi = ids.some((x) => db.one('SELECT ai_generated FROM media_assets WHERE id = ?', x)?.ai_generated);
-  const v = writer.validateDraft({ post_text: job.post_text, comment_text: job.comment_text || '', actually_used: used, link_url: jobLink(job, p), hasAiMedia: hasAi, reviews: require('./reviews').usedFor(p) });
+  const v = writer.validateDraft({ post_text: job.post_text, comment_text: job.comment_text || '', actually_used: used, link_url: jobLink(job, p), hasAiMedia: hasAi, reviews: require('./reviews').usedFor(p), key_points: keyPointsOf(p) });
   products.patch(ownerId, p.id, {
     draft: { post_text: job.post_text, comment_text: job.comment_text || '', actually_used: used, validation: v, editing_publication_id: job.id },
     ...(job.account_id ? { options: { account_id: job.account_id } } : {}),

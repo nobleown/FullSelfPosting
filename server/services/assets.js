@@ -81,8 +81,8 @@ async function saveBuffer(opts) {
   }
 }
 
-// AI 공급자가 만든 원본 그대로(소리 트랙 없음)이거나, 우리가 BGM 을 깐 사본이면 건드리지 않는다
-const keepAsIs = (sourceType, info) => (sourceType === 'ai_generation' && !info.has_audio) || sourceType === 'bgm_mix';
+// AI 공급자가 만든 원본 그대로(소리 트랙 없음)이거나, 우리가 BGM 을 깐 사본이거나, 썸네일 앞프레임 사본이면 건드리지 않는다
+const keepAsIs = (sourceType, info) => (sourceType === 'ai_generation' && !info.has_audio) || ['bgm_mix', 'thumb_lead'].includes(sourceType);
 const audioState = (asset, info) => (info.silent_audio ? 'silent' : asset?.source_type === 'bgm_mix' ? 'bgm' : 'kept');
 function markAudio(asset, state) {
   if (asset?.id) { db.run('UPDATE media_assets SET audio = ? WHERE id = ?', state, asset.id); asset.audio = state; }
@@ -268,6 +268,8 @@ function remove(ownerId, id, { withFrames = false } = {}) {
 }
 
 function decorate(a, review) {
+  // 썸네일 시점(thumb_sec)을 바꾸면 주소도 바뀌게 해서 브라우저 캐시의 예전 썸네일이 보이지 않게
+  const tv = a.thumb_sec != null ? `?s=${encodeURIComponent(a.thumb_sec)}` : '';
   return {
     ...a,
     rights_label: RIGHTS[a.rights_status] || a.rights_status,
@@ -276,9 +278,39 @@ function decorate(a, review) {
     clip_range: clipRange(a.rights_note), // 원본 영상에서 잘라낸 구간 {start, end, from}
     frame_of: frameOf(a.rights_note), // 영상에서 캡처한 사진 {at, video, auto}
     url: `/api/assets/${a.id}/file`,
-    thumb_url: a.thumb_key ? `/api/assets/${a.id}/thumb` : (a.asset_type === 'image' ? `/api/assets/${a.id}/file` : null),
+    thumb_url: a.thumb_key ? `/api/assets/${a.id}/thumb${tv}` : (a.asset_type === 'image' ? `/api/assets/${a.id}/file` : null),
     review: review ? { ...review, failure_reasons: db.J(review.failure_reasons, []), uncertain_items: db.J(review.uncertain_items, []), technical: db.J(review.technical, {}) } : null,
   };
+}
+
+/**
+ * 영상 첫 썸네일(커버) 시점 지정 (2026-12-16)
+ * value: 초(0 이상) 또는 null(기본 = 앞부분 자동 추출). 그 시점의 프레임을 뽑아 thumb_key 미리보기도 갱신한다.
+ */
+async function setThumbSec(ownerId, id, value) {
+  const a = getOwned(id, ownerId);
+  if (a.asset_type !== 'video') throw new AppError('VALIDATION', { message: '영상 소재만 첫 썸네일 시점을 정할 수 있어요.' });
+  let sec = null;
+  if (value !== null && value !== undefined && value !== '') {
+    sec = Number(value);
+    if (!Number.isFinite(sec) || sec < 0) throw new AppError('VALIDATION', { message: '첫 썸네일 시점은 0초 이상의 숫자여야 해요.' });
+    const dur = Number(a.duration) || 0;
+    if (dur > 0.1) sec = Math.min(sec, Math.max(0, dur - 0.1));
+    sec = Math.round(sec * 100) / 100;
+  }
+  const file = absPath(a.storage_key);
+  const thumbKey = a.thumb_key || a.storage_key.replace(/\.[a-z0-9]+$/i, '.thumb.jpg');
+  const dur = Number(a.duration) || 0;
+  const at = sec == null ? Math.min(0.5, (dur || 1) / 2) : sec;
+  let thumb = a.thumb_key;
+  try {
+    await ffmpeg.thumbnail(file, absPath(thumbKey), at);
+    thumb = thumbKey;
+  } catch (e) {
+    if (sec != null) throw new AppError('ENCODE_FAILED', { message: '이 시점의 장면을 뽑지 못했어요. 다른 시점으로 다시 시도해 주세요.', detail: e.detail || e.message });
+  }
+  db.run('UPDATE media_assets SET thumb_sec = ?, thumb_key = ? WHERE id = ?', sec, thumb, a.id);
+  return decorate(db.one('SELECT * FROM media_assets WHERE id = ?', a.id));
 }
 
 function getOwned(id, ownerId) {
@@ -291,4 +323,4 @@ function readFile(a) {
   return fs.readFileSync(absPath(a.storage_key));
 }
 
-module.exports = { sniff, saveBuffer, ensureSilent, ensureMuted: ensureSilent, backfillSilent, importFromUrl, nearDuplicates, listForProduct, decorate, clipRange, frameOf, ensureCover, remove, getOwned, readFile, absPath, RIGHTS, USABLE_RIGHTS, POSTABLE_RIGHTS, KINDS, MAX_BYTES };
+module.exports = { sniff, saveBuffer, ensureSilent, ensureMuted: ensureSilent, backfillSilent, importFromUrl, nearDuplicates, listForProduct, decorate, setThumbSec, clipRange, frameOf, ensureCover, remove, getOwned, readFile, absPath, RIGHTS, USABLE_RIGHTS, POSTABLE_RIGHTS, KINDS, MAX_BYTES };

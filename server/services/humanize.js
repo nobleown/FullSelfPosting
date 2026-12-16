@@ -32,6 +32,38 @@ function strip(text, { remove = [] } = {}) {
   return t.replace(/https?:\/\/\S+/g, '');
 }
 
+// 같은 말끝이 연달아 반복되는지, AI 상품 설명서 말투가 섞였는지 (인스타 캡션·스레드 공통)
+const SAME_ENDING = /(잖아요|거든요|있어요|해요|돼요|네요|고요)$/;
+const AI_CATALOG = /(?:만들어|해|하는|있는|주는|할\s*수\s*있는)\s*제품(?:이에요|예요|입니다)|(?:사용|이용)할\s*수\s*있어요/;
+const SPEECH_MSGS = {
+  janha: '"~잖아요" 같은 표현이 반복돼요. 한 번 이하로 줄이고 다른 말투로 바꾸세요',
+  same: '같은 말끝이 연달아 반복돼요. 문장 끝맺음을 자연스럽게 섞어 주세요',
+  catalog: 'AI 설명서 같은 말투를 빼고 사람이 말하듯 자연스럽게 고치세요',
+};
+/**
+ * 본문에서 반복되는 말끝·AI 설명서 말투 찾기.
+ *  - "~잖아요"가 두 번 이상 나오면 잡는다 (글 전체에서 한 번 이하 권장)
+ *  - 연속된 두 문장(줄·문단 포함)이 같은 종결어미(잖아요·거든요·있어요·해요·돼요·네요·고요)로 끝나면 잡는다
+ *  - "~만들어 주는 제품이에요"·"~사용할 수 있어요" 같은 설명서·카탈로그 말투를 잡는다
+ */
+function speechIssues(text) {
+  const raw = String(text || '').replace(/\p{Extended_Pictographic}|\uFE0F|\u200D/gu, '');
+  const issues = [];
+  if ((raw.match(/잖아요/g) || []).length >= 2) issues.push({ code: 'AI_REPEAT_ENDING', message: SPEECH_MSGS.janha });
+  const units = raw.split('\n')
+    .flatMap((l) => l.split(/(?<=[.!?])(?=\s|[\uAC00-\uD7A3A-Za-z])/u))
+    .map((l) => l.replace(/[\s.,!?~…”"'’)\]]+$/u, '').trim()).filter(Boolean);
+  let prev = '';
+  for (const u of units) {
+    const m = u.match(SAME_ENDING);
+    const e = m ? m[1] : '';
+    if (e && e === prev) { issues.push({ code: 'AI_REPEAT_ENDING', message: SPEECH_MSGS.same }); break; }
+    prev = e;
+  }
+  if (AI_CATALOG.test(raw)) issues.push({ code: 'AI_CATALOG', message: SPEECH_MSGS.catalog });
+  return issues;
+}
+
 /** 연속 12자(공백 제외) 이상 같은 문장이 참고 글에 있으면 베끼기로 본다 */
 function copiedFrom(text, refs = [], n = 12) {
   const norm = (s) => String(s || '').replace(/\s+/g, '');
@@ -98,6 +130,7 @@ function detect(text, { tone = '', refs = [], remove = [], recentFirst = [] } = 
   const long = t.split('\n').filter((l) => [...l.trim()].length > MAX_LINE);
   if (long.length) issues.push({ code: 'AI_LONG_LINE', message: `${MAX_LINE}자를 넘는 긴 줄이 ${long.length}개예요. 짧게 끊어 쓰세요.` });
   if (tone) issues.push(...toneIssues(t, tone));
+  issues.push(...speechIssues(t));
   const lines = t.split('\n').map((l) => l.trim()).filter(Boolean);
   if (lines.length >= 4) {
     const ends = lines.map((l) => l.slice(-2));
@@ -312,6 +345,7 @@ const RULES = [
   '"완벽한·최고의·혁신적" 같은 광고 형용사, "결론적으로·무엇보다·뿐만 아니라" 같은 글쓰기 교과서식 접속어 금지.',
   `이모지 ${MAX_EMOJI}개 이하, 느낌표는 첫 줄 반응처럼 강조할 곳 ${MAX_EXCLAIM}군데까지("!!"까지), 해시태그 1개 이하. 긴 대시(—)·번호 목록·글머리표 금지.`,
   `한 줄은 ${MAX_LINE}자 이내로 짧게 끊고, 문장 길이와 어미를 섞어 리듬을 주세요(모든 줄을 같은 어미로 끝내지 않기).`,
+  '"~잖아요"는 글 전체에서 한 번 이하로(두 줄 연속 금지), 앞뒤 문장·줄의 끝맺음이 같은 어미로 연달아 반복되지 않게 변주하세요. "~만들어 주는 제품이에요"·"~하는 제품이에요"·"~사용할 수 있어요" 같은 AI 상품 설명서·요약투 금지 — 사람이 말하듯 담백하게.',
   '매끄러운 요약문보다 약간 투박해도 실제 사람 말투가 좋아요. 확인된 사실 안에서 구체적인 상황·숫자 하나를 넣으세요.',
   HEARSAY_RULE,
   `마지막 줄은 포맷의 반전이나 짧은 감상 한마디로 맺기(예: ${endingExamples()} 같은 결). ${BAIT_RULE}`,
@@ -324,4 +358,4 @@ function rulesFor(tone) {
     : r));
 }
 
-module.exports = { hearsay, HEARSAY, HOOK_FRAMES, hookFrame, detect, cleanup, copiedFrom, RULES, BANNED, TONES, toneOf, endingOf, toneIssues, tonePrompt, rulesFor, endingExamples, commentBait, stripCommentBait, COMMENT_BAIT };
+module.exports = { hearsay, HEARSAY, HOOK_FRAMES, hookFrame, detect, cleanup, copiedFrom, speechIssues, SPEECH_MSGS, SAME_ENDING, AI_CATALOG, RULES, BANNED, TONES, toneOf, endingOf, toneIssues, tonePrompt, rulesFor, endingExamples, commentBait, stripCommentBait, COMMENT_BAIT };

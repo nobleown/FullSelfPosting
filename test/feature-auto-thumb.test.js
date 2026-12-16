@@ -74,8 +74,10 @@ test('글 작성: 체크박스 제거 · AI 각도 자동 선택(auto) 지시문
   assert.ok(p1.includes('[각도 자동 선택 — AI가 상품·트렌드에 맞춰 스스로 판단]'), '각도 자동 선택 블록');
   for (const label of ['인물 썰', '생활 공감', '반전·어그로', '발견·고민해결']) assert.ok(p1.includes(`- ${label}:`), `각도 ${label}`);
   assert.ok(p1.includes('3개가 같은 각도로 겹치지 않게') && p1.includes('섞어도 돼요'), '스스로 고르고 섞기');
-  assert.ok(p1.includes('공정위') && p1.includes('써 보지 않았어요') && p1.includes('지어내지 말고'), '안 써 본 경험 금지 유지');
-  assert.ok(p1.includes('[인물 이야기 — 작성자는 아직 안 써 봤어요') && p1.includes('제품보다 주변 사람을 먼저'), '기존 공정위 인물 지침 포함');
+  assert.ok(p1.includes('공정위') && p1.includes('써 봤다고는 쓰지 않아요') && p1.includes('지어내지 말고'), '안 써 본 경험 금지 유지');
+  assert.ok(p1.includes('후보 1번은 반드시') && p1.includes('친구 집 갔더니') && p1.includes('전문가 지인 집에 갔더니'), '후보 3개 중 1개는 지인·전문가 접점형 필수');
+  assert.ok(p1.includes('나이·성별·주거형태·직업·가족구성을 드러내지 않는 보편적'), '보편적 인물·상황');
+  assert.ok(p1.includes('[인물 이야기 — 작성자는 아직 안 써 봤어요') && p1.includes('제품보다 주변 사람 먼저'), '기존 공정위 인물 지침 포함');
   assert.ok(p1.length < 5200, `지시문 길이 ${p1.length}`);
   assert.equal(d.story_mode, 'auto');
   assert.equal(d.story, true);

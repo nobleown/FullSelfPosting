@@ -7,12 +7,12 @@ const db = require('./db');
  *   운영자가 현재 공식 단가를 확인하고 저장(verified=true)하기 전에는 유료 호출을 승인하지 않는다.
  * - 엔드포인트 경로는 공급자 API 변경에 대응할 수 있도록 설정으로 관리한다.
  */
-const MAX_CAP_KRW = 300;
+const MAX_CAP_KRW = 1000;
 const MAX_CLIP_CAP_KRW = 1000;
 
 const DEFAULTS = {
   budget: {
-    video_cap_krw: 250,          // 제작 1건(AI 이미지 2장: 후킹 + 실사용)당 직접 변동비 상한 (최대 300)
+    video_cap_krw: 500,          // 제작 1건(AI 이미지 2장: 후킹 + 실사용)당 직접 변동비 상한 (최대 1000)
     thread_cap_krw: 250,         // 스레드 1개(상품 1개) 총비용 상한의 최저값 (최대 250). 실제 상한은 아래 시도 횟수만큼 자동으로 늘어남
     image_attempts: 3,           // 이미지 1장당 최대 시도 횟수: 처음 1회 + 검수 불합격 시 같은 품질 모델로 재생성 2회 (운영자 요청 2026-12)
     thread_base_krw: 60,         // 스레드 상한 = 이 금액(분석·정보·콘셉트·글 몫) + 이미지 장수 × 시도 횟수 × 1회 비용(생성·저장·검수)
@@ -270,7 +270,7 @@ function saveSection(name, value, userId) {
     merged.claude_writer_model = String(merged.claude_writer_model || 'claude-sonnet-5-5').trim();
   }
   if (name === 'budget') {
-    // 제작비 상한은 운영자도 MAX_CAP_KRW(300원)를 초과 설정 불가
+    // 제작비 상한은 운영자도 MAX_CAP_KRW(1000원)를 초과 설정 불가
     merged.video_cap_krw = Math.max(1, Math.min(MAX_CAP_KRW, Math.floor(Number(merged.video_cap_krw) || MAX_CAP_KRW)));
     merged.clip_cap_krw = Math.max(0, Math.min(MAX_CLIP_CAP_KRW, Math.floor(Number(merged.clip_cap_krw) || 0)));
     merged.usd_krw_rate = Math.max(1000, Math.floor(Number(merged.usd_krw_rate) || 1500));

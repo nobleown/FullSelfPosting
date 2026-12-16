@@ -109,7 +109,7 @@ async function ai(pane) {
       </div></div>
     <div class="grid grid-2">
       <div class="card"><div class="card-head"><h2>예산 정책</h2></div><form class="stack" id="bf">
-        <div class="field"><label>제작 1건당 최대 제작비 (원, 최대 300)</label><input class="input" name="video_cap_krw" type="number" min="1" max="300" value="${b.video_cap_krw}"></div>
+        <div class="field"><label>제작 1건당 최대 제작비 (원, 최대 1000)</label><input class="input" name="video_cap_krw" type="number" min="1" max="1000" value="${b.video_cap_krw}"></div>
         <div class="field"><label>시연 영상 1개 상한 (원, 0 = 스레드 남은 한도 안에서만, 최대 1000)</label><input class="input" name="clip_cap_krw" type="number" min="0" max="1000" value="${b.clip_cap_krw || 0}">
           <div class="hint">0보다 크게 정하면 시연 영상(시작 장면 포함)은 스레드 한도와 따로 이 금액 안에서 만들어요.</div></div>
         <div class="grid grid-2"><div class="field"><label>기준 환율 (원/USD)</label><input class="input" name="usd_krw_rate" type="number" value="${b.usd_krw_rate}"></div>
@@ -178,7 +178,7 @@ async function ai(pane) {
         contingency_bps: Math.round(Number(f.contingency_pct) * 100), fees_bps: Math.round(Number(f.fees_pct) * 100), gemini_call_krw: Number(f.gemini_call_krw),
         ffmpeg_job_krw: Number(f.ffmpeg_job_krw), storage_job_krw: Number(f.storage_job_krw), gemini_cost_verified: !!f.gemini_cost_verified,
       } });
-      toast('예산 정책을 저장했습니다. (300원 초과 설정은 허용되지 않습니다)');
+      toast('예산 정책을 저장했습니다. (1000원 초과 설정은 허용되지 않습니다)');
       ai(pane);
     } catch (x) { toast(x.message, 'bad'); }
   };

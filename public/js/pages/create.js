@@ -1916,11 +1916,21 @@ async function stepWrite(env) {
   });
   if (d.post_text && (d.candidates || d.benchmark || d.human_check)) showGen(d);
   body.querySelector('#gen').onclick = (e) => busy(e.currentTarget, async () => {
+    const out = body.querySelector('#genOut');
     try {
       const r = await api.run(`/products/${id}/write`, { style: st.style, format: body.querySelector('#fmtPick')?.value || undefined, comment_template: st.tpl, persona: personaVal(), actually_used: false, extra: body.querySelector('#extra').value, use_reviews: useReviews, story: 'auto' });
       post.value = r.draft.post_text; cmt.value = r.draft.comment_text; validation = r.draft.validation; sync(); drawVal();
       showGen(r.draft);
-    } catch (x) { body.querySelector('#genOut').innerHTML = errorBox(x); }
+      toast('새로운 본문 후보를 만들었어요.');
+      // 상단 "이 스레드 비용"만 새로 갱신 (본문·추가 요청 등 입력 중인 상태는 그대로)
+      await env.reload().then(() => env.drawHead()).catch(() => {});
+    } catch (x) {
+      // 기존 후보 목록은 남겨 두고, 맨 위에 이번 오류 안내만 추가
+      const oldErr = out.querySelector('[data-gen-err]');
+      if (oldErr) oldErr.remove();
+      out.insertAdjacentHTML('afterbegin', `<div data-gen-err>${errorBox(x)}</div>`);
+      toast(x.message || '본문을 만들지 못했어요.', 'bad');
+    }
   });
   if (!cmt.value && p().affiliate?.shorten_url) cmt.value = (await api.post(`/products/${id}/comment`, { template: st.tpl })).comment_text;
   sync(); drawVal(); if (post.value) validate();

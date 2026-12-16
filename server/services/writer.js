@@ -424,7 +424,11 @@ function personaPrompt(per = {}, { example = true } = {}) {
         '[작성자 — AI 완전자동: 고정 캐릭터 없음]',
         '- 이 상품의 성격과 잘 맞는 사람, 요즘 터지는 쇼핑 스레드 흐름을 보고 이 글에 가장 잘 어울리는 화자와 말투를 AI가 직접 정해 쓰세요. 후보마다 화자가 달라도 되지만 한 글 안에서는 한 사람으로 끝까지 일관되게.',
         '- 화자는 나이·성별·직업·주거형태·가족구성을 드러내지 않는 보편적인 사람으로(기숙사·원룸·자취·신혼·육아·엄마·아빠·남편·아내·20대~60대·직장인·학생 금지). 어느 독자가 읽어도 자기 이야기 같은 상황으로 쓰세요.',
-        '- 말투는 지금 스레드에서 자연스럽게 읽히는 결(친근한 반말·썰체·해요체 등) 중 상품과 타깃에 가장 잘 맞는 것을 골라 첫 줄부터 마지막 줄까지 같게. 예시 문장의 말투를 그대로 따라 하지는 말기.',
+        '[문체 — 후보 1·2·3번 순서 고정: 최근 Threads 쇼핑·살림 인기 글 반응 분석 TOP 3]',
+        '- 후보 1번: 인물 썰(지인·전문가 접점형) + 1위 수다 반말체(~거든·~더라·~잖아·~야·~있어?) — 친구에게 말 걸듯 생생한 구어체.',
+        '- 후보 2번: 2위 친근한 해요체(~더라고요·~거든요·~에요·~인가요?) — 살림·가전·추천 계정에서 신뢰와 저장·댓글 전환이 높은 부드러운 구어체 존댓말. "~사용할 수 있어요" 같은 설명서투 금지.',
+        '- 후보 3번: 3위 감탄·반문 반말체(~네·~구나·~아님?·~지·~거든) — 짧은 감탄과 반문으로 스크롤을 멈추게 하는 담백한 반말체.',
+        '- 후보마다 첫 줄부터 마지막 줄까지 한 문체로 일관되게 쓰고(한 글 안에서 반말·해요체 섞지 않기), 각 후보의 첫 댓글(comment)도 본문과 같은 문체로. 후보 사이에 문체가 달라도 정상. 예시 문장의 말투를 그대로 따라 하지는 말기.',
       ],
     };
   }
@@ -714,11 +718,11 @@ function linkPrompt(p) {
   if (!usesSourceMedia(p)) return [];
   const li = db.J(p.attributes, {}).link_import || {};
   const src = li.text ? { text: li.text } : p.source_post_id ? db.one('SELECT text FROM threads_posts WHERE id = ?', p.source_post_id) : null;
-  const label = li.platform === 'douyin' ? '도우인' : '샤오홍슈';
+  const label = '다른 SNS';
   const hasVid = !!db.one("SELECT id FROM media_assets WHERE product_id = ? AND include_in_post = 1 AND asset_type = 'video' AND deleted_at IS NULL LIMIT 1", p.id);
   return [
     '[게시 소재 — 다른 SNS의 원본 영상·사진]',
-    `이 글에는 AI 이미지가 아니라 ${label} 글의 원본 ${hasVid ? '영상(맨 앞)과 첫 장면 사진' : '사진'}이 붙어요. 본문 첫 줄은 그 ${hasVid ? '영상' : '사진'} 속 장면과 자연스럽게 이어지게 쓰세요.`,
+    `이 글에는 AI 이미지가 아니라 ${label}에서 가져온 원본 ${hasVid ? '영상(맨 앞)과 첫 장면 사진' : '사진'}이 붙어요. 본문 첫 줄은 그 ${hasVid ? '영상' : '사진'} 속 장면과 자연스럽게 이어지게 쓰세요. 해외 플랫폼 이름은 본문과 첫 댓글에 쓰지 마세요.`,
     src?.text ? `원문 내용(중국어일 수 있음 · 상품이 어떻게 쓰이는지 이해하는 데만 참고하고, 번역해서 옮기거나 원문의 효능 주장을 사실처럼 쓰지 마세요): ${String(src.text).replace(/\s+/g, ' ').slice(0, 400)}` : '',
     similarMatch(p) ? '중요: 댓글 링크의 쿠팡 상품은 영상·사진 속 상품과 같은 기능의 "비슷한 상품"이에요(같은 제품으로 확인되지 않음). 본문과 comment_hook 모두 "영상 속 이 제품"처럼 같은 제품이라고 단정하지 말고, 이 상품이 뭘 해 주는지로만 쓰세요.' : '',
   ].filter(Boolean).concat('');
@@ -780,7 +784,23 @@ const PREV_OVERLAP = 0.45; // 바로 전 초안과 이만큼 겹치면 다시 �
 const PROBE_LEFT_KRW = 150; // 운영 점검 1회 글 작성 여유분 (작성·다듬기·심사 약 50원)
 const RUBRIC = { hook: 20, natural: 35, relevance: 15, click: 15, fresh: 10, trend: 5 };
 // 후보를 바로 빼는 문제 (점수와 상관없이)
-const FATAL = new Set(['POST_SHAPE_LINES', 'POST_SHAPE_LENGTH', 'AI_HEARSAY', 'COMMENT_BAIT', 'AI_COPY', 'AI_PHRASE', 'AI_TONE', 'FAKE_REVIEW_RISK', 'DUP_OWN', 'DUP_CANDIDATE', 'AI_REPEAT_FRAME']);
+const FATAL = new Set(['POST_SHAPE_LINES', 'POST_SHAPE_LENGTH', 'AI_HEARSAY', 'COMMENT_BAIT', 'AI_COPY', 'AI_PHRASE', 'AI_TONE', 'FAKE_REVIEW_RISK', 'DUP_OWN', 'DUP_CANDIDATE', 'AI_REPEAT_FRAME', 'FOREIGN_PLATFORM']);
+/**
+ * 음슴체(~함·~임·~됨·~음·~짐) 끝맺음 검사 (2026-12-16): 최근 스레드 인기 글 분석에서 음슴체 도배가 부자연스러워
+ * 한 글에 2줄 이상이면 경고(UMS_OVERUSE) + 순위 감점, 3줄 이상이면 더 강하게 감점한다.
+ */
+const UMS_END = /(?:함|임|됨|음|짐)[.!?ㅋㅎㅠㅜ\s]*$/;
+function umsLines(text) {
+  return bodyLines(text).filter((l) => UMS_END.test(l));
+}
+const umsLineCount = (text) => umsLines(text).length;
+const UMS_PENALTY = 6;         // 2줄
+const UMS_PENALTY_STRONG = 12; // 3줄 이상
+const umsPenalty = (text) => { const n = typeof text === 'number' ? text : umsLineCount(text); return n >= 3 ? UMS_PENALTY_STRONG : n >= 2 ? UMS_PENALTY : 0; };
+/** 해외 플랫폼 이름 (사용자가 강조할 포인트에 직접 적은 말은 예외) */
+function foreignHits(text, keyPoints = '') {
+  return humanize.foreignPlatformHits(text).filter((w) => !String(keyPoints || '').includes(w));
+}
 
 function writerSchema(kind) {
   // 본문 후보는 장면을 먼저 정하고 쓴다 (장면 → 본문 순서로 나오게 scene 을 앞에)
@@ -845,6 +865,12 @@ function screenCandidate(text, ctx, { fit = true } = {}) {
   // 보편적 공감 (2026-12-16): 작성자 특징·타겟을 좁히는 말은 순위에서 뒤로 (탈락은 아님 — 다듬기·심사가 같이 고침)
   const narrow = ctx.customPersona ? [] : narrowWords(t).filter((w) => !String(ctx.keyPoints || '').includes(w));
   if (narrow.length) issues.push({ code: 'NARROW_TARGET', message: `작성자 특징·타겟을 좁히는 말이에요: ${narrow.join(', ')} — 누구나 겪는 상황으로 바꿔 주세요` });
+  // 해외 플랫폼 이름은 본문·첫 댓글에 절대 쓰지 않기 (사용자가 강조할 포인트에 직접 적은 말만 예외) — FATAL 탈락
+  const foreign = foreignHits(t, ctx.keyPoints);
+  if (foreign.length) issues.push({ code: 'FOREIGN_PLATFORM', message: `해외 플랫폼 이름은 쓰지 않아요: ${foreign.join(', ')} — 국내에서 쓰는 말이나 장면으로 바꿔 주세요` });
+  // 음슴체(~함·~임·~됨) 2줄 이상 → 참고 경고 + 순위 감점 (탈락은 아님)
+  const umsCount = umsLineCount(t);
+  if (umsCount >= 2) issues.push({ code: 'UMS_OVERUSE', message: `음슴체(~함·~임·~됨)로 끝나는 줄이 ${umsCount}개예요 — 살아 있는 구어체(~더라·~거든·~잖아·~더라고요·~네)로 바꿔 주세요` });
   if (ctx.story) {
     // 모바일 스레드에서 보기 좋게: 3~4줄(최대 4줄), 한 줄은 한 호흡 (바로 빼지는 않고 참고 경고 + 순위)
     const ls = bodyLines(t);
@@ -881,6 +907,8 @@ function screenCandidate(text, ctx, { fit = true } = {}) {
 function screenCommentHook(text, ctx) {
   const t = cleanCommentLine(text, 40);
   const issues = [...humanize.toneIssues(t, ctx.tone)];
+  const foreign = foreignHits(t, ctx.keyPoints);
+  if (foreign.length) issues.push({ code: 'FOREIGN_PLATFORM', message: `해외 플랫폼 이름은 첫 댓글에 쓰지 않아요: ${foreign.join(', ')}` });
   const hs = humanize.hearsay(t);
   if (hs) issues.push({ code: 'AI_HEARSAY', message: `전해 들은 말투("${hs}")` });
   if (!ctx.actuallyUsed && findFakeReview(t).length) issues.push({ code: 'FAKE_REVIEW_RISK', message: '써 보지 않은 사용 경험처럼 보여요' });
@@ -900,7 +928,7 @@ function polishSchema(kind) {
   }
   return { type: 'OBJECT', required: ['items'], properties: { items: { type: 'ARRAY', items: { type: 'OBJECT', required: ['n', 'text'], properties: { n: { type: 'INTEGER' }, text: { type: 'STRING' } } } } } };
 }
-async function polish(ownerId, provider, { cands, shape, tone, actuallyUsed, reviews, story = false, closing = false, keyPoints = '', keyWords = [], mustKey = false, prevBodies = [], freshIdx = [] }) {
+async function polish(ownerId, provider, { cands, shape, tone, actuallyUsed, reviews, story = false, closing = false, keyPoints = '', keyWords = [], mustKey = false, prevBodies = [], freshIdx = [], autoPersona = false }) {
   const prompt = [
     `아래 Threads 쇼핑 글 후보를 소리 내 읽듯 하나씩 읽고, 사람이 쓴 것처럼 어색한 곳만 고쳐 주세요. 새로 쓰지 말고 장면·${story ? '인물·' : ''}내용·입장은 그대로 두세요.${story ? ' 줄 나눔은 모바일 스레드에서 보기 좋게 3~4줄(최대 4줄, 문장·구절이 끝나는 자연스러운 곳에서 끊고, 한 줄은 한 호흡인 25자 안팎)로만 맞추고 그 밖엔 그대로 두세요.' : ' 줄 나눔도 그대로 두세요.'}${freshIdx.length ? ' 단, 직전 초안과 겹치는 후보(아래 [다시 만들기])는 장면·인물·첫 줄·끝맺음을 완전히 새로 써도 됩니다.' : ''}`,
     '',
@@ -908,6 +936,9 @@ async function polish(ownerId, provider, { cands, shape, tone, actuallyUsed, rev
     ...(prevBodies.length && freshIdx.length ? [`- [다시 만들기 — 겹친 후보 새로 쓰기] ${freshIdx.map((i) => `${i + 1}번`).join(', ')} 후보는 방금 만든 초안과 겹쳐요. 이 후보만은 장면·인물·첫 줄·끝맺음을 직전과 완전히 다르게 새로 쓰기(표현만 바꾸지 말 것). 직전 첫 줄·끝맺음: ${prevBodies.slice(0, 4).map((b) => `"${bodyLines(b)[0] || ''}" / "${hooks.closingLine(b)}"`).join(' · ')}`] : []),
     '- 상품 설명서 말(스펙·소재·규격 용어)을 그대로 끼워 넣은 곳 → 평소에 쓰는 말로(예: 월넛 액자 → 나무 액자)',
     '- 같은 말끝("~잖아요"·"~해요"·"~네요" 등)이 연달아 반복되거나 "~잖아요"가 두 번 이상 나오는 곳 → 한쪽을 다른 말투로 바꾸기("~잖아요"는 글 전체 한 번 이하). "~만들어 주는 제품이에요"·"~사용할 수 있어요" 같은 상품 설명서·안내문 말투 → 사람이 말하듯 담백하게',
+    '- 한 글에 ~함·~임·~됨 같은 음슴체가 2줄 이상 겹치면 자연스러운 구어체(~더라·~거든·~더라고요·~네)로 바꿀 것',
+    '- 도우인·샤오홍슈·타오바오·웨이보·티몰·핀둬둬 같은 해외 플랫폼 이름은 본문과 첫 댓글에 절대 쓰지 말고 빼기',
+    ...(autoPersona ? ['- AI 완전자동 후보는 후보별 지정 문체(1번 수다 반말체·2번 친근한 해요체·3번 감탄·반문 반말체)를 그대로 유지하고, 한 후보 안에서 반말과 해요체를 섞지 말 것(후보마다 문체가 달라도 정상). 첫 댓글도 본문과 같은 문체로'] : []),
     '- 첫 줄의 후킹·어그로(반전·질투·억울함·도발 질문)와 마지막 줄의 강한 한 방은 얌전하게 깎지 말고 그대로 살리거나 더 날카로운 구어체로. 첫 줄을 인사·배경 설명·상품 소개로 바꾸지 않기',
     '- 첫 줄이 "○○집 갔더니 ~가 있더라"처럼 사건만 중계하고 끝나면(어그로 없이) → 인물·장면은 그대로 두고 그 장면에 편견 깨짐·억울·손해·반전·질투 중 하나를 더 세게. "○○집 갔더니"·"○○ 전문가 지인 집에 갔더니" 같은 지인·전문가 접점 시작은 그대로 살리기',
     ...(keyWords.length ? [] : [`- 기숙사·원룸·오피스텔·자취·신혼·1인 가구·육아·엄마·아빠·남편·아내·시어머니·20대~60대·직장인·학생·남자·여자 같은 작성자 특징이나 타겟 단어로 특정 사람만의 이야기가 된 곳 → 누구나 겪는 상황 말로(예: "자취방" → "좁은 공간", "육아맘" → "아이 챙기느라 바쁜 때", "30대 직장인" → "출근 준비할 때")`]),
@@ -967,7 +998,7 @@ async function judge(ownerId, provider, { posts, comments, facts, tone, actually
     `[확인된 특징] ${facts.features || '(상품명 범위만)'}`,
     facts.reviews ? `[쿠팡 베스트 리뷰 요지 — 본문은 이 리뷰를 기초로 써야 해요. 리뷰와 상관없는 내용 위주면 상품 연관성 감점. "후기 보니까 ~래요"처럼 리뷰를 출처로 전한 구매자 경험은 지어낸 경험이 아니에요] ${facts.reviews}` : '',
     facts.keyPoints ? `[사용자가 직접 적은 강조 포인트 — 본문에 이 말의 핵심 표현${facts.keyWords.length ? `(${facts.keyWords.join('·')})` : ''}이 드러나야 해요. 빠졌거나 다른 이야기면 relevance 5점 이하, note 에 "강조 포인트 빠짐". 이 말이 든 줄의 전해 들은 투("~다는"·"~대")는 사용자가 쓴 말이라 감점·탈락 사유가 아니에요] ${facts.keyPoints}` : '',
-    autoPersona ? '[말투 설정] AI 완전자동 — 화자·말투를 AI가 상품·타깃에 맞춰 정함. 화자와 말투가 이 상품·타깃에 어울리고, 한 글 안에서 말투가 섞이지 않고 일관되는지 본다(고정 말투와 다른 게 흠이 아님).' : `[말투 설정] ${tone}`,
+    autoPersona ? '[말투 설정] AI 완전자동 — 후보별 문체 TOP 3 순서(후보 1번 인물 썰+수다 반말체 ~거든·~더라·~잖아·~야 / 후보 2번 친근한 해요체 ~더라고요·~거든요·~에요·~인가요? / 후보 3번 감탄·반문 반말체 ~네·~구나·~아님?·~지)를 존중한다. 후보끼리 문체가 달라도 정상이고 고정 말투와 다른 게 흠이 아니며, 한 글 안에서 한 문체로 끝까지 일관되는지와 첫 댓글이 짝 본문의 문체와 맞는지만 본다.' : `[말투 설정] ${tone}`,
     `[작성자 실사용] ${actuallyUsed ? '써 봄(작성자가 실제로 써 봤다고 체크함 — 1인칭 사용 경험은 정상이고 탈락 사유가 아님)' : '써 보지 않음(사용 경험을 지어내면 탈락. 보자마자 반응·고민 해결로 쓴 글이 정상)'}`,
     insight?.summary ? `[요즘 반응 좋은 글의 공통점] ${insight.summary}` : '',
     story && !autoAngle ? '[이번 글은 주변 사람 이야기로 시작하는 형식 — 요즘 잘 되는 "○○집 갔더니 ~"·"○○ 전문가 지인 집에 갔더니 ~"] 첫 줄에 인물과 그 집·그 사람이 쓰는 장면이 나오고 거기에 어그로가 실렸는지, 인물·상황이 나이·성별·주거형태·직업을 드러내지 않는 보편적인지, 인물이 상품 설명을 대신 읽어 주는 사람처럼 억지스럽지 않은지, 모바일에서 3~4줄(최대 4줄)로 호흡이 잘 끊기는지 본다. 인물이 어색하거나 설명 대리인 같으면 natural 20점 이하.' : '',
@@ -975,7 +1006,7 @@ async function judge(ownerId, provider, { posts, comments, facts, tone, actually
     `[자연스러운 글 예 — ${story ? '인물 장면 → 궁금해진 점 → 이거 → 반응 한마디' : '상황 → 불편 → 이거 → 반응 한마디'}가 말하듯 이어짐] ${good.map((e) => `"${e.replace(/\n/g, ' ⏎ ')}"`).join(' / ')}`,
     '',
     '[본문 채점 기준]',
-    `- natural (0~${RUBRIC.natural}): 친구한테 말하듯 사람이 쓴 글인가, ${autoPersona ? '이 상품·타깃에 어울리는 화자·말투로 한 글 안에서 일관되게 썼는가' : '말투 설정과 맞는가'}. 아래 중 하나라도 있으면 20점 이하 — 상품 설명서 말(스펙·소재 용어)을 그대로 끼워 넣음 · 첫 줄을 틀에 억지로 맞춤 · 같은 말끝(특히 "~잖아요")을 연달아 반복하거나 "~잖아요"가 두 번 이상 나옴 · 지난 일(써 본 일)과 추측("~할 듯")이 섞임 · 이유 없는 ㅋㅋ·ㅠㅠ·이모지 · 예시 문장을 흉내 냄 · 앞뒤 줄이 안 이어짐 · 광고투·번역투·AI 상투어 · 기숙사·원룸·자취·신혼·육아·엄마·아빠·남편·아내·시어머니·20대~60대·직장인·학생·남자·여자 같은 작성자 특징·타겟 단어로 특정 사람만의 이야기가 됨${facts.keyPoints ? '(사용자가 강조 포인트에 직접 적은 말은 예외)' : ''}`,
+    `- natural (0~${RUBRIC.natural}): 친구한테 말하듯 사람이 쓴 글인가, ${autoPersona ? '이 상품·타깃에 어울리는 화자·말투로 한 글 안에서 일관되게 썼는가' : '말투 설정과 맞는가'}. 아래 중 하나라도 있으면 20점 이하 — 상품 설명서 말(스펙·소재 용어)을 그대로 끼워 넣음 · 첫 줄을 틀에 억지로 맞춤 · 같은 말끝(특히 "~잖아요")을 연달아 반복하거나 "~잖아요"가 두 번 이상 나옴 · 지난 일(써 본 일)과 추측("~할 듯")이 섞임 · 이유 없는 ㅋㅋ·ㅠㅠ·이모지 · 예시 문장을 흉내 냄 · 앞뒤 줄이 안 이어짐 · 광고투·번역투·AI 상투어 · 음슴체(~함·~임·~됨)가 2줄 이상 겹침 · 도우인·샤오홍슈·타오바오·웨이보·티몰·핀둬둬 같은 해외 플랫폼 이름을 씀 · 기숙사·원룸·자취·신혼·육아·엄마·아빠·남편·아내·시어머니·20대~60대·직장인·학생·남자·여자 같은 작성자 특징·타겟 단어로 특정 사람만의 이야기가 됨${facts.keyPoints ? '(사용자가 강조 포인트에 직접 적은 말은 예외)' : ''}`,
     `- hook (0~${RUBRIC.hook}): 첫 줄만 읽고도 멈추는가. 설명보다 감정·불편·궁금증·반응·어그로가 먼저인가. "○○집 갔더니 ~"·"○○ 전문가 지인 집에 갔더니 ~" 같은 지인·전문가 접점은 좋은 시작이니(그 장면에 어그로가 실리면 높게), 사건만 중계하고 끝나거나 어그로가 없으면 hook 10점 이하`,
     ...(autoAngle ? [`- 후보 3개에 지인·전문가 접점형("○○집 갔더니 ~"·"○○ 전문가 지인 집에 갔더니 ~")이 하나도 없으면 hook 을 모두 12점 이하`] : []),
     `- relevance (0~${RUBRIC.relevance}): 이 상품의 확인된 특징·쓰는 상황과 정확히 맞는가`,
@@ -985,7 +1016,7 @@ async function judge(ownerId, provider, { posts, comments, facts, tone, actually
     `- fail: 다음 중 하나면 이유를 짧게, 아니면 빈 문자열 — ${actuallyUsed ? '' : '써 보지 않았는데 내가 사서 써 본 경험을 지어냄("샀는데"·"써보니"·"~해 줬더니"), '}확인되지 않은 효능·성능 단정, 가격·할인 단정, 확인된 특징과 다른 내용, 근거 없는 화제성(특정 사람들이 실제로 쓴다·난리 났다)·판매처(특정 매장에서 판다) 단정${closing ? ', 마지막 줄의 광고성 말·구매 강요("꼭 사"·"사세요")·근거 없는 과장' : ''}`,
     '- note: 가장 아쉬운 점 20자 이내',
     '',
-    `[첫 댓글 첫 줄 채점] score 0~100: 본문을 읽은 사람이 아래 링크를 눌러 보고 싶어지는가 + 자연스러움 + 정확함. 짝이 되는 본문(괄호 안 번호)의 인물·장면·물건을 이어받아 한 글처럼 읽히면 높게, 본문과 따로 놀거나 다른 이야기를 새로 꺼내면 60점 이하. 특히 짝이 되는 본문과 다른 인물·관계·장소를 지어내면(예: 본문은 "옆집 사는 사람"인데 댓글은 다른 사람 집) fail 에 "본문과 다른 인물·장면"을 적어 반드시 탈락시키세요. fail 은 위와 같은 기준${actuallyUsed ? '' : '(안 써 본 글인데 내가 사서 썼다거나 써 봤다("샀는데"·"써 보니")고 하면 fail. 본문의 지인 집·지인이 쓰는 장면을 이어받는 건 이 글의 형식이라 정상)'}.`,
+    `[첫 댓글 첫 줄 채점] score 0~100: 본문을 읽은 사람이 아래 링크를 눌러 보고 싶어지는가 + 자연스러움 + 정확함. 짝이 되는 본문(괄호 안 번호)의 인물·장면·물건을 이어받아 한 글처럼 읽히면 높게, 본문과 따로 놀거나 다른 이야기를 새로 꺼내면 60점 이하. 짝이 되는 본문과 문체(반말/해요체)가 다르면 감점, 도우인·샤오홍슈·타오바오·웨이보·티몰·핀둬둬 같은 해외 플랫폼 이름을 쓰면 40점 이하(사용자가 강조 포인트에 직접 적은 말은 예외). 특히 짝이 되는 본문과 다른 인물·관계·장소를 지어내면(예: 본문은 "옆집 사는 사람"인데 댓글은 다른 사람 집) fail 에 "본문과 다른 인물·장면"을 적어 반드시 탈락시키세요. fail 은 위와 같은 기준${actuallyUsed ? '' : '(안 써 본 글인데 내가 사서 썼다거나 써 봤다("샀는데"·"써 보니")고 하면 fail. 본문의 지인 집·지인이 쓰는 장면을 이어받는 건 이 글의 형식이라 정상)'}.`,
     '',
     '[본문 후보] (⏎ = 줄바꿈)',
     ...posts.map((c, i) => `${i + 1}) ${c.text.replace(/\n/g, ' ⏎ ')}`),
@@ -1020,7 +1051,9 @@ function applyCommentScores(list, rows) {
   });
 }
 const staleDraft = (c) => ((Number(c.prevOverlap) || 0) >= PREV_OVERLAP || (c.soft || []).some((i) => i.code === 'PREV_DRAFT_OVERLAP') ? 1 : 0);
-const rank = (a, b) => (staleDraft(a) - staleDraft(b)) || (b.score ?? -1) - (a.score ?? -1) || (a.fatal?.length || 0) - (b.fatal?.length || 0) || (a.soft?.length || 0) - (b.soft?.length || 0);
+/** 순위용 점수: 심사 점수가 없거나 음슴체 감점이 아직 반영되지 않은 후보도 순위에서 감점 */
+const rankScore = (c) => (c.score ?? -1) - (c.ums_applied ? 0 : umsPenalty(umsLineCount(c.text)));
+const rank = (a, b) => (staleDraft(a) - staleDraft(b)) || rankScore(b) - rankScore(a) || (a.fatal?.length || 0) - (b.fatal?.length || 0) || (a.soft?.length || 0) - (b.soft?.length || 0);
 
 /** 화면에 보여 줄 최신 분석 상태 */
 function trendState(insight, pl) {
@@ -1104,7 +1137,8 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   // 무엇을 쓸지(상품·포인트 1~2개·장면·입장)만 말하고, 첫 줄 유형 목록·끝맺음 규칙·트렌드 목록은 뺐다. 규칙은 서버 검사·다듬기·심사가 지킨다.
   const keyPoints = String(extra || '').replace(/\s+/g, ' ').trim().slice(0, 200);
   const keyWords = keyTerms(keyPoints); // 후보 본문에 꼭 들어가야 할 핵심어 (2026-12-14)
-  const register = pp.register; // auto 면 'banmal' 결의 예시만 보여 주고 말투는 AI가 정함
+  const register = pp.register; // 댓글 양식 기본 말투
+  const styleMode = pp.auto ? 'auto' : pp.register; // auto 면 후보별 TOP 3 문체를 순서대로 지정
   // 첫 댓글 첫 줄 예시: 인물 이야기면 인물을 이어받는 문장(써 봤을 땐 본 걸, 안 써 봤을 땐 고민·발견을), 아니면 좋은 예 한 가지
   const commentEx = useStory ? COMMENT_PAIR_EX[actually_used ? 'used' : 'notused'][register] || COMMENT_PAIR_EX[actually_used ? 'used' : 'notused'].banmal
     : ({ haeyo: '조카 선물 고민 중이셨다면 여기서 끝날 것 같아요', plain: '실내용 탈것 찾던 집이라면 여기' }[register] || Object.values(COMMENT_FORMATS)[0].ex);
@@ -1165,6 +1199,13 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
       `4. 나머지는 친구한테 말하듯: 불편 → 이거 → ${closing ? '마지막 줄은 클로징 후킹(아래 [마지막 줄] 규칙)으로 댓글·공유·구매 충동을 부르는 한 방' : '반응 한마디'}. 특징은 장면 안에서 자연스럽게.`,
       '5. 소리 내 읽어 보고 어색한 단어·억지로 끼운 말·이유 없는 ㅋㅋ·ㅠㅠ는 빼기.',
     ]),
+    ...(pp.auto ? [
+      '[후보별 문체 — AI 완전자동, TOP 3 순서 고정]',
+      '- 후보 1번: 인물 썰(지인·전문가 접점형) + 1위 수다 반말체(~거든·~더라·~잖아·~야·~있어?)',
+      '- 후보 2번: 2위 친근한 해요체(~더라고요·~거든요·~에요·~인가요? — "~사용할 수 있어요" 같은 설명서투 금지)',
+      '- 후보 3번: 3위 감탄·반문 반말체(~네·~구나·~아님?·~지·~거든)',
+      '- 후보마다 한 문체로 첫 줄부터 마지막 줄까지 일관되게. 각 후보의 comment(첫 댓글 한 줄)도 그 본문과 같은 문체로(후보끼리 문체가 달라도 정상).',
+    ] : []),
     ...(forced || useStory ? [] : hooks.firstLineBrief({ avoid: recentTypes })),
     ...prevPrompt,
     '',
@@ -1173,9 +1214,9 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
     ...(autoAngle ? autoAnglePrompt({ actuallyUsed: actually_used, avoid: recentChars }) : []),
     ...(useStory ? [
       ...(autoAngle ? ['[인물 이야기 지침 — 후보 1번(‘인물 썰’)은 반드시 지인·전문가 접점형("○○집 갔더니 ~"·"○○ 전문가 지인 집에 갔더니 ~"). 다른 각도 후보도 내가 사서 써 본 경험("샀는데"·"써 보니")은 지어내지 않고, 지인 집·지인이 쓰는 장면은 좋아요.]'] : []),
-      ...hooks.storyPrompt({ actuallyUsed: actually_used, reviews: !!bestReviews, register, seed: productId, avoid: recentChars }),
-    ] : hooks.stancePrompt({ actuallyUsed: actually_used, reviews: !!bestReviews, register, seed: productId })),
-    ...(closing ? hooks.closingPrompt({ actuallyUsed: actually_used, register, seed: productId, recent: recentClosings }) : []),
+      ...hooks.storyPrompt({ actuallyUsed: actually_used, reviews: !!bestReviews, register: styleMode, seed: productId, avoid: recentChars }),
+    ] : hooks.stancePrompt({ actuallyUsed: actually_used, reviews: !!bestReviews, register: styleMode, seed: productId })),
+    ...(closing ? hooks.closingPrompt({ actuallyUsed: actually_used, register: styleMode, seed: productId, recent: recentClosings }) : []),
     forced ? `[이번 글 포맷 — 사용자가 직접 고름: ${PATTERNS[forced].label}] ${PATTERNS[forced].how} (예시 문장은 쓰지 말고 결만)` : '',
     st !== STYLES.hook ? `[글 방향 — ${st.label}] ${st.prompt}` : '',
     learned?.edits?.length ? `[사용자가 직접 고친 예 — 이 취향대로] ${learned.edits.slice(0, 2).map((x) => `"${x.before}" → "${x.after}"`).join(' / ')}` : '',
@@ -1195,6 +1236,8 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
     `- 누구나 공감하게: 기숙사·원룸·자취·신혼·육아·엄마·아빠·남편·아내·20대~60대·직장인·학생·남자·여자 같은 작성자 특징·타겟 단어 없이, "설거지 쌓였을 때"·"공간이 좁을 때"처럼 누구나 겪는 상황으로${keyPoints ? '(사용자가 적은 말은 예외)' : ''}.`,
     `- 광고투("강력 추천"·"인생템"·"꼭 사세요"·"여러분")·확인 안 된 효능·숫자 금지. ${bestReviews ? '소문 말투("~래")는 "후기 보니까"처럼 리뷰를 말할 때만, 리뷰 문장을 12자 이상 그대로 옮기지 않기.' : '전해 들은 말투("~다더라"·"~래") 금지.'}`,
     '- 예시 문장은 가져오지 않기. "~잖아요" 1회 이하·같은 말끝 연달아 반복·AI 설명서 말투("~사용할 수 있어요") 금지.',
+    '- 음슴체(~함·~임·~됨)는 연속 2줄 이상 쓰지 않고(가급적 쓰지 않고), 살아 있는 구어체(~더라·~거든·~잖아·~더라고요·~네)로 쓰기.',
+    '- 도우인·샤오홍슈·타오바오·웨이보·티몰·핀둬둬 등 해외 플랫폼 이름은 본문과 첫 댓글에 절대 쓰지 말기(국내에서 쓰는 말·장면으로).',
     '',
     `[첫 댓글 맨 위 한 줄 — 후보마다 comment] 첫 댓글 맨 위 한 줄. 본문에 나온 ${useStory ? '인물·' : ''}장면·물건을 그대로 이어받아 "그거 여기 있음"처럼 아래 링크를 가리키기(새 이야기 금지${closing ? ' — 본문 마지막 줄이 갖고 싶거나 어디서 사는지 궁금하게 끝나면 댓글이 그 답이 되게' : ''}). 25자 안팎, 이모지·해시태그 없이, 본문과 같은 말투(${pp.auto ? '본문의 화자가 쓴 그 말투 그대로' : per.tone}). ${actually_used ? '본 걸 이어받아도 돼요.' : '본문의 지인 집·지인이 쓰는 장면은 그대로 이어받아도 되고, 내가 사서 써 봤다("샀는데"·"써 보니")고는 쓰지 않기(공정위).'} ([광고]·링크는 서버가) 예) "${commentEx}"`,
     '',
@@ -1221,7 +1264,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   const polishNeed = writerProvider === 'claude' ? 15 : (settings.getSection('budget').gemini_call_krw || 0);
   if (remaining() >= polishNeed) {
     try {
-      const pr = await polish(ownerId, writerProvider, { cands: first, shape, tone: pp.auto ? 'AI가 정한 화자·말투 그대로 유지' : per.tone, actuallyUsed: actually_used, reviews: !!bestReviews, story: useStory, closing, keyPoints, keyWords, prevBodies: prevInfo.bodies, freshIdx });
+      const pr = await polish(ownerId, writerProvider, { cands: first, shape, tone: pp.auto ? 'AI가 정한 화자·말투 그대로 유지' : per.tone, actuallyUsed: actually_used, reviews: !!bestReviews, story: useStory, closing, keyPoints, keyWords, prevBodies: prevInfo.bodies, freshIdx, autoPersona: pp.auto });
       costs.push({ ...pr, note: '후보 다듬기' });
       texts = texts.map((t, i) => {
         const nt = pr.texts[i];
@@ -1241,7 +1284,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
     if (idx.length && remaining() >= polishNeed) {
       try {
         const stillFresh = idx.map((i, k) => (maxPrevOverlap(texts[i], prevInfo.bodies) >= PREV_OVERLAP ? k : -1)).filter((k) => k >= 0);
-        const kr = await polish(ownerId, writerProvider, { cands: idx.map((i) => ({ ...first[i], text: texts[i] })), shape, tone: pp.auto ? 'AI가 정한 화자·말투 그대로 유지' : per.tone, actuallyUsed: actually_used, reviews: !!bestReviews, story: useStory, closing, keyPoints, keyWords, mustKey: true, prevBodies: prevInfo.bodies, freshIdx: stillFresh });
+        const kr = await polish(ownerId, writerProvider, { cands: idx.map((i) => ({ ...first[i], text: texts[i] })), shape, tone: pp.auto ? 'AI가 정한 화자·말투 그대로 유지' : per.tone, actuallyUsed: actually_used, reviews: !!bestReviews, story: useStory, closing, keyPoints, keyWords, mustKey: true, prevBodies: prevInfo.bodies, freshIdx: stillFresh, autoPersona: pp.auto });
         costs.push({ ...kr, note: '강조 포인트 보정' });
         idx.forEach((i, k) => {
           const nt = kr.texts[k];
@@ -1268,7 +1311,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
     all.push({ angle: c.angle, scene: c.scene, polished: polished[i], round: 1, ...s });
   });
   // 첫 댓글 첫 줄: 본문 후보마다 함께 쓴 줄(post = 짝이 되는 본문 후보 번호). 예전 응답 형식(comment_hooks)이면 짝 없이 읽음
-  const hookCtx = { tone: pp.tone, actuallyUsed: actually_used };
+  const hookCtx = { tone: pp.tone, actuallyUsed: actually_used, keyPoints };
   let hooksAll = first.map((c, i) => (c.comment ? { post: i, angle: c.angle, ...screenCommentHook(c.comment, hookCtx) } : null)).filter((h) => h && h.text);
   if (!hooksAll.length) hooksAll = rawCommentHooks(r1.json).map((h) => ({ post: null, angle: h.angle, ...screenCommentHook(h.text, hookCtx) }));
   // 4) 심사 (Claude 우선): 검사를 통과한 후보만
@@ -1287,18 +1330,25 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
       judgeModel = j.model; judged = true;
       const scored = applyScores(posts, j.json?.posts);
       all = all.map((c) => scored[posts.indexOf(c)] || c);
-      // 강조 포인트가 빠진 후보는 점수를 깎아 순위에서 뒤로 (사용자가 적은 말이 들어간 후보가 먼저 보이게)
-      all = all.map((c) => (c.score != null && c.soft.some((x) => x.code === 'KEYPOINT_MISSING') ? { ...c, score: Math.max(0, c.score - KEY_PENALTY) } : c));
+      // 강조 포인트가 빠진 후보·음슴체 2줄 이상인 후보는 점수를 깎아 순위에서 뒤로
+      all = all.map((c) => {
+        if (c.score == null) return c;
+        let s = c.score;
+        if (c.soft.some((x) => x.code === 'KEYPOINT_MISSING')) s -= KEY_PENALTY;
+        const up = umsPenalty(umsLineCount(c.text));
+        if (up) s -= up;
+        return { ...c, score: Math.max(0, s), ums_applied: true };
+      });
       if (cms.length) { const sc = applyCommentScores(cms, j.json?.comments); hooksAll = hooksAll.map((h) => sc[cms.indexOf(h)] || h); }
     } catch (e) { console.warn(`[writer] 후보 심사 실패 #${productId}: ${e.code || e.message}`); }
   }
   const passing = () => all.filter((c) => !c.fatal.length && !c.fail).sort(rank);
   // 5) 최종 선택: 검사·심사를 통과한 최고점 → 없으면 문제가 가장 적은 후보 (경고와 함께)
   const ok = passing();
-  const fallbackPick = [...all].sort((x, y) => (x.fatal.length - y.fatal.length) || (staleDraft(x) - staleDraft(y)) || ((y.score ?? -1) - (x.score ?? -1)))[0];
+  const fallbackPick = [...all].sort((x, y) => (x.fatal.length - y.fatal.length) || (staleDraft(x) - staleDraft(y)) || (rankScore(y) - rankScore(x)))[0];
   const chosen = ok[0] || fallbackPick;
   const cleaned = chosen.text;
-  const aiIssues = chosen.issues.filter((i) => !['LINES_PREF', 'LINE_LONG', 'CLOSING_WEAK', 'CLOSING_REPEAT', 'KEYPOINT_MISSING', 'PREV_DRAFT_OVERLAP', 'NARROW_TARGET'].includes(i.code)); // 줄 수·줄 길이·마지막 줄·강조 포인트·직전 초안 겹침·보편적 공감은 보기 좋게 하는 참고 안내(AI 느낌 검사와 별개)
+  const aiIssues = chosen.issues.filter((i) => !['LINES_PREF', 'LINE_LONG', 'CLOSING_WEAK', 'CLOSING_REPEAT', 'KEYPOINT_MISSING', 'PREV_DRAFT_OVERLAP', 'NARROW_TARGET', 'UMS_OVERUSE'].includes(i.code)); // 줄 수·줄 길이·마지막 줄·강조 포인트·직전 초안 겹침·보편적 공감·음슴체 과다는 보기 좋게 하는 참고 안내(AI 느낌 검사와 별개)
   const check = { ok: !aiIssues.length, issues: aiIssues };
   // 첫 댓글 첫 줄: 고른 본문과 짝으로 쓴 줄(본문과 이어져야 하므로). 짝이 검사를 못 넘으면 상품명으로(다른 본문의 줄을 가져오면 본문과 따로 놀아서). 예전 응답 형식이면 점수 높은 줄
   const chosenIdx = all.indexOf(chosen);
@@ -1324,7 +1374,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   };
   ok.forEach((c) => addShow(c, true));
   ok.forEach((c) => addShow(c, false));
-  [...all].sort((x, y) => (x.fatal.length - y.fatal.length) || (staleDraft(x) - staleDraft(y)) || ((y.score ?? -1) - (x.score ?? -1))).forEach((c) => addShow(c, false));
+  [...all].sort((x, y) => (x.fatal.length - y.fatal.length) || (staleDraft(x) - staleDraft(y)) || (rankScore(y) - rankScore(x))).forEach((c) => addShow(c, false));
   const draft = {
     ...d, generated_text: cleaned, actually_used, story: useStory, story_mode: autoAngle ? 'auto' : null, style: style || per.style,
     pattern: forced, pattern_label: forced ? PATTERNS[forced].label : null, format_forced: !!forced,
@@ -1407,4 +1457,4 @@ function assemble({ post, comment, link, hasAi, pub = settings.getSection('publi
   return { post_text: body, comment_text: cmt };
 }
 
-module.exports = { NARROW_WORDS, narrowWords, pickWriter, keyTerms, keyMissing, KEY_PENALTY, PREV_OVERLAP, previousDraftInfo, maxPrevOverlap, usesSourceMedia, linkPrompt, QUALITY_EXAMPLES, PASS_SCORE, RUBRIC, CANDIDATES, similarity, bodyOnly, recentBodies, screenCandidate, screenCommentHook, applyScores, pickCandidate, pickCommentHook, COMMENT_FORMATS, COMMENT_FORMAT_IDS, stripLegacyCommentLines, refreshLegacyComment, cleanLegacyComments, cleanRepeatedLinks, collapseLinkLines, COMMENT_PAIR_EX, PATTERNS, FORMAT_IDS, enabledFormats, postShape, shapeIssues, fitShape, splitNatural, generate, references, assemble, validateDraft, findFakeReview, findFakeReviewKeyAware, hasDisclosure, buildComment, getPersona, savePersona, personaPrompt, personaMode, PERSONA_MODE_LABEL, PERSONA_DEFAULT, STYLES, AUTO_ANGLES, autoAnglePrompt, COMMENT_TEMPLATES, MAX_POST };
+module.exports = { UMS_END, umsLines, umsLineCount, umsPenalty, UMS_PENALTY, UMS_PENALTY_STRONG, foreignHits, NARROW_WORDS, narrowWords, pickWriter, keyTerms, keyMissing, KEY_PENALTY, PREV_OVERLAP, previousDraftInfo, maxPrevOverlap, usesSourceMedia, linkPrompt, QUALITY_EXAMPLES, PASS_SCORE, RUBRIC, CANDIDATES, similarity, bodyOnly, recentBodies, screenCandidate, screenCommentHook, applyScores, pickCandidate, pickCommentHook, COMMENT_FORMATS, COMMENT_FORMAT_IDS, stripLegacyCommentLines, refreshLegacyComment, cleanLegacyComments, cleanRepeatedLinks, collapseLinkLines, COMMENT_PAIR_EX, PATTERNS, FORMAT_IDS, enabledFormats, postShape, shapeIssues, fitShape, splitNatural, generate, references, assemble, validateDraft, findFakeReview, findFakeReviewKeyAware, hasDisclosure, buildComment, getPersona, savePersona, personaPrompt, personaMode, PERSONA_MODE_LABEL, PERSONA_DEFAULT, STYLES, AUTO_ANGLES, autoAnglePrompt, COMMENT_TEMPLATES, MAX_POST };

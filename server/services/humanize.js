@@ -21,6 +21,20 @@ const BANNED = [
 ];
 
 const EMOJI_RE = /\p{Extended_Pictographic}/gu;
+
+/**
+ * 본문·첫 댓글에서 완전히 막는 해외 플랫폼 이름 (2026-12-16 사용자 요청: 국내에서 쓰지 않는 '도우인' 등이 계속 새어 나감).
+ * 사용자가 '강조할 포인트'에 직접 적은 말만 예외.
+ */
+const FOREIGN_PLATFORMS = ['도우인', '샤오홍슈', '타오바오', '웨이보', '티몰', '핀둬둬'];
+/** 근거(reasons) 문구에서 거르거나 '해외'로 바꿔 넘길 해외 플랫폼 이름 (틱톡 포함) */
+const FOREIGN_PLATFORM_REASONS = [...FOREIGN_PLATFORMS, '틱톡', '더우인'];
+const foreignPlatformHits = (text) => {
+  const t = String(text || '');
+  return FOREIGN_PLATFORMS.filter((w) => t.includes(w));
+};
+/** reasons 문구의 해외 플랫폼 이름을 '해외'로 (예: '도우인에서 먼저 유행' → '해외에서 먼저 유행') */
+const stripForeignPlatforms = (text) => String(text || '').replace(new RegExp(FOREIGN_PLATFORM_REASONS.join('|'), 'g'), '해외').replace(/해외(?:에서)?\s*해외/g, '해외').replace(/\s+/g, ' ');
 const MAX_EMOJI = 2;
 const MAX_EXCLAIM = 2; // 느낌표 강조는 두 군데까지 ("!!"처럼 이어 쓴 건 한 군데로 셈)
 const MAX_EXCLAIM_RUN = 2; // 한 군데에 최대 "!!"
@@ -166,18 +180,19 @@ const TONES = {
   '스레드 썰체': {
     register: 'banmal',
     guide: [
-      '스레드에서 친구한테 썰 풀듯 쓰는 반말이에요(~함·~됨 같은 짧은 끝맺음도 섞임). ~요·~습니다는 한 번도 쓰지 않기.',
+      '스레드에서 친구한테 썰 풀듯 쓰는 반말이에요. ~요·~습니다는 한 번도 쓰지 않기.',
+      '살아 있는 구어체(~더라·~거든·~잖아·~야·~네)로 쓰고, 음슴체(~함·~임·~됨)는 연속 2줄 이상 쓰지 않아요(가급적 쓰지 않기).',
       '끝맺음을 억지로 바꾸지 말고 말하듯 자연스럽게. 소리 내 읽어서 어색하면 고쳐요.',
       'ㅋㅋ·ㅠㅠ는 진짜 웃기거나 울컥한 줄에만(없어도 돼요). 이모지는 0~1개.',
     ],
-    example: '방학 3일 차인데 벌써 기 빨림;;\n애들 놀 거리 찾다가 이거 발견\n한쪽은 마커, 한쪽은 자석판이라\n둘이 한 판씩 차지하면 안 싸울 듯ㅋㅋ\n이거 왜 이제 안 거임?',
+    example: '방학 3일 차인데 벌써 기 빨림;;\n애들 놀 거리 찾다가 이거 발견했어\n한쪽은 마커, 한쪽은 자석판이라\n둘이 한 판씩 차지하면 안 싸울 듯ㅋㅋ\n이거 왜 이제 알았지?',
   },
   // 사용자가 고른 잘 되는 첫 줄 22개의 말투 (2026-12-11 사용자 요청: 쇼핑글 본문은 이 어투·어조·형식으로)
   '발랄한 해요체': {
     register: 'haeyo',
     guide: [
       'SNS에서 친한 언니·친구가 신나서 알려 주듯 톡톡 튀는 해요체예요. 기본은 해요체(~요·~세요·~죠·~거죠?!·~네요), 반말 어미(~야·~잖아·~더라·~거든·~지)와 딱딱한 ~습니다는 쓰지 않아요.',
-      '첫 줄은 감탄·말리는 척·반전·질문처럼 짧고 세게, 느낌표·물음표(!, !!, ?!)로 리듬을 줘요. 가끔 "~됨"·"이게 정답!"·"요새는 ○○ 대신 이거"처럼 짧게 끊는 끝맺음을 섞어도 좋아요.',
+      '첫 줄은 감탄·말리는 척·반전·질문처럼 짧고 세게, 느낌표·물음표(!, !!, ?!)로 리듬을 줘요. 가끔 "이게 정답!"·"요새는 ○○ 대신 이거"처럼 짧게 끊는 끝맺음을 섞어도 좋아요.',
       '설명하지 말고 장면·반응으로, 한 줄은 짧게. 다음 줄에서 첫 줄의 궁금증을 바로 풀어 주세요.',
       '명사·조사 뒤에 "요"만 붙인 끝맺음(~식으로요, ~정도요, ~거요)과 전해 들은 말투(~대요, ~다더라고요)는 쓰지 않아요. ㅋㅋ·ㅠ는 쓰더라도 한 번만.',
     ],
@@ -187,7 +202,7 @@ const TONES = {
     register: 'banmal',
     guide: [
       '친한 친구나 동생한테 카톡하듯 쓰는 반말이에요. 첫 줄부터 마지막 줄까지 전부 반말로(~요·~습니다를 한 번도 섞지 않기).',
-      '끝맺음은 말하듯 자연스럽게(~더라·~거든·~네·~지?·~함 등). 일부러 골라 섞지 말고, 소리 내 읽어 어색하면 고쳐요.',
+      '끝맺음은 말하듯 자연스럽게(~더라·~거든·~잖아·~네·~지? 등). 음슴체(~함·~임·~됨)는 연속 2줄 이상 쓰지 않고, 소리 내 읽어 어색하면 고쳐요.',
       '설명하지 말고 말하듯이. 주어·조사를 조금 빼도 괜찮아요.',
     ],
     example: '방학 되니까 애들 놀 거리 찾는 게 일이더라\n양면 보드라는 게 있던데\n한쪽은 마커, 한쪽은 자석 붙이는 판이야\n이 정도면 한 시간은 조용하지 않을까',
@@ -347,7 +362,7 @@ const RULES = [
   '"완벽한·최고의·혁신적" 같은 광고 형용사, "결론적으로·무엇보다·뿐만 아니라" 같은 글쓰기 교과서식 접속어 금지.',
   `이모지 ${MAX_EMOJI}개 이하, 느낌표는 첫 줄 반응처럼 강조할 곳 ${MAX_EXCLAIM}군데까지("!!"까지), 해시태그 1개 이하. 긴 대시(—)·번호 목록·글머리표 금지.`,
   `한 줄은 ${MAX_LINE}자 이내로 짧게 끊고, 문장 길이와 어미를 섞어 리듬을 주세요(모든 줄을 같은 어미로 끝내지 않기).`,
-  '"~잖아요"는 글 전체에서 한 번 이하로(두 줄 연속 금지), 앞뒤 문장·줄의 끝맺음이 같은 어미로 연달아 반복되지 않게 변주하세요. "~만들어 주는 제품이에요"·"~하는 제품이에요"·"~사용할 수 있어요" 같은 AI 상품 설명서·요약투 금지 — 사람이 말하듯 담백하게.',
+  '"~잖아요"는 글 전체에서 한 번 이하로(두 줄 연속 금지), 앞뒤 문장·줄의 끝맺음이 같은 어미로 연달아 반복되지 않게 변주하세요. "~만들어 주는 제품이에요"·"~하는 제품이에요"·"~사용할 수 있어요" 같은 AI 상품 설명서·요약투 금지 — 사람이 말하듯 담백하게. 음슴체(~함·~임·~됨)는 연속 2줄 이상 쓰지 않고(가급적 쓰지 않고), ~더라·~거든·~잖아·~더라고요·~네 같은 살아 있는 구어체로 쓰세요.',
   '매끄러운 요약문보다 약간 투박해도 실제 사람 말투가 좋아요. 확인된 사실 안에서 구체적인 상황·숫자 하나를 넣으세요.',
   HEARSAY_RULE,
   `마지막 줄은 포맷의 반전이나 짧은 감상 한마디로 맺기(예: ${endingExamples()} 같은 결). ${BAIT_RULE}`,
@@ -360,4 +375,4 @@ function rulesFor(tone) {
     : r));
 }
 
-module.exports = { hearsay, HEARSAY, HOOK_FRAMES, hookFrame, detect, cleanup, copiedFrom, speechIssues, SPEECH_MSGS, SAME_ENDING, AI_CATALOG, RULES, BANNED, TONES, toneOf, endingOf, toneIssues, tonePrompt, rulesFor, endingExamples, commentBait, stripCommentBait, COMMENT_BAIT };
+module.exports = { FOREIGN_PLATFORMS, FOREIGN_PLATFORM_REASONS, foreignPlatformHits, stripForeignPlatforms, hearsay, HEARSAY, HOOK_FRAMES, hookFrame, detect, cleanup, copiedFrom, speechIssues, SPEECH_MSGS, SAME_ENDING, AI_CATALOG, RULES, BANNED, TONES, toneOf, endingOf, toneIssues, tonePrompt, rulesFor, endingExamples, commentBait, stripCommentBait, COMMENT_BAIT };

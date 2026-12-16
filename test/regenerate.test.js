@@ -99,7 +99,7 @@ test('다시 만들기: 직전 초안의 첫 줄·장면·인물·끝맺음을 �
   const overlapCand = d.candidates.find((c) => c.text === cand1);
   assert.ok(overlapCand, '겹치는 후보도 후보 목록에는 남음');
   assert.ok(overlapCand.issues.some((m) => m.includes('방금 만든 초안과 비슷해요')), JSON.stringify(overlapCand));
-  assert.ok(overlapCand.score > d.candidates[0].score, '심사 점수는 더 높아도 겹침 때문에 뒤로 밀림');
+  assert.ok(overlapCand.score + writer.umsPenalty(overlapCand.text) > d.candidates[0].score, '심사 점수는 더 높아도 겹침(과 음슴체 감점) 때문에 뒤로 밀림');
   assert.ok(!d.human_check.issues.some((i) => i.code === 'PREV_DRAFT_OVERLAP'), 'AI 느낌 검사 실패로 섞지 않음');
 });
 

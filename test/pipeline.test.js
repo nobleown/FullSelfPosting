@@ -636,14 +636,15 @@ test('글 작성: 장면 먼저 짧은 지시문 → 후보 3개 → 다듬기(�
   // 지시문: 짧게, 장면 먼저, 입장(안 써 봄), 특징은 사람 말로
   const p1 = calls.write[0].messages[0].content;
   assert.ok(p1.startsWith('Threads 쇼핑 게시물 본문 3개'), '후보 3개');
-  assert.ok(p1.length < 3400, `지시문 길이 ${p1.length}`); // 짝 댓글 한 줄 안내(2026-12-13)로 2700, 마지막 줄 클로징 후킹 규칙(2026-12-14, 약 560자)으로 3400
+  assert.ok(p1.length < 3950, `지시문 길이 ${p1.length}`); // 짝 댓글 한 줄 안내(2026-12-13)로 2700, 마지막 줄 클로징 후킹 규칙(2026-12-14)으로 3400, 최신 인기 글 분석·텐션 참고 블록(2026-12-16)으로 3950
   assert.ok(p1.includes('[쓰는 순서]') && p1.includes('장면부터 정하기(scene)') && p1.includes('친구한테 말하듯'), '장면 먼저');
   assert.ok(p1.includes('평소 쓰는 말로') && p1.includes('월넛 → 나무'), '특징은 사람 말로');
   assert.ok(p1.includes('제품 이름보다 사람이 먼저') && p1.includes('서로 다른 사람으로') && !p1.includes('[잘 되는 첫 줄 유형') && !p1.includes('→ 이번엔'), '인물 이야기 형식: 첫 줄 유형 지시 대신 인물 먼저');
   assert.ok(p1.includes('[인물 이야기 — 작성자는 아직 안 써 봤어요') && p1.includes('공정위') && p1.includes('보자마자 찜함') && p1.includes('이걸로 정함'), '안 써 봤을 때 입장: 발견·고민 해결');
   assert.ok(p1.includes('"놀러 갔다가"') && p1.includes('"보여줌"') && p1.includes('"물어봤더니"'), '안 써 봤을 땐 목격담 표현 금지');
   assert.ok(p1.includes('[안 써 봤을 때 잘 되는 인물 이야기') && (p1.match(/\[예시 \d\]/g) || []).length === 2 && !p1.includes('인테리어 하는 친구가 놀러'), '안 써 봤을 땐 목격담 예시 대신 인물이 배경인 발견·고민 예시 2개');
-  assert.ok(p1.includes('[사용자가 고른 참고 글') && p1.includes(mine[1].text.split('\n')[0]) && !p1.includes(mine[0].text.split('\n')[0]), '고른 글만 참고');
+  const chosenBlock = p1.split('[사용자가 고른 참고 글')[1]?.split('\n')[0] || '';
+  assert.ok(p1.includes('[사용자가 고른 참고 글') && p1.includes(mine[1].text.split('\n')[0]) && !chosenBlock.includes(mine[0].text.split('\n')[0]), '고른 글만 참고'); // 반응 상위 글 텐션 블록(2026-12-16)은 따로 보여 주므로 고른 글 블록만 검사
   assert.ok(p1.includes('[요즘 스레드 흐름 — 원리만] 불편을 먼저 말하고 해결은 가볍게') && p1.includes('개꿀'), '최신 분석은 한 줄로');
   assert.ok(p1.includes('3~4줄(최대 4줄, 한 줄 25자 안팎') && p1.includes('공백 포함 100자 이내') && p1.includes('[꼭 지킬 것]') && !p1.includes('2~6줄') && !p1.includes('4~5줄'), '모바일 최대 4줄 모양');
   for (const s of ['[요즘 스레드에서 먹히는 글]', '[최신 쇼핑 스레드 분석', '마무리 예:', '[핵심 원칙]', '[필수 규칙', '[본문 포맷']) assert.ok(!p1.includes(s), `긴 규칙 더미는 뺌: ${s}`);

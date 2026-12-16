@@ -778,6 +778,8 @@ async function polish(ownerId, provider, { cands, shape, tone, actuallyUsed, rev
     '',
     '[고칠 것]',
     '- 상품 설명서 말(스펙·소재·규격 용어)을 그대로 끼워 넣은 곳 → 평소에 쓰는 말로(예: 월넛 액자 → 나무 액자)',
+    '- 첫 줄의 후킹·어그로(반전·질투·억울함·도발 질문)와 마지막 줄의 강한 한 방은 얌전하게 깎지 말고 그대로 살리거나 더 날카로운 구어체로. 첫 줄을 인사·배경 설명·상품 소개로 바꾸지 않기',
+    '- 첫 줄이 "○○네 갔더니 ~가 있더라" 같은 평범한 방문 일기·상황 중계면 → 인물은 그대로 두고 첫 줄만 편견 깨짐·억울·손해·반전·질투 중 하나로',
     '- 억지로 끼운 단어·유행어, 앞뒤 줄이 안 이어지는 곳, 번역투',
     ...(story ? ['- 인물이 한 말을 "~다고 함"·"~이래"·"~다더라"처럼 전해 들은 투로 옮긴 곳 → 아는 사정을 말하듯("허리 아프다고 맨날 그러시거든"·"투덜대거든"·"물어봄")'] : []),
     ...(closing ? [`- 마지막 줄이 단순 감상·상황 설명·특징 요약(예: "~가 갑자기 떠오름"·"~가 꽤 좋네")이면 → 마지막 줄 한 줄만, 읽은 사람이 갖고 싶거나 어디서 살 수 있는지 궁금해지게 짧은 일상 반말로(소유욕·뒤늦은 발견·사회적 비교·불편함 해소·감탄과 반전·자기합리화·궁금증 중 장면에 맞는 하나. 광고성 말·구매 강요·꾸며낸 체험담 금지${actuallyUsed ? '' : ', 써 본 척 금지'}). 이미 그런 줄이면 그대로`] : []),
@@ -842,9 +844,9 @@ async function judge(ownerId, provider, { posts, comments, facts, tone, actually
     '',
     '[본문 채점 기준]',
     `- natural (0~${RUBRIC.natural}): 친구한테 말하듯 사람이 쓴 글인가, 말투 설정과 맞는가. 아래 중 하나라도 있으면 20점 이하 — 상품 설명서 말(스펙·소재 용어)을 그대로 끼워 넣음 · 첫 줄을 틀에 억지로 맞춤 · 지난 일(써 본 일)과 추측("~할 듯")이 섞임 · 이유 없는 ㅋㅋ·ㅠㅠ·이모지 · 예시 문장을 흉내 냄 · 앞뒤 줄이 안 이어짐 · 광고투·번역투·AI 상투어`,
-    `- hook (0~${RUBRIC.hook}): 첫 줄만 읽고도 멈추는가. 설명보다 감정·불편·궁금증·반응이 먼저인가`,
+    `- hook (0~${RUBRIC.hook}): 첫 줄만 읽고도 멈추는가. 설명보다 감정·불편·궁금증·반응·어그로가 먼저인가. 첫 줄이 "○○네 갔더니 ~가 있더라"·"놀러 갔다가 ~더라" 같은 평범한 방문 일기·상황 중계면 hook 8점 이하`,
     `- relevance (0~${RUBRIC.relevance}): 이 상품의 확인된 특징·쓰는 상황과 정확히 맞는가`,
-    `- click (0~${RUBRIC.click}): 끝까지 읽고 이 물건을 더 알아보고 싶어지는가${closing ? ' · 마지막 줄이 클로징 후킹인가: 갖고 싶거나 어디서 살 수 있는지 궁금해지게 하는 한 줄(소유욕·뒤늦은 발견·사회적 비교·불편함 해소·감탄과 반전·자기합리화·궁금증)이어야 하고, 단순 감상·상황 설명·특징 요약으로 끝나면 click 6점 이하, 앞 줄 장면과 안 이어지면 natural 20점 이하' : ''}`,
+    `- click (0~${RUBRIC.click}): 끝까지 읽고 이 물건을 더 알아보고 싶어지는가${closing ? ' · 마지막 줄이 클로징 후킹인가: 갖고 싶거나 어디서 살 수 있는지 궁금해지고 댓글·공유를 부르는 한 줄(소유욕·뒤늦은 발견·사회적 비교·불편함 해소·감탄과 반전·자기합리화·궁금증)이어야 하고, 단순 감상·상황 설명·특징 요약으로 끝나면 click 6점 이하, "~할 걸 그랬다"·"~달라질 텐데" 같은 맥 빠진 아쉬움·가정으로 끝나도 click 6점 이하, 앞 줄 장면과 안 이어지면 natural 20점 이하' : ''}`,
     `- fresh (0~${RUBRIC.fresh}): 흔한 쇼핑 글·다른 후보와 다른 장면과 표현인가`,
     `- trend (0~${RUBRIC.trend}): 요즘 반응 좋은 글의 말투·전개와 맞는가`,
     `- fail: 다음 중 하나면 이유를 짧게, 아니면 빈 문자열 — ${actuallyUsed ? '' : '써 보지 않았는데 사용 경험을 지어냄(주변 사람이 쓰는 걸 직접 봤다는 목격담 포함), '}확인되지 않은 효능·성능 단정, 가격·할인 단정, 확인된 특징과 다른 내용, 근거 없는 화제성(특정 사람들이 실제로 쓴다·난리 났다)·판매처(특정 매장에서 판다) 단정${closing ? ', 마지막 줄의 광고성 말·구매 강요("꼭 사"·"사세요")·근거 없는 과장' : ''}`,
@@ -962,6 +964,18 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
     : ({ haeyo: '조카 선물 고민 중이셨다면 여기서 끝날 것 같아요', plain: '실내용 탈것 찾던 집이라면 여기' }[register] || Object.values(COMMENT_FORMATS)[0].ex);
   const chosenRefs = refs.filter((r) => r.chosen).slice(0, 2);
   const firstLines = (t, n) => String(t).split('\n').map((l) => l.trim()).filter(Boolean).slice(0, n).join(' ⏎ ');
+  // 최신 인기 글 분석(insight)의 핵심 필드를 한 줄씩 — 예전엔 summary 한 줄만 쓰고 나머지를 버려 어그로·전개가 약했다 (2026-12-16 사용자 요청)
+  const insightParts = insight ? [
+    insight.first_line?.length ? `첫 줄: ${insight.first_line.slice(0, 3).join(' / ')}` : '',
+    insight.triggers?.length ? `심리: ${insight.triggers.slice(0, 3).map((t) => `${t.kind}=${t.how}`).join(' / ')}` : '',
+    insight.humor?.length ? `유머: ${insight.humor.slice(0, 2).join(' / ')}` : '',
+    insight.structure?.length ? `전개: ${insight.structure.slice(0, 2).join(' / ')}` : '',
+    insight.click_reason?.length ? `클릭: ${insight.click_reason.slice(0, 2).join(' / ')}` : '',
+    insight.endings?.length ? `끝: ${insight.endings.slice(0, 2).join(' / ')}` : '',
+    insight.ad_tone?.length ? `피할 광고투: ${insight.ad_tone.slice(0, 3).join(' / ')}` : '',
+  ].filter(Boolean) : [];
+  // 반응 상위 스레드 글 3개의 첫 2줄 — 문장·상품은 베끼지 않고 어그로 강도와 호흡만 참고하게 (2026-12-16 사용자 요청)
+  const tension = pl.posts.slice(0, 3);
   const prompt = [
     `Threads 쇼핑 게시물 본문 ${CANDIDATES}개를 한국어로 써 주세요. ${useStory ? '주변 사람과 있었던 일상 이야기로 시작해 제품이 궁금해지게 만드는, 친구한테 말하듯 쓴 짧은 글이요.' : '친구한테 말하듯 사람이 툭 적은 짧은 글이요.'}`,
     '',
@@ -980,13 +994,13 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
     '[쓰는 순서]',
     ...(useStory ? [
       `1. 후보마다 인물과 장면부터 정하기(scene): 작성자 주변 사람 중 이 상품이 어울리는 사람 한 명 + 그 사람과의 일상 한 장면. ${CANDIDATES}개는 서로 다른 사람으로.`,
-      `2. 첫 줄은 그 인물이 나오는 장면 한 줄(제품 이름보다 사람이 먼저). 이어서 궁금해진 점 → 이거 → ${closing ? '마지막 줄은 클로징 후킹(아래 [마지막 줄] 규칙)' : '반응 한마디'}. 특징은 장면 안에서 자연스럽게.`,
-      '3. 모바일 스레드에서 한눈에 보이게 3~4줄(최대 4줄): 한 줄은 한 호흡(25자 안팎)으로, 문장·구절이 끝나는 곳에서 줄을 바꾸기(문장 중간에서 끊지 않기).',
+      `2. 첫 줄은 그 인물이 나오는 장면 한 줄(제품 이름보다 사람이 먼저)에 편견 깨짐·억울·손해·반전·질투 중 하나를 꽂고, 이어서 궁금해진 점 → 이거 → ${closing ? '마지막 줄은 클로징 후킹(아래 [마지막 줄] 규칙)으로 댓글·공유·구매 충동을 부르는 한 방' : '반응 한마디'}. 특징은 장면 안에서 자연스럽게.`,
+      '3. 모바일 스레드에서 한눈에 보이게 3~4줄: 한 줄은 한 호흡, 문장·구절이 끝나는 곳에서 줄바꾸기(문장 중간에서 끊지 않기).',
       '4. 소리 내 읽어 보고 어색한 단어·억지로 끼운 말·이유 없는 ㅋㅋ·ㅠㅠ는 빼기.',
     ] : [
       `1. 후보마다 장면부터 정하기(scene): 이 물건이 필요한 사람이 언제, 어디서, 무엇 때문에 답답한지. ${CANDIDATES}개는 서로 다른 장면으로.`,
       '2. 첫 줄은 그 장면에서 제일 답답하거나 웃기거나 놀란 순간을 짧은 한마디로(배경 설명으로 시작하지 않기). 스크롤하다 멈추게.',
-      `3. 나머지는 친구한테 말하듯: 불편 → 이거 → ${closing ? '마지막 줄은 클로징 후킹(아래 [마지막 줄] 규칙)' : '반응 한마디'}. 특징은 장면 안에서 자연스럽게.`,
+      `3. 나머지는 친구한테 말하듯: 불편 → 이거 → ${closing ? '마지막 줄은 클로징 후킹(아래 [마지막 줄] 규칙)으로 댓글·공유·구매 충동을 부르는 한 방' : '반응 한마디'}. 특징은 장면 안에서 자연스럽게.`,
       '4. 소리 내 읽어 보고 어색한 단어·억지로 끼운 말·이유 없는 ㅋㅋ·ㅠㅠ는 빼기.',
     ]),
     ...(forced || useStory ? [] : hooks.firstLineBrief({ avoid: recentTypes })),
@@ -1002,6 +1016,9 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
     perf?.best?.length ? `[내 계정에서 반응 좋았던 첫 줄] ${perf.best.slice(0, 2).map((x) => `"${x.first}"`).join(' / ')}` : '',
     recentFirst.length ? `[이 계정 최근 글 첫 줄 — 비슷하게 시작하지 않기] ${recentFirst.slice(0, 4).map((x) => `"${x}"`).join(' / ')}` : '',
     insight?.summary ? `[요즘 스레드 흐름 — 원리만] ${insight.summary}${insight.new_expressions?.length ? ` · 요즘 표현(어울릴 때만): ${insight.new_expressions.slice(0, 4).join(', ')}` : ''}` : '',
+    insightParts.length ? '[요즘 터지는 쇼핑 스레드 공식 — 리포스트·댓글·좋아요 상위 글 분석] 첫 줄·심리·유머·전개·클릭 이유·끝맺음·피할 광고투를 이 글에 적용' : '',
+    insightParts.length ? `- ${insightParts.join(' | ')}` : '',
+    tension.length ? `[최근 반응 터진 스레드 글 텐션 참고 — 문장·상품 복사 금지, 어그로 강도와 호흡만 참고] ${tension.map((r, i) => `${i + 1}) ${firstLines(r.text, 2)}`).join(' / ')}` : '',
     chosenRefs.length ? `[사용자가 고른 참고 글 — 리듬만, 문장은 가져오지 않기] ${chosenRefs.map((r) => `"${firstLines(r.text, 3)}"`).join(' / ')}` : '',
     '',
     '[꼭 지킬 것]',

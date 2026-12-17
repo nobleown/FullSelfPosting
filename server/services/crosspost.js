@@ -266,7 +266,7 @@ const jobOf = (r) => db.one('SELECT * FROM publication_jobs WHERE id = ?', r?.pu
  * 넣을 타이틀 { title, source } — videotitle.info 와 같다.
  * 직접 쓴 것('' = 넣지 않음) → AI가 지은 후킹 타이틀 → 인스타그램 본문 첫 줄(짧을 때) → 상품명
  */
-function reelTitleInfo(r) { return videotitle.info(jobOf(r), { ig: r?.platform === 'instagram' ? r : null }); }
+function reelTitleInfo(r) { return videotitle.info(jobOf(r), { ig: r?.platform === 'instagram' ? r : null, platform: r?.platform || 'instagram' }); }
 const reelTitleFor = (r) => reelTitleInfo(r).title;
 /** 상품명 타이틀이 될 참이면 후킹 타이틀을 한 번 추천받아 둔다 (실패해도 게시는 그대로). 반환: 새로 받았는지 */
 async function ensureHookTitle(post) {
@@ -283,7 +283,8 @@ function reelStyleFor(r) { return videotitle.styleFor(jobOf(r), { ig: r?.platfor
  */
 async function titledVideo(post, video) {
   const job = jobOf(post);
-  const v = await videotitle.publishVideo(job, video, { ig: post?.platform === 'instagram' ? post : null });
+  // 플랫폼별 타이틀 ON/OFF (2026-12-18): 이 플랫폼에서 껐으면 타이틀 없이 BGM 만 입힌 사본으로
+  const v = await videotitle.publishVideo(job, video, { ig: post?.platform === 'instagram' ? post : null, platform: post?.platform || 'instagram' });
   if (!v) return { id: video.id, title: '' };
   return { id: v.id, title: v.title, style: v.style, bgm: v.bgm };
 }

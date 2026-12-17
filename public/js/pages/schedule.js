@@ -12,6 +12,18 @@ const fullEditable = (x) => partsOf(x).includes('post');
 const ACTIVE = ['scheduled', 'publishing', 'waiting_media'];
 const ATTN = ['failed', 'verify_needed', 'comment_failed'];
 const PICON = { instagram: '📸', facebook: '📘' };
+// 영상 타이틀을 넣는 플랫폼 (2026-12-18): 예약 카드·미리보기에서 플랫폼별 상태를 보여 준 때
+const TITLE_PLAT = { threads: '스레드', instagram: '인스타그램', facebook: '페이스북' };
+const PLATS = ['threads', 'instagram', 'facebook'];
+const flagsOf = (v) => { const o = v && typeof v === 'object' ? v : {}; return Object.fromEntries(PLATS.map((k) => [k, o[k] !== false])); };
+/** 예약 카드 한 줄: 플랫폼별 타이틀 상태 (따로 꺼 둔 예약만) */
+function titleState(x) {
+  const f = x.video_title_platforms;
+  if (!f || typeof f !== 'object') return '';
+  const on = PLATS.filter((k) => f[k] !== false);
+  if (on.length === PLATS.length) return '';
+  return `🎬 타이틀 ${on.length ? on.map((k) => TITLE_PLAT[k]).join('·') : '없음'}`;
+}
 const TITLE_NOTE = { ai: '제품 특징으로 지은 제목이에요', user: '직접 고친 제목이에요', name: '상품명으로 만든 제목이에요 (Gemini를 연결하면 "다시 짓기"로 특징 제목을 지어요)', pending: '제품 특징으로 제목을 짓는 중이에요 (1분 안에). 지금은 상품명으로 보여요' };
 const kids = (x) => (x.platforms || []).filter((k) => k.status !== 'cancelled' || x.publication_status === 'cancelled');
 // 삭제 후 다시 올리기 (2026-12-15): 올라간 글(게시 완료·댓글 실패)만, 이미 기다리는 중이면 안 됨
@@ -75,7 +87,7 @@ export async function render({ el, setTitle }) {
     <div class="row between"><div style="min-width:0">${fullEditable(x)
       ? `<a href="#/create/${x.product_id}/write" data-act="full" data-id="${x.id}" style="font-weight:700;color:inherit" title="전체 수정">${esc(x.product_title)}</a>`
       : `<a href="#/create/${x.product_id}/publish" style="font-weight:700;color:inherit">${esc(x.product_title)}</a>`}
-      <div class="hint">${dt(x.scheduled_at)}${x.account_username ? ` · ${esc(x.account_label || `@${x.account_username}`)}` : ''} · 미디어 ${x.media_asset_ids.length}개 · 시도 ${x.attempts}회${x.bgm && x.bgm.mode !== 'auto' ? ` · ${x.bgm.mode === 'none' ? '🔇 BGM 없음' : `🎵 ${esc(x.bgm.title || '고른 곡')}`}` : ''}</div></div>${statusBadge(x.publication_status, x.status_label)}</div>
+      <div class="hint">${dt(x.scheduled_at)}${x.account_username ? ` · ${esc(x.account_label || `@${x.account_username}`)}` : ''} · 미디어 ${x.media_asset_ids.length}개 · 시도 ${x.attempts}회${titleState(x) ? ` · ${titleState(x)}` : ''}${x.bgm && x.bgm.mode !== 'auto' ? ` · ${x.bgm.mode === 'none' ? '🔇 BGM 없음' : `🎵 ${esc(x.bgm.title || '고른 곡')}`}` : ''}</div></div>${statusBadge(x.publication_status, x.status_label)}</div>
     ${x.media_asset_ids.length ? `<div class="row" style="gap:6px;margin-top:8px;flex-wrap:wrap">${x.media_asset_ids.slice(0, 8).map((m) => `<img src="/api/assets/${m}/thumb" alt="" loading="lazy" style="width:44px;height:44px;object-fit:cover;border-radius:6px;background:var(--border)">`).join('')}${x.media_asset_ids.length > 8 ? `<span class="hint">+${x.media_asset_ids.length - 8}</span>` : ''}</div>` : ''}
     <div style="white-space:pre-wrap;font-size:13.5px;margin-top:8px;max-height:80px;overflow:hidden;color:var(--muted)">${esc(x.post_text)}</div>
     ${x.last_error_message ? `<div class="alert ${x.publication_status === 'verify_needed' ? 'warn' : 'bad'}" style="margin-top:8px">${esc(x.last_error_message)}<div class="code">${esc(x.last_error_code || '')}</div></div>` : ''}
@@ -340,7 +352,9 @@ async function openReupload(id, pre, reload) {
   const ig0 = P.instagram;
   const st = {
     th_post: P.threads.post_text || '', th_comment: P.threads.comment_text || '',
-    ig_caption: ig0?.caption || '', ig_title_on: ig0 ? ig0.video_title !== '' : true, ig_title: ig0 ? ig0.video_title || ig0.reel_title || '' : '', ig_title_edited: false, ig_manual: false, ig_style: normStyle(ig0?.reel_title_style), ig_style_picked: false, ig_titles: ig0?.reel_titles || [], ig_sug: false, ig_sug_err: '',
+    ig_caption: ig0?.caption || '', ig_title: ig0 ? ig0.video_title || ig0.reel_title || '' : '', ig_title_edited: false, ig_manual: false, ig_style: normStyle(ig0?.reel_title_style), ig_style_picked: false, ig_titles: ig0?.reel_titles || [], ig_sug: false, ig_sug_err: '',
+    // 플랫폼별 영상 타이틀 ON/OFF (2026-12-18): 예약에 남긴 그대로
+    title_plats: flagsOf(info.publication.video_title_platforms),
     fb_post: P.facebook?.post_text || '', fb_edited: false, used: !!info.actually_used, when: 'now', at: toKstInput(null),
   };
   const fbLinked = P.facebook && P.facebook.post_text === P.threads.post_text; // 페이스북 본문 = Threads 본문이면 Threads 본문을 고칠 때 같이
@@ -357,16 +371,17 @@ async function openReupload(id, pre, reload) {
     c('#cTh', [...st.th_post].length, info.max_post);
     c('#cIg', [...st.ig_caption].length, 2200);
   };
-  const igTitle = () => (st.ig_title_on && hasVideo() ? (st.ig_title.trim() || ig0?.reel_title || '') : '');
+  const igTitle = () => (hasVideo() && st.title_plats.instagram ? (st.ig_title.trim() || ig0?.reel_title || '') : '');
+  const titleOf = (w) => (!hasVideo() || !st.title_plats[w] ? '' : w === 'instagram' ? igTitle() : (P[w]?.reel_title || info.publication.video_title || ''));
   const showPv = () => {
     const el = box.querySelector('#rpv');
     if (!el || !pvOn) return;
     const when = st.when === 'now' ? '방금' : '예약';
     const col = (label, inner) => `<div class="pv3-col"><div class="pv3-label">${label}</div>${inner}</div>`;
     const cols = [];
-    if (sel.has('threads')) cols.push(col('🧵 스레드', threadsHtml({ username: P.threads.username, text: st.th_post, media: videoPlusOne(mediaFor('threads')), comment: st.th_comment, when, big: true, title: P.threads.reel_title || ig0?.reel_title || '', title_style: normStyle(ig0?.reel_title_style) })));
+    if (sel.has('threads')) cols.push(col('🧵 스레드', threadsHtml({ username: P.threads.username, text: st.th_post, media: videoPlusOne(mediaFor('threads')), comment: st.th_comment, when, big: true, title: titleOf('threads'), title_style: normStyle(ig0?.reel_title_style) })));
     if (sel.has('instagram')) cols.push(col('📸 인스타그램', igHtml({ username: ig0.username, caption: st.ig_caption.replace(/\{번호\}/g, linkNoText(ig0.link_no)), comment: ig0.comment_text, media: mediaFor('instagram'), when, big: true, title: igTitle(), title_style: st.ig_style })));
-    if (sel.has('facebook')) cols.push(col('📘 페이스북', fbHtml({ page: P.facebook.username, text: st.fb_post, comment: sel.has('threads') ? st.th_comment : P.threads.comment_text, media: videoPlusOne(mediaFor('facebook')), when, big: true, title: P.facebook.reel_title || ig0?.reel_title || '', title_style: normStyle(ig0?.reel_title_style), commentImg: (() => { const v = mediaFor('facebook').some((a) => a.asset_type === 'video'); const img = mediaFor('facebook').find((a) => a.asset_type === 'image'); return v && img ? { url: img.thumb_url, note: '페이스북은 한 게시물에 영상과 사진을 함께 올릴 수 없어서, 이 사진은 첫 댓글에 붙어요' } : null; })() })));
+    if (sel.has('facebook')) cols.push(col('📘 페이스북', fbHtml({ page: P.facebook.username, text: st.fb_post, comment: sel.has('threads') ? st.th_comment : P.threads.comment_text, media: videoPlusOne(mediaFor('facebook')), when, big: true, title: titleOf('facebook'), title_style: normStyle(ig0?.reel_title_style), commentImg: (() => { const v = mediaFor('facebook').some((a) => a.asset_type === 'video'); const img = mediaFor('facebook').find((a) => a.asset_type === 'image'); return v && img ? { url: img.thumb_url, note: '페이스북은 한 게시물에 영상과 사진을 함께 올릴 수 없어서, 이 사진은 첫 댓글에 붙어요' } : null; })() })));
     el.innerHTML = cols.length ? `<div class="pv3" style="margin-top:14px">${cols.join('')}</div><div class="hint" style="margin-top:6px">실제 화면과 글꼴·여백은 조금 다를 수 있어요.</div>` : '';
     bindSocialPreview(el);
     bindPreviewMedia(el);
@@ -385,12 +400,15 @@ async function openReupload(id, pre, reload) {
         <div id="rg"></div>
         <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap"><input type="file" id="rf" multiple accept="image/*,video/mp4,video/quicktime" style="flex:1;min-width:200px"><button class="btn sm" id="ru" data-busy="올리는 중…">새로 올리기</button></div>
         <div class="hint" style="margin-bottom:12px">누른 순서대로 올라가요(영상은 맨 앞). 영상은 원래 소리를 빼고 무음 영상으로 바꿔 저장해요.</div></div>
+      ${hasVideo() ? `<div class="card" style="margin-bottom:10px"><b>🎬 영상 타이틀</b> <span class="hint">넣을 플랫폼을 골라요 · 영상 내내</span>
+        <div class="row" style="gap:16px;flex-wrap:wrap;margin-top:8px">${PLATS.map((w) => `<label class="row" style="gap:6px"><input type="checkbox" data-title-p="${w}" ${st.title_plats[w] ? 'checked' : ''}> ${PNAME[w]}</label>`).join('')}</div>
+        <div class="hint" style="margin-top:6px">체크하지 않은 플랫폼은 타이틀 없이 원본 영상(BGM 은 그대로)으로 올라가요.</div></div>` : ''}
       ${sel.has('threads') ? `<div class="card" style="margin-bottom:10px"><b>🧵 Threads</b>
         <div class="field" style="margin-top:8px"><label>본문 <span class="hint" id="cTh"></span></label><textarea class="input" data-k="th_post" style="min-height:120px">${esc(st.th_post)}</textarea></div>
         <div class="field" style="margin-bottom:0"><label>첫 댓글 <span class="hint">[광고] 표시·쿠팡 링크·공정위 문구는 그대로 두세요</span></label><textarea class="input" data-k="th_comment" style="min-height:100px">${esc(st.th_comment)}</textarea></div></div>` : ''}
       ${ig ? `<div class="card" style="margin-bottom:10px"><b>📸 인스타그램</b> <span class="hint">프로필링크 ${linkNoText(ig0.link_no)}번 그대로 (인포크 등록도 그대로)</span>
         <div class="field" style="margin-top:8px"><label>본문 <span class="hint" id="cIg"></span></label><textarea class="input" data-k="ig_caption" style="min-height:200px">${esc(st.ig_caption)}</textarea></div>
-        ${hasVideo() ? `<div class="field"><label class="row" style="gap:6px"><input type="checkbox" data-k="ig_title_on" ${st.ig_title_on ? 'checked' : ''}> 🎬 영상 타이틀 (인스타그램 릴스 · 영상 내내)</label>${st.ig_title_on ? `<textarea class="input" data-k="ig_title" rows="2" maxlength="40" placeholder="비우면 자동: ${esc(ig0.reel_title || '')}">${esc(st.ig_title)}</textarea>${hookTitleRow(st.ig_titles, st.ig_title.trim() || ig0.reel_title || '', { busy: st.ig_sug, err: st.ig_sug_err })}${styleControls(st.ig_style)}` : ''}<div class="hint">스레드·페이스북은 예약의 공통 타이틀을 그대로 써요 (여기서 고친 타이틀은 인스타그램 릴스에만).</div></div>` : ''}
+        ${hasVideo() && st.title_plats.instagram ? `<div class="field"><label>🎬 릴스 타이틀 문구 <span class="hint">비우면 자동: ${esc(ig0.reel_title || '')}</span></label><textarea class="input" data-k="ig_title" rows="2" maxlength="40" placeholder="2줄·24자까지">${esc(st.ig_title)}</textarea>${hookTitleRow(st.ig_titles, st.ig_title.trim() || ig0.reel_title || '', { busy: st.ig_sug, err: st.ig_sug_err })}${styleControls(st.ig_style)}<div class="hint">스레드·페이스북은 예약의 공통 타이틀을 그대로 써요 (여기서 고친 문구는 인스타그램 릴스에만).</div></div>` : ''}
         <label class="row hint" style="gap:6px"><input type="checkbox" data-k="ig_manual" ${st.ig_manual ? 'checked' : ''}> 인스타그램 앱에서 예전 게시물을 이미 지웠어요 (자동 삭제를 건너뛰어요)</label>
         <div class="hint" style="margin-top:4px">인스타그램은 API로 게시물을 지우지 못할 수 있어요. 그러면 올리기 전에 멈추고 "앱에서 지웠어요 · 올리기" 버튼이 생겨요.</div></div>` : ''}
       ${sel.has('facebook') ? `<div class="card" style="margin-bottom:10px"><b>📘 페이스북</b> <span class="hint">첫 댓글은 Threads 첫 댓글(쿠팡 링크) 그대로</span>
@@ -414,7 +432,8 @@ async function openReupload(id, pre, reload) {
         showPv();
       };
     });
-    box.querySelectorAll('input[type=checkbox][data-k]').forEach((c) => { c.onchange = () => { st[c.dataset.k] = c.checked; if (c.dataset.k === 'ig_title_on') redraw(); else showPv(); }; });
+    box.querySelectorAll('input[type=checkbox][data-k]').forEach((c) => { c.onchange = () => { st[c.dataset.k] = c.checked; showPv(); }; });
+    box.querySelectorAll('[data-title-p]').forEach((c) => { c.onchange = () => { st.title_plats[c.dataset.titleP] = c.checked; redraw(); }; });
     box.querySelectorAll('input[name=rw]').forEach((r) => { r.onchange = () => { saveTime(); st.when = r.value; redraw(); }; });
     bindStyleControls(box, () => st.ig_style, (v) => { st.ig_style = v; st.ig_style_picked = true; redraw(); });
     bindHookTitleRow(box, () => st.ig_titles, {
@@ -465,10 +484,11 @@ async function openReupload(id, pre, reload) {
     if (sel.has('threads')) body.threads = { post_text: st.th_post, comment_text: st.th_comment };
     if (sel.has('instagram')) {
       body.instagram = { caption: st.ig_caption, deleted_manually: st.ig_manual };
-      if (hasVideo()) body.instagram.video_title = st.ig_title_on ? (st.ig_title_edited ? (st.ig_title.trim() || null) : (ig0.video_title || null)) : '';
-      if (hasVideo() && st.ig_title_on && st.ig_style_picked) body.instagram.video_title_style = st.ig_style;
+      if (hasVideo()) body.instagram.video_title = st.title_plats.instagram ? (st.ig_title_edited ? (st.ig_title.trim() || null) : (ig0.video_title || null)) : '';
+      if (hasVideo() && st.title_plats.instagram && st.ig_style_picked) body.instagram.video_title_style = st.ig_style;
     }
     if (sel.has('facebook')) body.facebook = { post_text: st.fb_post };
+    if (hasVideo()) body.video_title_platforms = st.title_plats; // 플랫폼별 타이틀 ON/OFF (2026-12-18)
     try {
       await api.post(`/publications/${id}/reupload`, body);
       m.close();
@@ -489,7 +509,10 @@ async function openPreview(id) {
     <div class="hint" style="margin-top:10px">실제 Threads 화면과 글꼴·여백은 조금 다를 수 있어요. 사진을 누르면 크게 봐요. 영상은 소리 트랙까지 무음인 영상으로 올라가요.${pv.permalink ? ` · <a href="${esc(pv.permalink)}" target="_blank" rel="noopener">실제 게시물 열기 ↗</a>` : ''}</div>
     <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn" data-close>닫기</button></div>`, { cls: kids.length ? 'preview-modal wide3' : 'preview-modal' });
   const box = m.el.querySelector('#pvBox');
-  const th = threadsHtml({ username: pv.username, text: pv.post_text, media: videoPlusOne(pv.platform_media?.threads || pv.media), comment: pv.comment_text, commentImg: pv.comment_image, when, big: true, title: pv.video_title, title_style: pv.video_title_style });
+  // 플랫폼별 영상 타이틀 (2026-12-18): 끈 플랫폼은 미리보기에도 타이틀이 빠진다
+  const pvTitle = (w) => pv.platform_titles?.[w]?.title ?? (w === 'threads' ? pv.video_title : '');
+  const pvStyle = (w) => pv.platform_titles?.[w]?.style || pv.video_title_style;
+  const th = threadsHtml({ username: pv.username, text: pv.post_text, media: videoPlusOne(pv.platform_media?.threads || pv.media), comment: pv.comment_text, commentImg: pv.comment_image, when, big: true, title: pvTitle('threads'), title_style: pvStyle('threads') });
   if (!kids.length) box.innerHTML = th;
   else {
     // 함께 올리는 인스타그램·페이스북도 나란히 (모바일은 옆으로 넘겨 보기)
@@ -505,7 +528,7 @@ async function openPreview(id) {
       ig ? col(`📸 인스타그램 <span class="faint">${esc(ig.account_label || (ig.account_username ? `@${ig.account_username}` : ig.account_name || ''))}${ig.link_no ? ` · 프로필링크 ${linkNoText(ig.link_no)}` : ''}</span>${st(ig)}`,
         igHtml({ username: ig.account_username || ig.account_name, caption: ig.caption, comment: ig.comment_text, media: ig.media || pv.platform_media?.instagram || pv.media, when, big: true, title: ig.reel_title, title_style: ig.reel_title_style })) : '',
       fb ? col(`📘 페이스북 <span class="faint">${esc(fb.account_label || fb.account_name || '')}</span>${st(fb)}`,
-        fbHtml({ page: fb.account_name || fb.account_label, text: fb.post_text || pv.post_text, comment: pv.comment_text, media: fbMedia, when, big: true, title: pv.video_title, title_style: pv.video_title_style, commentImg: fbCmt })) : '',
+        fbHtml({ page: fb.account_name || fb.account_label, text: fb.post_text || pv.post_text, comment: pv.comment_text, media: fbMedia, when, big: true, title: pvTitle('facebook'), title_style: pvStyle('facebook'), commentImg: fbCmt })) : '',
     ].join('');
     bindSocialPreview(box);
   }

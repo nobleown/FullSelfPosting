@@ -1291,7 +1291,7 @@ async function stepPublish(env) {
       x.instagram ? col('📸 인스타그램', ` <span class="faint">${esc(x.instagram.display)}</span>${off(x.instagram.on)}`,
         igHtml({ username: x.instagram.username, caption: x.instagram.caption, writing: x.instagram.writing, comment: x.instagram.comment, media, off: !x.instagram.on, full: true, title: x.instagram.title, title_style: x.instagram.title_style })) : col('📸 인스타그램', '', none('인스타그램')),
       x.facebook ? col('📘 페이스북', ` <span class="faint">${esc(x.facebook.display)}</span>${off(x.facebook.on)}`,
-        fbHtml({ page: x.facebook.page, text: d.post_text, comment: d.comment_text, media: videoPlusOne(media), off: !x.facebook.on, full: true, title: x.title, title_style: x.title_style, commentImg: fbCommentPic(media) })) : col('📘 페이스북', '', none('페이스북 페이지')),
+        fbHtml({ page: x.facebook.page, text: d.post_text, comment: d.comment_text, media: videoPlusOne(media), off: !x.facebook.on, full: true, title: x.facebook.title, title_style: x.facebook.title_style, commentImg: fbCommentPic(media) })) : col('📘 페이스북', '', none('페이스북 페이지')),
     ].join('');
     bindPreviewMedia(box);
     bindSocialPreview(box);
@@ -1364,10 +1364,22 @@ function crossState(soc, d, ej, media) {
   const locked = (k) => k && (k.platform_post_id || !['scheduled', 'failed', 'cancelled'].includes(k.status));
   const hasVideo = media.some((a) => a.asset_type === 'video');
   const imgs = media.filter((a) => a.asset_type === 'image').length;
+  // 영상 타이틀을 넣을 플랫폼 (2026-12-18 사용자 요청): 스레드·인스타그램·페이스북 각각 체크
+  // 예약을 고치는 중이면 그 예약이 남긴 체크 상태 그대로 (예전 예약: video_title '' = 타이틀 없이 올린 예약 → 셋 다 끔)
+  const PLATS = ['threads', 'instagram', 'facebook'];
+  const TITLE_PLAT = { threads: '스레드', instagram: '인스타그램', facebook: '페이스북' };
+  const flagsOf = (v) => { const o = v && typeof v === 'object' ? v : {}; return Object.fromEntries(PLATS.map((k) => [k, o[k] !== false])); };
+  const initTitlePlats = () => {
+    if (ej?.video_title_platforms && typeof ej.video_title_platforms === 'object') return flagsOf(ej.video_title_platforms);
+    if (ej && ej.video_title === '') return { threads: false, instagram: false, facebook: false };
+    if (kids.instagram && kids.instagram.video_title === '') return { threads: true, instagram: false, facebook: true };
+    return { threads: true, instagram: true, facebook: true };
+  };
   const st = {
+    title_plats: initTitlePlats(),
     instagram: { on: ej ? !!kids.instagram && kids.instagram.status !== 'cancelled' : igs.length > 0 && media.length > 0, account_id: kids.instagram?.account_id || pick(igs, pref.ig_acct), caption: kids.instagram?.caption || d.ig?.caption || '',
-      // 영상 타이틀 (영상일 때만 · 세 플랫폼 공통): 예약 수정이면 그 예약의 것, 아니면 인스타그램 본문을 쓸 때 지은 것
-      title_on: kids.instagram ? kids.instagram.video_title !== '' : true, title: kids.instagram ? kids.instagram.video_title || kids.instagram.reel_title || '' : d.ig?.reel_title || d.ig?.parts?.reel_title || '', title_edited: false,
+      // 영상 타이틀 문구 (영상일 때만 · 세 플랫폼 같은 문구): 예약 수정이면 그 예약의 것, 아니면 인스타그램 본문을 쓸 때 지은 것
+      title: kids.instagram ? kids.instagram.video_title || kids.instagram.reel_title || '' : d.ig?.reel_title || d.ig?.parts?.reel_title || '', title_edited: false,
       // 후킹 타이틀 후보 (AI 추천) · 예약에 직접 쓴 타이틀이 있으면 자동 추천으로 바꾸지 않음
       titles: Array.isArray(d.ig?.reel_titles) ? d.ig.reel_titles : [], title_typed: !!(kids.instagram && kids.instagram.video_title),
       // 타이틀 스타일 (위치·색·글꼴): 예약 수정이면 그 예약의 것, 아니면 이 계정에 마지막으로 쓴 것
@@ -1407,21 +1419,22 @@ function crossState(soc, d, ej, media) {
     return out;
   };
   const typedTitle = () => String(st.instagram.title || '').split('\n').map(noEmoji).filter(Boolean).slice(0, 2).join('\n');
-  const shownTitle = () => (hasVideo && st.instagram.title_on ? typedTitle() || autoTitle() : '');
+  const anyTitle = () => PLATS.some((k) => st.title_plats[k]);
+  const shownTitle = (platform) => (hasVideo && st.title_plats[platform] ? typedTitle() || autoTitle() : '');
   const igUsesDm = () => { const s = igAcct()?.settings || {}; return /\{키워드\}/.test(`${s.body_block || ''}\n${s.comment_block || ''}`); };
-  // 영상 타이틀: 스레드·인스타그램·페이스북이 같은 영상에 영상 내내 (2026-12-16) — 계정 연결과 상관없이 고를 수 있다
+  // 영상 타이틀: 스레드·인스타그램·페이스북이 같은 영상에 영상 내내, 넣을 플랫폼은 각각 고른다 (2026-12-16 → 2026-12-18)
   const titleBlock = () => (hasVideo ? `<div class="xp-row" style="padding:10px 0;border-top:1px solid var(--line)">
-      <label class="row" style="gap:8px"><input type="checkbox" id="igTitleOn" ${st.instagram.title_on ? 'checked' : ''}> <b>🎬 영상 타이틀</b> <span class="hint">스레드·인스타그램·페이스북 공통 · 영상 내내</span></label>
-      ${st.instagram.title_on ? `<textarea class="input" id="igTitle" rows="2" maxlength="40" style="margin-top:6px;min-height:0" placeholder="비우면 자동: ${esc(autoTitle())}">${esc(st.instagram.title)}</textarea>
+      <div class="row" style="gap:8px;flex-wrap:wrap"><b>🎬 영상 타이틀</b> <span class="hint">영상 내내 · 넣을 플랫폼을 골라요</span></div>
+      <div class="row" style="gap:16px;flex-wrap:wrap;margin-top:8px">${PLATS.map((k) => `<label class="row" style="gap:6px"><input type="checkbox" data-title-p="${k}" ${st.title_plats[k] ? 'checked' : ''}> ${TITLE_PLAT[k]}</label>`).join('')}</div>
+      ${anyTitle() ? `<textarea class="input" id="igTitle" rows="2" maxlength="40" style="margin-top:6px;min-height:0" placeholder="비우면 자동: ${esc(autoTitle())}">${esc(st.instagram.title)}</textarea>
       ${hookTitleRow(st.instagram.titles, typedTitle() || autoTitle(), { busy: suggesting, err: sugErr })}
-      <div class="hint">2줄·24자까지 (줄바꿈으로 나눌 수 있어요, 길면 자동으로 두 줄) · 이모지는 영상 글꼴에 없어 빠져요 · 타이틀을 넣은 같은 영상이 세 플랫폼에 올라가요</div>
+      <div class="hint">2줄·24자까지 (줄바꿈으로 나눌 수 있어요, 길면 자동으로 두 줄) · 이모지는 영상 글꼴에 없어 빠져요 · 고른 플랫폼에는 같은 타이틀이 들어간 영상이 올라가요</div>
       ${styleControls(titleStyle())}
-      <div class="hint">고른 스타일은 다음 예약에도 그대로 써요 · 미리보기에서 바로 확인할 수 있어요</div>` : '<div class="hint">타이틀 없이 원본 영상으로 올려요.</div>'}
+      <div class="hint">고른 스타일은 다음 예약에도 그대로 써요 · 미리보기에서 바로 확인할 수 있어요</div>` : '<div class="hint">체크한 플랫폼이 없어 타이틀 없이 원본 영상으로 올려요 (BGM 은 그대로).</div>'}
     </div>` : '');
   /** 타이틀 고르는 칸의 조작 (계정 연결이 없어도 동작) */
   function bindTitle() {
-    const tOn = root.querySelector('#igTitleOn');
-    if (tOn) tOn.onchange = () => { st.instagram.title_on = tOn.checked; draw(); autoSuggest(); };
+    root.querySelectorAll('[data-title-p]').forEach((c) => { c.onchange = () => { st.title_plats[c.dataset.titleP] = c.checked; draw(); autoSuggest(); }; });
     const tt = root.querySelector('#igTitle');
     if (tt) tt.oninput = () => { st.instagram.title = tt.value; st.instagram.title_edited = true; st.instagram.title_typed = !!tt.value.trim(); changed(true); };
     bindHookTitleRow(root, () => st.instagram.titles, { onPick: (t) => { st.instagram.title = t; st.instagram.title_edited = true; st.instagram.title_typed = false; draw(); }, onMore: () => suggestTitles() });
@@ -1494,7 +1507,7 @@ function crossState(soc, d, ej, media) {
   }
   /** 영상 타이틀이 비었거나 상품명 나열·예전 규칙 타이틀이면 한 번 자동으로 추천 (본문을 쓰는 중이면 끝난 뒤) */
   function autoSuggest() {
-    if (sugTried || writing || !ctx.id || !hasVideo || !st.instagram.title_on || !igs.length || locked(kids.instagram) || st.instagram.title_typed) return;
+    if (sugTried || writing || !ctx.id || !hasVideo || !anyTitle() || !igs.length || locked(kids.instagram) || st.instagram.title_typed) return;
     if (!String(st.instagram.caption || '').trim()) return; // 본문을 자동으로 쓰면 그때 후킹 타이틀도 같이 나옴
     const t = typedTitle() || autoTitle();
     const hook = d.ig?.reel_title_kind === 'hook' && t && !nameLike(t, ctx.title);
@@ -1516,16 +1529,16 @@ function crossState(soc, d, ej, media) {
       const fb = fbs.find((a) => a.id === Number(st.facebook.account_id));
       const ig = igAcct();
       return {
-        // 영상 타이틀: 세 플랫폼 공통 (미리보기 영상 위에 같이 보여 줌)
-        title: shownTitle(), title_style: titleStyle(),
-        instagram: ig ? { on: st.instagram.on && media.length > 0, display: ig.display, username: ig.username || ig.display, caption: withNo(st.instagram.caption), writing, comment: igComment(), no: linkNoText(linkNo()), title: shownTitle(), title_style: titleStyle() } : null,
-        facebook: fb ? { on: st.facebook.on, display: fb.display, page: fb.name || fb.display } : null,
+        // 영상 타이틀: 세 플랫폼 같은 문구 · 플랫폼별 ON/OFF (미리보기 영상 위에 같이 보여 줌)
+        title: shownTitle('threads'), title_style: titleStyle(),
+        instagram: ig ? { on: st.instagram.on && media.length > 0, display: ig.display, username: ig.username || ig.display, caption: withNo(st.instagram.caption), writing, comment: igComment(), no: linkNoText(linkNo()), title: shownTitle('instagram'), title_style: titleStyle() } : null,
+        facebook: fb ? { on: st.facebook.on, display: fb.display, page: fb.name || fb.display, title: shownTitle('facebook'), title_style: titleStyle() } : null,
       };
     },
-    /** 보낼 값: 영상 타이틀 (스레드·인스타그램·페이스북 공통 · 영상 내내) — 끄면 '', 비우면 null(자동) */
+    /** 보낼 값: 영상 타이틀 (같은 문구 · 영상 내내) + 플랫폼별 ON/OFF — 끈 플랫폼이 없으면 '', 비우면 null(자동) */
     videoTitle() {
       if (!hasVideo) return null;
-      return { video_title: st.instagram.title_on ? (typedTitle() || null) : '', video_title_style: titleStyle() };
+      return { video_title: anyTitle() ? (typedTitle() || null) : '', video_title_style: titleStyle(), video_title_platforms: st.title_plats };
     },
     /** 보낼 값: 새 예약은 켠 플랫폼만, 예약 수정은 끈 플랫폼도 알려 취소 */
     targets(editing) {
@@ -1533,8 +1546,8 @@ function crossState(soc, d, ej, media) {
       for (const k of ['instagram', 'facebook']) {
         const list = k === 'instagram' ? igs : fbs;
         if (!list.length || locked(kids[k])) continue;
-        // 타이틀: 끄면 '' (넣지 않음), 비우면 null (서버가 자동 문구)
-        if (st[k].on) t[k] = k === 'instagram' ? { account_id: st[k].account_id, caption: st[k].caption, ...(hasVideo ? { video_title: st.instagram.title_on ? (st.instagram.title.trim() || null) : '', ...(st.instagram.title_on ? { video_title_style: titleStyle() } : {}) } : {}) } : { account_id: st[k].account_id };
+        // 타이틀: 끈 플랫폼은 '' (넣지 않음), 비우면 null (서버가 자동 문구)
+        if (st[k].on) t[k] = k === 'instagram' ? { account_id: st[k].account_id, caption: st[k].caption, ...(hasVideo ? { video_title: st.title_plats.instagram ? (st.instagram.title.trim() || null) : '', ...(st.title_plats.instagram ? { video_title_style: titleStyle() } : {}) } : {}) } : { account_id: st[k].account_id };
         else if (editing && kids[k]) t[k] = { enabled: false };
       }
       return Object.keys(t).length ? t : null;

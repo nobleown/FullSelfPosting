@@ -21,12 +21,42 @@ const { logError } = require('./logs');
  *   → AI가 지은 후킹 타이틀(상품명 나열이면 건너뜀) → 인스타그램 본문 첫 줄(짧을 때) → 상품명
  * - 이모지는 영상 글꼴에 없어 뺀다 (reeltitle.clean → 네모 □ 방지). 너무 길면 reeltitle 이 2줄·24자로 줄인다.
  * - 워터마크가 켜져 있으면 그 글자 자리를 피해 자리를 고른다 (타이틀은 가운데, 워터마크는 모서리).
+ * - 2026-12-18 사용자 요청: 스레드·인스타그램·페이스북 각각 타이틀을 넣을지 따로 정한다
+ *   (publication_jobs.video_title_platforms, 값이 없으면 셋 다 넣음). 끈 플랫폼은 타이틀 없이
+ *   BGM 만 입힌 사본(또는 BGM 도 없으면 원본 영상)으로 게시한다.
  */
 const TAG = '공통 영상 타이틀';   // rights_note 앞부분 (만들어 둔 사본 찾기)
 const V = 'v1';                  // 필터·문구 규칙이 바뀌면 올린다 (예전 사본과 구분)
+/** 영상 타이틀을 넣는 플랫폼 (영상 타이틀을 쓰는 순서와 같은 순서) */
+const PLATFORMS = ['threads', 'instagram', 'facebook'];
 
 const jobOf = (job) => (job && typeof job === 'object' ? job : db.one('SELECT * FROM publication_jobs WHERE id = ?', Number(job)));
 const productOf = (job) => (job?.product_id ? db.one('SELECT id, title, draft, matched_candidate_id FROM products WHERE id = ?', job.product_id) : null);
+
+/**
+ * 플랫폼별 타이틀 사용 여부 { threads, instagram, facebook }
+ * 예약에 남긴 값이 없으면 예전처럼 셋 다 true — 다만 직접 쓴 타이틀이 ''인 예전 예약은
+ * "타이틀 없이 올리기"로 남긴 것이라 셋 다 false (2026-12-18 이전 동작 그대로).
+ */
+function platformsOf(job) {
+  const j = job && typeof job === 'object' ? job : jobOf(job);
+  const raw = j?.video_title_platforms;
+  if (raw == null) {
+    const off = typeof j?.video_title === 'string' && j.video_title === '';
+    return { threads: !off, instagram: !off, facebook: !off };
+  }
+  const o = typeof raw === 'string' ? db.J(raw, {}) : raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const out = {};
+  for (const p of PLATFORMS) out[p] = o[p] !== false;
+  return out;
+}
+/** 보내온 값을 저장용 { threads, instagram, facebook } 으로 — 보내지 않았으면 null (바꾸지 않음) */
+function flagsPatch(v) {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
+  const out = {};
+  for (const p of PLATFORMS) out[p] = v[p] !== false;
+  return out;
+}
 /** 상품 이름 (쿠팡 상품명 → 상품 제목) */
 function productName(p) {
   if (!p) return '';
@@ -37,11 +67,13 @@ function productName(p) {
 /**
  * 넣을 타이틀 { title, source }: 직접 쓴 것('' = 넣지 않음, 'manual') → AI 후킹('ai') → 본문 첫 줄('caption') → 상품명('name')
  * ig: 인스타그램 예약 줄(platform_posts) — 직접 쓴 타이틀·본문이 있으면 그것을 먼저 본다.
+ * platform: 이 플랫폼에 타이틀을 넣는지 (2026-12-18). 끈 플랫폼은 ''(source 'off') → 타이틀 사본 없이 게시.
  * 본문 첫 줄은 인스타그램 본문(더보기 전에 보이는 후킹 줄)을 먼저 보고, 인스타그램 글이 없을 때만 Threads 본문을 본다.
  */
-function info(job, { ig = null } = {}) {
+function info(job, { ig = null, platform = null } = {}) {
   const j = jobOf(job);
   if (!j) return { title: '', source: 'none' };
+  if (platform && !platformsOf(j)[platform]) return { title: '', source: 'off' }; // 이 플랫폼은 타이틀 없이
   if (typeof j.video_title === 'string') return { title: reeltitle.clean(j.video_title), source: 'manual' };
   if (ig && typeof ig.video_title === 'string') return { title: reeltitle.clean(ig.video_title), source: 'manual' };
   const p = productOf(j);
@@ -147,11 +179,11 @@ async function ensure(job, video, { title, style } = {}) {
   return p;
 }
 
-/** 이 예약의 타이틀을 넣은 영상 (없으면 null). ig: 인스타그램 예약 줄 */
-async function videoFor(job, video, { ig = null } = {}) {
+/** 이 예약의 타이틀을 넣은 영상 (없으면 null). ig: 인스타그램 예약 줄 · platform: 그 플랫폼에 타이틀을 넣는지 */
+async function videoFor(job, video, { ig = null, platform = null } = {}) {
   const j = jobOf(job);
   if (!j || !video) return null;
-  const p = plan(j, { ig });
+  const p = plan(j, { ig, platform });
   if (!p.title) return null;
   return ensure(j, video, p);
 }
@@ -159,14 +191,15 @@ async function videoFor(job, video, { ig = null } = {}) {
 /**
  * 게시에 나갈 최종 공통 영상: 타이틀 사본(있으면) + BGM(등록된 곡이 있으면).
  * 타이틀이 없어도 BGM 은 깔린다. BGM 을 만들지 못해도 타이틀/원본으로 게시는 그대로 (게시를 막지 않음).
+ * platform 이 있고 그 플랫폼 타이틀을 껐으면 타이틀 없이(BGM 만) 나간다 (2026-12-18).
  * 반환 { id, title, style, bgm } · 영상이 없으면 null
  */
-async function publishVideo(job, video, { ig = null } = {}) {
+async function publishVideo(job, video, { ig = null, platform = null } = {}) {
   const j = jobOf(job);
   if (!j || !video) return null;
   let base = Number(video.id ?? video);
   let titled = null;
-  const p = plan(j, { ig });
+  const p = plan(j, { ig, platform });
   if (p.title) {
     const v = await ensure(j, video, p);
     if (v) { titled = v; base = v.id; }
@@ -185,12 +218,12 @@ async function publishVideo(job, video, { ig = null } = {}) {
 }
 
 /** 게시할 미디어 (타이틀 사본 포함). 타이틀을 만들지 못해도 원본으로 게시는 그대로 */
-async function mediaFor(job) {
+async function mediaFor(job, opts = {}) {
   const base = mediaPlan(job);
   if (!base.video) return base;
   let vid = base.video;
   try {
-    const v = await publishVideo(job, db.one('SELECT * FROM media_assets WHERE id = ?', base.video));
+    const v = await publishVideo(job, db.one('SELECT * FROM media_assets WHERE id = ?', base.video), opts);
     if (v) vid = v.id;
   } catch (e) {
     logError(job.owner_id, 'publish', e, { publication_id: job.id, step: 'video_title' });
@@ -199,8 +232,11 @@ async function mediaFor(job) {
 }
 
 /**
- * 게시 몇 시간 전에 미리 만들어 둠 (작업 루프, 한 번에 하나) — 게시 순간에 인코딩을 기다리지 않게.
- * 영상이 있는 예약만. 타이틀이 상품명이 될 참이면 후킹 타이틀을 한 번 추천받는다.
+ * 게시 몇 시간 전에 미리 만든다 (작업 루프, 한 번에 하나) — 게시 순간에 인코딩을 기다리지 않게.
+ * 영상이 있는 예약만. 플랫폼별 타이틀 ON/OFF (2026-12-18)에 따라 실제로 필요한 사본만 만든다:
+ *  - 타이틀을 켠 플랫폼의 문구·스타일 조합마다 타이틀 사본 1개 (같은 조합은 하나로 — 인코딩 중복 없음)
+ *  - 타이틀을 끈 플랫폼이 있으면 타이틀 없는 원본에 BGM 만 입힌 사본 1개
+ * 타이틀이 상품명이 될 참이면 후킹 타이틀을 한 번 추천받는다.
  */
 async function prepare({ hours = 6, limit = 1 } = {}) {
   const until = new Date(Date.now() + hours * 3600000).toISOString();
@@ -211,23 +247,42 @@ async function prepare({ hours = 6, limit = 1 } = {}) {
     const ids = db.J(j.media_asset_ids, []).map(Number);
     const video = ids.map((id) => db.one('SELECT * FROM media_assets WHERE id = ? AND deleted_at IS NULL', id)).find((a) => a?.asset_type === 'video');
     if (!video) continue;
-    if (info(j).source === 'name') {
+    // 이 예약을 실제로 올리는 플랫폼 (Threads 는 늘 · 인스타그램·페이스북은 예약 줄이 있을 때)
+    const targets = ['threads', ...db.all("SELECT platform FROM platform_posts WHERE publication_id = ? AND platform IN ('instagram','facebook') AND status != 'cancelled'", j.id).map((r) => r.platform)];
+    const planAll = () => {
+      const job = db.one('SELECT * FROM publication_jobs WHERE id = ?', j.id); // 후킹 타이틀 추천 뒤 값으로 다시
+      const ig = targets.includes('instagram') ? db.one("SELECT * FROM platform_posts WHERE publication_id = ? AND platform = 'instagram'", j.id) : null;
+      return PLATFORMS.filter((p) => targets.includes(p)).map((platform) => ({ platform, ...plan(job, { platform, ig: platform === 'instagram' ? ig : null }) }));
+    };
+    let plans = planAll();
+    if (plans.some((p) => p.source === 'name')) {
       try { await reelhook.ensureFor(j); } catch (e) { logError(j.owner_id, 'publish', e, { publication_id: j.id, step: 'video_title_hook' }); }
+      plans = planAll();
     }
-    const p = plan(db.one('SELECT * FROM publication_jobs WHERE id = ?', j.id)); // 후킹 타이틀 추천 뒤 값으로
-    let v = null;
-    if (p.title) {
+    let changed = false;
+    // 게시에 나갈 바탕 영상들: 타이틀 사본(플랫폼별 문구·스타일마다 1개) + 타이틀 없는 원본(끈 플랫폼이 있을 때만)
+    const bases = new Map();
+    const seen = new Set();
+    for (const p of plans) {
+      if (!p.title) { bases.set(video.id, { id: video.id }); continue; }
+      const key = `${p.title}\u0000${reeltitle.styleKey(p.style)}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      let v = null;
       try { v = await ensure(j, video, p); } catch (e) { logError(j.owner_id, 'publish', e, { publication_id: j.id, step: 'video_title' }); }
+      if (v) { bases.set(v.id, { id: v.id }); changed = changed || !!v.made; } else bases.set(video.id, { id: video.id });
     }
-    let b = null;
-    try { b = await require('./bgm').ensure(j, v ? { id: v.id } : video); } catch (e) { logError(j.owner_id, 'publish', e, { publication_id: j.id, step: 'bgm' }); }
-    // 게시 정각의 Threads·Facebook 인코딩(thumb_sec 앞프레임 사본)도 미리 만들어 둔다
-    const base = b ? { id: b.id } : v ? { id: v.id } : video;
-    let lead = null;
-    try { lead = await require('./thumblead').ensureInfo(j, base, video); } catch (e) { logError(j.owner_id, 'publish', e, { publication_id: j.id, step: 'thumb_lead' }); }
-    if (v?.made || b?.made || lead?.made) made++;
+    if (!bases.size) bases.set(video.id, { id: video.id }); // 타이틀이 아예 없을 때 (다 꺼 둔 예약)
+    for (const base of bases.values()) {
+      let b = null;
+      try { b = await require('./bgm').ensure(j, base); } catch (e) { logError(j.owner_id, 'publish', e, { publication_id: j.id, step: 'bgm' }); }
+      changed = changed || !!b?.made;
+      // 게시 정각의 Threads·Facebook 인코딩(thumb_sec 앞프레임 사본)도 미리 만들어 둔다
+      try { const lead = await require('./thumblead').ensureInfo(j, b ? { id: b.id } : base, video); changed = changed || !!lead?.made; } catch (e) { logError(j.owner_id, 'publish', e, { publication_id: j.id, step: 'thumb_lead' }); }
+    }
+    if (changed) made++;
   }
   return made;
 }
 
-module.exports = { TAG, V, info, styleFor, plan, avoidRects, mediaPlan, idsOf, ensure, videoFor, publishVideo, mediaFor, prepare, productName };
+module.exports = { TAG, V, PLATFORMS, platformsOf, flagsPatch, info, styleFor, plan, avoidRects, mediaPlan, idsOf, ensure, videoFor, publishVideo, mediaFor, prepare, productName };

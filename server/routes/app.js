@@ -755,14 +755,14 @@ r.post('/publications/:id/retry', (req, res) => res.json({ publication: publishe
 r.post('/publications/:id/cancel', (req, res) => res.json({ publication: publisher.cancel(uid(req), int(req.params.id)) }));
 r.get('/publications/:id/edit', (req, res) => res.json(publisher.editInfo(uid(req), int(req.params.id))));
 r.patch('/publications/:id', a(async (req, res) => {
-  const out = req.body.targets && !['media_asset_ids', 'post_text', 'comment_text', 'link_url', 'actually_used', 'scheduled_at', 'account_id', 'video_title', 'video_title_style', 'bgm_mode', 'bgm_track_id'].some((k) => req.body[k] !== undefined)
+  const out = req.body.targets && !['media_asset_ids', 'post_text', 'comment_text', 'link_url', 'actually_used', 'scheduled_at', 'account_id', 'video_title', 'video_title_style', 'video_title_platforms', 'bgm_mode', 'bgm_track_id'].some((k) => req.body[k] !== undefined)
     ? { publication: publisher.getOwned(uid(req), int(req.params.id)), warnings: [], changed: [] }
     : await publisher.edit(uid(req), int(req.params.id), {
       media_asset_ids: req.body.media_asset_ids, post_text: req.body.post_text, comment_text: req.body.comment_text, link_url: req.body.link_url,
       actually_used: typeof req.body.actually_used === 'boolean' ? req.body.actually_used : undefined,
       scheduled_at: req.body.scheduled_at, account_id: req.body.account_id, finish_full_edit: !!req.body.finish_full_edit,
-      // 영상 타이틀 (2026-12-16): 세 플랫폼 공통 · 영상 내내
-      video_title: req.body.video_title, video_title_style: req.body.video_title_style,
+      // 영상 타이틀 (2026-12-16): 세 플랫폼 같은 문구·영상 내내 · 플랫폼별 ON/OFF (2026-12-18)
+      video_title: req.body.video_title, video_title_style: req.body.video_title_style, video_title_platforms: req.body.video_title_platforms,
       // 영상 BGM (2026-12-17): auto · 직접 고른 곡 · 안 넣기
       bgm_mode: req.body.bgm_mode, bgm_track_id: req.body.bgm_track_id,
     });

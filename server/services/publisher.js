@@ -39,6 +39,7 @@ function decorate(p) {
     status_label: p.publication_status === 'publishing' && p.platform_post_id ? '게시 완료·댓글 등록 중' : STATUS_LABEL[p.publication_status] || p.publication_status,
     media_asset_ids: db.J(p.media_asset_ids, []),
     platform_container_ids: db.J(p.platform_container_ids, {}),
+    video_title_platforms: require('./videotitle').platformsOf(p), // 플랫폼별 영상 타이틀 ON/OFF (2026-12-18)
     reupload: require('./reupload').state(p), // 삭제 후 다시 올리기 중이면 요약
   };
 }
@@ -67,7 +68,8 @@ async function postedMedia(p) {
   const video = rows.find((a) => a.asset_type === 'video');
   if (!video) return rows.map((a) => a.id);
   let use = video.id;
-  try { const v = await require('./videotitle').publishVideo(p, video); if (v) use = v.id; } catch (e) { logError(p.owner_id, 'publish', e, { publication_id: p.id, step: 'video_title' }); }
+  // 플랫폼별 타이틀 ON/OFF (2026-12-18): 스레드에서 껐으면 타이틀 없이 BGM 만 입힌 영상으로 올린다
+  try { const v = await require('./videotitle').publishVideo(p, video, { platform: 'threads' }); if (v) use = v.id; } catch (e) { logError(p.owner_id, 'publish', e, { publication_id: p.id, step: 'video_title' }); }
   // 첫 썸네일 시점(thumb_sec)이 있으면 그 장면을 앞에 붙인 사본으로 (Threads 는 thumb_offset 이 없음)
   try { const lead = await require('./thumblead').ensure(p, use, video); if (lead) use = lead; } catch (e) { logError(p.owner_id, 'publish', e, { publication_id: p.id, step: 'thumb_lead' }); }
   const img = rows.find((a) => a.asset_type === 'image');
@@ -78,12 +80,13 @@ async function postedMedia(p) {
  * 영상 타이틀 정리 (2026-12-16): 세 플랫폼 공통.
  * 보낸 문자열이면 그대로(빈 문자열 = 넣지 않음), 안 보내면 인스타그램 함께 올리기에 보낸 값, 둘 다 없으면 null(자동).
  * 스타일은 고른 것만 (null = 계정에 마지막으로 쓴 스타일 → 기본).
+ * 플랫폼별 넣기/빼기 (2026-12-18): video_title_platforms { threads, instagram, facebook } — 안 보내면 null (바꾸지 않음)
  */
-function titlePatch({ video_title, video_title_style, targets }) {
+function titlePatch({ video_title, video_title_style, targets, video_title_platforms }) {
   const ig = targets?.instagram && targets.instagram.enabled !== false ? targets.instagram : null;
   const raw = video_title !== undefined ? video_title : ig?.video_title;
   const st = video_title_style !== undefined ? video_title_style : ig?.video_title_style;
-  return { title: typeof raw === 'string' ? reeltitle.clean(raw) : null, style: st ? reeltitle.style(st) : null };
+  return { title: typeof raw === 'string' ? reeltitle.clean(raw) : null, style: st ? reeltitle.style(st) : null, platforms: require('./videotitle').flagsPatch(video_title_platforms) };
 }
 
 /**
@@ -101,7 +104,7 @@ function bgmPatch(ownerId, { bgm_mode, bgm_track_id } = {}) {
   return { mode: 'auto', trackId: null };
 }
 
-function schedule(ownerId, productId, { scheduled_at, media_asset_ids, post_text, comment_text, actually_used = false, account_id = null, targets = null, video_title = undefined, video_title_style = undefined, bgm_mode = undefined, bgm_track_id = undefined }) {
+function schedule(ownerId, productId, { scheduled_at, media_asset_ids, post_text, comment_text, actually_used = false, account_id = null, targets = null, video_title = undefined, video_title_style = undefined, video_title_platforms = undefined, bgm_mode = undefined, bgm_track_id = undefined }) {
   const p = products.getOwned(productId, ownerId);
   // 게시 계정: 직접 고른 계정 → 이 글을 쓸 때 고른 작성 계정 → 기본 계정
   const accountId = pickAccount(ownerId, account_id, db.J(p.options, {}).account_id || null);
@@ -118,8 +121,8 @@ function schedule(ownerId, productId, { scheduled_at, media_asset_ids, post_text
   // 인스타그램·페이스북에 함께 올리기: Threads 예약을 만들기 전에 먼저 검사 (2026-12-15)
   const crosspost = require('./crosspost');
   const plan = crosspost.prepare(ownerId, p, ids, targets || {}, { actually_used, hasAi });
-  // 영상 타이틀 (2026-12-16): 스레드·페이스북·인스타그램이 같은 영상·같은 타이틀을 씀
-  const title = titlePatch({ video_title, video_title_style, targets });
+  // 영상 타이틀 (2026-12-16): 스레드·페이스북·인스타그램이 같은 영상·같은 타이틀을 씀 · 플랫폼별 ON/OFF (2026-12-18)
+  const title = titlePatch({ video_title, video_title_style, targets, video_title_platforms });
   // 영상 BGM (2026-12-17): AI 자동 · 직접 고른 곡 · 안 넣기 (보내지 않으면 auto)
   const bgm = bgmPatch(ownerId, { bgm_mode, bgm_track_id }) || { mode: 'auto', trackId: null };
   const dedupe = dedupeKey(ownerId, productId, ids, post_text, accountId);
@@ -130,9 +133,9 @@ function schedule(ownerId, productId, { scheduled_at, media_asset_ids, post_text
     db.run('DELETE FROM platform_posts WHERE publication_id = ?', dup.id);
     db.run('DELETE FROM publication_jobs WHERE id = ?', dup.id);
   }
-  const r = db.run(`INSERT INTO publication_jobs (product_id, owner_id, media_asset_ids, post_text, comment_text, scheduled_at, dedupe_key, account_id, actually_used, video_title, video_title_style, bgm_mode, bgm_track_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+  const r = db.run(`INSERT INTO publication_jobs (product_id, owner_id, media_asset_ids, post_text, comment_text, scheduled_at, dedupe_key, account_id, actually_used, video_title, video_title_style, video_title_platforms, bgm_mode, bgm_track_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     productId, ownerId, db.S(ids), post_text, writer.stripLegacyCommentLines(comment_text) || null, when.toISOString(), dedupe, accountId, actually_used ? 1 : 0,
-    title.title, title.style ? db.S(title.style) : null, bgm.mode, bgm.trackId);
+    title.title, title.style ? db.S(title.style) : null, title.platforms ? db.S(title.platforms) : null, bgm.mode, bgm.trackId);
   products.patch(ownerId, productId, { stage: 'schedule' });
   const igTarget = plan.find((x) => x.platform === 'instagram');
   if (title.style && igTarget) require('./social').rememberReelStyle(igTarget.account_id, title.style); // 다음 예약의 기본 스타일
@@ -488,7 +491,7 @@ function editInfo(ownerId, id) {
 async function edit(ownerId, id, patch = {}) {
   const job = getOwned(ownerId, id);
   const parts = editableParts(job);
-  const want = [['media', patch.media_asset_ids ?? (patch.video_title !== undefined ? patch.video_title : patch.video_title_style)], ['post', patch.post_text ?? patch.actually_used], ['comment', patch.comment_text], ['link', patch.link_url],
+  const want = [['media', patch.media_asset_ids ?? (patch.video_title !== undefined ? patch.video_title : patch.video_title_style ?? patch.video_title_platforms)], ['post', patch.post_text ?? patch.actually_used], ['comment', patch.comment_text], ['link', patch.link_url],
     ['time', patch.scheduled_at], ['account', patch.account_id ?? undefined], ['bgm', patch.bgm_mode ?? patch.bgm_track_id]].filter(([, v]) => v !== undefined).map(([k]) => k);
   if (!want.length) throw new AppError('VALIDATION', { message: '바꿀 내용이 없어요.' });
   if (!parts.length) throw new AppError('CONFLICT', { message: '이미 게시가 시작된 글은 고칠 수 없어요.' });
@@ -559,11 +562,23 @@ async function edit(ownerId, id, patch = {}) {
   const changes = {};
   const c = job.platform_container_ids || {};
   const mediaChanged = ids.join(',') !== job.media_asset_ids.join(',');
-  // 영상 타이틀 (2026-12-16): 세 플랫폼 공통 — 바뀌면 만들어 둔 영상 사본·컨테이너를 버리고 새로 만든다
-  const title = patch.video_title !== undefined || patch.video_title_style !== undefined
-    ? titlePatch({ video_title: patch.video_title, video_title_style: patch.video_title_style }) : null;
-  const titleChanged = !!title && (title.title !== (job.video_title ?? null) || (title.style ? db.S(title.style) : null) !== (job.video_title_style ?? null));
-  if (titleChanged) Object.assign(changes, { video_title: title.title, video_title_style: title.style ? db.S(title.style) : null, platform_container_ids: {} });
+  // 영상 타이틀 (2026-12-16): 세 플랫폼 같은 문구·스타일 · 플랫폼별 ON/OFF (2026-12-18)
+  // 바뀌면 만들어 둔 영상 사본·컨테이너를 버리고 새로 만든다
+  const anyTitlePatch = patch.video_title !== undefined || patch.video_title_style !== undefined || patch.video_title_platforms !== undefined;
+  const title = anyTitlePatch ? titlePatch({ video_title: patch.video_title, video_title_style: patch.video_title_style, video_title_platforms: patch.video_title_platforms }) : null;
+  const vt = require('./videotitle');
+  const titleTextChanged = !!title && patch.video_title !== undefined && title.title !== (job.video_title ?? null);
+  const titleStyleChanged = !!title && patch.video_title_style !== undefined && (title.style ? db.S(title.style) : null) !== (job.video_title_style ?? null);
+  const curFlags = vt.platformsOf(job);
+  const titleFlagsChanged = !!title?.platforms && vt.PLATFORMS.some((k) => title.platforms[k] !== curFlags[k]);
+  const titleChanged = titleTextChanged || titleStyleChanged || titleFlagsChanged;
+  if (titleChanged) {
+    const t = { platform_container_ids: {} };
+    if (titleTextChanged) t.video_title = title.title;
+    if (titleStyleChanged) t.video_title_style = title.style ? db.S(title.style) : null;
+    if (titleFlagsChanged) t.video_title_platforms = db.S(title.platforms);
+    Object.assign(changes, t);
+  }
   if (bgmChanged) Object.assign(changes, { bgm_mode: bgm.mode, bgm_track_id: bgm.trackId, platform_container_ids: {} });
   // 미디어·본문 글자(본문에 링크가 있어 링크만 바꾼 경우 포함)·게시 계정이 바뀌면 컨테이너도 새로
   if (mediaChanged || post !== job.post_text || accountId !== job.account_id) {
@@ -629,8 +644,15 @@ function previewInfo(ownerId, id) {
   const job = getOwned(ownerId, id);
   const p = products.getOwned(job.product_id, ownerId);
   const vt = require('./videotitle');
-  const vplan = vt.plan(job); // 공통 영상 타이틀 (세 플랫폼 같은 문구·같은 스타일)
   const vmedia = vt.mediaPlan(job); // 플랫폼별 미디어 구성 (영상 1 + 사진 1 / 인스타그램 영상만)
+  // 플랫폼별 영상 타이틀 (2026-12-18): 끈 플랫폼은 빈 문구 → 미리보기에도 그 플랫폼만 타이틀이 빠진다
+  const flags = vt.platformsOf(job);
+  const igKid = db.one("SELECT * FROM platform_posts WHERE publication_id = ? AND platform = 'instagram'", job.id);
+  const platformTitles = {};
+  for (const platform of vt.PLATFORMS) {
+    const t = vt.plan(job, { platform, ig: platform === 'instagram' ? igKid : null });
+    platformTitles[platform] = { title: t.title || '', style: t.style || null, source: t.source, on: flags[platform] };
+  }
   // 게시할 계정: 예약에 정한 계정, 없으면 게시할 때 쓰는 기본 계정
   let acct = job.account_id ? db.one('SELECT username, label FROM threads_accounts WHERE id = ?', job.account_id) : null;
   const byDefault = !acct;
@@ -657,7 +679,8 @@ function previewInfo(ownerId, id) {
     post_text: job.post_text, comment_text: writer.stripLegacyCommentLines(job.comment_text || ''), media, comment_image: commentImg,
     scheduled_at: job.scheduled_at, status: job.publication_status, status_label: job.status_label, link: jobLink(job, p), permalink: job.permalink || null,
     // 공통 영상 타이틀 (영상 내내) · 플랫폼별 게시 미디어 (영상 1 + 사진 1, 인스타그램은 영상만)
-    video_title: vplan.title || '', video_title_style: vplan.style, video_title_source: vplan.source,
+    video_title: platformTitles.threads.title, video_title_style: platformTitles.threads.style, video_title_source: platformTitles.threads.source,
+    video_title_platforms: flags, platform_titles: platformTitles, // 플랫폼별 타이틀 적용 상태 (2026-12-18)
     bgm: require('./bgm').summary(job),
     platform_media: { threads: mediaOf(vmedia.threads), instagram: mediaOf(vmedia.instagram), facebook: mediaOf(vmedia.facebook) },
     // 인스타그램·페이스북만 다시 올리며 미디어·본문을 바꿨으면 그 플랫폼 미리보기는 그것으로

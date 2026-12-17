@@ -113,6 +113,14 @@ test('탈락한 후보는 후보 목록에 없고, 통과 후보가 모자라면
   assert.ok(mk.calls.judge[0].includes('hook 어그로 강도') && mk.calls.judge[0].includes('18~20점') && mk.calls.judge[0].includes('hook 10점 이하'), '심사: 센 어그로는 높게, 밋밋하면 낮게');
   assert.ok(mk.calls.judge[0].includes('탈락·감점 사유가 아니니 fail 로 쓰지 않기'), '심사: 사실인 강한 어그로는 fail 아님');
   assert.ok(mk.calls.polish[0].includes('모범생 말투') && mk.calls.polish[0].includes('세게 쓸수록 좋아요'), '다듬기: 밋밋해지면 더 세게');
+  // 문장 연결 (2026-12-17 사용자 요청): 4줄이 따로 노는 독립 문장·매 줄 -요 설명조를 이어 말하게 고친다 / 심사도 엄격히 깎는다
+  assert.ok(mk.calls.polish[0].includes('줄마다 어미가 제각각 튀거나') && mk.calls.polish[0].includes('4줄이 따로 노는 독립 문장') && mk.calls.polish[0].includes('막상 보니까'), '다듬기: 독립 문장 나열·어미 돌려 막기 교정');
+  assert.ok(mk.calls.polish[0].includes('매 줄 -요로 뚝뚝 끊기는 설명조') && mk.calls.polish[0].includes('~해 보여요') && mk.calls.polish[0].includes('구어체("근데"'), '다듬기: 설명조 끊김 교정');
+  assert.ok(mk.calls.polish[0].includes('어미를 줄마다 억지로 바꾸지 않기'), '다듬기: 같은 어미가 이어져도 자연스러우면 그대로');
+  assert.ok(mk.calls.judge[0].includes('natural — 문장 연결') && mk.calls.judge[0].includes('독립 문장 3~4개를 세로로 쌓은') && mk.calls.judge[0].includes('natural 20점 이하'), '심사: 문장 연결 엄격 감점');
+  // 첫 댓글: 본문과 말투 불일치는 fail, "그 ○○ 여기 있어" 안내문은 낮게
+  assert.ok(mk.calls.judge[0].includes('본문과 댓글 말투 불일치') && mk.calls.judge[0].includes('score 40점 이하'), '심사: 본문·댓글 말투 불일치 fail');
+  assert.ok(mk.calls.judge[0].includes('그 ○○ 여기 있어(요)') && mk.calls.judge[0].includes('55점 이하') && mk.calls.judge[0].includes('85~100점'), '심사: 밋밋한 안내문은 낮게, 후킹·어그로 줄은 높게');
 
   // 보충 라운드: 탈락 사유와 이미 통과한 후보를 알려 주고 다시 쓴다
   assert.equal(mk.calls.write.length, 2, '1차 + 보충 1회');
@@ -155,6 +163,7 @@ test('본문은 통과했는데 첫 댓글 줄만 검사에서 걸리면 그 줄
   assert.ok(d.candidates.every((c) => c.comment_ok), '추천 후보 3개의 첫 댓글 줄 모두 통과');
   assert.equal(d.candidates.length, 3);
   assert.ok(mk.calls.fix[0].includes('전해 들은 말투("~있대요"'), '걸린 이유를 알려 주고 다시 씀');
+  assert.ok(mk.calls.fix[0].includes('(본문 말투: 반말)') && mk.calls.fix[0].includes('그 ○○ 여기 있어(요)') && mk.calls.fix[0].includes('은닉템 도발'), '고칠 때 본문 말투를 정확히 알려 주고 후킹·어그로 결로 다시 씀');
 });
 
 test('기준을 통과한 후보가 하나도 없으면 문제가 가장 적은 후보 하나만 안내로 남긴다', async () => {

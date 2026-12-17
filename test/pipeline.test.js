@@ -638,7 +638,7 @@ test('글 작성: 장면 먼저 짧은 지시문 → 후보 3개 → 다듬기(�
   // 지시문: 짧게, 장면 먼저, 입장(안 써 봄), 특징은 사람 말로
   const p1 = calls.write[0].messages[0].content;
   assert.ok(p1.startsWith('Threads 쇼핑 게시물 본문 5개'), '후보 넉넉히 5개(탈락이 나와도 통과 3개가 남게)');
-  assert.ok(p1.length < 5800, `지시문 길이 ${p1.length}`); // 확인된 것만·직접 본 것처럼 쓰기 규칙(2026-12-17)으로 5,800까지
+  assert.ok(p1.length < 6900, `지시문 길이 ${p1.length}`); // 확인된 것만·직접 본 것처럼 쓰기 규칙(2026-12-17) + 문장 연결·댓글 후킹 지침(2026-12-17)
   assert.ok(p1.includes('[쓰는 순서]') && p1.includes('장면부터 정하기(scene)') && p1.includes('친구한테 말하듯'), '장면 먼저');
   assert.ok(p1.includes('평소 쓰는 말로') && p1.includes('월넛 → 나무'), '특징은 사람 말로');
   assert.ok(p1.includes('제품 이름보다 사람이 먼저') && p1.includes('서로 다른 사람으로') && !p1.includes('[잘 되는 첫 줄 유형') && !p1.includes('→ 이번엔'), '인물 이야기 형식: 첫 줄 유형 지시 대신 인물 먼저');
@@ -655,7 +655,7 @@ test('글 작성: 장면 먼저 짧은 지시문 → 후보 3개 → 다듬기(�
   const sch = calls.write[0].output_config.format.schema;
   assert.deepEqual(sch.required, ['candidates', 'topic'], '분석 필드 없이 바로 후보(첫 댓글 첫 줄은 후보마다)');
   assert.deepEqual(sch.properties.candidates.items.required, ['scene', 'angle', 'text', 'comment'], '장면을 먼저 정하고 본문, 그 본문과 짝인 첫 댓글 한 줄');
-  assert.ok(p1.includes('선물 고르다 찾은 그 전동솔 여기 있음') && p1.includes('지인이 쓰는 장면') && !p1.includes('comment_hooks'), '댓글 첫 줄: 본문 인물·장면 이어받기, 지인 장면은 이어받기 허용');
+  assert.ok(p1.includes('선물 고르다 찾은 그 전동솔, 진작 알았으면 링크 여기') && p1.includes('지인이 쓰는 장면') && !p1.includes('comment_hooks'), '댓글 첫 줄: 본문 인물·장면 이어받기 + 후킹 결, 지인 장면은 이어받기 허용');
   // 마지막 줄 클로징 후킹 (2026-12-14): 감상·설명으로 끝내지 않고 7가지 심리 중 하나, 안 써 본 글이라 본 척하는 예시는 없음
   assert.ok(p1.includes('[마지막 줄 = 클로징 후킹]') && p1.includes('"~가 갑자기 떠오름"') && p1.includes('소유욕(나도 당장 갖고 싶다)') && p1.includes('궁금증(어디서 파는지 알고 싶다)') && p1.includes('마지막 줄은 클로징 후킹(아래 [마지막 줄] 규칙)'), '마지막 줄 규칙: 7가지 심리·나쁜 예');
   for (const need of ['구매 강요', '꾸며낸 체험담', '"써 보니"·"샀더니" 없이', '[마지막 줄 예시 — 방식만 느끼고']) assert.ok(p1.includes(need), `안 써 봤을 땐 광고·강요·꾸며낸 체험담·써 본 척 금지: ${need}`);
@@ -707,8 +707,8 @@ test('글 작성: 장면 먼저 짧은 지시문 → 후보 3개 → 다듬기(�
   // 첫 댓글: 고른 본문과 짝으로 쓴 줄 + 쿠팡파트너스 링크는 1줄만 (본문과 이어지는 댓글, 2026-12-13)
   assert.ok(d.comment_text.startsWith('[광고]\n현관 좁은 집이면 여기\n\n'), d.comment_text);
   assert.equal(d.comment_text.split('\n').filter((l) => /^https?:\/\//.test(l.trim())).length, 1, `링크는 1줄만: ${d.comment_text}`);
-  assert.deepEqual(d.comment_hook_options.map((h) => [h.text, h.ok, !!h.paired]), [['현관 좁은 집이면 여기', true, true], ['외출 전에 신발 찾을 때 딱일 듯', true, false], ['넷째 댓글은 안 씀', true, false], ['정리가 금방 된대', false, false]], '고른 본문의 짝이 맨 앞, 전언투 줄은 검사 경고');
-  assert.ok(!d.comment_hook_options.some((h) => h.text === '정리가 금방 된대' && h.ok), '검사 경고 댓글은 ok 아님');
+  assert.deepEqual(d.comment_hook_options.map((h) => [h.text, h.ok, !!h.paired]), [['현관 좁은 집이면 여기', true, true], ['외출 전에 신발 찾을 때 딱일 듯', true, false], ['넷째 댓글은 안 씀', true, false]], '고른 본문의 짝이 맨 앞, 검사 경고·탈락 댓글은 목록에서 빠짐');
+  assert.ok(!d.comment_hook_options.some((h) => h.text === '정리가 금방 된대'), '검사 경고 댓글은 후보 목록에 없음');
   assert.deepEqual(d.candidates.slice(0, 2).map((c) => [c.comment, c.comment_ok]), [['현관 좁은 집이면 여기', true], ['외출 전에 신발 찾을 때 딱일 듯', true]], '후보마다 짝인 댓글 첫 줄');
   assert.ok(!writer.screenCommentHook('현관 정리 선반이에요', { tone: '친근한 반말', actuallyUsed: false }).ok, '말투가 어긋난 첫 줄은 검사 경고');
   const one = Math.ceil((2000 * 2 + 500 * 10) / 1e6 * 1500);
@@ -760,7 +760,7 @@ test('인물 이야기 끄기·포맷 직접 선택: 끄면 예전 지시문(첫
   assert.equal(dOff.story, false);
   assert.equal(db.J(products.getOwned(productId, U).options, {}).story, false, '끈 상태를 이 상품에 기억');
   const pOff = prompts[0];
-  assert.ok(pOff.includes('[첫 댓글 맨 위 한 줄 — 후보마다 comment]') && pOff.includes('본문에 나온 장면·물건을') && !pOff.includes('본문에 나온 인물·장면·물건을') && pOff.includes('튼튼함+귀여움 둘 다 챙긴 붕붕카'), '인물 이야기를 끄면 댓글 첫 줄은 장면·물건을 이어받기');
+  assert.ok(pOff.includes('[첫 댓글 맨 위 한 줄 — 후보마다 comment]') && pOff.includes('본문에 나온 장면·물건을') && !pOff.includes('본문에 나온 인물·장면·물건을') && pOff.includes('그 ○○ 여기 있어(요)') && require('../server/services/hooks').COMMENT_HOOK_EXAMPLES.banmal.some((x) => pOff.includes(x)), '인물 이야기를 끄면 댓글 첫 줄은 장면·물건을 이어받되 후킹·어그로 결로');
   assert.ok(dOff.comment_text.startsWith('[광고]\n') && dOff.comment_text.split('\n').filter((l) => /^https?:\/\//.test(l)).length === 1, dOff.comment_text);
   assert.ok(pOff.includes('첫 줄 결은 장면에서 자연스럽게') && pOff.includes('2~4줄(최대 4줄') && !pOff.includes('[인물 이야기') && !pOff.includes('제품 이름보다 사람이 먼저'), '끄면 예전 지시문');
   assert.ok(pOff.includes('후보 1번은 반드시 지인·전문가 접점형') && pOff.includes('○○집 갔더니'), '인물 이야기를 꺼도 후보 1개는 지인·전문가 접점형');
@@ -3938,7 +3938,7 @@ test('말투: 설정한 말투로 통일(반말 섞임·명사+요·전언 반�
   assert.ok(p1.includes('[말투 — 반드시 지키기: 다정한 존댓말]') && p1.includes('"요"만 붙이는 게 아니에요'), '말투 기준을 구체적으로');
   assert.ok(p1.includes('양면 보드라는 게 있더라고요') && !p1.includes('왜 이제 나온 거냐'), '반말 계열이 아니면 그 말투의 느낌 예시');
   assert.ok(p1.includes('댓글 안내는 쓰지 않기') && !p1.includes('댓글을 열어볼') && !p1.includes('댓글에서 확인하게'), '본문에 댓글 유도 금지 (예전 "댓글 보게" 지시는 없음)');
-  assert.ok(p1.includes('본문과 같은 말투(다정한 존댓말)') && p1.includes('선물 고르다 찾은 그 전동솔 여기 있어요'), '첫 댓글 첫 줄도 존댓말 (해요체 예)');
+  assert.ok(p1.includes('본문과 같은 말투(다정한 존댓말)') && require('../server/services/hooks').COMMENT_HOOK_EXAMPLES.haeyo.some((x) => p1.includes(x)), '첫 댓글 첫 줄도 존댓말 (해요체 예)');
   assert.equal(bodies.length, 1, '다시 쓰지 않음 (2차 작성 없음)');
   assert.ok(d.post_text.startsWith(good), d.post_text);
   assert.equal(d.candidates.find((c) => c.angle === '섞임'), undefined, '말투가 섞인 후보는 후보 목록에 없음(탈락)');
@@ -3946,7 +3946,7 @@ test('말투: 설정한 말투로 통일(반말 섞임·명사+요·전언 반�
   assert.deepEqual([d.quality.score, d.quality.passed, d.quality.rounds], [92, true, 1]);
   assert.ok(d.human_check.ok);
   assert.ok(d.comment_text.startsWith('[광고]\n양면으로 쓰는 원목 보드예요\n\n'), d.comment_text);
-  assert.ok(!d.comment_hook_options.find((h) => h.text === '양면으로 쓰는 원목 보드야').ok, '반말 첫 줄은 검사 경고');
+  assert.ok(!d.comment_hook_options.some((h) => h.text === '양면으로 쓰는 원목 보드야'), '반말 첫 줄은 검사 경고로 후보 목록에서 빠짐');
   assert.ok(!d.comment_text.includes('이럴 때 좋아'), '기본 양식에는 상황 목록 없음');
 });
 
@@ -5777,9 +5777,9 @@ test('해외 플랫폼 단어 차단 (2026-12-16): 본문·첫 댓글 FOREIGN_PL
   const body = '도우인에서 먼저 난리 난 접히는 건조기\n현관에 붙여 두면 좁은 집도 넓어 보여\n이거면 빨래 고민은 끝이지\n이건 진짜 사야겠어';
   assert.ok(!writer.screenCandidate(body, { ...ctx, keyPoints: '도우인에서 본 건조기' }, { fit: false }).fatal.some((i) => i.code === 'FOREIGN_PLATFORM'), '강조 포인트에 직접 적은 말은 예외');
   // 첫 댓글도 FOREIGN_PLATFORM 경고(ok=false), 강조 포인트 예외
-  const hook = writer.screenCommentHook('도우인에서 먼저 뜬 그 건조기 여기 있음', { tone: 'AI 자동', actuallyUsed: false });
+  const hook = writer.screenCommentHook('도우인에서 먼저 뜬 그 건조기, 이 가격이면 반칙 아님?', { tone: 'AI 자동', actuallyUsed: false });
   assert.ok(!hook.ok && hook.issues.some((i) => i.code === 'FOREIGN_PLATFORM'), JSON.stringify(hook));
-  const hookOk = writer.screenCommentHook('도우인에서 먼저 뜬 그 건조기 여기 있음', { tone: 'AI 자동', actuallyUsed: false, keyPoints: '도우인에서 뜬 건조기' });
+  const hookOk = writer.screenCommentHook('도우인에서 먼저 뜬 그 건조기, 이 가격이면 반칙 아님?', { tone: 'AI 자동', actuallyUsed: false, keyPoints: '도우인에서 뜬 건조기' });
   assert.ok(hookOk.ok && !hookOk.issues.some((i) => i.code === 'FOREIGN_PLATFORM'), JSON.stringify(hookOk));
   // proofFacts: 해외 원본 글의 플랫폼 이름은 빼고, reasons 의 해외 플랫폼 이름은 '해외'로 바꿔 넘김
   const src = Number(db.run("INSERT INTO threads_posts (owner_id, remote_id, platform, username, text, media, like_count, reply_count, repost_count, quote_count, share_count, save_count, posted_at, observed_at, is_shopping, shopping_signals, status, reject_reasons, provider) VALUES (?, 'dy-foreign-1', 'douyin', 'dy', '원문', '[]', 12000, 3, 0, 0, 10, 2500, ?, ?, 1, '[]', 'accepted', '[]', 'tikhub')", OWNER, db.now(), db.now()).lastInsertRowid);

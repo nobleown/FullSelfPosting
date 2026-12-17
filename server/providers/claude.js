@@ -81,6 +81,16 @@ function costKrw(model, usage) {
  * - 사고(thinking)는 기본(적응형)으로 두고 effort 로 깊이·비용을 조절한다.
  * - 안전 분류기가 거절하면 서버측 대체 모델(fallbacks: "default")로 자동 재시도한다.
  */
+/**
+ * 시스템 프롬프트를 프롬프트 캐싱 블록으로 넘긴다 (2026-12-17 사용자 지시: 비용 절감).
+ * 짧은 프롬프트는 Anthropic 캐시 최소 길이에 못 미쳐 그냥 통과하지만(오류 없음), 길어지면 자동으로 캐시된다.
+ */
+function systemBlocks(system) {
+  const t = String(system || '');
+  if (!t.trim()) return undefined;
+  return [{ type: 'text', text: t, cache_control: { type: 'ephemeral' } }];
+}
+
 async function generateJSON({ ownerId, system, prompt, schema, model, effort }) {
   const m = model || cfg().claude_writer_model;
   const r = await call(ownerId, 'messages.create', (c) => c.beta.messages.create({
@@ -88,7 +98,7 @@ async function generateJSON({ ownerId, system, prompt, schema, model, effort }) 
     max_tokens: 16000,
     betas: ['server-side-fallback-2026-07-01'],
     fallbacks: 'default',
-    system,
+    system: systemBlocks(system),
     messages: [{ role: 'user', content: prompt }],
     output_config: { effort: effort || cfg().claude_effort || 'low', format: { type: 'json_schema', schema } },
   }));
@@ -106,4 +116,4 @@ function configured(ownerId) {
   return !!creds.resolve(ownerId, 'anthropic', { required: false });
 }
 
-module.exports = { test, generateJSON, configured, costKrw, toAppError };
+module.exports = { test, generateJSON, configured, costKrw, toAppError, systemBlocks };

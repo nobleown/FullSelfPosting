@@ -169,18 +169,19 @@ test('쇼핑글 작성: auto 면 화자·말투를 AI가 고르고 말투 검사
     const i1 = wp.indexOf('후보 1번'), i2 = wp.indexOf('후보 2번'), i3 = wp.indexOf('후보 3번');
     assert.ok(i1 >= 0 && i2 > i1 && i3 > i2 && wp.includes('수다 반말체') && wp.includes('친근한 해요체') && wp.includes('감탄·반문 반말체'), 'TOP 3 문체 순서 지시');
     assert.ok(wp.includes('각 후보의 comment') && wp.includes('같은 문체'), '첫 댓글도 같은 문체');
-    assert.ok(wp.includes('도우인·샤오홍슈·타오바오·웨이보') && wp.includes('해외 플랫폼 이름은 본문과 첫 댓글에 절대 쓰지 말기'), '해외 플랫폼 이름 금지 지시');
-    assert.ok(wp.includes('음슴체(~함·~임·~됨)는 연속 2줄 이상 쓰지 않고'), '음슴체 남발 금지 지시');
-    assert.ok(polishPrompts.length > 0, '다듬기 프롬프트를 받음');
-    assert.ok(polishPrompts[0].includes('음슴체가 2줄 이상 겹치면') && polishPrompts[0].includes('해외 플랫폼 이름은 본문과 첫 댓글에 절대 쓰지 말고'), '다듬기 지시문');
-    assert.ok(polishPrompts[0].includes('후보별 지정 문체') && polishPrompts[0].includes('후보마다 문체가 달라도 정상'), '다듬기 문체 다양성 존중');
+    assert.ok(wp.includes('도우인·샤오홍슈·타오바오·웨이보') && wp.includes('해외 플랫폼 이름은 본문과 첫 댓글에 쓰지 않기'), '해외 플랫폼 이름 금지 지시');
+    // 2026-12-17: 어미·음슴체 제한은 프롬프트에서 덜어 냄(톤을 풀기 위해). 서버 검사는 경고로만 남는다.
+    assert.ok(!wp.includes('음슴체(~함·~임·~됨)는 연속 2줄 이상'), '어미 제한 규칙은 프롬프트에서 뺌');
+    assert.equal(polishPrompts.length, 0, '다듬기(polish)를 따로 부르지 않는다 — 작성 1회 + 심사 1회(2026-12-17 비용 절감)');
+    assert.ok(wp.includes('[꼭 지킬 것') && wp.includes('해외 플랫폼 이름은 본문과 첫 댓글에 쓰지 않기'), '핵심 가드 지시문');
+    assert.ok(wp.includes('후보별 문체') && wp.includes('후보마다 한 문체로'), '후보별 문체 존중');
     assert.ok(d1.post_text.includes('훈훈한 바람'), d1.post_text);
     assert.ok(!d1.human_check.issues.some((i) => i.code === 'AI_TONE'), JSON.stringify(d1.human_check.issues));
     assert.ok((d1.candidates || []).every((c) => !c.issues.some((m) => m.includes('존댓말 문장이 섞여'))));
     // custom: 저장한 캐릭터·말투를 그대로 지시
     const p2 = mkProduct('무선 미니 가습기 2');
     await writer.generate(U, p2, { persona: { mode: 'custom', tone: '친근한 반말', age: '30대' } });
-    const cp = prompts[1];
+    const cp = prompts.find((x) => x.includes(`[작성자] 친근한 반말`)) || prompts[1]; // 집들이 보충 라운드가 끼어도 custom 지시문을 찾아서
     assert.ok(cp.includes('[작성자] 친근한 반말 · 30대') && cp.includes('[말투 — 반드시 지키기: 친근한 반말]'), cp.slice(0, 200));
     assert.ok(!cp.includes('[작성자 — AI 완전자동'));
   } finally { mk.restore(); creds.remove(U, 'gemini'); }

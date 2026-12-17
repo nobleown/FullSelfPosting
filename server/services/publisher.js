@@ -86,7 +86,22 @@ function titlePatch({ video_title, video_title_style, targets }) {
   return { title: typeof raw === 'string' ? reeltitle.clean(raw) : null, style: st ? reeltitle.style(st) : null };
 }
 
-function schedule(ownerId, productId, { scheduled_at, media_asset_ids, post_text, comment_text, actually_used = false, account_id = null, targets = null, video_title = undefined, video_title_style = undefined }) {
+/**
+ * 영상 BGM 선택 정리 (2026-12-17): 'auto'(AI 자동) · 'pick'(직접 고른 곡) · 'none'(이 영상엔 안 넣기).
+ * 보내지 않으면 null → 새 예약은 auto, 예약 고치기는 그대로 둔다.
+ */
+function bgmPatch(ownerId, { bgm_mode, bgm_track_id } = {}) {
+  if (bgm_mode === undefined && bgm_track_id === undefined) return null;
+  if (bgm_mode === 'none') return { mode: 'none', trackId: null };
+  if (bgm_mode === 'pick') {
+    const t = require('./bgm').chosen(ownerId, bgm_track_id);
+    if (!t) throw new AppError('VALIDATION', { message: '고른 BGM 을 찾을 수 없어요.', hint: 'BGM 목록에서 켜 둔 곡을 다시 골라 주세요.' });
+    return { mode: 'pick', trackId: t.id };
+  }
+  return { mode: 'auto', trackId: null };
+}
+
+function schedule(ownerId, productId, { scheduled_at, media_asset_ids, post_text, comment_text, actually_used = false, account_id = null, targets = null, video_title = undefined, video_title_style = undefined, bgm_mode = undefined, bgm_track_id = undefined }) {
   const p = products.getOwned(productId, ownerId);
   // 게시 계정: 직접 고른 계정 → 이 글을 쓸 때 고른 작성 계정 → 기본 계정
   const accountId = pickAccount(ownerId, account_id, db.J(p.options, {}).account_id || null);
@@ -105,6 +120,8 @@ function schedule(ownerId, productId, { scheduled_at, media_asset_ids, post_text
   const plan = crosspost.prepare(ownerId, p, ids, targets || {}, { actually_used, hasAi });
   // 영상 타이틀 (2026-12-16): 스레드·페이스북·인스타그램이 같은 영상·같은 타이틀을 씀
   const title = titlePatch({ video_title, video_title_style, targets });
+  // 영상 BGM (2026-12-17): AI 자동 · 직접 고른 곡 · 안 넣기 (보내지 않으면 auto)
+  const bgm = bgmPatch(ownerId, { bgm_mode, bgm_track_id }) || { mode: 'auto', trackId: null };
   const dedupe = dedupeKey(ownerId, productId, ids, post_text, accountId);
   const dup = db.one('SELECT * FROM publication_jobs WHERE dedupe_key = ?', dedupe);
   if (dup) {
@@ -113,13 +130,14 @@ function schedule(ownerId, productId, { scheduled_at, media_asset_ids, post_text
     db.run('DELETE FROM platform_posts WHERE publication_id = ?', dup.id);
     db.run('DELETE FROM publication_jobs WHERE id = ?', dup.id);
   }
-  const r = db.run(`INSERT INTO publication_jobs (product_id, owner_id, media_asset_ids, post_text, comment_text, scheduled_at, dedupe_key, account_id, actually_used, video_title, video_title_style) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+  const r = db.run(`INSERT INTO publication_jobs (product_id, owner_id, media_asset_ids, post_text, comment_text, scheduled_at, dedupe_key, account_id, actually_used, video_title, video_title_style, bgm_mode, bgm_track_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     productId, ownerId, db.S(ids), post_text, writer.stripLegacyCommentLines(comment_text) || null, when.toISOString(), dedupe, accountId, actually_used ? 1 : 0,
-    title.title, title.style ? db.S(title.style) : null);
+    title.title, title.style ? db.S(title.style) : null, bgm.mode, bgm.trackId);
   products.patch(ownerId, productId, { stage: 'schedule' });
   const igTarget = plan.find((x) => x.platform === 'instagram');
   if (title.style && igTarget) require('./social').rememberReelStyle(igTarget.account_id, title.style); // 다음 예약의 기본 스타일
   const job = decorate(db.one('SELECT * FROM publication_jobs WHERE id = ?', r.lastInsertRowid));
+  job.bgm = require('./bgm').summary(job); // 화면이 지금 고른 BGM 을 바로 보여 줄 수 있게
   job.platforms = crosspost.create(ownerId, job, plan);
   return job;
 }
@@ -442,7 +460,7 @@ function jobLink(job, p) {
 /** 고칠 수 있는 항목: 예약됨·게시 실패 → 전부, 게시 완료·댓글 실패 → 댓글·쿠팡 링크만 */
 function editableParts(job) {
   if (job.platform_post_id) return job.publication_status === 'comment_failed' ? ['comment', 'link'] : [];
-  return EDITABLE.includes(job.publication_status) ? ['media', 'post', 'comment', 'link', 'time', 'account'] : [];
+  return EDITABLE.includes(job.publication_status) ? ['media', 'post', 'comment', 'link', 'time', 'account', 'bgm'] : [];
 }
 
 /** 이 예약 글을 쓴 사람이 상품을 실제로 써 봤는지 (예약 때 값, 예전 예약은 상품 초안 값) */
@@ -471,7 +489,7 @@ async function edit(ownerId, id, patch = {}) {
   const job = getOwned(ownerId, id);
   const parts = editableParts(job);
   const want = [['media', patch.media_asset_ids ?? (patch.video_title !== undefined ? patch.video_title : patch.video_title_style)], ['post', patch.post_text ?? patch.actually_used], ['comment', patch.comment_text], ['link', patch.link_url],
-    ['time', patch.scheduled_at], ['account', patch.account_id ?? undefined]].filter(([, v]) => v !== undefined).map(([k]) => k);
+    ['time', patch.scheduled_at], ['account', patch.account_id ?? undefined], ['bgm', patch.bgm_mode ?? patch.bgm_track_id]].filter(([, v]) => v !== undefined).map(([k]) => k);
   if (!want.length) throw new AppError('VALIDATION', { message: '바꿀 내용이 없어요.' });
   if (!parts.length) throw new AppError('CONFLICT', { message: '이미 게시가 시작된 글은 고칠 수 없어요.' });
   const blocked = want.filter((k) => !parts.includes(k));
@@ -530,6 +548,9 @@ async function edit(ownerId, id, patch = {}) {
     if (cpid && cpid !== String(r.productId)) warnings.push(`이 상품에 연결된 쿠팡 상품(${cpid})과 다른 상품(${r.productId})의 링크예요. 성과 메뉴의 쿠팡 클릭은 상품에 연결된 쿠팡 상품 기준으로 모여요.`);
   }
   const used = patch.actually_used !== undefined ? !!patch.actually_used : usedOf(job, p);
+  // 영상 BGM 선택 (2026-12-17)
+  const bgm = bgmPatch(ownerId, patch);
+  const bgmChanged = !!bgm && (bgm.mode !== (job.bgm_mode || 'auto') || (bgm.trackId || null) !== (job.bgm_track_id || null));
   const v = writer.validateDraft({ post_text: post, comment_text: comment, actually_used: used, link_url: link, hasAiMedia: hasAi, reviews: require('./reviews').usedFor(p), key_points: keyPointsOf(p) });
   if (!v.ok) {
     const first = v.issues[0];
@@ -543,6 +564,7 @@ async function edit(ownerId, id, patch = {}) {
     ? titlePatch({ video_title: patch.video_title, video_title_style: patch.video_title_style }) : null;
   const titleChanged = !!title && (title.title !== (job.video_title ?? null) || (title.style ? db.S(title.style) : null) !== (job.video_title_style ?? null));
   if (titleChanged) Object.assign(changes, { video_title: title.title, video_title_style: title.style ? db.S(title.style) : null, platform_container_ids: {} });
+  if (bgmChanged) Object.assign(changes, { bgm_mode: bgm.mode, bgm_track_id: bgm.trackId, platform_container_ids: {} });
   // 미디어·본문 글자(본문에 링크가 있어 링크만 바꾼 경우 포함)·게시 계정이 바뀌면 컨테이너도 새로
   if (mediaChanged || post !== job.post_text || accountId !== job.account_id) {
     const dedupe = dedupeKey(ownerId, p.id, ids, post, accountId);
@@ -574,7 +596,7 @@ async function edit(ownerId, id, patch = {}) {
     const igRow = db.one("SELECT account_id FROM platform_posts WHERE publication_id = ? AND platform = 'instagram'", id);
     if (igRow?.account_id) require('./social').rememberReelStyle(igRow.account_id, title.style);
   }
-  if (mediaChanged || titleChanged) require('./crosspost').resetFor(id); // 인스타그램·페이스북도 바뀐 미디어·타이틀로 새로 만듦
+  if (mediaChanged || titleChanged || bgmChanged) require('./crosspost').resetFor(id); // 인스타그램·페이스북도 바뀐 미디어·타이틀·BGM으로 새로 만듦
   console.log(`[publish] 예약 고침 #${id} (상품 #${p.id}): ${want.join(', ')}`);
   return { publication: decorate(db.one('SELECT * FROM publication_jobs WHERE id = ?', id)), warnings, changed: want };
 }
@@ -636,6 +658,7 @@ function previewInfo(ownerId, id) {
     scheduled_at: job.scheduled_at, status: job.publication_status, status_label: job.status_label, link: jobLink(job, p), permalink: job.permalink || null,
     // 공통 영상 타이틀 (영상 내내) · 플랫폼별 게시 미디어 (영상 1 + 사진 1, 인스타그램은 영상만)
     video_title: vplan.title || '', video_title_style: vplan.style, video_title_source: vplan.source,
+    bgm: require('./bgm').summary(job),
     platform_media: { threads: mediaOf(vmedia.threads), instagram: mediaOf(vmedia.instagram), facebook: mediaOf(vmedia.facebook) },
     // 인스타그램·페이스북만 다시 올리며 미디어·본문을 바꿨으면 그 플랫폼 미리보기는 그것으로
     platforms: (require('./crosspost').childrenOf([job.id]).get(job.id) || []).map((k) => (k.media_asset_ids ? { ...k, media: mediaOf(db.J(k.media_asset_ids, [])) } : k)),
@@ -653,7 +676,8 @@ function list(ownerId) {
       LEFT JOIN threads_accounts ta ON ta.id = pj.account_id WHERE pj.owner_id = ? ORDER BY pj.scheduled_at DESC LIMIT 200`, ownerId).map(decorate);
   // 함께 올리는 인스타그램·페이스북 상태
   const kids = require('./crosspost').childrenOf(rows.map((x) => x.id));
-  for (const x of rows) { x.platforms = kids.get(x.id) || []; delete x.replaced; }
+  const bgm = require('./bgm');
+  for (const x of rows) { x.platforms = kids.get(x.id) || []; x.bgm = bgm.summary(x); delete x.replaced; }
   return rows;
 }
 

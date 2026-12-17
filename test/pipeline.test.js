@@ -5578,7 +5578,7 @@ test('예약 고치기: 미디어·본문·댓글·쿠팡 링크 (같은 검사�
 
   // 고치기 화면 정보: 게시할 수 있는 미디어만, 지금 링크
   const info = publisher.editInfo(OWNER, pub.id);
-  assert.deepEqual(info.parts, ['media', 'post', 'comment', 'link', 'time', 'account']);
+  assert.deepEqual(info.parts, ['media', 'post', 'comment', 'link', 'time', 'account', 'bgm']);
   assert.deepEqual(info.media.map((a) => a.id).sort(), [i1.id, i2.id].sort(), '권리 확인 안 된 사진은 고를 수 없음');
   assert.equal(info.link, 'https://link.coupang.com/a/E1');
 

@@ -20,6 +20,7 @@ const reupload = require('../services/reupload');
 const ffmpeg = require('../services/ffmpeg');
 const tikhub = require('../providers/tikhub');
 const productinfo = require('../services/productinfo');
+const bgmLib = require('../services/bgm');
 const watermark = require('../services/watermark');
 const linkimport = require('../services/linkimport');
 const providers = {
@@ -729,12 +730,32 @@ r.post('/daily/posts/:id/cancel', (req, res) => res.json({ post: daily.cancelPos
 r.post('/daily/posts/:id/resolve', (req, res) => res.json({ post: daily.resolveVerify(uid(req), int(req.params.id), req.body || {}) }));
 
 r.get('/publications', (req, res) => res.json({ items: publisher.list(uid(req)) }));
+// ── 영상 BGM 고르기 (2026-12-17): 발행 단계에서 직접 고르고 미리 듣기 ──
+// 켜 둔 곡만, 운영자 공용 곡 + 내 곡 (운영자 관리 → BGM 과 같은 보관함)
+r.get('/bgm', (req, res) => {
+  const items = bgmLib.list({ ownerId: uid(req), enabledOnly: true }).map((t) => ({
+    id: t.id, title: t.title, mood: t.mood, mood_label: t.mood_label, duration: t.duration, duration_text: t.duration_text,
+    tags: t.tags, url: `/api/bgm/${t.id}/file`,
+  }));
+  const cfg = settings.getSection('bgm');
+  res.json({ items, enabled: !!cfg.enabled, is_admin: req.user.role === 'admin', max_bytes: bgmLib.MAX_BYTES, moods: bgmLib.MOODS });
+});
+// 미리듣기 (로그인한 회원 · 운영자 공용 곡과 내 곡만 · 범위 요청 지원)
+r.get('/bgm/:id/file', (req, res, next) => {
+  const t = db.one('SELECT * FROM bgm_tracks WHERE id = ?', int(req.params.id));
+  if (!t || !t.enabled || !(t.owner_id === 0 || t.owner_id === uid(req))) return next(new AppError('NOT_FOUND'));
+  const file = bgmLib.absPath(t);
+  if (!fs.existsSync(file)) return next(new AppError('NOT_FOUND'));
+  if (t.mime) res.type(t.mime);
+  res.setHeader('Cache-Control', 'private, max-age=3600');
+  res.sendFile(file, { acceptRanges: true });
+});
 r.post('/media/publish', auth.requireFeature('publish'), (req, res) => res.json({ publication: publisher.schedule(uid(req), int(req.body.product_id), req.body) }));
 r.post('/publications/:id/retry', (req, res) => res.json({ publication: publisher.retry(uid(req), int(req.params.id)) }));
 r.post('/publications/:id/cancel', (req, res) => res.json({ publication: publisher.cancel(uid(req), int(req.params.id)) }));
 r.get('/publications/:id/edit', (req, res) => res.json(publisher.editInfo(uid(req), int(req.params.id))));
 r.patch('/publications/:id', a(async (req, res) => {
-  const out = req.body.targets && !['media_asset_ids', 'post_text', 'comment_text', 'link_url', 'actually_used', 'scheduled_at', 'account_id', 'video_title', 'video_title_style'].some((k) => req.body[k] !== undefined)
+  const out = req.body.targets && !['media_asset_ids', 'post_text', 'comment_text', 'link_url', 'actually_used', 'scheduled_at', 'account_id', 'video_title', 'video_title_style', 'bgm_mode', 'bgm_track_id'].some((k) => req.body[k] !== undefined)
     ? { publication: publisher.getOwned(uid(req), int(req.params.id)), warnings: [], changed: [] }
     : await publisher.edit(uid(req), int(req.params.id), {
       media_asset_ids: req.body.media_asset_ids, post_text: req.body.post_text, comment_text: req.body.comment_text, link_url: req.body.link_url,
@@ -742,6 +763,8 @@ r.patch('/publications/:id', a(async (req, res) => {
       scheduled_at: req.body.scheduled_at, account_id: req.body.account_id, finish_full_edit: !!req.body.finish_full_edit,
       // 영상 타이틀 (2026-12-16): 세 플랫폼 공통 · 영상 내내
       video_title: req.body.video_title, video_title_style: req.body.video_title_style,
+      // 영상 BGM (2026-12-17): auto · 직접 고른 곡 · 안 넣기
+      bgm_mode: req.body.bgm_mode, bgm_track_id: req.body.bgm_track_id,
     });
   // 인스타그램·페이스북 함께 올리기 바꾸기 (전체 수정의 "수정 저장")
   if (req.body.targets && typeof req.body.targets === 'object') {

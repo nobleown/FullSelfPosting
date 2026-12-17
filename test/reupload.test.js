@@ -133,8 +133,8 @@ test('삭제 후 다시 올리기: 3개 플랫폼 함께, 게시 직전에 예�
   assert.match(ig.caption, /프로필링크 181번에/, '받은 번호로');
   assert.equal(ig.media_asset_ids, null, 'Threads와 같은 미디어면 따로 두지 않음');
   assert.equal(ig.scheduled_at, null, 'Threads 시간을 따름');
-  assert.deepEqual(JSON.parse(ig.video_title_style), { pos: 'top', color: 'blue', font: 'round' }, '고른 타이틀 스타일');
-  assert.deepEqual(social.getOwned(OWNER, IG.id).settings.reel_title_style, { pos: 'top', color: 'blue', font: 'round' }, '계정에 기억');
+  assert.deepEqual(JSON.parse(ig.video_title_style), { pos: 'top', color: 'blue', font: 'round', emoji: 'auto' }, '고른 타이틀 스타일');
+  assert.deepEqual(social.getOwned(OWNER, IG.id).settings.reel_title_style, { pos: 'top', color: 'blue', font: 'round', emoji: 'auto' }, '계정에 기억');
   assert.equal(kid(j.id, 'facebook').post_text, body.facebook.post_text, '페이스북만 다른 본문');
   const listed = publisher.list(OWNER).find((x) => x.id === j.id);
   assert.equal(listed.reupload.waiting_delete, true);

@@ -61,6 +61,8 @@ async function saveBuffer(opts) {
   const t = sniff(opts.filePath ? readHead(opts.filePath) : opts.buffer);
   if (!t) throw new AppError('ASSET_UNSUPPORTED');
   if (t.type !== 'video') return saveFile(opts);
+  // 배경음악을 넣은 최종 영상 (영상 꾸미기): 소리를 그대로 둠 — 원래 소리는 이미 빠져 있고 무료 배경음악만 들어 있음
+  if (opts.keepAudio === 'bgm') return markAudio(await saveFile(opts), 'bgm');
   // 영상은 항상 무음 영상으로 바꿔 저장 (올린 영상·링크로 가져온 영상·자른 영상·편집한 최종 영상): 원래 소리를 빼고 무음 소리 트랙을 넣음
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ta-mute-'));
   try {
@@ -92,6 +94,7 @@ function markAudio(asset, state) {
 async function ensureSilent(assetId, { encode = true } = {}) {
   const a = db.one('SELECT * FROM media_assets WHERE id = ?', assetId);
   if (!a || a.asset_type !== 'video') return false;
+  if (a.audio === 'bgm') return false; // 무료 배경음악을 넣은 최종 영상은 그대로
   const file = absPath(a.storage_key);
   const info = await ffmpeg.probe(file);
   if (info.silent_audio || keepAsIs(a.source_type, info)) {
@@ -216,8 +219,13 @@ function nearDuplicates(productId) {
   return pairs;
 }
 
-function listForProduct(productId, ownerId) {
-  const rows = db.all('SELECT * FROM media_assets WHERE product_id = ? AND owner_id = ? AND deleted_at IS NULL ORDER BY sort_order, id', productId, ownerId);
+/** 게시용으로 자동으로 만든 사본(인스타그램 비율 사진, 타이틀·배경음악 넣은 영상)인지 — 화면의 미디어 목록에는 보이지 않게 */
+const DERIVED = /^소재 #\d+(\([0-9a-f]*\))? (영상 꾸미기|인스타그램 첫 1초 타이틀|인스타그램용) /;
+const isDerived = (a) => DERIVED.test(String(a?.rights_note || ''));
+
+function listForProduct(productId, ownerId, { derived = false } = {}) {
+  const rows = db.all('SELECT * FROM media_assets WHERE product_id = ? AND owner_id = ? AND deleted_at IS NULL ORDER BY sort_order, id', productId, ownerId)
+    .filter((a) => derived || !isDerived(a));
   const reviews = db.all(`SELECT q.* FROM quality_reviews q JOIN media_assets a ON a.id = q.asset_id WHERE a.product_id = ? ORDER BY q.id DESC`, productId);
   const latest = new Map();
   for (const r of reviews) if (!latest.has(r.asset_id)) latest.set(r.asset_id, r);
@@ -286,4 +294,4 @@ function readFile(a) {
   return fs.readFileSync(absPath(a.storage_key));
 }
 
-module.exports = { sniff, saveBuffer, ensureSilent, ensureMuted: ensureSilent, backfillSilent, importFromUrl, nearDuplicates, listForProduct, decorate, clipRange, frameOf, ensureCover, remove, getOwned, readFile, absPath, RIGHTS, USABLE_RIGHTS, POSTABLE_RIGHTS, KINDS, MAX_BYTES };
+module.exports = { isDerived, sniff, saveBuffer, ensureSilent, ensureMuted: ensureSilent, backfillSilent, importFromUrl, nearDuplicates, listForProduct, decorate, clipRange, frameOf, ensureCover, remove, getOwned, readFile, absPath, RIGHTS, USABLE_RIGHTS, POSTABLE_RIGHTS, KINDS, MAX_BYTES };

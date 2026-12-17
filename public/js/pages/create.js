@@ -3,7 +3,7 @@ import { api, esc, linkNoText, dt, ago, n, won, errorBox, busy, toast, modal, co
 import { watermarkPanel, watermarkNote } from '../watermark.js';
 import { threadsHtml, bindPreviewMedia, openMedia } from '../threadsPreview.js';
 import { igHtml, fbHtml, bindSocialPreview } from '../socialPreview.js';
-import { normStyle, styleControls, bindStyleControls, nameLike, hookTitleRow, bindHookTitleRow } from '../reelStyle.js';
+import { normStyle, styleControls, bindStyleControls, nameLike, hookTitleRow, bindHookTitleRow, setTailEmoji } from '../reelStyle.js';
 
 const BASE_STEPS = [
   { id: 'discover', label: '상품 발견' },
@@ -54,7 +54,7 @@ export async function render(ctx) {
   const eid = Number(p()?.draft?.editing_publication_id) || null;
   if (eid) {
     const info = await api.get(`/publications/${eid}/edit`).catch(() => null);
-    if (info?.parts?.includes('post')) editJob = info.publication;
+    if (info?.parts?.includes('post')) editJob = { ...info.publication, video: info.video || null };
     else api.patch(`/products/${id}`, { draft: { editing_publication_id: null } }).catch(() => {}); // 이미 올라갔거나 취소된 예약
     if (!el.isConnected) return undefined;
   }
@@ -314,13 +314,13 @@ async function loadPreviewMedia(env) {
   env.preview.media = [...inc.filter((a) => a.asset_type === 'video'), ...inc.filter((a) => a.asset_type !== 'video')];
 }
 
-/** 첫 댓글에 함께 붙는 사진: 본문 사진(표지 → 첫 사진), 영상뿐이면 영상 첫 장면 (서버 publisher.commentImage 와 같은 순서) */
+/** 첫 댓글에 함께 붙는 사진 (서버 publisher.commentImage 와 같은 순서): 영상이 있으면 올리는 영상의 첫 장면, 아니면 본문 사진(표지 → 첫 사진) */
 function commentPic(media = []) {
-  const imgs = media.filter((a) => a.asset_type !== 'video');
-  const img = imgs.find((a) => a.is_cover) || imgs[0];
-  if (img) return { url: img.thumb_url, note: '본문 사진이 댓글 아래에 함께 올라가요 (링크 미리보기 카드 없이)' };
   const vid = media.find((a) => a.asset_type === 'video');
-  return vid ? { url: vid.thumb_url, note: '본문 영상의 첫 장면이 댓글 아래에 함께 올라가요 (링크 미리보기 카드 없이)' } : null;
+  if (vid) return { url: vid.thumb_url, note: '본문 영상의 첫 장면이 댓글 아래에 함께 올라가요 (링크 미리보기 카드 없이)' };
+  const imgs = media.filter((a) => a.asset_type !== 'video').slice(0, 10);
+  const img = imgs.find((a) => a.is_cover) || imgs[0];
+  return img ? { url: img.thumb_url, note: '본문 사진이 댓글 아래에 함께 올라가요 (링크 미리보기 카드 없이)' } : null;
 }
 
 function drawPreview(box, countEl, pv) {
@@ -1858,7 +1858,9 @@ async function stepPublish(env) {
   const accName = () => { const a = accounts.find((x) => x.id === preview.account_id); return a ? (a.label ? `${a.label} (@${a.username})` : `@${a.username}`) : `@${preview.username}`; };
   const d = p().draft || {};
   const media = preview.media;
-  abInfo.textContent = `미디어 ${media.length}개 · ${media.length > 1 ? '캐러셀' : media.length ? '단일' : '텍스트'} 게시`;
+  const firstVid = media.some((a) => a.asset_type === 'video');
+  const nImg = media.filter((a) => a.asset_type !== 'video').length;
+  abInfo.textContent = firstVid ? `영상 1개 게시 (세 곳 같게${media.length > 1 ? ` · 나머지 ${media.length - 1}개는 올리지 않음` : ''})` : nImg ? `사진 ${Math.min(nImg, 10)}장 ${nImg > 1 ? '캐러셀' : '단일'} 게시 (세 곳 같게)` : '텍스트 게시';
   const ready = d.validation?.ok;
   const ej = env.editJob; // 전체 수정 중인 예약
   // 아직 올라가지 않은 이 상품의 예약: 새로 예약하면 같은 상품 글이 하나 더 올라간다
@@ -1875,6 +1877,7 @@ async function stepPublish(env) {
         : '<div class="alert warn" style="margin-bottom:12px">연결된 Threads 계정이 없어요. <a href="#/connections">API 연결 → Threads 계정</a>에서 추가하세요.</div>'}
       <dl class="kv"><dt>게시 계정</dt><dd id="accName">${esc(accName())}</dd><dt>상품</dt><dd>${esc(p().matched?.name || p().title)}</dd><dt>미디어</dt><dd>${media.length}개 ${media.filter((a) => a.ai_generated).length ? `(AI ${media.filter((a) => a.ai_generated).length}개)` : ''}</dd>
         <dt>첫 댓글</dt><dd>${d.comment_text ? '파트너스 링크·공정위 문구 포함' : '없음'}</dd></dl></div>
+    <div class="card" id="vdeco"></div>
     <div class="card" id="xpost"></div>
     <div class="card"><div class="card-head"><div><h2>올라갈 모습 미리보기</h2><div class="hint">스레드 · 인스타그램 · 페이스북에 이렇게 올라가요. 확인하기 쉽게 본문은 접지 않고 다 보여 줘요 (실제 인스타그램은 2줄 뒤 "더 보기"). 사진을 누르면 크게 봐요. 실제 화면과 글꼴·여백은 조금 다를 수 있어요.</div></div></div>
       <div class="hint pv3-swipe">옆으로 넘기면 인스타그램 · 페이스북 미리보기도 있어요 →</div>
@@ -1901,34 +1904,35 @@ async function stepPublish(env) {
     const off = (on) => (on ? '' : ' <span class="badge">함께 올리기 꺼짐</span>');
     const none = (what) => `<div class="pv3-empty">${what} 계정을 연결하면 미리보기가 보여요<div style="margin-top:6px"><a href="#/connections?focus=social">API 연결에서 계정 추가</a></div></div>`;
     box.innerHTML = [
-      col('🧵 스레드', ` <span class="faint">${esc(accName())}</span>`, threadsHtml({ username: preview.username, text: d.post_text, media, comment: d.comment_text, commentImg: commentPic(media) })),
+      col('🧵 스레드', ` <span class="faint">${esc(accName())}</span>`, threadsHtml({ username: preview.username, text: d.post_text, media, comment: d.comment_text, commentImg: commentPic(media), ...x.video })),
       x.instagram ? col('📸 인스타그램', ` <span class="faint">${esc(x.instagram.display)}</span>${off(x.instagram.on)}`,
-        igHtml({ username: x.instagram.username, caption: x.instagram.caption, writing: x.instagram.writing, comment: x.instagram.comment, media, off: !x.instagram.on, full: true, title: x.instagram.title, title_style: x.instagram.title_style })) : col('📸 인스타그램', '', none('인스타그램')),
+        igHtml({ username: x.instagram.username, caption: x.instagram.caption, writing: x.instagram.writing, comment: x.instagram.comment, media, off: !x.instagram.on, full: true, title: x.instagram.title, title_style: x.instagram.title_style, hint: x.instagram.hint, music: x.instagram.music })) : col('📸 인스타그램', '', none('인스타그램')),
       x.facebook ? col('📘 페이스북', ` <span class="faint">${esc(x.facebook.display)}</span>${off(x.facebook.on)}`,
-        fbHtml({ page: x.facebook.page, text: d.post_text, comment: d.comment_text, media, off: !x.facebook.on, full: true })) : col('📘 페이스북', '', none('페이스북 페이지')),
+        fbHtml({ page: x.facebook.page, text: d.post_text, comment: d.comment_text, media, off: !x.facebook.on, full: true, title: x.facebook.title, title_style: x.facebook.title_style, hint: x.facebook.hint, music: x.facebook.music })) : col('📘 페이스북', '', none('페이스북 페이지')),
     ].join('');
     bindPreviewMedia(box);
     bindSocialPreview(box);
   };
   xp.onChange(drawPv3);
-  xp.mount(body.querySelector('#xpost'), { id, actuallyUsed: !!d.actually_used, title: p()?.title || '' });
+  xp.mount(body.querySelector('#xpost'), { id, actuallyUsed: !!d.actually_used, title: p()?.title || '' }, body.querySelector('#vdeco'));
   drawPv3();
   const go = (whenIso, label) => {
     const m = modal(`<div class="hint">${ej ? '예약 수정 확인' : '예약 전 확인'}</div><h2 style="margin:4px 0 12px">${ej ? (label === 'now' ? '고친 글을 지금 바로 올릴까요?' : '예약을 이렇게 바꿀까요?') : label === 'now' ? '지금 바로 올릴까요?' : '이 시간으로 예약할까요?'}</h2>${ej ? '<div class="hint" style="margin:-6px 0 10px">새 예약은 만들지 않아요. 원래 예약 1개가 이 내용·시간으로 바뀌어요.</div>' : ''}
       <div class="grid grid-2"><div class="card" style="padding:12px"><div class="hint">계정</div><b>${esc(accName())}</b></div><div class="card" style="padding:12px;margin:0"><div class="hint">발행 예정 시각</div><b>${label === 'now' ? '즉시' : `${dt(whenIso)} KST`}</b></div></div>
       ${xp.summary() ? `<div class="card" style="padding:12px;margin-top:10px"><div class="hint">함께 올리기 (같은 미디어·같은 시각)</div><b>${esc(xp.summary())}</b></div>` : ''}
+      ${xp.videoSummary() ? `<div class="card" style="padding:12px;margin-top:10px"><div class="hint">영상 꾸미기 (세 곳 공통)</div><b>${esc(xp.videoSummary())}</b></div>` : ''}
       <div class="card" style="padding:12px;margin-top:10px"><div class="hint">요청할 게시글 내용</div><div style="white-space:pre-wrap;font-size:13.5px;max-height:160px;overflow:auto">${esc(d.post_text)}</div></div>
       <div id="mo"></div><div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn" data-close>계속 수정</button><button class="btn primary" id="ok">${ej ? (label === 'now' ? '지금 올리기' : '수정 저장') : label === 'now' ? '지금 올리기' : '예약하기'}</button></div>`);
     m.el.querySelector('#ok').onclick = (e) => busy(e.currentTarget, async () => {
       try {
         if (ej) {
-          const r = await api.patch(`/publications/${ej.id}`, { media_asset_ids: media.map((a) => a.id), post_text: d.post_text, comment_text: d.comment_text || '', actually_used: !!d.actually_used, scheduled_at: whenIso, account_id: preview.account_id || undefined, finish_full_edit: true, ...(xp.targets(true) ? { targets: xp.targets(true) } : {}) });
+          const r = await api.patch(`/publications/${ej.id}`, { media_asset_ids: media.map((a) => a.id), post_text: d.post_text, comment_text: d.comment_text || '', actually_used: !!d.actually_used, scheduled_at: whenIso, account_id: preview.account_id || undefined, finish_full_edit: true, ...(xp.targets(true) ? { targets: xp.targets(true) } : {}), ...(xp.video() ? { video: xp.video() } : {}) });
           m.close(); toast(label === 'now' ? '고친 글을 바로 올려요.' : '예약을 고쳤어요. 새 예약은 만들지 않았어요.');
           (r.warnings || []).forEach((w) => toast(w, 'warn', { ms: 9000 }));
           location.hash = '#/schedule';
           return;
         }
-        await api.post('/media/publish', { product_id: id, account_id: preview.account_id, media_asset_ids: media.map((a) => a.id), post_text: d.post_text, comment_text: d.comment_text, actually_used: !!d.actually_used, scheduled_at: whenIso, targets: xp.targets(false) || undefined });
+        await api.post('/media/publish', { product_id: id, account_id: preview.account_id, media_asset_ids: media.map((a) => a.id), post_text: d.post_text, comment_text: d.comment_text, actually_used: !!d.actually_used, scheduled_at: whenIso, targets: xp.targets(false) || undefined, video: xp.video() || undefined });
         m.close(); toast(label === 'now' ? '발행을 시작했어요.' : '예약했어요.'); location.hash = '#/schedule';
       } catch (x) { m.el.querySelector('#mo').innerHTML = errorBox(x); }
     });
@@ -1957,8 +1961,11 @@ async function stepPublish(env) {
 }
 
 /**
- * 발행 단계의 "인스타그램·페이스북에도 함께 올리기" (2026-12-15).
+ * 발행 단계의 "인스타그램·페이스북에도 함께 올리기" (2026-12-15) + "영상 꾸미기" (2026-12-17, 세 플랫폼 공통).
+ * 미디어는 세 곳 모두 인스타그램 방식으로 같게: 영상이 있으면 첫 영상 하나(타이틀·끝 이모지·배경음악을 넣은 것), 아니면 사진 최대 10장.
  * 페이스북 페이지: Threads 본문 + 첫 댓글 그대로 · 인스타그램: 인스타그램용 본문(고정 문구 + 프로필링크 번호) + 고정 댓글.
+ * 배경음악: Threads·페이스북은 상업적 이용이 자유로운 무료 곡(Openverse CC0·퍼블릭 도메인)을 영상에 넣고,
+ * 인스타그램은 페이스북 페이지에 연결된 계정이면 인스타그램 음악을 붙임 (못 쓰면 같은 무료 곡을 넣은 영상).
  * 연결된 계정이 있으면 기본으로 켜져요 (인스타그램은 사진·영상이 있을 때). 고른 계정만 이 브라우저에 기억 (전체 수정 중이면 그 예약에 붙은 상태부터).
  * 인스타그램 본문이 비어 있으면 발행 단계에 들어올 때 사용자 예시 구성으로 자동으로 써요.
  */
@@ -1972,25 +1979,34 @@ function crossState(soc, d, ej, media) {
   const locked = (k) => k && (k.platform_post_id || !['scheduled', 'failed', 'cancelled'].includes(k.status));
   const hasVideo = media.some((a) => a.asset_type === 'video');
   const imgs = media.filter((a) => a.asset_type === 'image').length;
+  const ev = ej?.video || null; // 고치는 예약의 영상 꾸미기 (서버 crosspost.videoSpec)
+  const evTyped = ev?.title_source === 'manual';
   const st = {
-    instagram: { on: ej ? !!kids.instagram && kids.instagram.status !== 'cancelled' : igs.length > 0 && media.length > 0, account_id: kids.instagram?.account_id || pick(igs, pref.ig_acct), caption: kids.instagram?.caption || d.ig?.caption || '',
-      // 릴스 첫 1초 타이틀 (영상일 때만): 예약 수정이면 그 예약의 것, 아니면 인스타그램 본문을 쓸 때 지은 것
-      title_on: kids.instagram ? kids.instagram.video_title !== '' : true, title: kids.instagram ? kids.instagram.video_title || kids.instagram.reel_title || '' : d.ig?.reel_title || d.ig?.parts?.reel_title || '', title_edited: false,
-      // 후킹 타이틀 후보 (AI 추천) · 예약에 직접 쓴 타이틀이 있으면 자동 추천으로 바꾸지 않음
-      titles: Array.isArray(d.ig?.reel_titles) ? d.ig.reel_titles : [], title_typed: !!(kids.instagram && kids.instagram.video_title),
-      // 타이틀 스타일 (위치·색·글꼴): 예약 수정이면 그 예약의 것, 아니면 이 계정에 마지막으로 쓴 것
-      title_style: kids.instagram?.reel_title_style || null, style_picked: !!kids.instagram },
+    instagram: { on: ej ? !!kids.instagram && kids.instagram.status !== 'cancelled' : igs.length > 0 && media.length > 0, account_id: kids.instagram?.account_id || pick(igs, pref.ig_acct), caption: kids.instagram?.caption || d.ig?.caption || '' },
     facebook: { on: ej ? !!kids.facebook && kids.facebook.status !== 'cancelled' : fbs.length > 0, account_id: kids.facebook?.account_id || pick(fbs, pref.fb_acct) },
   };
+  // 영상 꾸미기 (세 플랫폼 공통): 타이틀(+끝 이모지)·스타일·배경음악
+  const vd = {
+    title_on: ev ? !(evTyped && !ev.title) : true,
+    title: ev ? ev.title || '' : d.ig?.reel_title || d.ig?.parts?.reel_title || '',
+    title_typed: !!(ev && evTyped && ev.title), // 예약에 직접 쓴 타이틀이 있으면 자동 추천으로 바꾸지 않음
+    titles: Array.isArray(d.ig?.reel_titles) ? d.ig.reel_titles : [], // 후킹 타이틀 후보 (AI 추천)
+    style: ev?.style || null, style_picked: !!ev, // 예약 수정이면 그 예약의 것, 아니면 인스타그램 계정에 마지막으로 쓴 것
+    emoji_open: false,
+    bgm: { on: ev ? ev.bgm?.on !== false : true, mood: ev?.bgm?.mood || null, track: ev?.bgm?.track || null, tracks: [], moods: [], loading: false, err: '', tried: false, seen: [] },
+  };
+  let igAudio = null; // { ok, page, reason } — 인스타그램 음악을 쓸 수 있는지
+  let igAudioFor = null;
   const save = () => { try { localStorage.setItem('ta.xpost', JSON.stringify({ ig_acct: st.instagram.account_id, fb_acct: st.facebook.account_id })); } catch { /* 저장 못 해도 괜찮음 */ } };
   const name = (list, aid) => list.find((a) => a.id === Number(aid))?.display || '';
   const igAcct = () => igs.find((a) => a.id === Number(st.instagram.account_id));
-  const titleStyle = () => normStyle(st.instagram.style_picked ? st.instagram.title_style : igAcct()?.settings?.reel_title_style);
+  const titleStyle = () => normStyle(vd.style_picked ? vd.style : igAcct()?.settings?.reel_title_style);
   const linkNo = () => kids.instagram?.link_no && kids.instagram.account_id === Number(st.instagram.account_id) ? kids.instagram.link_no : igAcct()?.settings?.next_link_no;
   // 본문의 프로필링크 번호를 이번에 들어갈 번호로 보여 줌 (예약할 때 서버가 같은 번호로 확정)
   const withNo = (t) => { const n = linkNoText(linkNo()); return n ? String(t || '').replace(/(프로필\s*링크\s*)(\d{1,5}|0{3}|\{번호\})/g, `$1${n}`).split('{번호}').join(n) : String(t || ''); };
   st.instagram.caption = withNo(st.instagram.caption);
   let root = null;
+  let vroot = null;
   let ctx = {};
   let onChange = null;
   let tmr = null;
@@ -2001,24 +2017,36 @@ function crossState(soc, d, ej, media) {
   let sugTried = false;
   let sugErr = '';
   const changed = (later = false) => { clearTimeout(tmr); if (onChange) tmr = setTimeout(onChange, later ? 250 : 0); };
+  const igOn = () => st.instagram.on && igs.length > 0 && media.length > 0;
   // 고정 댓글: 템플릿의 {키워드}·{계정} 채우기 (서버 igcaption.commentText 와 같게)
   const igComment = () => { const s = igAcct()?.settings || {}; return withNo(String(s.comment_block || '').split('{키워드}').join(s.dm_keyword || '').split('{계정}').join(s.handle || '').replace(/[ \t]+$/gm, '').trim()); };
-  // 타이틀을 비워 두면 서버가 넣을 자동 문구 (본문을 쓸 때 지은 타이틀 → 본문 첫 줄이 짧으면 그 줄 → 상품명)
+  // 타이틀을 비워 두면 서버가 넣을 자동 문구 (본문을 쓸 때 지은 후킹 타이틀 → 본문 첫 줄이 짧으면 그 줄 → 상품명). 끝 이모지는 그대로 둠
   const noEmoji = (t) => String(t || '').replace(/\p{Extended_Pictographic}|\uFE0F|\u200D/gu, '').replace(/\s+/g, ' ').trim();
   const autoTitle = () => {
-    const ai = noEmoji(d.ig?.reel_title || d.ig?.parts?.reel_title || ''); // 서버 reelTitleInfo 와 같은 순서 (상품명 나열인 AI 타이틀은 건너뜀)
-    if (ai && !nameLike(ai, ctx.title)) return ai;
-    const first = noEmoji(String(st.instagram.caption || '').split('\n').map((l) => l.trim()).find(Boolean) || '').replace(/^["'“”]+|["'“”]+$/g, '');
+    const ai = String(d.ig?.reel_title || d.ig?.parts?.reel_title || '').trim(); // 서버 titleInfo 와 같은 순서 (상품명 나열인 AI 타이틀은 건너뜀)
+    if (noEmoji(ai) && !nameLike(noEmoji(ai), ctx.title)) return ai;
+    const src = igOn() && st.instagram.caption ? st.instagram.caption : d.post_text;
+    const first = noEmoji(String(src || '').split('\n').map((l) => l.trim()).find(Boolean) || '').replace(/^["'“”]+|["'“”]+$/g, '');
     if (first && [...first].length <= 24) return first;
     let out = '';
     for (const w of noEmoji(String(ctx.title || '').replace(/\[[^\]]*\]|\([^)]*\)/g, ' ').replace(/[,/|+·]/g, ' ')).split(' ')) { const n = out ? `${out} ${w}` : w; if ([...n].length > 20) break; out = n; }
     return out;
   };
-  const typedTitle = () => String(st.instagram.title || '').split('\n').map(noEmoji).filter(Boolean).slice(0, 2).join('\n');
-  const shownTitle = () => (hasVideo && st.instagram.title_on ? typedTitle() || autoTitle() : '');
+  const typedTitle = () => String(vd.title || '').split('\n').map((l) => l.replace(/\s+/g, ' ').trim()).filter(Boolean).slice(0, 2).join('\n');
+  const shownTitle = () => (hasVideo && vd.title_on ? typedTitle() || autoTitle() : '');
   const igUsesDm = () => { const s = igAcct()?.settings || {}; return /\{키워드\}/.test(`${s.body_block || ''}\n${s.comment_block || ''}`); };
+  const lic = (t) => (t?.license === 'PDM' ? '퍼블릭 도메인' : t?.license || 'CC0');
+  const trackLine = (t) => (t ? `${t.title}${t.creator ? ` — ${t.creator}` : ''}` : '');
+  const moodLabel = () => vd.bgm.moods.find((m) => m.id === vd.bgm.mood)?.label || '';
+  /** 미리보기에 보일 배경음악 한 줄 */
+  const musicFor = (where) => {
+    if (!hasVideo || !vd.bgm.on) return '';
+    if (where === 'instagram' && igAudio?.ok) return `인스타그램 음악 · ${moodLabel() || '상품 분위기'} 곡 (게시할 때 자동으로 붙여요)`;
+    return vd.bgm.track ? `${trackLine(vd.bgm.track)} · 무료 BGM (${lic(vd.bgm.track)})` : '무료 배경음악 (게시할 때 상품 분위기로 골라 넣어요)';
+  };
   function draw() {
     changed();
+    drawVideo();
     if (!root) return;
     if (!soc.length) {
       root.innerHTML = `<div class="card-head"><div><h2>인스타그램 · 페이스북에도 함께 올리기</h2><div class="hint">계정을 연결하면 Threads와 같은 미디어·같은 시각으로 함께 올릴 수 있어요.</div></div></div>
@@ -2027,14 +2055,14 @@ function crossState(soc, d, ej, media) {
     }
     const sel = (list, aid, key) => list.length > 1 ? `<select class="input" data-x-acct="${key}" style="max-width:260px">${list.map((a) => `<option value="${a.id}" ${a.id === Number(aid) ? 'selected' : ''}>${esc(a.display)}</option>`).join('')}</select>` : `<b>${esc(list[0]?.display || '')}</b>`;
     const lockNote = (k) => locked(k) ? `<div class="hint">이미 ${esc(k.status_label)} 상태라 바꿀 수 없어요.</div>` : '';
-    const igMedia = !media.length ? '사진·영상이 없어 인스타그램에는 올릴 수 없어요' : hasVideo ? '첫 영상으로 릴스 게시 (피드에도 표시)' : imgs > 1 ? `사진 ${Math.min(imgs, 10)}장 캐러셀 (4:5 비율로 맞춰 올려요)` : '사진 1장 게시';
+    const igMedia = !media.length ? '사진·영상이 없어 인스타그램에는 올릴 수 없어요' : hasVideo ? '첫 영상으로 릴스 게시 (피드에도 표시) · 타이틀·음악은 위 영상 꾸미기' : imgs > 1 ? `사진 ${Math.min(imgs, 10)}장 캐러셀 (4:5 비율로 맞춰 올려요)` : '사진 1장 게시';
     const cap = st.instagram.caption;
     const len = [...cap].length;
     const igOutHtml = writing ? '<div class="alert info">사용자 예시 구성 + 최근 인스타그램 쇼핑 글 흐름으로 인스타그램 본문을 쓰는 중이에요…</div>' : genErr;
     root.innerHTML = `<div class="card-head"><div><h2>인스타그램 · 페이스북에도 함께 올리기</h2><div class="hint">Threads와 <b>같은 미디어·같은 예약 시각</b>으로 올라가요. Threads 게시가 실패해도 따로 진행돼요.</div></div></div>
       ${fbs.length ? `<div class="xp-row" style="padding:10px 0;border-top:1px solid var(--line)">
         <label class="row" style="gap:8px"><input type="checkbox" data-x-on="facebook" ${st.facebook.on ? 'checked' : ''} ${locked(kids.facebook) ? 'disabled' : ''}> <b>📘 페이스북 페이지</b> ${sel(fbs, st.facebook.account_id, 'facebook')}</label>
-        <div class="hint" style="margin-left:26px">Threads 본문 그대로 + 첫 댓글(쿠팡파트너스 링크·광고 표시)</div>${lockNote(kids.facebook)}</div>` : ''}
+        <div class="hint" style="margin-left:26px">Threads 본문 그대로 + 첫 댓글(쿠팡파트너스 링크·광고 표시)${hasVideo ? ' · 타이틀·무료 배경음악을 넣은 같은 영상' : ''}</div>${lockNote(kids.facebook)}</div>` : ''}
       ${igs.length ? `<div class="xp-row" style="padding:10px 0;border-top:1px solid var(--line)">
         <label class="row" style="gap:8px"><input type="checkbox" data-x-on="instagram" ${st.instagram.on ? 'checked' : ''} ${!media.length || locked(kids.instagram) ? 'disabled' : ''}> <b>📸 인스타그램</b> ${sel(igs, st.instagram.account_id, 'instagram')}</label>
         <div class="hint" style="margin-left:26px">${esc(igMedia)} · 링크 대신 ${igUsesDm() ? '댓글 키워드 DM(인포크)·' : ''}프로필링크 <b>${esc(linkNoText(linkNo()))}</b>번 안내</div>${lockNote(kids.instagram)}
@@ -2043,27 +2071,91 @@ function crossState(soc, d, ej, media) {
             <span class="hint">비어 있으면 자동으로 써요 · 사용자 예시 구성 + 최근 인스타그램 쇼핑 글 흐름 (약 2~30원)</span></div>
           <textarea class="input" id="igCap" rows="12" placeholder="인스타그램 본문 — 위 버튼으로 만들거나 직접 써 주세요. 프로필링크 번호는 예약할 때 자동으로 들어가요.">${esc(cap)}</textarea>
           <div class="hint"><span id="igLen" style="${len > 2200 ? 'color:var(--bad);font-weight:600' : ''}">${len.toLocaleString()} / 2,200자</span> · 해시태그 5개까지 · 쿠팡파트너스 광고 표시 문구 필수 · 고정 댓글: ${esc(igComment().split('\n')[0])}</div>
-          ${hasVideo ? `<div style="border:1px solid var(--line);border-radius:10px;padding:10px">
-            <label class="row" style="gap:8px"><input type="checkbox" id="igTitleOn" ${st.instagram.title_on ? 'checked' : ''}> <b>영상 첫 1초 타이틀</b> <span class="hint">인스타그램 릴스에만 · 시작부터 약 1초 동안 크게 (띠 없이 윤곽선)</span></label>
-            ${st.instagram.title_on ? `<textarea class="input" id="igTitle" rows="2" maxlength="40" style="margin-top:6px;min-height:0" placeholder="비우면 자동: ${esc(autoTitle())}">${esc(st.instagram.title)}</textarea>
-            ${hookTitleRow(st.instagram.titles, typedTitle() || autoTitle(), { busy: suggesting, err: sugErr })}
-            <div class="hint">2줄·24자까지 (줄바꿈으로 나눌 수 있어요, 길면 자동으로 두 줄) · 이모지는 영상에 넣지 않아요 · Threads·페이스북 영상은 그대로</div>
-            ${styleControls(titleStyle())}
-            <div class="hint">고른 스타일은 다음 예약에도 그대로 써요 · 미리보기에서 바로 확인할 수 있어요</div>` : '<div class="hint">타이틀 없이 원본 영상으로 올려요.</div>'}</div>` : ''}
           <div id="igOut">${igOutHtml}</div></div>` : ''}</div>` : ''}
       <div class="hint" style="border-top:1px solid var(--line);padding-top:8px">인스타그램으로 올리면 <a href="#/schedule">예약 관리 → 인포크 등록할 것</a>에 번호·제목·쿠팡 링크·DM 문구가 생겨요. 인포크에 같은 번호로 링크를 올리고 "등록 완료"를 눌러 주세요.</div>`;
-    root.querySelectorAll('[data-x-on]').forEach((c) => { c.onchange = () => { st[c.dataset.xOn].on = c.checked; save(); draw(); autoWrite(); autoSuggest(); }; });
-    root.querySelectorAll('[data-x-acct]').forEach((c) => { c.onchange = () => { st[c.dataset.xAcct].account_id = Number(c.value); st.instagram.caption = withNo(st.instagram.caption); save(); draw(); }; });
+    root.querySelectorAll('[data-x-on]').forEach((c) => { c.onchange = () => { st[c.dataset.xOn].on = c.checked; save(); draw(); autoWrite(); autoSuggest(); checkIgAudio(); }; });
+    root.querySelectorAll('[data-x-acct]').forEach((c) => { c.onchange = () => { st[c.dataset.xAcct].account_id = Number(c.value); st.instagram.caption = withNo(st.instagram.caption); save(); draw(); checkIgAudio(); }; });
     const ta = root.querySelector('#igCap');
     if (ta) ta.oninput = () => { st.instagram.caption = ta.value; const n = [...ta.value].length; const l = root.querySelector('#igLen'); l.textContent = `${n.toLocaleString()} / 2,200자`; l.style.color = n > 2200 ? 'var(--bad)' : ''; changed(true); };
     const gen = root.querySelector('#igGen');
     if (gen) gen.onclick = () => writeCaption();
-    const tOn = root.querySelector('#igTitleOn');
-    if (tOn) tOn.onchange = () => { st.instagram.title_on = tOn.checked; draw(); autoSuggest(); };
-    const tt = root.querySelector('#igTitle');
-    if (tt) tt.oninput = () => { st.instagram.title = tt.value; st.instagram.title_edited = true; st.instagram.title_typed = !!tt.value.trim(); changed(true); };
-    bindHookTitleRow(root, () => st.instagram.titles, { onPick: (t) => { st.instagram.title = t; st.instagram.title_edited = true; st.instagram.title_typed = false; draw(); }, onMore: () => suggestTitles() });
-    bindStyleControls(root, titleStyle, (v) => { st.instagram.title_style = v; st.instagram.style_picked = true; draw(); });
+  }
+  /** 영상 꾸미기 카드 (세 플랫폼 공통) */
+  function drawVideo() {
+    if (!vroot) return;
+    if (!hasVideo) {
+      vroot.innerHTML = `<div class="card-head"><div><h2>🎬 올릴 미디어 (세 곳 같게)</h2><div class="hint">${media.length ? `사진 ${Math.min(imgs, 10)}장${imgs > 10 ? ` (10장까지만 올려요)` : ''}을 스레드 · 인스타그램 · 페이스북에 같게 올려요${imgs > 1 ? ' — 여러 장이면 모두 4:5 비율로 맞춰요' : ''}.` : '미디어 없이 글만 올려요 (인스타그램은 사진·영상이 있어야 올릴 수 있어요).'}</div></div></div>`;
+      return;
+    }
+    const b = vd.bgm;
+    const t = b.track;
+    const moods = b.moods.length ? `<div class="rs-row"><span class="rs-k">분위기</span>${b.moods.map((m) => `<button type="button" class="rs-chip ${m.id === b.mood ? 'on' : ''}" data-mood="${m.id}" aria-pressed="${m.id === b.mood}">${esc(m.label)}</button>`).join('')}</div>` : '';
+    const trackHtml = b.loading ? '<div class="hint">상품 분위기에 맞는 무료 곡을 찾는 중이에요…</div>'
+      : t ? `<div class="vd-track"><span>🎵 <b>${esc(t.title)}</b>${t.creator ? ` <span class="faint">— ${esc(t.creator)}</span>` : ''} <span class="badge">${esc(lic(t))}</span>${t.duration ? ` <span class="faint num">${Math.floor(t.duration / 60)}:${String(t.duration % 60).padStart(2, '0')}</span>` : ''}</span>
+          <audio controls preload="none" src="/api/bgm/${t.id}/audio"></audio><button type="button" class="btn sm" data-bgm-next>다른 곡</button></div>`
+        : `<div class="hint">${b.err ? esc(b.err) : '지금은 어울리는 무료 곡을 찾지 못했어요.'} 게시할 때 다시 찾아 넣고, 그래도 없으면 배경음악 없이 올려요. <button type="button" class="btn sm" data-bgm-next>다시 찾기</button></div>`;
+    const igNote = !igOn() ? '' : !igAudio ? '<div class="hint vd-note">인스타그램 음악을 쓸 수 있는지 확인하는 중…</div>'
+      : igAudio.ok ? `<div class="hint vd-note">📸 인스타그램은 <b>인스타그램 음악</b>에서 ${esc(moodLabel() || '상품 분위기')} 곡을 찾아 붙여요${igAudio.page ? ` (페이스북 페이지 ${esc(igAudio.page)}로 게시)` : ''}. 못 붙이면 위 무료 곡을 넣은 영상으로 올려요.</div>`
+        : `<div class="hint vd-note">📸 인스타그램 음악을 붙이려면 인스타그램 계정을 <b>페이스북 페이지에 연결</b>하고 그 페이지를 <a href="#/connections?focus=social">API 연결</a>에 추가해 주세요 (페이지 토큰에 instagram_basic · instagram_content_publish 권한). 지금은 위 무료 곡을 넣은 영상으로 올려요.${igAudio.reason ? ` <span class="faint">(${esc(igAudio.reason)})</span>` : ''}</div>`;
+    vroot.innerHTML = `<div class="card-head"><div><h2>🎬 영상 꾸미기 <span class="faint" style="font-weight:400;font-size:13px">스레드 · 인스타그램 · 페이스북 공통</span></h2>
+        <div class="hint">세 곳 모두 인스타그램처럼 <b>첫 영상 하나</b>를 같은 모습으로 올려요${media.length > 1 ? ` (나머지 ${media.length - 1}개는 올리지 않음)` : ''}. 타이틀은 영상 처음부터 끝까지 보여요.</div></div></div>
+      <div class="stack" style="gap:10px">
+        <div class="vd-box"><label class="row" style="gap:8px"><input type="checkbox" id="vdTitleOn" ${vd.title_on ? 'checked' : ''}> <b>영상 타이틀</b> <span class="hint">영상 내내 · 띠 없이 윤곽선 · 끝에 어울리는 이모지 하나</span></label>
+          ${vd.title_on ? `<textarea class="input" id="vdTitle" rows="2" maxlength="44" style="margin-top:6px;min-height:0" placeholder="비우면 자동: ${esc(autoTitle())}">${esc(vd.title)}</textarea>
+          ${hookTitleRow(vd.titles, typedTitle() || autoTitle(), { busy: suggesting, err: sugErr })}
+          <div class="hint">2줄·24자까지 (이모지는 글자 수에 넣지 않아요, 길면 자동으로 두 줄) · 고른 스타일은 다음 예약에도 그대로 써요</div>
+          ${styleControls(titleStyle(), { emoji: { text: typedTitle() || autoTitle(), open: vd.emoji_open } })}` : '<div class="hint">타이틀 없이 올려요.</div>'}</div>
+        <div class="vd-box"><label class="row" style="gap:8px"><input type="checkbox" id="vdBgmOn" ${b.on ? 'checked' : ''}> <b>배경음악</b> <span class="hint">상품·영상 분위기에 맞춰 자동 · 상업적 이용 무료 (CC0·퍼블릭 도메인, 출처 표시 불필요)</span></label>
+          ${b.on ? `<div class="stack" style="gap:6px;margin-top:8px">${moods}${trackHtml}
+            <div class="hint">스레드·페이스북: 이 곡을 영상에 넣어 올려요 (원래 영상 소리는 넣지 않아요) · 곡 출처: Openverse</div>${igNote}</div>` : '<div class="hint">배경음악 없이 소리 없는 영상으로 올려요.</div>'}</div>
+      </div>`;
+    const tOn = vroot.querySelector('#vdTitleOn');
+    if (tOn) tOn.onchange = () => { vd.title_on = tOn.checked; draw(); autoSuggest(); };
+    const tt = vroot.querySelector('#vdTitle');
+    if (tt) tt.oninput = () => { vd.title = tt.value; vd.title_typed = !!tt.value.trim(); changed(true); };
+    bindHookTitleRow(vroot, () => vd.titles, { onPick: (x) => { vd.title = x; vd.title_typed = false; draw(); }, onMore: () => suggestTitles() });
+    bindStyleControls(vroot, titleStyle, (v) => { vd.style = v; vd.style_picked = true; draw(); }, ({ emoji, style, toggle }) => {
+      if (toggle) { vd.emoji_open = !vd.emoji_open; drawVideo(); return; }
+      vd.title = setTailEmoji(typedTitle() || autoTitle(), emoji);
+      vd.title_typed = true;
+      if (style) { vd.style = style; vd.style_picked = true; }
+      if (emoji) vd.emoji_open = false;
+      draw();
+    });
+    const bOn = vroot.querySelector('#vdBgmOn');
+    if (bOn) bOn.onchange = () => { b.on = bOn.checked; draw(); if (b.on) loadTracks(); };
+    vroot.querySelectorAll('[data-mood]').forEach((x) => { x.onclick = () => { if (b.mood === x.dataset.mood) return; b.mood = x.dataset.mood; b.track = null; b.seen = []; loadTracks(true); }; });
+    const nx = vroot.querySelector('[data-bgm-next]');
+    if (nx) nx.onclick = () => nextTrack();
+  }
+  /** 분위기에 맞는 무료 곡 후보 불러오기 (처음 한 번, 분위기를 바꾸면 다시) */
+  async function loadTracks(force = false) {
+    const b = vd.bgm;
+    if (!hasVideo || !b.on || b.loading || (!force && b.tried)) return;
+    b.tried = true; b.loading = true; b.err = ''; drawVideo();
+    try {
+      const q = new URLSearchParams({ product_id: String(ctx.id || ''), ...(b.mood ? { mood: b.mood } : {}), ...(b.seen.length ? { exclude: b.seen.join(',') } : {}) });
+      const r = await api.get(`/bgm/candidates?${q}`);
+      b.moods = r.moods || []; b.mood = r.mood || b.mood; b.tracks = r.tracks || [];
+      if (!b.track || force) b.track = b.tracks[0] || b.track || null;
+      if (b.track && !b.seen.includes(b.track.id)) b.seen.push(b.track.id);
+    } catch (x) { b.err = x.message || '무료 곡을 불러오지 못했어요.'; }
+    b.loading = false; draw();
+  }
+  /** 다른 곡: 받아 둔 후보 중 아직 안 들은 것 → 없으면 새로 찾기 */
+  function nextTrack() {
+    const b = vd.bgm;
+    const left = b.tracks.filter((t) => !b.seen.includes(t.id));
+    if (left.length) { b.track = left[0]; b.seen.push(left[0].id); draw(); return; }
+    b.track = null; loadTracks(true);
+  }
+  /** 인스타그램 음악을 붙일 수 있는지 (페이스북 페이지에 연결된 계정인지) — 계정마다 한 번 */
+  async function checkIgAudio() {
+    const a = igAcct();
+    if (!hasVideo || !igOn() || !a || igAudioFor === a.id) return;
+    igAudioFor = a.id; igAudio = a.ig_audio && a.ig_audio.checked_at ? a.ig_audio : null; drawVideo();
+    try { igAudio = (await api.get(`/social-accounts/${a.id}/ig-audio`)).ig_audio; } catch (x) { igAudio = { ok: false, reason: x.message }; }
+    if (igAudioFor === a.id) draw();
   }
   /** 인스타그램 본문 쓰기 (사용자 예시 구성) — 버튼 또는 비어 있을 때 자동 */
   async function writeCaption() {
@@ -2072,8 +2164,8 @@ function crossState(soc, d, ej, media) {
     try {
       const r = await api.run(`/products/${ctx.id}/ig-caption`, { account_id: st.instagram.account_id, actually_used: ctx.actuallyUsed });
       st.instagram.caption = withNo(r.caption);
-      if (r.reel_titles?.length) { st.instagram.titles = r.reel_titles; d.ig = { ...(d.ig || {}), reel_title: r.reel_title, reel_titles: r.reel_titles, reel_title_kind: 'hook' }; }
-      if (r.reel_title && !st.instagram.title_typed) st.instagram.title = r.reel_title;
+      if (r.reel_titles?.length) { vd.titles = r.reel_titles; d.ig = { ...(d.ig || {}), reel_title: r.reel_title, reel_titles: r.reel_titles, reel_title_kind: 'hook' }; }
+      if (r.reel_title && !vd.title_typed) vd.title = r.reel_title;
       if (r.issues?.length) genErr = `<div class="alert warn">확인해 주세요: ${esc(r.issues.join(' / '))}</div>`;
     } catch (x) { genErr = errorBox(x); }
     writing = false; draw();
@@ -2084,20 +2176,20 @@ function crossState(soc, d, ej, media) {
     if (suggesting || !ctx.id) return;
     suggesting = true; sugErr = ''; draw();
     try {
-      const r = await api.run(`/products/${ctx.id}/reel-titles`, { actually_used: ctx.actuallyUsed, avoid: st.instagram.titles.map((t) => t.text) });
-      st.instagram.titles = r.titles || [];
-      d.ig = { ...(d.ig || {}), reel_title: r.reel_title, reel_titles: r.titles, reel_title_kind: 'hook' };
-      if (r.reel_title && !st.instagram.title_typed) { st.instagram.title = r.reel_title; st.instagram.title_edited = true; }
+      const r = await api.run(`/products/${ctx.id}/reel-titles`, { actually_used: ctx.actuallyUsed, avoid: vd.titles.map((x) => x.text) });
+      vd.titles = r.titles || [];
+      d.ig = { ...(d.ig || {}), reel_title: r.reel_title, reel_titles: r.titles, reel_title_kind: 'hook', ...(r.mood ? { bgm_mood: r.mood } : {}) };
+      if (r.reel_title && !vd.title_typed) vd.title = r.reel_title;
+      if (r.mood && !vd.bgm.mood && vd.bgm.moods.some((m) => m.id === r.mood)) { vd.bgm.mood = r.mood; vd.bgm.track = null; vd.bgm.seen = []; suggesting = false; loadTracks(true); }
     } catch (x) { sugErr = errorBox(x); }
     suggesting = false; draw();
   }
-  /** 영상 타이틀이 비었거나 상품명 나열·예전 규칙 타이틀이면 한 번 자동으로 추천 (본문을 쓰는 중이면 끝난 뒤) */
+  /** 영상 타이틀이 비었거나 상품명 나열·예전 규칙 타이틀이면 한 번 자동으로 추천 (인스타그램 본문을 자동으로 쓰는 중이면 끝난 뒤 — 그때 같이 나옴) */
   function autoSuggest() {
-    if (sugTried || writing || !ctx.id || !hasVideo || !st.instagram.on || !st.instagram.title_on || !igs.length || locked(kids.instagram) || st.instagram.title_typed) return;
-    if (!String(st.instagram.caption || '').trim()) return; // 본문을 자동으로 쓰면 그때 후킹 타이틀도 같이 나옴
-    const t = typedTitle() || autoTitle();
-    const hook = d.ig?.reel_title_kind === 'hook' && t && !nameLike(t, ctx.title);
-    if (hook) return;
+    if (sugTried || writing || !ctx.id || !hasVideo || !vd.title_on || vd.title_typed) return;
+    if (igOn() && !locked(kids.instagram) && !String(st.instagram.caption || '').trim()) return;
+    const t = noEmoji(typedTitle() || autoTitle());
+    if (d.ig?.reel_title_kind === 'hook' && t && !nameLike(t, ctx.title)) return;
     sugTried = true;
     suggestTitles();
   }
@@ -2107,16 +2199,18 @@ function crossState(soc, d, ej, media) {
     writeCaption();
   }
   return {
-    mount(el, c) { root = el; ctx = c; draw(); autoWrite(); autoSuggest(); },
+    mount(el, c, vel = null) { root = el; vroot = vel; ctx = c; draw(); autoWrite(); autoSuggest(); loadTracks(); checkIgAudio(); },
     /** 미리보기가 다시 그려지게 (켜고 끔·계정·본문 바뀔 때) */
     onChange(fn) { onChange = fn; },
-    /** 미리보기용: 연결 안 된 곳은 null */
+    /** 미리보기용: 연결 안 된 곳은 null · video: 세 곳 공통 영상 타이틀·배경음악 */
     previewData() {
       const fb = fbs.find((a) => a.id === Number(st.facebook.account_id));
       const ig = igAcct();
+      const v = { title: shownTitle(), title_style: titleStyle(), hint: ctx.title || '' };
       return {
-        instagram: ig ? { on: st.instagram.on && media.length > 0, display: ig.display, username: ig.username || ig.display, caption: withNo(st.instagram.caption), writing, comment: igComment(), no: linkNoText(linkNo()), title: shownTitle(), title_style: titleStyle() } : null,
-        facebook: fb ? { on: st.facebook.on, display: fb.display, page: fb.name || fb.display } : null,
+        video: { ...v, music: musicFor('threads') },
+        instagram: ig ? { on: igOn(), display: ig.display, username: ig.username || ig.display, caption: withNo(st.instagram.caption), writing, comment: igComment(), no: linkNoText(linkNo()), ...v, music: musicFor('instagram') } : null,
+        facebook: fb ? { on: st.facebook.on, display: fb.display, page: fb.name || fb.display, ...v, music: musicFor('facebook') } : null,
       };
     },
     /** 보낼 값: 새 예약은 켠 플랫폼만, 예약 수정은 끈 플랫폼도 알려 취소 */
@@ -2125,17 +2219,28 @@ function crossState(soc, d, ej, media) {
       for (const k of ['instagram', 'facebook']) {
         const list = k === 'instagram' ? igs : fbs;
         if (!list.length || locked(kids[k])) continue;
-        // 타이틀: 끄면 '' (넣지 않음), 비우면 null (서버가 자동 문구)
-        if (st[k].on) t[k] = k === 'instagram' ? { account_id: st[k].account_id, caption: st[k].caption, ...(hasVideo ? { video_title: st.instagram.title_on ? (st.instagram.title.trim() || null) : '', ...(st.instagram.title_on ? { video_title_style: titleStyle() } : {}) } : {}) } : { account_id: st[k].account_id };
+        if (st[k].on) t[k] = k === 'instagram' ? { account_id: st[k].account_id, caption: st[k].caption } : { account_id: st[k].account_id };
         else if (editing && kids[k]) t[k] = { enabled: false };
       }
       return Object.keys(t).length ? t : null;
+    },
+    /** 영상 꾸미기 (세 곳 공통, 영상이 있을 때만): 타이틀 끄면 '' · 비우면 null (서버가 자동 문구) */
+    video() {
+      if (!hasVideo) return null;
+      const b = vd.bgm;
+      return { title: vd.title_on ? (vd.title.trim() || null) : '', style: titleStyle(), bgm: { on: b.on, track_id: b.on ? b.track?.id || null : null, mood: b.mood || null } };
     },
     summary() {
       const out = [];
       if (st.facebook.on && fbs.length) out.push(`페이스북 ${name(fbs, st.facebook.account_id)}`);
       if (st.instagram.on && igs.length && media.length) out.push(`인스타그램 ${name(igs, st.instagram.account_id)} (프로필링크 ${linkNo()}번)`);
       return out.join(' · ');
+    },
+    /** 확인 창에 보일 영상 꾸미기 한 줄 */
+    videoSummary() {
+      if (!hasVideo) return '';
+      const t = shownTitle();
+      return `${t ? `타이틀 "${t.replace(/\n/g, ' ')}"` : '타이틀 없음'} · ${vd.bgm.on ? (vd.bgm.track ? `배경음악 ${vd.bgm.track.title}` : '배경음악 자동') : '배경음악 없음'}`;
     },
   };
 }

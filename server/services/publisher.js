@@ -50,7 +50,7 @@ function videoFirst(ownerId, ids) {
   return [...v.filter((x) => x[1]), ...v.filter((x) => !x[1])].map((x) => x[0]);
 }
 
-function schedule(ownerId, productId, { scheduled_at, media_asset_ids, post_text, comment_text, actually_used = false, account_id = null, targets = null }) {
+function schedule(ownerId, productId, { scheduled_at, media_asset_ids, post_text, comment_text, actually_used = false, account_id = null, targets = null, video = null }) {
   const p = products.getOwned(productId, ownerId);
   // 게시 계정: 직접 고른 계정 → 이 글을 쓸 때 고른 작성 계정 → 기본 계정
   const accountId = pickAccount(ownerId, account_id, db.J(p.options, {}).account_id || null);
@@ -67,6 +67,11 @@ function schedule(ownerId, productId, { scheduled_at, media_asset_ids, post_text
   // 인스타그램·페이스북에 함께 올리기: Threads 예약을 만들기 전에 먼저 검사 (2026-12-15)
   const crosspost = require('./crosspost');
   const plan = crosspost.prepare(ownerId, p, ids, targets || {}, { actually_used, hasAi });
+  // 영상 꾸미기(타이틀·스타일·배경음악)는 예약 단위로 세 플랫폼 공통 — 예전 화면이 인스타그램 줄에 보낸 타이틀·스타일은 이걸로 옮김
+  const igPlan = plan.find((x) => x.platform === 'instagram');
+  const legacy = igPlan && (igPlan.video_title !== null || igPlan.video_title_style) ? { ...(igPlan.video_title !== null ? { title: igPlan.video_title } : {}), ...(igPlan.video_title_style ? { style: igPlan.video_title_style } : {}) } : null;
+  const vopts = crosspost.videoOpts(video || legacy ? { ...(legacy || {}), ...(video || {}) } : null, { bgm: { on: true } }) || { bgm: { on: true } };
+  if (igPlan) { igPlan.video_title = null; if (vopts.style) igPlan.video_title_style = vopts.style; }
   const dedupe = dedupeKey(ownerId, productId, ids, post_text, accountId);
   const dup = db.one('SELECT * FROM publication_jobs WHERE dedupe_key = ?', dedupe);
   if (dup) {
@@ -75,8 +80,8 @@ function schedule(ownerId, productId, { scheduled_at, media_asset_ids, post_text
     db.run('DELETE FROM platform_posts WHERE publication_id = ?', dup.id);
     db.run('DELETE FROM publication_jobs WHERE id = ?', dup.id);
   }
-  const r = db.run(`INSERT INTO publication_jobs (product_id, owner_id, media_asset_ids, post_text, comment_text, scheduled_at, dedupe_key, account_id, actually_used) VALUES (?,?,?,?,?,?,?,?,?)`,
-    productId, ownerId, db.S(ids), post_text, writer.stripLegacyCommentLines(comment_text) || null, when.toISOString(), dedupe, accountId, actually_used ? 1 : 0);
+  const r = db.run(`INSERT INTO publication_jobs (product_id, owner_id, media_asset_ids, post_text, comment_text, scheduled_at, dedupe_key, account_id, actually_used, video_opts) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+    productId, ownerId, db.S(ids), post_text, writer.stripLegacyCommentLines(comment_text) || null, when.toISOString(), dedupe, accountId, actually_used ? 1 : 0, db.S(vopts));
   products.patch(ownerId, productId, { stage: 'schedule' });
   const job = decorate(db.one('SELECT * FROM publication_jobs WHERE id = ?', r.lastInsertRowid));
   job.platforms = crosspost.create(ownerId, job, plan);
@@ -123,7 +128,12 @@ async function process(pubId) {
     p.acct = acct;
     if (p.platform_post_id) return await doComment(p);
     setState(p.id, { publication_status: 'publishing', attempts: p.attempts + 1 });
-    const ids = p.media_asset_ids;
+    // 0) 올릴 미디어 = 인스타그램과 같게 (영상이 있으면 타이틀·끝 이모지·배경음악을 넣은 첫 영상 하나, 없으면 사진 최대 10장 4:5)
+    if (!c.final) {
+      c.final = await require('./crosspost').threadsMedia(p);
+      setState(p.id, { platform_container_ids: c });
+    }
+    const ids = c.final.ids;
     const isCarousel = ids.length > 1;
     // 1) 미디어 컨테이너 (이미 만든 컨테이너 재사용)
     for (const id of ids) {
@@ -222,11 +232,12 @@ const THREADS_IMG = (a) => a && ['image/jpeg', 'image/png'].includes(a.mime) && 
 async function commentImage(p) {
   const ids = (Array.isArray(p.media_asset_ids) ? p.media_asset_ids : db.J(p.media_asset_ids, [])).map(Number).filter(Boolean);
   const rows = ids.map((id) => db.one('SELECT * FROM media_assets WHERE id = ? AND deleted_at IS NULL', id)).filter(Boolean);
-  // 본문에 이미 올라간 사진은 Threads가 받은 파일이라 그대로 다시 쓴다 (변환하지 않음)
-  const img = rows.filter((a) => a.asset_type === 'image').sort((x, y) => (y.is_cover ? 1 : 0) - (x.is_cover ? 1 : 0))[0];
-  if (img) return img.id;
+  // 본문 미디어는 인스타그램 방식 (영상이 있으면 첫 영상 하나 → 그 영상의 첫 장면, 없으면 사진들 → 표지 사진, 본문에 올라간 그 파일)
   const vid = rows.find((a) => a.asset_type === 'video');
   if (vid) return videoFrame(p, vid);
+  const imgs = rows.filter((a) => a.asset_type === 'image').slice(0, 10);
+  const img = imgs.find((a) => a.is_cover) || imgs[0];
+  if (img) return (await require('./crosspost').finalImages(p.owner_id, imgs)).find((f) => f.src === img.id)?.id || img.id;
   return rows.length ? null : coupangImage(p);
 }
 
@@ -398,7 +409,7 @@ function jobLink(job, p) {
 /** 고칠 수 있는 항목: 예약됨·게시 실패 → 전부, 게시 완료·댓글 실패 → 댓글·쿠팡 링크만 */
 function editableParts(job) {
   if (job.platform_post_id) return job.publication_status === 'comment_failed' ? ['comment', 'link'] : [];
-  return EDITABLE.includes(job.publication_status) ? ['media', 'post', 'comment', 'link', 'time', 'account'] : [];
+  return EDITABLE.includes(job.publication_status) ? ['media', 'post', 'comment', 'link', 'time', 'account', 'video'] : [];
 }
 
 /** 이 예약 글을 쓴 사람이 상품을 실제로 써 봤는지 (예약 때 값, 예전 예약은 상품 초안 값) */
@@ -415,6 +426,7 @@ function editInfo(ownerId, id) {
   return {
     publication: job, parts: editableParts(job), product: { id: p.id, title: p.title }, media, link: jobLink(job, p), actually_used: usedOf(job, p),
     link_mode: require('./linkimport').canImport(p), max_post: writer.MAX_POST,
+    video: require('./crosspost').videoSpec(job), // 영상 꾸미기 (세 플랫폼 공통): 타이틀·끝 이모지·스타일·배경음악
   };
 }
 
@@ -427,7 +439,7 @@ async function edit(ownerId, id, patch = {}) {
   const job = getOwned(ownerId, id);
   const parts = editableParts(job);
   const want = [['media', patch.media_asset_ids], ['post', patch.post_text ?? patch.actually_used], ['comment', patch.comment_text], ['link', patch.link_url],
-    ['time', patch.scheduled_at], ['account', patch.account_id ?? undefined]].filter(([, v]) => v !== undefined).map(([k]) => k);
+    ['time', patch.scheduled_at], ['account', patch.account_id ?? undefined], ['video', patch.video ?? undefined]].filter(([, v]) => v !== undefined).map(([k]) => k);
   if (!want.length) throw new AppError('VALIDATION', { message: '바꿀 내용이 없어요.' });
   if (!parts.length) throw new AppError('CONFLICT', { message: '이미 게시가 시작된 글은 고칠 수 없어요.' });
   const blocked = want.filter((k) => !parts.includes(k));
@@ -519,9 +531,27 @@ async function edit(ownerId, id, patch = {}) {
   if (patch.actually_used !== undefined && (job.actually_used == null || !!job.actually_used !== used)) changes.actually_used = used ? 1 : 0;
   // 전체 수정을 저장하면 상품 작업 화면의 "예약 글 수정 중" 표시를 끈다
   if (patch.finish_full_edit && Number(db.J(p.draft, {}).editing_publication_id) === job.id) products.patch(ownerId, p.id, { draft: { editing_publication_id: null } });
+  // 영상 꾸미기(타이틀·스타일·배경음악, 세 플랫폼 공통): 바뀌면 만들어 둔 컨테이너를 버리고 새 영상으로
+  let videoChanged = false;
+  if (patch.video !== undefined && patch.video !== null) {
+    const crosspost = require('./crosspost');
+    const before = db.S(crosspost.optsOf(job) || {});
+    const next = crosspost.videoOpts(patch.video, crosspost.optsOf(job) || { bgm: { on: true } });
+    if (db.S(next) !== before) {
+      videoChanged = true;
+      changes.video_opts = db.S(next);
+      if (!changes.platform_container_ids && !job.platform_post_id) changes.platform_container_ids = {};
+    }
+    // 예약 단위로 정했으니 인스타그램 줄에 따로 적어 둔 타이틀은 비움 (다시 올리기 중인 것은 그대로)
+    for (const k of db.all("SELECT * FROM platform_posts WHERE publication_id = ? AND platform = 'instagram' AND platform_post_id IS NULL", id)) {
+      if (require('./reupload').pending(k)) continue;
+      db.run('UPDATE platform_posts SET video_title = NULL, video_title_style = ?, updated_at = ? WHERE id = ?', next.style ? db.S(next.style) : k.video_title_style, db.now(), k.id);
+      if (next.style && k.account_id) require('./social').rememberReelStyle(k.account_id, next.style);
+    }
+  }
   if (!Object.keys(changes).length) return { publication: job, warnings, changed: [] };
   setState(id, changes);
-  if (mediaChanged) require('./crosspost').resetFor(id); // 인스타그램·페이스북도 바뀐 미디어로 새로 만듦
+  if (mediaChanged || videoChanged) require('./crosspost').resetFor(id); // 인스타그램·페이스북도 바뀐 미디어로 새로 만듦
   console.log(`[publish] 예약 고침 #${id} (상품 #${p.id}): ${want.join(', ')}`);
   return { publication: decorate(db.one('SELECT * FROM publication_jobs WHERE id = ?', id)), warnings, changed: want };
 }
@@ -560,16 +590,20 @@ function previewInfo(ownerId, id) {
   const rows = job.media_asset_ids.map((x) => db.one('SELECT * FROM media_assets WHERE id = ? AND owner_id = ?', x, ownerId)).filter(Boolean);
   const one = (a) => ({ id: a.id, asset_type: a.asset_type, thumb_url: assets.decorate(a).thumb_url, url: `/api/assets/${a.id}/file`, width: a.width, height: a.height, duration: a.duration, ai_generated: !!a.ai_generated, deleted: !!a.deleted_at });
   const mediaOf = (ids) => ids.map((x) => db.one('SELECT * FROM media_assets WHERE id = ? AND owner_id = ?', x, ownerId)).filter(Boolean).map(one);
-  const media = rows.map(one);
+  // 세 플랫폼 같은 미디어 (인스타그램 방식): 영상이 있으면 첫 영상 하나, 없으면 사진 최대 10장
+  const live = rows.filter((a) => !a.deleted_at);
+  const vid = live.find((a) => a.asset_type === 'video');
+  const posted = vid ? [vid] : live.filter((a) => a.asset_type === 'image').slice(0, 10);
+  // 사진이면 지워진 미디어도 그 자리에 표시 (영상이면 첫 영상 하나만 올라가니 영상만)
+  const media = rows.filter((a) => (a.deleted_at ? !vid : posted.includes(a))).map(one);
+  const skipped = live.length - posted.length;
   // 첫 댓글에 붙는 사진 (게시할 때 commentImage 와 같은 순서, 미리보기라 새로 만들지는 않음)
   let commentImg = null;
   const made = job.platform_container_ids?.comment_image;
-  const live = rows.filter((a) => !a.deleted_at);
-  const img = live.filter((a) => a.asset_type === 'image').sort((x, y) => (y.is_cover ? 1 : 0) - (x.is_cover ? 1 : 0))[0];
-  const vid = live.find((a) => a.asset_type === 'video');
+  const img = posted.filter((a) => a.asset_type === 'image').find((a) => a.is_cover) || posted.find((a) => a.asset_type === 'image');
   if (made) commentImg = { url: `/api/assets/${made}/file`, note: '첫 댓글 아래에 함께 올라가는 사진' };
-  else if (img) commentImg = { url: assets.decorate(img).thumb_url, note: '본문 사진이 첫 댓글 아래에 함께 올라가요 (링크 미리보기 카드 없이)' };
   else if (vid) commentImg = { url: assets.decorate(vid).thumb_url, note: '본문 영상의 첫 장면이 첫 댓글 아래에 함께 올라가요 (링크 미리보기 카드 없이)' };
+  else if (img) commentImg = { url: assets.decorate(img).thumb_url, note: '본문 사진이 첫 댓글 아래에 함께 올라가요 (링크 미리보기 카드 없이)' };
   else if (!rows.length) {
     const cand = p.matched_candidate_id ? db.one('SELECT image FROM coupang_candidates WHERE id = ?', p.matched_candidate_id) : null;
     if (cand?.image) commentImg = { url: cand.image, note: '쿠팡 상품 사진이 첫 댓글 아래에 함께 올라가요' };
@@ -577,6 +611,9 @@ function previewInfo(ownerId, id) {
   return {
     id: job.id, product_title: p.title, username: acct?.username || null, account_label: acct?.label || null, account_default: byDefault && !!acct,
     post_text: job.post_text, comment_text: writer.stripLegacyCommentLines(job.comment_text || ''), media, comment_image: commentImg,
+    media_note: skipped > 0 ? (vid ? `영상이 있어 첫 영상 하나만 올려요 (인스타그램과 같게, 나머지 ${skipped}개는 올리지 않음)` : `사진은 10장까지만 올려요 (나머지 ${skipped}장은 올리지 않음)`) : null,
+    // 예전에(영상 꾸미기 전에) 이미 올린 글은 타이틀 없이 올라갔으니 겹쳐 보이지 않음
+    video: vid && (!job.platform_post_id || job.platform_container_ids?.final) ? require('./crosspost').videoSpec(job) : null,
     scheduled_at: job.scheduled_at, status: job.publication_status, status_label: job.status_label, link: jobLink(job, p), permalink: job.permalink || null,
     // 인스타그램·페이스북만 다시 올리며 미디어·본문을 바꿨으면 그 플랫폼 미리보기는 그것으로
     platforms: (require('./crosspost').childrenOf([job.id]).get(job.id) || []).map((k) => (k.media_asset_ids ? { ...k, media: mediaOf(db.J(k.media_asset_ids, [])) } : k)),

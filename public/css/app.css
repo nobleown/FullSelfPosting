@@ -590,6 +590,18 @@ a.toast { display: block; text-decoration: none; cursor: pointer; }
 .ig-tw.img-ok .ig-title-t { visibility: hidden; }
 .ig-title { position: absolute; left: 0; right: 0; top: 50%; transform: translateY(-50%); z-index: 2; pointer-events: none; padding: 0 .4em; text-align: center; }
 .ig-title-t { font-weight: 400; line-height: 1.16; font-size: 20px; letter-spacing: 0; word-break: keep-all; }
+.tw-cover .ig-title-img { object-fit: cover; }
+.th-m, .fb-cell { container-type: inline-size; }
+.th-m .ig-tw, .fb-cell .ig-tw { z-index: 1; }
+.sp-music { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 4px; }
+.sp-head .sp-music { margin-top: 0; }
+.rs-emojis { display: grid; grid-template-columns: repeat(auto-fill, minmax(36px, 1fr)); gap: 4px; max-height: 176px; overflow-y: auto; padding: 4px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface); }
+.rs-emo { min-height: 36px; border: 1px solid transparent; border-radius: 8px; background: none; font-size: 20px; line-height: 1; cursor: pointer; padding: 0; }
+.rs-emo.on { border-color: var(--brand); background: color-mix(in srgb, var(--brand) 12%, transparent); }
+.vd-box { border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; background: var(--surface); }
+.vd-track { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
+.vd-track audio { height: 34px; max-width: 100%; flex: 1 1 220px; }
+.vd-note { font-size: 12px; margin-top: 6px; }
 .ig-title-tag { position: absolute; right: 6px; top: calc(100% + 6px); font-size: 10.5px; font-weight: 600; color: #fff; background: rgba(0, 0, 0, .6); padding: 1px 6px; border-radius: 8px; font-family: system-ui, sans-serif; }
 .ig-title-tag.up { top: auto; bottom: calc(100% + 6px); }
 /* 릴스 타이틀 글꼴 (SIL Open Font License: /fonts/OFL-*.txt) — 영상에 들어가는 글꼴과 같은 것 */
@@ -597,7 +609,7 @@ a.toast { display: block; text-decoration: none; cursor: pointer; }
 @font-face { font-family: 'TA BlackHanSans'; src: url('/fonts/blackhansans.woff2') format('woff2'); font-display: swap; }
 .rs-box { display: grid; gap: 6px; margin-top: 8px; }
 .rs-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.rs-k { width: 34px; font-size: 12px; color: var(--muted); flex: none; }
+.rs-k { width: 40px; font-size: 12px; color: var(--muted); flex: none; white-space: nowrap; }
 .rt-sug { margin-top: 8px; }
 .rt-sug .rs-row { align-items: flex-start; }
 .rt-sug .rs-k { padding-top: 9px; }

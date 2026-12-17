@@ -208,12 +208,12 @@ function schemaFor(provider) {
   if (provider === 'claude') {
     const str = { type: 'string' };
     const list = { type: 'array', items: { type: 'string' } };
-    const titles = { type: 'array', items: { type: 'object', additionalProperties: false, required: ['text', 'type'], properties: { text: str, type: { type: 'string', enum: require('./reelhook').TYPE_IDS } } } };
+    const titles = { type: 'array', items: { type: 'object', additionalProperties: false, required: ['text', 'type', 'emoji'], properties: { text: str, type: { type: 'string', enum: require('./reelhook').TYPE_IDS }, emoji: str } } };
     return { type: 'object', additionalProperties: false, required: PARTS, properties: { hook: str, empathy: str, intro: str, features: list, checklist: list, closing: str, hashtags: list, reel_titles: titles } };
   }
   const str = { type: 'STRING' };
   const list = { type: 'ARRAY', items: { type: 'STRING' } };
-  const titles = { type: 'ARRAY', items: { type: 'OBJECT', required: ['text', 'type'], properties: { text: str, type: { type: 'STRING', enum: require('./reelhook').TYPE_IDS } } } };
+  const titles = { type: 'ARRAY', items: { type: 'OBJECT', required: ['text', 'type', 'emoji'], properties: { text: str, type: { type: 'STRING', enum: require('./reelhook').TYPE_IDS }, emoji: str } } };
   return { type: 'OBJECT', required: PARTS, properties: { hook: str, empathy: str, intro: str, features: list, checklist: list, closing: str, hashtags: list, reel_titles: titles } };
 }
 async function callModel(ownerId, provider, { system, prompt }) {
@@ -232,8 +232,8 @@ function normalize(j) {
     hook: clean(j?.hook, 120), empathy: clean(j?.empathy, 200), intro: clean(j?.intro, 200),
     features: arr(j?.features, 4, 200), checklist: arr(j?.checklist, 5, 40).map((x) => x.replace(/^[✔️✅☑️\s-]+/u, '')),
     closing: clean(j?.closing, 160), hashtags: arr(j?.hashtags, MAX_TAGS, 30).map((x) => x.replace(/\s+/g, '')),
-    // 릴스 첫 1초 타이틀: 후킹형 후보 (상품명 나열·과장은 generate 에서 reelhook.pick 으로 거름)
-    reel_titles: (Array.isArray(j?.reel_titles) ? j.reel_titles : []).map((x) => ({ text: require('./reeltitle').clean(typeof x === 'string' ? x : x?.text), type: x?.type || '' })).filter((x) => x.text).slice(0, 5),
+    // 영상 타이틀: 후킹형 후보 + 끝 이모지 (상품명 나열·과장은 generate 에서 reelhook.pick 으로 거름)
+    reel_titles: (Array.isArray(j?.reel_titles) ? j.reel_titles : []).map((x) => ({ text: require('./reeltitle').clean(typeof x === 'string' ? x : x?.text), type: x?.type || '', emoji: x?.emoji || '' })).filter((x) => x.text).slice(0, 5),
     reel_title: require('./reeltitle').clean(j?.reel_title || (Array.isArray(j?.reel_titles) ? (typeof j.reel_titles[0] === 'string' ? j.reel_titles[0] : j.reel_titles[0]?.text) : '')),
   };
 }
@@ -306,7 +306,7 @@ async function generate(ownerId, productId, { account_id, actually_used = false,
     '- checklist: 핵심 장점 4~5개, 각 20자 이내 명사형 (✅ 기호는 서버가 붙임).',
     '- closing: "~고민이었다면 ~눈여겨보셔도 좋겠어요"처럼 권유가 아닌 공감형 마무리 1~2줄, 이모지 1개.',
     `- hashtags: 상품·쓰임새 해시태그 ${MAX_TAGS}개 이하 (# 없이 단어만, 띄어쓰기 없이).`,
-    '- reel_titles: 릴스 영상 첫 1초 타이틀 후보 3개 [{ text, type }] — 아래 [릴스 첫 1초 타이틀] 규칙대로, hook 문장을 그대로 쓰지 않기.',
+    '- reel_titles: 영상 타이틀 후보 3개 [{ text, type, emoji }] — 아래 [영상 타이틀] 규칙대로, hook 문장을 그대로 쓰지 않기.',
     '',
     actually_used ? '[작성자가 실제로 써 봤어요] 겪은 일을 1인칭으로 써도 돼요. 기간·횟수 같은 숫자는 [꼭 강조할 포인트]에 적힌 것만.'
       : '[작성자는 아직 안 써 봤어요 — 공정위 추천·보증 심사지침] "써 보니"·"샀는데"·"사용해 보니"·"우리 집에 두니" 처럼 써 본 경험으로 쓰지 말고, 상품 설명·쓰임새 소개로만.',

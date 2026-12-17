@@ -94,4 +94,35 @@ async function deletePost(ownerId, acct, id) {
   return true;
 }
 
-module.exports = { managedPages, exchangeToken, page, uploadPhoto, postPhoto, postFeed, postVideo, permalink, comment, getPost, deletePost };
+// ── 인스타그램 음악 (Instagram Audio API) — 페이스북 로그인으로만 쓸 수 있음 (Instagram 로그인 토큰은 안 됨) ──
+// 페이지에 연결된 인스타그램 비즈니스 계정이 있고, 토큰에 instagram_basic · instagram_content_publish 권한이 있어야 한다.
+// 출처: Meta "Instagram Audio API" (developers.facebook.com/docs/instagram-platform/content-publishing/audio-api)
+/** 이 페이지에 연결된 인스타그램 비즈니스 계정 { id, username } (없으면 null) */
+async function linkedInstagram(ownerId, acct) {
+  const b = await call(ownerId, `/${acct.external_id}`, acct.access_token, { params: { fields: 'instagram_business_account{id,username}' } });
+  const ig = b?.instagram_business_account;
+  return ig?.id ? { id: String(ig.id), username: ig.username || null } : null;
+}
+/** 인스타그램 음악 검색 (search_query 없으면 인기 곡) — 제3자 앱에서 쓸 수 있게 허락된 곡만 나온다 */
+async function igAudioSearch(ownerId, acct, igUserId, query = '', type = 'music') {
+  const b = await call(ownerId, '/ig_audio', acct.access_token, { params: { audio_type: type, user_id: igUserId, ...(query ? { search_query: query } : {}) } });
+  const list = Array.isArray(b?.audio) ? b.audio : Array.isArray(b?.data) ? b.data : [];
+  return list.filter((a) => a?.audio_id).map((a) => ({ audio_id: String(a.audio_id), title: a.title || '', artist: a.display_artist || '', duration_ms: Number(a.duration_in_ms) || null, ads: a.is_ads_eligible ?? null, preview: a.on_platform_audio_preview_link || null }));
+}
+/** 인스타그램 미디어 컨테이너 (페이스북 로그인 경로: /{ig-user-id}/media) — 릴스에 audio_configuration 으로 음악을 붙인다 */
+async function igCreateContainer(ownerId, acct, igUserId, params) {
+  const b = await call(ownerId, `/${igUserId}/media`, acct.access_token, { method: 'POST', params });
+  if (!b?.id) throw new AppError('PROVIDER_BAD_RESPONSE', { provider: 'facebook', detail: '인스타그램 컨테이너 ID 없음' });
+  return String(b.id);
+}
+async function igContainerStatus(ownerId, acct, id) {
+  const b = await call(ownerId, `/${id}`, acct.access_token, { params: { fields: 'status_code,status' } });
+  return { status: b?.status_code || null, error_message: b?.status || null };
+}
+async function igPublish(ownerId, acct, igUserId, creationId) {
+  const b = await call(ownerId, `/${igUserId}/media_publish`, acct.access_token, { method: 'POST', params: { creation_id: creationId } });
+  if (!b?.id) throw new AppError('PROVIDER_BAD_RESPONSE', { provider: 'facebook', detail: '인스타그램 게시 ID 없음' });
+  return String(b.id);
+}
+
+module.exports = { managedPages, exchangeToken, page, uploadPhoto, postPhoto, postFeed, postVideo, permalink, comment, getPost, deletePost, linkedInstagram, igAudioSearch, igCreateContainer, igContainerStatus, igPublish };

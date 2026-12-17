@@ -228,11 +228,11 @@ test('동시 예약 → 게시: Threads + 인스타그램(사진 → JPEG 4:5, �
   const C = { ...crosspost.COMMENT };
   Object.assign(crosspost.COMMENT, { waitMs: 0, checkMs: 0 });
   Object.assign(publisher.COMMENT, { waitMs: 0, checkMs: 0 });
-  const seen = { igImage: null, igCaption: null, igComment: null, fbPhoto: null, fbMessage: null, fbComment: null };
+  const seen = { igImage: null, igCaption: null, igComment: null, fbPhoto: null, fbMessage: null, fbComment: null, thImage: null };
   const form = (o) => new URLSearchParams(o.body || '');
   const m = mockFetch([
     // Threads (본문 + 댓글)
-    [(u, o) => /graph\.threads\.net.*\/777\/threads\?/.test(u) && o.method === 'POST', (u) => json(200, { id: new URL(u).searchParams.get('reply_to_id') ? 'TC1' : 'TH1' })],
+    [(u, o) => /graph\.threads\.net.*\/777\/threads\?/.test(u) && o.method === 'POST', (u) => { const q = new URL(u).searchParams; if (!q.get('reply_to_id')) seen.thImage = q.get('image_url'); return json(200, { id: q.get('reply_to_id') ? 'TC1' : 'TH1' }); }],
     [/graph\.threads\.net.*\/(TH1|TC1)\?fields=id%2Cstatus/, () => json(200, { status: 'FINISHED' })],
     [/graph\.threads\.net.*threads_publish\?creation_id=TH1/, () => json(200, { id: 'TPOST1' })],
     [/graph\.threads\.net.*threads_publish\?creation_id=TC1/, () => json(200, { id: 'TREPLY1' })],
@@ -273,7 +273,11 @@ test('동시 예약 → 게시: Threads + 인스타그램(사진 → JPEG 4:5, �
   // 페이스북: Threads 본문 그대로 + Threads 첫 댓글(링크·광고 표시)
   assert.equal(fbDone.status, 'published', fbDone.last_error_message);
   assert.equal(seen.fbMessage, base.post_text);
-  assert.equal(require('../server/security').verifyMediaToken(seen.fbPhoto.split('/m/')[1]), img, '페이스북은 PNG 그대로');
+  // 세 곳 같은 미디어 (인스타그램 방식): 페이스북·Threads 도 인스타그램과 같은 4:5 JPEG
+  assert.equal(require('../server/security').verifyMediaToken(seen.fbPhoto.split('/m/')[1]), derived.id, '페이스북도 인스타그램과 같은 사진');
+  assert.ok(seen.thImage, 'Threads 사진 게시');
+  assert.equal(require('../server/security').verifyMediaToken(seen.thImage.split('/m/')[1]), derived.id, 'Threads 도 인스타그램과 같은 사진');
+  assert.ok(!assets.listForProduct(pid, OWNER).some((a) => a.id === derived.id), '자동으로 만든 사본은 화면의 미디어 목록에 안 보임');
   assert.equal(seen.fbComment, base.comment_text);
   assert.equal(fbDone.permalink, 'https://www.facebook.com/5550001/posts/777');
   // 예약 목록에 함께 표시
@@ -326,15 +330,15 @@ test('영상이 있으면 인스타그램 릴스, 처리 대기 후 게시 · �
   assert.equal(reelParams.media_type, 'REELS');
   assert.equal(reelParams.share_to_feed, 'true');
   assert.equal(reelParams.caption, igRow().caption);
-  // 인스타그램에만 첫 1초 타이틀을 넣은 사본 (자동: 본문 첫 줄이 짧으면 그 줄) · 페이스북은 원본 영상
+  // 세 곳 같은 영상: 타이틀(+끝 이모지)을 영상 내내 넣은 사본 (자동: 본문 첫 줄이 짧으면 그 줄) — 무료 곡 검색이 안 되면 배경음악 없이
   const reelId = require('../server/security').verifyMediaToken(reelParams.video_url.split('/m/')[1]);
   assert.notEqual(reelId, vid, '타이틀 사본');
   const reelAsset = db.one('SELECT * FROM media_assets WHERE id = ?', reelId);
-  assert.ok(reelAsset.rights_note.startsWith(`소재 #${vid}(`) && reelAsset.rights_note.includes('인스타그램 첫 1초 타이틀') && reelAsset.rights_note.includes('"이게 된다고요?"'), reelAsset.rights_note);
+  assert.ok(reelAsset.rights_note.startsWith(`소재 #${vid}(`) && reelAsset.rights_note.includes('영상 꾸미기') && reelAsset.rights_note.includes('"이게 된다고요? 😳"'), reelAsset.rights_note);
   assert.equal(reelAsset.include_in_post, 0, '게시 목록에는 안 넣음');
-  assert.equal(reelAsset.audio, 'silent', '무음 소리 트랙 그대로');
-  assert.equal(JSON.parse(igRow().containers).reel_title, '이게 된다고요?');
-  assert.equal(require('../server/security').verifyMediaToken(fbVideoUrl.split('/m/')[1]), vid, '페이스북은 원본 영상');
+  assert.equal(reelAsset.audio, 'silent', '배경음악을 못 찾으면 무음 소리 트랙 그대로');
+  assert.equal(JSON.parse(igRow().containers).reel_title, '이게 된다고요? 😳');
+  assert.equal(require('../server/security').verifyMediaToken(fbVideoUrl.split('/m/')[1]), reelId, '페이스북도 인스타그램과 같은 영상');
   assert.equal((await crosspost.igVideo(crosspost.decorate(igRow()), db.one('SELECT * FROM media_assets WHERE id = ?', vid))).id, reelId, '같은 타이틀이면 만든 사본 다시 씀');
   await crosspost.tick(); // 아직 처리 중
   assert.equal(igRow().status, 'waiting_media');
@@ -421,20 +425,32 @@ test('인스타그램 토큰 자동 갱신 · 게시 중 토큰 만료면 계정
   } finally { server.close(); }
 });
 
-test('릴스 첫 1초 타이틀: 다듬기·줄 나누기·자동 문구, 고른 위치에 띠 없이 1초만', async () => {
+test('영상 타이틀: 다듬기·줄 나누기·끝 이모지·자동 문구, 고른 위치에 띠 없이 영상 내내', async () => {
   const rt = require('../server/services/reeltitle');
-  assert.equal(rt.clean('  "이게 된다고요? 😳"  '), '이게 된다고요?', '따옴표·이모지 빼기');
+  assert.equal(rt.clean('  "이게 된다고요? 😳"  '), '이게 된다고요? 😳', '따옴표 빼고 끝 이모지는 그대로');
+  assert.equal(rt.clean('손 안 대고 😍 침대 변신 🥳'), '손 안 대고 침대 변신', '가운데 이모지·그림이 없는 이모지는 뺌');
+  assert.equal(rt.clean('정답 ❤'), '정답 ❤️', '같은 이모지의 다른 표기도 맞춤');
+  assert.equal(rt.textOf('이게 된다고요? 😳'), '이게 된다고요?');
+  // 끝 이모지 자동 고르기: 후킹 결 → 상품 종류 → 물음표 → 상품명 → ✨ (그림 파일이 모두 있음)
+  assert.equal(rt.pickEmoji('이게 된다고요?'), '😳');
+  assert.equal(rt.pickEmoji('콘센트 위 자투리 공간 수납템'), '📦');
+  assert.equal(rt.pickEmoji('그냥 문구', '무선 전동 소파베드'), '🛋️', '문구로 못 고르면 상품명');
+  assert.equal(rt.pickEmoji('그냥 문구'), '✨');
+  const fs = require('node:fs');
+  assert.ok(rt.EMOJIS.length >= 80 && rt.EMOJIS.every((e) => fs.existsSync(rt.emojiFile(e))), '이모지 그림 파일 (Noto Emoji)');
+  assert.deepEqual(rt.resolve('정답 😳', { emoji: 'off' }), { lines: ['정답'], emoji: '', text: '정답' }, '이모지 없음으로 고르면 넣지 않음');
+  assert.equal(rt.resolve('콘센트 위 자투리 공간 수납템').text, '콘센트 위 자투리 공간 수납템 📦');
   assert.equal([...rt.clean('가'.repeat(40)).replace(/\n/g, '')].length, 24, '최대 24자');
   assert.equal(rt.clean('첫 줄\n둘째 줄\n셋째 줄'), '첫 줄\n둘째 줄', '최대 2줄');
   assert.deepEqual(rt.lines('콘센트 위 자투리 공간 수납템'), ['콘센트 위 자투리', '공간 수납템'], '길면 가운데 가까운 띄어쓰기에서');
   assert.deepEqual(rt.lines('물세척 매트'), ['물세척 매트']);
   assert.equal(rt.fromName('[무료배송] 실리콘 냉장고 선반 매트 4P 세트 (투명)'), '실리콘 냉장고 선반 매트 4P 세트');
-  assert.equal(rt.fromCaption('이게 된다고요? 😳\n\n본문'), '이게 된다고요?');
+  assert.equal(rt.fromCaption('이게 된다고요? 😳\n\n본문'), '이게 된다고요? 😳');
   assert.equal(rt.fromCaption('냉장고 선반 닦다가 허리 나갈 뻔한 적 있죠? 😳\n본문'), '', '첫 줄이 길면 쓰지 않음');
   assert.equal(rt.fromCaption(`${DISC}\n짧은 첫 줄`, [DISC]), '짧은 첫 줄', '광고 표시 줄은 건너뜀');
   // 스타일: 모르는 값은 기본(중앙·흰 글씨 검은 윤곽·둥근체), 계정 기본을 바탕으로
-  assert.deepEqual(rt.style(null), { pos: 'center', color: 'white', font: 'round' });
-  assert.deepEqual(rt.style('{"pos":"top","color":"zzz"}', { color: 'yellow', font: 'bold' }), { pos: 'top', color: 'yellow', font: 'bold' });
+  assert.deepEqual(rt.style(null), { pos: 'center', color: 'white', font: 'round', emoji: 'auto' });
+  assert.deepEqual(rt.style('{"pos":"top","color":"zzz"}', { color: 'yellow', font: 'bold' }), { pos: 'top', color: 'yellow', font: 'bold', emoji: 'auto' });
   assert.deepEqual(Object.keys(rt.STYLES.colors), ['white', 'black', 'blue', 'yellow', 'red', 'sky'], '색 6가지 (사용자 지정 순서)');
   assert.deepEqual(rt.STYLES.colors.yellow, { label: '검정 글씨 · 노란색 윤곽선', fill: '#000000', line: '#FFE600' });
   assert.deepEqual(Object.keys(rt.STYLES.positions), ['top', 'center', 'bottom']);
@@ -448,21 +464,22 @@ test('릴스 첫 1초 타이틀: 다듬기·줄 나누기·자동 문구, 고른
   const tops = lays.map((l) => l.top);
   const end = lays[2].top + lays[2].lh * 2;
   assert.ok(tops[0] < tops[1] && tops[1] < tops[2] && tops[0] > 1920 * 0.125 && end < 1920 * 0.875, `상단 < 중앙 < 하단, 프로필 격자(가운데 3:4) 칸 안 (${tops}, ${end})`);
-  // 실제 영상: 0.3초엔 고른 위치가 바뀌고(다른 곳·띠 자리는 그대로), 1.5초엔 원본 그대로
+  // 실제 영상: 고른 위치에 타이틀(다른 곳·띠 자리는 그대로), 처음부터 끝까지
   const path = require('node:path');
   makeVideo(dir, 'rt-src.mp4', { size: '360x640', seconds: 2 });
   const src = path.join(dir, 'rt-src.mp4');
   const out = path.join(dir, 'rt-out.mp4');
   const info = await rt.apply(src, out, '콘센트 위 자투리 공간 수납템', { pos: 'top', color: 'yellow', font: 'bold' });
   assert.deepEqual(info.lines, ['콘센트 위 자투리', '공간 수납템']);
-  assert.deepEqual(info.style, { pos: 'top', color: 'yellow', font: 'bold' });
+  assert.deepEqual(info.style, { pos: 'top', color: 'yellow', font: 'bold', emoji: 'auto' });
+  assert.equal(info.emoji, '📦', '끝 이모지 자동');
   assert.equal(info.font, 'bold');
   const ffmpeg = require('../server/services/ffmpeg');
   const grab = async (f, t, y) => ffmpeg.ff(['-ss', String(t), '-i', f, '-frames:v', '1', '-vf', `crop=iw*0.6:ih*0.1:iw*0.2:ih*${y},scale=32:8,format=gray`, '-f', 'rawvideo', 'pipe:1'], { binary: true });
   const diff = (a, b) => a.reduce((s, v, i) => s + Math.abs(v - b[i]), 0) / a.length;
-  assert.ok(diff(await grab(src, 0.3, 0.2), await grab(out, 0.3, 0.2)) > 20, '첫 1초: 상단에 타이틀');
+  assert.ok(diff(await grab(src, 0.3, 0.2), await grab(out, 0.3, 0.2)) > 20, '처음: 상단에 타이틀');
   assert.ok(diff(await grab(src, 0.3, 0.6), await grab(out, 0.3, 0.6)) < 6, '아래쪽은 그대로 (검은 띠 없음)');
-  assert.ok(diff(await grab(src, 1.5, 0.2), await grab(out, 1.5, 0.2)) < 6, '1초 뒤: 타이틀 없음');
+  assert.ok(diff(await grab(src, 1.5, 0.2), await grab(out, 1.5, 0.2)) > 20, '1초 뒤에도 타이틀 (영상 내내)');
   // 노란 윤곽선: 상단 칸에 노란색(빨강·초록 높고 파랑 낮음) 픽셀 · 검정 글씨 · 윤곽선 바깥 어두운 번짐
   const rgb = await ffmpeg.ff(['-ss', '0.3', '-i', out, '-frames:v', '1', '-vf', 'crop=iw*0.8:ih*0.14:iw*0.1:ih*0.18', '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1'], { binary: true });
   let yellow = 0;
@@ -491,9 +508,9 @@ test('릴스 타이틀: 상품명 나열 대신 후킹(어그로) 타이틀 추�
   let m = mockFetch([[/generativelanguage\.googleapis\.com/, (u, o) => {
     calls++; prompt = JSON.stringify(JSON.parse(o.body));
     return geminiReply({ titles: [
-      { text: NAME, type: 'misbelief' }, { text: '이게 소파라고요?', type: 'misbelief' }, { text: '역대급 소파베드', type: 'transform' },
-      { text: '버튼 하나로 소파가 침대로', type: 'transform' }, { text: '원룸에 침대 들이지 마세요', type: 'reverse_warn' }, { text: '이게 소파라고요?', type: 'found' },
-    ] });
+      { text: NAME, type: 'misbelief', emoji: '😳' }, { text: '이게 소파라고요?', type: 'misbelief', emoji: '😳' }, { text: '역대급 소파베드', type: 'transform', emoji: '🔥' },
+      { text: '버튼 하나로 소파가 침대로', type: 'transform', emoji: '🤯' }, { text: '원룸에 침대 들이지 마세요', type: 'reverse_warn', emoji: '🥳' }, { text: '이게 소파라고요?', type: 'found', emoji: '👀' },
+    ], mood: 'chill' });
   }]]);
   const r = await rh.suggest(OWNER, pid, { n: 5 });
   m.restore();
@@ -501,10 +518,14 @@ test('릴스 타이틀: 상품명 나열 대신 후킹(어그로) 타이틀 추�
   assert.match(prompt, /상품명·스펙을 늘어놓지 않기/);
   assert.match(prompt, /착각 반전/);
   assert.match(prompt, /리모컨 하나로 침대 됨/, 'Threads 글 장면 참고');
-  assert.deepEqual(r.titles.map((t) => t.text), ['이게 소파라고요?', '버튼 하나로 소파가 침대로', '원룸에 침대 들이지 마세요'], '상품명 나열·과장·겹침 빼기');
+  assert.match(prompt, /emoji/, '끝 이모지도 같이 고름');
+  assert.deepEqual(r.titles.map((t) => t.text), ['이게 소파라고요? 😳', '버튼 하나로 소파가 침대로 🤯', '원룸에 침대 들이지 마세요 🚫'], '상품명 나열·과장·겹침 빼기 · 끝 이모지 (그림이 없는 이모지면 규칙으로)');
   assert.equal(r.titles[0].type_label, '착각 반전');
+  assert.equal(r.titles[0].emoji, '😳');
+  assert.equal(r.mood, 'chill', '배경음악 분위기도 같이');
   const d = JSON.parse(db.one('SELECT draft FROM products WHERE id = ?', pid).draft);
-  assert.equal(d.ig.reel_title, '이게 소파라고요?');
+  assert.equal(d.ig.reel_title, '이게 소파라고요? 😳');
+  assert.equal(d.ig.bgm_mood, 'chill');
   assert.equal(d.ig.reel_title_kind, 'hook');
   assert.equal(d.ig.caption, '본문 그대로', '인스타그램 본문·댓글은 그대로');
   assert.equal(d.post_text, '퇴근하고 거실 소파에 누웠다가 리모컨 하나로 침대 됨');
@@ -521,7 +542,7 @@ test('릴스 타이틀: 상품명 나열 대신 후킹(어그로) 타이틀 추�
   assert.equal(calls, 2);
   assert.match(prompt, /전동 접이식 소파베드 \(상품명 나열\)/, '뺀 이유를 알려 줌');
   assert.match(prompt, /이미 본 후보/);
-  assert.deepEqual(r2.titles.map((t) => t.text), ['누르면 침대 되는 소파', '좁은 방은 이게 정답']);
+  assert.deepEqual(r2.titles.map((t) => t.text), ['누르면 침대 되는 소파 🛋️', '좁은 방은 이게 정답 👍'], '이모지를 안 주면 문구에 맞게 자동');
 
   // 게시 전: 타이틀을 비워 둔 예약이 상품명으로 들어갈 참이면 한 번 추천받아 채움 (예전 규칙 AI 타이틀이 상품명 나열이어도)
   const pid2 = product(NAME);
@@ -537,8 +558,8 @@ test('릴스 타이틀: 상품명 나열 대신 후킹(어그로) 타이틀 추�
   assert.equal(await crosspost.prepareReels({ hours: 2 }), 1);
   m.restore();
   assert.equal(calls, 1);
-  assert.equal(crosspost.reelTitleFor(row()), '손 안 대고 침대 변신');
-  assert.ok(db.one("SELECT id FROM media_assets WHERE product_id = ? AND rights_note LIKE '%\"손 안 대고 침대 변신\"%'", pid2), '후킹 타이틀로 사본');
+  assert.equal(crosspost.reelTitleFor(row()), '손 안 대고 침대 변신 🤯');
+  assert.ok(db.one("SELECT id FROM media_assets WHERE product_id = ? AND rights_note LIKE '%\"손 안 대고 침대 변신 🤯\"%'", pid2), '후킹 타이틀로 사본');
   // 직접 쓴 타이틀은 그대로 (추천 안 함)
   db.run("UPDATE platform_posts SET video_title = '내가 쓴 타이틀' WHERE id = ?", row().id);
   m = mockFetch([[/./, (u) => { throw new Error(`호출되면 안 됨 ${u}`); }]]);
@@ -548,7 +569,7 @@ test('릴스 타이틀: 상품명 나열 대신 후킹(어그로) 타이틀 추�
   assert.equal(row().status, 'cancelled');
 });
 
-test('릴스 타이틀 미리보기 그림: 영상과 같은 필터로 그린 투명 PNG (휴대폰 강제 다크 모드에도 색 그대로)', async () => {
+test('영상 타이틀 미리보기 그림: 영상과 같은 필터로 그린 투명 PNG + 끝 이모지 (휴대폰 강제 다크 모드에도 색 그대로)', async () => {
   const rt = require('../server/services/reeltitle');
   const path = require('node:path');
   assert.deepEqual(rt.previewSize(1080, 1920), { w: 540, h: 960 });
@@ -592,7 +613,7 @@ test('릴스 타이틀 스타일: 예약에 저장 · 계정에 기억해 다음
   const ig = social.list(OWNER, 'instagram')[0];
   const caption = igcaption.assemble({ hook: '이거 하나로 끝', empathy: '공감', intro: '소개', features: ['특징 하나', '특징 둘'], checklist: ['하나', '둘', '셋'], closing: '마무리', hashtags: ['살림'] }, ig.settings, { disclosure: DISC });
   const later = new Date(Date.now() + 7200000).toISOString();
-  const style = { pos: 'bottom', color: 'red', font: 'bold' };
+  const style = { pos: 'bottom', color: 'red', font: 'bold', emoji: 'auto' };
   const job = publisher.schedule(OWNER, pid, { scheduled_at: later, media_asset_ids: [vid], post_text: '스타일 본문', comment_text: `링크 ${LINK}\n${DISC}`, targets: { instagram: { account_id: ig.id, caption, video_title: '자투리 수납', video_title_style: { ...style, junk: 1 } } } });
   const row = db.one("SELECT * FROM platform_posts WHERE publication_id = ? AND platform = 'instagram'", job.id);
   assert.deepEqual(JSON.parse(row.video_title_style), style, '고른 스타일 저장 (모르는 값은 버림)');
@@ -608,9 +629,17 @@ test('릴스 타이틀 스타일: 예약에 저장 · 계정에 기억해 다음
   const a = await crosspost.igVideo(crosspost.decorate(row), src);
   const b = await crosspost.igVideo({ ...crosspost.decorate(row), video_title_style: JSON.stringify({ pos: 'top', color: 'yellow', font: 'round' }) }, src);
   assert.notEqual(a.id, b.id, '스타일이 다르면 새 사본');
+  const c = await crosspost.igVideo({ ...crosspost.decorate(row), video_title_style: JSON.stringify({ ...style, emoji: 'off' }) }, src);
+  assert.notEqual(c.id, a.id, '이모지를 끄면 새 사본');
+  assert.equal(c.emoji, '');
+  assert.equal(a.emoji, '📦', '"자투리 수납" → 끝 이모지 자동');
+  // 예약 단위 영상 꾸미기: 타이틀은 예약에 (세 플랫폼 공통), 인스타그램 줄에는 남기지 않음
+  assert.equal(row.video_title, null);
+  assert.equal(crosspost.optsOf(publisher.getOwned(OWNER, job.id)).title, '자투리 수납');
+  assert.equal(crosspost.videoSpec(publisher.getOwned(OWNER, job.id)).title, '자투리 수납 📦');
   assert.equal((await crosspost.igVideo(crosspost.decorate(row2), src)).id, a.id, '같은 문구·같은 스타일이면 다시 씀');
   assert.ok(db.one('SELECT rights_note FROM media_assets WHERE id = ?', a.id).rights_note.includes('[bottom-red-bold]'));
   // 계정 설정에서 직접 바꿀 수도 있음
   await social.update(OWNER, ig.id, { settings: { reel_title_style: { pos: 'top' } } });
-  assert.deepEqual(social.getOwned(OWNER, ig.id).settings.reel_title_style, { pos: 'top', color: 'white', font: 'round' });
+  assert.deepEqual(social.getOwned(OWNER, ig.id).settings.reel_title_style, { pos: 'top', color: 'white', font: 'round', emoji: 'auto' });
 });

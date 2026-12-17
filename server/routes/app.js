@@ -731,12 +731,13 @@ r.post('/publications/:id/retry', (req, res) => res.json({ publication: publishe
 r.post('/publications/:id/cancel', (req, res) => res.json({ publication: publisher.cancel(uid(req), int(req.params.id)) }));
 r.get('/publications/:id/edit', (req, res) => res.json(publisher.editInfo(uid(req), int(req.params.id))));
 r.patch('/publications/:id', a(async (req, res) => {
-  const out = req.body.targets && !['media_asset_ids', 'post_text', 'comment_text', 'link_url', 'actually_used', 'scheduled_at', 'account_id'].some((k) => req.body[k] !== undefined)
+  const out = req.body.targets && !['media_asset_ids', 'post_text', 'comment_text', 'link_url', 'actually_used', 'scheduled_at', 'account_id', 'video'].some((k) => req.body[k] !== undefined)
     ? { publication: publisher.getOwned(uid(req), int(req.params.id)), warnings: [], changed: [] }
     : await publisher.edit(uid(req), int(req.params.id), {
       media_asset_ids: req.body.media_asset_ids, post_text: req.body.post_text, comment_text: req.body.comment_text, link_url: req.body.link_url,
       actually_used: typeof req.body.actually_used === 'boolean' ? req.body.actually_used : undefined,
       scheduled_at: req.body.scheduled_at, account_id: req.body.account_id, finish_full_edit: !!req.body.finish_full_edit,
+      video: req.body.video && typeof req.body.video === 'object' ? req.body.video : undefined,
     });
   // 인스타그램·페이스북 함께 올리기 바꾸기 (전체 수정의 "수정 저장")
   if (req.body.targets && typeof req.body.targets === 'object') {
@@ -749,11 +750,11 @@ r.post('/publications/:id/open-edit', (req, res) => res.json(publisher.loadIntoP
 r.get('/publications/:id/preview', (req, res) => res.json(publisher.previewInfo(uid(req), int(req.params.id))));
 r.post('/publications/:id/reschedule', (req, res) => res.json({ publication: publisher.reschedule(uid(req), int(req.params.id), req.body.scheduled_at) }));
 // 삭제 후 다시 올리기 (플랫폼별): 지금 내용 불러오기 → 고쳐서 예약 → (게시 직전에 예전 게시물 삭제)
-// 릴스 첫 1초 타이틀 미리보기 그림 (영상에 넣는 것과 같은 글꼴·윤곽선·번짐, 투명 PNG) — 휴대폰 강제 다크 모드에서도 색이 그대로 보이게
+// 영상 타이틀 미리보기 그림 (영상에 넣는 것과 같은 글꼴·윤곽선·번짐·끝 이모지, 투명 PNG) — 휴대폰 강제 다크 모드에서도 색이 그대로 보이게
 r.get('/reel-title.png', a(async (req, res) => {
   const q = req.query || {};
   const text = String(q.t || '').slice(0, 80);
-  const png = await require('../services/reeltitle').renderPng(text, { pos: q.pos, color: q.color, font: q.font }, { width: q.w, height: q.h, swatch: q.swatch === '1' });
+  const png = await require('../services/reeltitle').renderPng(text, { pos: q.pos, color: q.color, font: q.font, emoji: q.emoji }, { width: q.w, height: q.h, swatch: q.swatch === '1', hint: String(q.hint || '').slice(0, 120) });
   if (!png) throw new AppError('VALIDATION', { message: '타이틀 문구가 비어 있어요.' });
   res.setHeader('Cache-Control', 'private, max-age=86400');
   res.type('png').send(png);
@@ -776,6 +777,26 @@ r.delete('/social-accounts/:id', (req, res) => res.json({ items: social.remove(u
 r.post('/products/:id/ig-caption', auth.requireFeature('publish'), heavy('ig_caption', (req) => req.params.id, async (req) => require('../services/igcaption').generate(uid(req), int(req.params.id), req.body || {})));
 // 릴스 첫 1초 후킹 타이틀 추천 (상품명 나열 대신, 후보 5개 · 첫 후보를 자동 타이틀로 저장)
 r.post('/products/:id/reel-titles', auth.requireFeature('publish'), heavy('reel_titles', (req) => req.params.id, async (req) => { const b = req.body || {}; return require('../services/reelhook').suggest(uid(req), int(req.params.id), { n: 5, actually_used: !!b.actually_used, avoid: Array.isArray(b.avoid) ? b.avoid : [] }); }));
+// 영상 배경음악: 분위기별 무료 곡 후보 (Openverse CC0·퍼블릭 도메인) · 미리 듣기 · 인스타그램 음악을 쓸 수 있는지
+r.get('/bgm/candidates', a(async (req, res) => {
+  const bgm = require('../services/bgm');
+  const pid = int(req.query.product_id);
+  const p = pid ? products.getOwned(pid, uid(req)) : null;
+  const mood = bgm.moodFor(p, req.query.mood);
+  const exclude = String(req.query.exclude || '').split(',').map(Number).filter(Boolean).slice(0, 50);
+  const list = await bgm.candidates(mood, { ownerId: uid(req), exclude, limit: 6 });
+  res.json({ mood, moods: bgm.MOOD_IDS.map((id) => ({ id, label: bgm.MOODS[id].label })), tracks: list.map(bgm.view) });
+}));
+r.get('/bgm/:id/audio', a(async (req, res) => {
+  const { file } = await require('../services/bgm').audioFile(int(req.params.id));
+  const ext = require('node:path').extname(file).slice(1);
+  const mime = { mp3: 'audio/mpeg', vorbis: 'audio/ogg', opus: 'audio/ogg', flac: 'audio/flac', aac: 'audio/aac' }[ext] || (/^pcm/.test(ext) ? 'audio/wav' : 'application/octet-stream');
+  sendFile(res, file, mime, req);
+}));
+r.get('/social-accounts/:id/ig-audio', a(async (req, res) => {
+  const x = await social.igAudioLink(uid(req), int(req.params.id), { force: req.query.force === '1' });
+  res.json({ ig_audio: { ok: !!x.ok, page: x.page || null, reason: x.ok ? null : x.reason || null, checked_at: x.checked_at || null } });
+}));
 r.get('/ig-brief', (req, res) => res.json({ brief: require('../services/igcaption').getBrief(uid(req)) }));
 r.patch('/platform-posts/:id', (req, res) => res.json({ post: crosspost.editCaption(uid(req), int(req.params.id), req.body?.caption, req.body || {}) }));
 r.post('/platform-posts/:id/retry', (req, res) => res.json({ post: crosspost.retry(uid(req), int(req.params.id)) }));

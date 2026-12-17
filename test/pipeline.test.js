@@ -324,7 +324,7 @@ test('T16 제출 응답 유실 시 자동 재전송 금지 → 정산 대기', a
   assert.throws(() => production.retry(out.job.id, OWNER), (e) => e.code === 'JOB_NOT_RETRYABLE');
 });
 
-test('T22~T24 게시글 생성 → 혼합 캐러셀 게시 → 자동 댓글 → 중복 게시 방지', async () => {
+test('T22~T24 게시글 생성 → 영상 하나 게시(인스타그램과 같은 미디어) → 자동 댓글 → 중복 게시 방지', async () => {
   const mk = apiMock();
   const draft = await writer.generate(OWNER, productId, { actually_used: false });
   mk.restore();
@@ -349,19 +349,19 @@ test('T22~T24 게시글 생성 → 혼합 캐러셀 게시 → 자동 댓글 →
     }],
     [/graph\.threads\.net\/v1\.0\/c\d+\?fields=id%2Cstatus/, (u) => {
       const id = u.match(/\/(c\d+)\?/)[1];
-      if (id === 'c1' && videoPolls++ < 1) return json(200, { id, status: 'IN_PROGRESS' }); // 영상이 맨 앞(c1)
+      if (id === 'c1' && videoPolls++ < 1) return json(200, { id, status: 'IN_PROGRESS' }); // 영상(c1) 처리 중
       return json(200, { id, status: 'FINISHED' });
     }],
-    [/threads_publish\?creation_id=c4/, () => json(200, { id: 'POST999' })],
-    [/threads_publish\?creation_id=c5/, () => json(200, { id: 'REPLY111' })],
+    [/threads_publish\?creation_id=c1/, () => json(200, { id: 'POST999' })],
+    [/threads_publish\?creation_id=c2/, () => json(200, { id: 'REPLY111' })],
     [/graph\.threads\.net\/v1\.0\/POST999\?fields=id%2Cpermalink/, () => json(200, { id: 'POST999', permalink: 'https://www.threads.com/@me/post/ABC' })],
   ]);
-  await publisher.tick(); // 컨테이너 3개 생성, 영상 처리 중 → 대기
+  await publisher.tick(); // 세 곳 같은 미디어: 사진·영상이 섞여 있으면 첫 영상 하나 (타이틀 사본) → 처리 중 → 대기
   let p = publisher.getOwned(OWNER, pub.id);
   assert.equal(p.publication_status, 'waiting_media');
   const W = { ...publisher.COMMENT };
   Object.assign(publisher.COMMENT, { waitMs: 0, checkMs: 0 });
-  await publisher.tick(); // 처리 완료 → 캐러셀 → 게시 → 댓글 컨테이너 (바로 게시하지 않음)
+  await publisher.tick(); // 처리 완료 → 게시 → 댓글 컨테이너 (바로 게시하지 않음)
   p = publisher.getOwned(OWNER, pub.id);
   assert.equal(p.publication_status, 'publishing', '댓글 컨테이너 처리 대기');
   assert.equal(p.comment_id, null);
@@ -373,14 +373,15 @@ test('T22~T24 게시글 생성 → 혼합 캐러셀 게시 → 자동 댓글 →
   assert.equal(p.platform_post_id, 'POST999');
   assert.equal(p.comment_id, 'REPLY111');
   assert.equal(p.permalink, 'https://www.threads.com/@me/post/ABC');
-  assert.equal(created.length, 5, '미디어 3 + 캐러셀 1 + 댓글 1 (재시도 시 재생성 없음)');
-  assert.equal(created[0].media_type, 'VIDEO', '영상이 캐러셀 맨 앞');
-  assert.equal(created[1].media_type, 'IMAGE');
-  assert.equal(created[0].is_carousel_item, 'true');
+  assert.equal(created.length, 2, '영상 1 + 댓글 1 (재시도 시 재생성 없음)');
+  assert.equal(created[0].media_type, 'VIDEO', '영상이 있으면 첫 영상 하나 (인스타그램 방식)');
+  assert.equal(created[0].is_carousel_item, undefined);
+  assert.equal(created[0].text, draft.post_text);
   assert.match(created[0].video_url, /^https:\/\/autopilot\.example\.com\/m\//);
-  assert.equal(created[3].media_type, 'CAROUSEL');
-  assert.equal(created[3].children, 'c1,c2,c3');
-  assert.equal(created[4].reply_to_id, 'POST999');
+  const posted = require('../server/security').verifyMediaToken(created[0].video_url.split('/m/')[1]);
+  assert.notEqual(posted, finalId, '타이틀(+끝 이모지)을 넣은 사본');
+  assert.match(db.one('SELECT rights_note FROM media_assets WHERE id = ?', posted).rights_note, new RegExp(`^소재 #${finalId}\\(.*영상 꾸미기`));
+  assert.equal(created[1].reply_to_id, 'POST999');
   assert.throws(() => publisher.schedule(OWNER, productId, { media_asset_ids: [aiImg, finalId, orig], post_text: draft.post_text, comment_text: draft.comment_text }), (e) => e.code === 'ALREADY_PUBLISHED');
 });
 
@@ -4049,12 +4050,12 @@ test('첫 댓글 사진 = 본문 사진: 표지 → 본문 첫 사진 (다시 �
   const fetched = [];
   const mk = mockFetch([[/^https:\/\/img\/cmt2\//, (u) => { fetched.push(u); return json(404, {}); }]]);
   try {
-    assert.equal(await publisher.commentImage(job([v.id, a1.id, a2.id])), a2.id, '표지로 정한 본문 사진');
+    assert.equal(await publisher.commentImage(job([a1.id, a2.id])), a2.id, '표지로 정한 본문 사진');
     db.run('UPDATE media_assets SET is_cover = 0 WHERE id = ?', a2.id);
-    assert.equal(await publisher.commentImage(job([v.id, a1.id, a2.id])), a1.id, '표지가 없으면 본문 첫 사진 (영상 다음)');
-    assert.equal(db.one('SELECT COUNT(*) n FROM media_assets WHERE product_id = ?', pid).n, before, '본문 사진은 그대로 다시 씀 (새 소재 없음)');
-    // 본문이 영상뿐: 영상 첫 장면을 JPEG 로 캡처해 댓글에 (게시 목록에는 넣지 않음), 다음엔 재사용
-    const f1 = await publisher.commentImage(job([v.id]));
+    assert.equal(await publisher.commentImage(job([a1.id, a2.id])), a1.id, '표지가 없으면 본문 첫 사진');
+    assert.equal(db.one('SELECT COUNT(*) n FROM media_assets WHERE product_id = ?', pid).n, before, '본문 사진(4:5 JPEG)은 그대로 다시 씀 (새 소재 없음)');
+    // 본문에 영상이 있으면 (세 곳 같은 미디어: 첫 영상 하나만 올라감) 영상 첫 장면을 JPEG 로 캡처해 댓글에 (게시 목록에는 넣지 않음), 다음엔 재사용
+    const f1 = await publisher.commentImage(job([v.id, a1.id, a2.id]));
     const fa = db.one('SELECT * FROM media_assets WHERE id = ?', f1);
     assert.equal(fa.asset_type, 'image');
     assert.equal(fa.mime, 'image/jpeg');
@@ -5509,7 +5510,7 @@ test('예약 고치기: 미디어·본문·댓글·쿠팡 링크 (같은 검사�
 
   // 고치기 화면 정보: 게시할 수 있는 미디어만, 지금 링크
   const info = publisher.editInfo(OWNER, pub.id);
-  assert.deepEqual(info.parts, ['media', 'post', 'comment', 'link', 'time', 'account']);
+  assert.deepEqual(info.parts, ['media', 'post', 'comment', 'link', 'time', 'account', 'video']);
   assert.deepEqual(info.media.map((a) => a.id).sort(), [i1.id, i2.id].sort(), '권리 확인 안 된 사진은 고를 수 없음');
   assert.equal(info.link, 'https://link.coupang.com/a/E1');
 

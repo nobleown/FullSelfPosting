@@ -22,7 +22,10 @@ const { logError } = require('./logs');
  * 미디어·예약 시간·쿠팡 링크는 게시할 때 Threads 예약에서 그대로 읽어 온다 (예약 고치기·시간 변경이 자동으로 따라옴).
  *  - 페이스북 페이지: Threads 와 같은 본문 + 첫 댓글(쿠팡파트너스 링크·광고 표시)
  *  - 인스타그램: 인스타그램용 본문(고정 문구 + 프로필링크 번호) + 고정 댓글(키워드 DM 안내). 링크는 인포크(DM·프로필링크)로
- *    영상이 있으면 릴스(첫 영상, 시작 약 1초 동안 고른 위치·색·글꼴로 타이틀 — 인스타그램에만), 없으면 사진(여러 장이면 캐러셀 최대 10장, JPEG·인스타그램 비율로 맞춤)
+ * 미디어는 세 플랫폼(Threads 포함) 모두 인스타그램 방식으로 같게 (사용자 요청 2026-12-15):
+ *    영상이 있으면 첫 영상 하나(영상 내내 타이틀 + 끝 이모지 + 배경음악), 없으면 사진 최대 10장(여러 장이면 모두 4:5 JPEG)
+ *    배경음악: Threads·페이스북은 무료 BGM(CC0·퍼블릭 도메인)을 영상에 넣고, 인스타그램은 인스타그램 음악(오디오 API)을 붙인다
+ *    (페이스북 페이지에 연결된 인스타그램 계정일 때 — 안 되면 같은 무료 BGM 영상으로)
  * Threads 게시가 실패해도 다른 플랫폼은 따로 진행한다. Threads 예약을 취소하면 함께 취소된다.
  */
 const PLATFORMS = ['instagram', 'facebook'];
@@ -35,7 +38,6 @@ const STATUS_LABEL = {
 const COMMENT = { waitMs: 30000, checkMs: 15000, tries: 6, backoffMin: [1, 2, 5, 10, 30] };
 const RETRYABLE = ['PROVIDER_BAD_REQUEST', 'PROVIDER_UNAVAILABLE', 'PROVIDER_TIMEOUT', 'PROVIDER_NETWORK', 'PROVIDER_RATE_LIMITED', 'PROVIDER_BAD_RESPONSE'];
 const IG_CAROUSEL_MAX = 10;
-const FB_PHOTOS_MAX = 10;
 const later = (ms) => new Date(Date.now() + ms).toISOString();
 const mediaUrl = (assetId) => `${config.publicBaseUrl}/m/${sec.signMediaToken(assetId, 24 * 3600)}`;
 
@@ -118,6 +120,9 @@ function childrenOf(pubIds) {
   const m = new Map();
   for (const r of rows) {
     const d = decorate(r);
+    const au = d.containers?.ig_audio;
+    if (au) d.ig_audio = { title: au.title || '', artist: au.artist || '' }; // 붙인(붙일) 인스타그램 음악
+    if (d.containers?.audio_note) d.audio_note = d.containers.audio_note;
     delete d.containers;
     delete d.replaced;
     if (!m.has(r.publication_id)) m.set(r.publication_id, []);
@@ -249,90 +254,224 @@ async function igImage(post, a, carousel) {
     return j.id;
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
-/** 페이스북 사진: JPEG·PNG 는 그대로, 그 밖(WebP·HEIC 등)은 JPEG 로 */
-async function fbImage(post, a) {
-  if (['image/jpeg', 'image/png'].includes(a.mime) && (!a.size_bytes || a.size_bytes <= 8 * 1024 * 1024)) return a.id;
-  return igImage(post, a, false);
-}
 
-// ── 인스타그램 릴스 첫 1초 타이틀 ──
+// ── 영상 꾸미기: 타이틀 + 끝 이모지 + 배경음악 (예약 단위 — Threads·인스타그램·페이스북에 같은 영상) ──
+const jobOf = (r) => (r?.publication_id ? db.one('SELECT * FROM publication_jobs WHERE id = ?', r.publication_id) : null);
+const igChildOf = (jobId) => (jobId ? db.one("SELECT * FROM platform_posts WHERE publication_id = ? AND platform = 'instagram' ORDER BY id DESC LIMIT 1", jobId) : null);
+/** 예약의 영상 꾸미기 설정 (없으면 null = 예전 예약) */
+function optsOf(job) {
+  const o = db.J(job?.video_opts, null);
+  return o && typeof o === 'object' ? o : null;
+}
 /**
- * 넣을 타이틀 { title, source }: 직접 쓴 것('' = 넣지 않음) → 자동(AI가 지은 후킹 타이틀 → 본문 첫 줄이 짧으면 그 줄 → 상품명).
+ * 예약·수정에서 받은 영상 꾸미기 → 저장할 모양. v: { title: string|null, style, bgm: { on, track_id, mood } }
+ * title: 문자열이면 그대로('' = 넣지 않음), null = 자동 · 보내지 않은 항목은 base(지금 값) 그대로
+ */
+function videoOpts(v, base = null) {
+  const b = base && typeof base === 'object' ? base : {};
+  if (!v || typeof v !== 'object') return Object.keys(b).length ? b : null;
+  const bgm = require('./bgm');
+  const out = { ...b };
+  if (Object.hasOwn(v, 'title')) out.title = typeof v.title === 'string' ? reeltitle.clean(v.title) : null;
+  if (v.style) out.style = reeltitle.style(v.style, b.style);
+  if (v.bgm && typeof v.bgm === 'object') {
+    const cur = b.bgm || {};
+    const tid = Object.hasOwn(v.bgm, 'track_id') ? Number(v.bgm.track_id) || null : cur.track_id || null;
+    out.bgm = { on: v.bgm.on !== undefined ? v.bgm.on !== false : cur.on !== false, track_id: tid && bgm.get(tid) ? tid : null, mood: bgm.MOOD_IDS.includes(v.bgm.mood) ? v.bgm.mood : cur.mood || null };
+  }
+  return out;
+}
+/**
+ * 넣을 타이틀 { title, source }: 이 플랫폼만 다시 올리며 쓴 것 → 예약에 쓴 것('' = 넣지 않음) → (예전 예약) 인스타그램 줄에 쓴 것
+ * → 자동(AI가 지은 후킹 타이틀 → 본문 첫 줄이 짧으면 그 줄 → 상품명). 끝 이모지는 그릴 때 정함 (reeltitle.resolve).
  * AI 타이틀이 상품명 나열이면(예전 규칙으로 지은 것) 건너뛴다. 상품명까지 내려오면 게시 전에 후킹 타이틀을 한 번 추천받는다 (ensureHookTitle).
  */
-function reelTitleInfo(r) {
-  if (typeof r.video_title === 'string') return { title: reeltitle.clean(r.video_title), source: 'manual' };
-  const p = r.product_id ? db.one('SELECT title, draft FROM products WHERE id = ?', r.product_id) : null;
+function titleInfo(job, post = null) {
+  const o = optsOf(job);
+  const ig = post?.platform === 'instagram' ? post : igChildOf(job?.id);
+  const manual = (t) => ({ title: reeltitle.clean(t), source: 'manual' });
+  if (post && typeof post.video_title === 'string') return manual(post.video_title);
+  if (o && typeof o.title === 'string') return manual(o.title);
+  if ((!o || o.title === undefined) && ig && typeof ig.video_title === 'string') return manual(ig.video_title);
+  const pid = job?.product_id || post?.product_id;
+  const p = pid ? db.one('SELECT title, draft FROM products WHERE id = ?', pid) : null;
   const d = db.J(p?.draft, {});
   const ai = reeltitle.clean(d.ig?.reel_title || d.ig?.parts?.reel_title || '');
   if (ai && !reelhook.nameLike(ai, p?.title || '')) return { title: ai, source: 'ai' };
   const pub = settings.getSection('publishing');
-  const cap = reeltitle.fromCaption(r.caption, [pub.disclosure_text, pub.ai_label_text]);
+  const cap = reeltitle.fromCaption(ig?.caption || job?.post_text || '', [pub.disclosure_text, pub.ai_label_text]);
   if (cap) return { title: cap, source: 'caption' };
   return { title: reeltitle.fromName(p?.title || ''), source: 'name' };
 }
+const reelTitleInfo = (r) => titleInfo(jobOf(r) || { product_id: r.product_id }, r);
 const reelTitleFor = (r) => reelTitleInfo(r).title;
 /** 상품명 타이틀이 될 참이면 후킹 타이틀을 한 번 추천받아 둔다 (실패해도 게시는 그대로). 반환: 새로 받았는지 */
-async function ensureHookTitle(post) {
-  if (reelTitleInfo(post).source !== 'name') return false;
-  try { return await reelhook.ensureFor(post); } catch (e) { logError(post.owner_id, 'instagram', e, { platform_post_id: post.id, step: 'reel_title_hook' }); return false; }
+async function ensureHookTitle(postOrJob, post = null) {
+  const job = postOrJob?.publication_id ? jobOf(postOrJob) || { product_id: postOrJob.product_id } : postOrJob;
+  const p = postOrJob?.publication_id ? postOrJob : post;
+  if (!job?.product_id || titleInfo(job, p).source !== 'name') return false;
+  try { return await reelhook.ensureFor({ product_id: job.product_id }); } catch (e) { logError(job.owner_id || p?.owner_id, 'publish', e, { publication_id: job.id, platform_post_id: p?.id, step: 'reel_title_hook' }); return false; }
 }
-/** 타이틀 스타일: 예약에 고른 것 → 계정에 마지막으로 쓴 것 → 기본 */
-function reelStyleFor(r) {
-  const acct = r.account_id ? db.one('SELECT settings FROM social_accounts WHERE id = ?', r.account_id) : null;
+/** 타이틀 스타일: 이 플랫폼만 다시 올리며 고른 것 → 예약에 고른 것 → (예전 예약) 인스타그램 줄 → 인스타그램 계정에 마지막으로 쓴 것 → 기본 */
+function styleFor(job, post = null) {
+  const o = optsOf(job);
+  const ig = post?.platform === 'instagram' ? post : igChildOf(job?.id);
+  const acct = ig?.account_id ? db.one('SELECT settings FROM social_accounts WHERE id = ?', ig.account_id) : null;
   const base = reeltitle.style(db.J(acct?.settings, {}).reel_title_style);
-  return r.video_title_style ? reeltitle.style(r.video_title_style, base) : base;
+  const pick = (post?.video_title_style) || o?.style || ig?.video_title_style;
+  return pick ? reeltitle.style(pick, base) : base;
 }
+const reelStyleFor = (r) => styleFor(jobOf(r), r);
+/** 배경음악 설정 { on, track_id, mood } — 예전 예약도 켬 (사용자 요청: 상품·영상과 어울리는 무료 BGM 자동) */
+function bgmFor(job) {
+  const b = optsOf(job)?.bgm || {};
+  return { on: b.on !== false, track_id: Number(b.track_id) || null, mood: b.mood || null };
+}
+/** 고른 곡을 예약에 적어 둠 (세 플랫폼이 같은 곡을 쓰게) */
+function rememberTrack(job, track) {
+  const cur = db.one('SELECT video_opts FROM publication_jobs WHERE id = ?', job.id);
+  const o = db.J(cur?.video_opts, {}) || {};
+  const b = o.bgm || {};
+  if (Number(b.track_id) === track.id) return;
+  db.run('UPDATE publication_jobs SET video_opts = ? WHERE id = ?', db.S({ ...o, bgm: { on: b.on !== false, track_id: track.id, mood: track.mood || b.mood || null } }), job.id);
+  job.video_opts = db.S({ ...o, bgm: { on: b.on !== false, track_id: track.id, mood: track.mood || b.mood || null } });
+}
+/** 화면용 요약 (예약 목록·고치기) */
+function videoSpec(job, post = null) {
+  const t = titleInfo(job, post);
+  const st = styleFor(job, post);
+  const p = job?.product_id ? db.one('SELECT title FROM products WHERE id = ?', job.product_id) : null;
+  const r = reeltitle.resolve(t.title, st, p?.title || '');
+  const b = bgmFor(job);
+  const bgm = require('./bgm');
+  return { title: r.text, title_source: t.source, typed: (optsOf(job)?.title ?? null), style: st, emoji: r.emoji, bgm: { ...b, track: bgm.view(bgm.get(b.track_id)) } };
+}
+
 /**
- * 인스타그램에 올릴 영상: 타이틀을 넣은 사본 (원본·Threads·페이스북 영상은 그대로).
- * 같은 영상·같은 타이틀·같은 스타일이면 만들어 둔 사본을 다시 쓴다. 반환 { id, title, style }
+ * 올릴 영상 (세 플랫폼 공통): 첫 영상에 타이틀(+끝 이모지)과 배경음악을 넣은 사본.
+ * audio: 'bgm' = 무료 배경음악을 넣음 (Threads·페이스북, 인스타그램 음악을 못 쓸 때 인스타그램) · 'none' = 소리 없이 (인스타그램 음악을 붙일 때)
+ * 같은 영상·타이틀·스타일·곡이면 만들어 둔 사본을 다시 쓴다. 넣을 게 없으면 원본(무음). 반환 { id, title, style, emoji, track, made }
+ * 원본·AI 표시(ai_generated·모델) 정보는 사본에 그대로 이어진다.
  */
-async function igVideo(post, video) {
-  const title = reelTitleFor(post);
-  if (!title) return { id: video.id, title: '' };
-  const st = reelStyleFor(post);
+async function finalVideo(job, video, { post = null, audio = 'bgm' } = {}) {
+  const owner = job.owner_id || post?.owner_id;
+  await ensureHookTitle(job, post);
+  const t = titleInfo(job, post);
+  const st = styleFor(job, post);
+  const p = db.one('SELECT * FROM products WHERE id = ?', job.product_id || video.product_id);
+  const r = reeltitle.resolve(t.title, st, p?.title || '');
+  let track = null; let file = null;
+  const b = bgmFor(job);
+  if (audio === 'bgm' && b.on) {
+    try {
+      const got = await require('./bgm').pickFor(owner, p, { mood: b.mood, trackId: b.track_id });
+      if (got) { track = got.track; file = got.file; if (job.id) rememberTrack(job, track); }
+    } catch (e) { logError(owner, 'publish', e, { publication_id: job.id, step: 'bgm' }); }
+  }
+  if (!r.lines.length && !file) return { id: video.id, title: '', style: st, emoji: '', track: null, made: false };
   await assets.ensureSilent(video.id); // 무음 영상에서 만들어야 사본에도 원래 소리가 없음
   const src = db.one('SELECT * FROM media_assets WHERE id = ?', video.id);
-  const h = require('node:crypto').createHash('sha256').update(`${title}\u0000${reeltitle.styleKey(st)}`).digest('hex').slice(0, 10);
-  const tag = `소재 #${src.id}(${String(src.file_hash || '').slice(0, 8)}) 인스타그램 첫 1초 타이틀 ${h}`;
+  const h = require('node:crypto').createHash('sha256').update(`${r.text}\u0000${reeltitle.styleKey(st)}\u0000${track ? `bgm${track.id}` : 'nobgm'}`).digest('hex').slice(0, 10);
+  const tag = `소재 #${src.id}(${String(src.file_hash || '').slice(0, 8)}) 영상 꾸미기 ${h}`;
   const have = db.one("SELECT id FROM media_assets WHERE product_id = ? AND asset_type = 'video' AND deleted_at IS NULL AND rights_note LIKE ? ORDER BY id DESC LIMIT 1", src.product_id, `${tag}%`);
-  if (have) return { id: have.id, title, style: st };
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ig-reel-'));
+  if (have) return { id: have.id, title: r.text, style: st, emoji: r.emoji, track, made: false };
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'final-video-'));
   try {
-    const out = path.join(dir, 'reel.mp4');
-    const made = await reeltitle.apply(assets.absPath(src.storage_key), out, title, st);
-    const j = await assets.saveBuffer({ ownerId: post.owner_id, productId: src.product_id, filePath: out, kind: src.kind || 'original_video', sourceType: src.source_type, sourceUrl: src.source_url,
-      rights: src.rights_status, rightsNote: `${tag} "${title.replace(/\n/g, ' ')}" [${reeltitle.styleKey(st)}${made?.font === 'fallback' ? ' 나눔글꼴' : ''}]${src.rights_note ? ` (원본: ${String(src.rights_note).slice(0, 120)})` : ''}`, aiGenerated: !!src.ai_generated, model: src.generation_model || null, allowDuplicate: true });
+    const out = path.join(dir, 'final.mp4');
+    const made = await reeltitle.apply(assets.absPath(src.storage_key), out, t.title, st, { hint: p?.title || '', bgm: file ? { file } : null });
+    const credit = track ? ` ${require('./bgm').creditOf(track)}` : '';
+    const j = await assets.saveBuffer({ ownerId: owner, productId: src.product_id, filePath: out, kind: src.kind || 'original_video', sourceType: src.source_type, sourceUrl: src.source_url,
+      rights: src.rights_status, rightsNote: `${tag} "${r.text.replace(/\n/g, ' ')}" [${reeltitle.styleKey(st)}${made?.font === 'fallback' ? ' 나눔글꼴' : ''}]${credit}${src.rights_note ? ` (원본: ${String(src.rights_note).slice(0, 120)})` : ''}`.slice(0, 1000),
+      aiGenerated: !!src.ai_generated, model: src.generation_model || null, allowDuplicate: true, keepAudio: file ? 'bgm' : false });
     db.run('UPDATE media_assets SET include_in_post = 0 WHERE id = ? AND is_cover = 0', j.id);
-    console.log(`[instagram] 릴스 첫 1초 타이틀 사본 #${j.id} (소재 #${src.id}, ${reeltitle.styleKey(st)}${made?.font === 'fallback' ? ', 나눔 글꼴' : ''}): ${title.replace(/\n/g, ' / ')}`);
-    return { id: j.id, title, style: st };
+    if (track) require('./bgm').markUsed(track.id);
+    console.log(`[publish] 영상 꾸미기 사본 #${j.id} (소재 #${src.id}, ${reeltitle.styleKey(st)}${made?.font === 'fallback' ? ', 나눔 글꼴' : ''}${track ? `, BGM #${track.id}` : ', BGM 없음'}): ${r.text.replace(/\n/g, ' / ') || '(타이틀 없음)'}`);
+    return { id: j.id, title: r.text, style: st, emoji: r.emoji, track, made: true };
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
-/** 게시 몇 시간 전에 미리 만들어 둠 (작업 루프, 한 번에 하나) — 게시 순간에 인코딩을 기다리지 않게 */
+/** 예전 이름 (인스타그램 줄 기준) */
+const igVideo = (post, video, audio = 'bgm') => finalVideo(jobOf(post) || { product_id: post.product_id, owner_id: post.owner_id }, video, { post, audio });
+
+/** 올릴 사진 (세 플랫폼 공통 — 인스타그램 방식): 최대 10장, 여러 장이면 모두 4:5 JPEG, 한 장이면 비율 안에서 JPEG */
+async function finalImages(owner, images) {
+  const imgs = images.slice(0, IG_CAROUSEL_MAX);
+  const carousel = imgs.length > 1;
+  const out = [];
+  for (const a of imgs) out.push({ src: a.id, id: await igImage({ owner_id: owner }, a, carousel) });
+  return out;
+}
+
+/** 인스타그램 음악을 붙일 수 있는 인스타그램 줄인지 (페이스북 페이지에 연결된 계정) → { fbAcct, igUserId } 또는 null */
+async function igAudioRoute(post) {
+  if (!bgmFor(jobOf(post)).on) return null;
+  let link;
+  try { link = await social.igAudioLink(post.owner_id, post.account_id); } catch { return null; }
+  if (!link?.ok || !link.fb_account_id) return null;
+  try { return { fbAcct: social.resolve(post.owner_id, link.fb_account_id), igUserId: link.ig_user_id }; } catch { return null; }
+}
+
+/** 인스타그램 음악 고르기: 상품 분위기 검색어로 찾고(없으면 인기 곡), 위쪽 몇 곡 중 하나 — { audio_id, title, artist, query, mood } 또는 null */
+async function pickIgAudio(post, job, route) {
+  const bgm = require('./bgm');
+  const p = db.one('SELECT * FROM products WHERE id = ?', job.product_id);
+  const mood = bgm.moodFor(p, bgmFor(job).mood);
+  for (const q of [...bgm.MOODS[mood].ig, '']) {
+    const list = (await fb.igAudioSearch(post.owner_id, route.fbAcct, route.igUserId, q)).filter((a) => !a.duration_ms || a.duration_ms >= 5000);
+    if (!list.length) continue;
+    const top = list.slice(0, 5);
+    const pick = top[Math.floor(Math.random() * top.length)];
+    return { audio_id: pick.audio_id, title: pick.title, artist: pick.artist, query: q || '(인기 곡)', mood };
+  }
+  return null;
+}
+
+/**
+ * 게시 몇 시간 전에 올릴 영상을 미리 만들어 둠 (작업 루프, 한 번에 하나) — 게시 순간에 인코딩을 기다리지 않게.
+ * Threads·페이스북·인스타그램(무료 BGM) 공통 사본 1개 + 인스타그램 음악을 붙일 수 있으면 소리 없는 사본 1개.
+ */
 async function prepareReels({ hours = 6, limit = 1 } = {}) {
   const until = new Date(Date.now() + hours * 3600000).toISOString();
-  const rows = db.all(`SELECT pp.* FROM platform_posts pp JOIN publication_jobs pj ON pj.id = pp.publication_id
-      WHERE pp.platform = 'instagram' AND pp.status = 'scheduled' AND pp.platform_post_id IS NULL AND COALESCE(pp.scheduled_at, pj.scheduled_at) <= ? ORDER BY COALESCE(pp.scheduled_at, pj.scheduled_at) LIMIT 20`, until);
+  const jobs = db.all(`SELECT DISTINCT pj.* FROM publication_jobs pj LEFT JOIN platform_posts pp ON pp.publication_id = pj.id AND pp.status = 'scheduled' AND pp.platform_post_id IS NULL
+      WHERE (pj.publication_status = 'scheduled' AND pj.scheduled_at <= ?) OR (pp.id IS NOT NULL AND COALESCE(pp.scheduled_at, pj.scheduled_at) <= ?)
+      ORDER BY pj.scheduled_at LIMIT 20`, until, until);
   let made = 0;
-  for (const r of rows) {
+  for (const job of jobs) {
     if (made >= limit) break;
-    const post = decorate(r);
-    if (post.containers.reel) continue;
-    const job = db.one('SELECT * FROM publication_jobs WHERE id = ?', r.publication_id);
-    const m = job ? mediaPlan(job, r) : null;
-    if (m?.video && await ensureHookTitle(post)) Object.assign(post, decorate(r));
-    if (!m?.video || !post.reel_title) continue;
-    try { const v = await igVideo(post, m.video); if (v.id !== m.video.id) made++; } catch (e) { logError(r.owner_id, 'instagram', e, { platform_post_id: r.id, step: 'reel_title' }); }
+    const m = mediaPlan(job);
+    if (!m.video) continue;
+    try {
+      const v = await finalVideo(job, m.video, { audio: 'bgm' });
+      if (v.made) made++;
+      const ig = db.one("SELECT * FROM platform_posts WHERE publication_id = ? AND platform = 'instagram' AND status = 'scheduled' AND platform_post_id IS NULL", job.id);
+      if (ig && !ig.media_asset_ids && made < limit && await igAudioRoute(decorate(ig))) {
+        const v2 = await finalVideo(job, m.video, { post: decorate(ig), audio: 'none' });
+        if (v2.made) made++;
+      }
+    } catch (e) { logError(job.owner_id, 'publish', e, { publication_id: job.id, step: 'final_video' }); }
   }
   return made;
 }
 
 /** 게시할 미디어 (Threads 예약에서, 이 플랫폼만 다시 올릴 때 고른 미디어가 있으면 그것): 영상이 있으면 첫 영상 하나, 아니면 사진들 */
 function mediaPlan(job, post = null) {
-  const ids = db.J(post?.media_asset_ids || job.media_asset_ids, []).map(Number);
+  const raw = post?.media_asset_ids || job.media_asset_ids;
+  const ids = (Array.isArray(raw) ? raw : db.J(raw, []) || []).map(Number);
   const rows = ids.map((id) => db.one('SELECT * FROM media_assets WHERE id = ? AND deleted_at IS NULL', id)).filter(Boolean);
   const video = rows.find((a) => a.asset_type === 'video');
   return { video: video || null, images: rows.filter((a) => a.asset_type === 'image'), total: ids.length };
+}
+
+/** Threads 에 올릴 미디어 (인스타그램과 같게): { ids, kind: video|images|text, title, track, error } */
+async function threadsMedia(job) {
+  const m = mediaPlan(job);
+  if (m.video) {
+    try { const v = await finalVideo(job, m.video, { audio: 'bgm' }); return { ids: [v.id], kind: 'video', title: v.title || '', track: v.track?.id || null }; } catch (e) {
+      logError(job.owner_id, 'publish', e, { publication_id: job.id, step: 'final_video' });
+      return { ids: [m.video.id], kind: 'video', title: '', track: null, error: (e.message || '영상 꾸미기를 하지 못했어요').slice(0, 200) };
+    }
+  }
+  if (m.images.length) return { ids: (await finalImages(job.owner_id, m.images)).map((f) => f.id), kind: 'images' };
+  return { ids: [], kind: 'text' };
 }
 
 // ── 게시 ──
@@ -349,12 +488,43 @@ async function igPublish(post, job, acct) {
   if (m.video) {
     if (!c.reel) {
       try { await assets.ensureSilent(m.video.id); } catch (e) { throw new AppError('FILE_CORRUPT', { message: `영상 #${m.video.id}을 무음 영상으로 바꾸지 못했어요.`, detail: e.detail || e.message }); }
-      // 첫 1초 타이틀을 넣은 사본으로 (만들지 못하면 원본으로 올리고 이유를 남김)
+      // 인스타그램 음악: 페이스북 페이지에 연결된 인스타그램이면 소리 없는 사본 + 인스타그램 음악(오디오 API), 아니면 무료 배경음악을 넣은 사본
+      const route = c.audio_failed ? null : await igAudioRoute(post);
+      let audio = null;
+      if (route) {
+        try { audio = await pickIgAudio(post, job, route); if (!audio) c.audio_note = '어울리는 인스타그램 음악을 찾지 못해 무료 배경음악으로 올려요.'; } catch (e) {
+          c.audio_note = `인스타그램 음악을 찾지 못해 무료 배경음악으로 올려요: ${e.message}`.slice(0, 300);
+          social.noteIgAudio(post.account_id, e);
+          logError(owner, 'instagram', e, { platform_post_id: post.id, step: 'ig_audio' });
+        }
+      }
+      // 타이틀(+끝 이모지)·배경음악을 넣은 사본으로 (만들지 못하면 원본으로 올리고 이유를 남김)
       let use = m.video.id;
-      await ensureHookTitle(post);
-      try { const v = await igVideo(post, m.video); use = v.id; c.reel_title = v.title || ''; if (v.style) c.reel_title_style = v.style; delete c.title_error; } catch (e) { c.title_error = e.message || '타이틀을 넣지 못했어요'; logError(owner, 'instagram', e, { platform_post_id: post.id, step: 'reel_title' }); }
+      const make = async (kind) => {
+        try { const v = await finalVideo(job, m.video, { post, audio: kind }); use = v.id; c.reel_title = v.title || ''; if (v.style) c.reel_title_style = v.style; c.bgm_track = v.track?.id || null; delete c.title_error; } catch (e) { c.title_error = e.message || '영상 꾸미기를 하지 못했어요'; logError(owner, 'instagram', e, { platform_post_id: post.id, step: 'reel_title' }); }
+      };
+      await make(audio ? 'none' : 'bgm');
+      if (audio) {
+        try {
+          c.reel = await fb.igCreateContainer(owner, route.fbAcct, route.igUserId, { media_type: 'REELS', video_url: mediaUrl(use), caption: post.caption, share_to_feed: 'true',
+            audio_configuration: JSON.stringify({ audio_id: audio.audio_id, audio_volume: 100, video_volume: 0 }) });
+          Object.assign(c, { via: 'facebook', via_account: route.fbAcct.id, ig_user_id: route.igUserId, ig_audio: audio, bgm_track: null });
+          delete c.audio_note;
+        } catch (e) {
+          // 인스타그램 음악으로 올리지 못함 → 무료 배경음악을 넣은 사본으로 (이 게시는 다음부터 바로)
+          c.audio_failed = true;
+          c.audio_note = `인스타그램 음악을 붙이지 못해 무료 배경음악으로 올려요: ${e.message}`.slice(0, 300);
+          social.noteIgAudio(post.account_id, e);
+          logError(owner, 'instagram', e, { platform_post_id: post.id, step: 'ig_audio_container' });
+          audio = null;
+          await make('bgm');
+        }
+      }
       c.reel_asset = use;
-      c.reel = await ig.createContainer(owner, acct, { media_type: 'REELS', video_url: mediaUrl(use), caption: post.caption, share_to_feed: 'true' });
+      if (!audio) {
+        c.via = 'instagram';
+        c.reel = await ig.createContainer(owner, acct, { media_type: 'REELS', video_url: mediaUrl(use), caption: post.caption, share_to_feed: 'true' });
+      }
       c.next_check = later(COMMENT.checkMs);
       setState(post.id, { containers: c, status: 'waiting_media' });
       return;
@@ -382,8 +552,18 @@ async function igPublish(post, job, acct) {
       creation = c.carousel;
     } else creation = c.items[imgs[0].id];
   }
-  const st = await ig.containerStatus(owner, acct, creation);
+  // 인스타그램 음악을 붙인 릴스는 페이스북 로그인 경로(페이지 토큰)로 확인·게시
+  const viaFb = creation === c.reel && c.via === 'facebook';
+  const fbA = viaFb ? social.resolve(owner, c.via_account) : null;
+  const st = viaFb ? await fb.igContainerStatus(owner, fbA, creation) : await ig.containerStatus(owner, acct, creation);
   if (st.status === 'ERROR' || st.status === 'EXPIRED') {
+    if (viaFb) {
+      // 음악을 붙인 컨테이너가 실패 → 무료 배경음악 사본으로 다시 (실패로 멈추지 않음)
+      Object.assign(c, { audio_failed: true, audio_note: `인스타그램 음악을 붙인 릴스 처리 ${st.status}${st.error_message ? `: ${st.error_message}` : ''} → 무료 배경음악으로 다시 올려요.`.slice(0, 300) });
+      delete c.reel; delete c.via; delete c.via_account; delete c.ig_audio;
+      setState(post.id, { containers: c });
+      return;
+    }
     if (creation === c.reel) delete c.reel; else if (creation === c.carousel) delete c.carousel; else c.items = {};
     setState(post.id, { containers: c });
     throw new AppError('PUBLISH_FAILED', { detail: `인스타그램 미디어 처리 ${st.status}: ${st.error_message || ''}` });
@@ -393,7 +573,7 @@ async function igPublish(post, job, acct) {
   c.publish_attempted_at = db.now();
   setState(post.id, { containers: c, status: 'publishing' });
   let id;
-  try { id = await ig.publish(owner, acct, creation); } catch (e) {
+  try { id = viaFb ? await fb.igPublish(owner, fbA, c.ig_user_id, creation) : await ig.publish(owner, acct, creation); } catch (e) {
     if (['PROVIDER_NETWORK', 'PROVIDER_TIMEOUT', 'PROVIDER_UNAVAILABLE'].includes(e.code)) {
       setState(post.id, { status: 'verify_needed', last_error_code: e.code, last_error_message: '게시 응답을 받지 못했어요. 중복 게시를 막으려고 자동으로 다시 올리지 않아요. 인스타그램 프로필에서 올라갔는지 확인해 주세요.' });
       return;
@@ -416,27 +596,30 @@ async function fbPublish(post, job, acct) {
   try {
     if (m.video) {
       try { await assets.ensureSilent(m.video.id); } catch (e) { throw new AppError('FILE_CORRUPT', { message: `영상 #${m.video.id}을 무음 영상으로 바꾸지 못했어요.`, detail: e.detail || e.message }); }
+      // 세 플랫폼 같은 영상: 타이틀(+끝 이모지) + 무료 배경음악 (만들지 못하면 원본으로 올리고 이유를 남김)
+      let use = m.video.id;
+      try { const v = await finalVideo(job, m.video, { post, audio: 'bgm' }); use = v.id; c.final_asset = use; c.bgm_track = v.track?.id || null; delete c.title_error; } catch (e) { c.title_error = e.message || '영상 꾸미기를 하지 못했어요'; logError(owner, 'facebook', e, { platform_post_id: post.id, step: 'final_video' }); }
+      setState(post.id, { containers: c });
       await clear();
       step = 'post';
-      id = await fb.postVideo(owner, acct, mediaUrl(m.video.id), text);
+      id = await fb.postVideo(owner, acct, mediaUrl(use), text);
     } else if (m.images.length === 1) {
-      const use = await fbImage(post, m.images[0]);
+      const [f] = await finalImages(owner, m.images);
       await clear();
       step = 'post';
-      id = await fb.postPhoto(owner, acct, mediaUrl(use), text);
+      id = await fb.postPhoto(owner, acct, mediaUrl(f.id), text);
     } else if (m.images.length > 1) {
       c.photos = c.photos || {};
-      const imgs = m.images.slice(0, FB_PHOTOS_MAX);
       step = 'upload';
-      for (const a of imgs) {
-        if (c.photos[a.id]) continue;
-        const use = await fbImage(post, a);
-        c.photos[a.id] = await fb.uploadPhoto(owner, acct, mediaUrl(use));
+      const imgs = await finalImages(owner, m.images); // 인스타그램과 같은 사진 (최대 10장, 4:5)
+      for (const f of imgs) {
+        if (c.photos[f.src]) continue;
+        c.photos[f.src] = await fb.uploadPhoto(owner, acct, mediaUrl(f.id));
         setState(post.id, { containers: c });
       }
       await clear();
       step = 'post';
-      id = await fb.postFeed(owner, acct, text, imgs.map((a) => c.photos[a.id]));
+      id = await fb.postFeed(owner, acct, text, imgs.map((f) => c.photos[f.src]));
     } else {
       await clear();
       step = 'post';
@@ -548,7 +731,8 @@ function inpockItem(r) {
 }
 /** 인포크 썸네일: 게시물에 들어가는 사진 (표지 → 첫 사진, 영상뿐이면 영상 첫 장면) */
 function inpockImage(job, no) {
-  const ids = db.J(job.media_asset_ids, []).map(Number);
+  const raw = job.media_asset_ids;
+  const ids = (Array.isArray(raw) ? raw : db.J(raw, []) || []).map(Number);
   const rows = ids.map((id) => db.one('SELECT * FROM media_assets WHERE id = ? AND deleted_at IS NULL', id)).filter(Boolean);
   const imgs = rows.filter((a) => a.asset_type === 'image');
   const img = imgs.find((a) => a.is_cover) || imgs[0];
@@ -597,4 +781,4 @@ function inpockDone(ownerId, id, done = true) {
   return inpockItem(db.one('SELECT * FROM platform_posts WHERE id = ?', id));
 }
 
-module.exports = { PLATFORMS, STATUS_LABEL, COMMENT, reelTitleFor, igVideo, prepareReels, prepare, create, updateFor, editCaption, childrenOf, cancelFor, resetFor, cancel, retry, resolveVerify, process, tick, igImage, mediaPlan, inpockList, inpockItem, inpockDone, inpockImage, fillTitles, setTitle, regenTitle, getOwned, decorate };
+module.exports = { PLATFORMS, STATUS_LABEL, COMMENT, reelTitleFor, igVideo, finalVideo, finalImages, threadsMedia, videoSpec, videoOpts, titleInfo, styleFor, bgmFor, optsOf, prepareReels, prepare, create, updateFor, editCaption, childrenOf, cancelFor, resetFor, cancel, retry, resolveVerify, process, tick, igImage, mediaPlan, inpockList, inpockItem, inpockDone, inpockImage, fillTitles, setTitle, regenTitle, getOwned, decorate };

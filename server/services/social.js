@@ -43,6 +43,7 @@ function decorate(r) {
     status: r.status, is_default: !!r.is_default, last_tested_at: r.last_tested_at, last_error_code: r.last_error_code, last_error_message: r.last_error_message,
     token_expires_at: meta.token_expires_at || null, picture: meta.picture || null, account_type: meta.account_type || null, masked_token: masked,
     settings: r.platform === 'instagram' ? igSettings(r) : {}, created_at: r.created_at,
+    ...(r.platform === 'instagram' ? { ig_audio: meta.ig_audio ? { ok: !!meta.ig_audio.ok, page: meta.ig_audio.page || null, reason: meta.ig_audio.reason || null, checked_at: meta.ig_audio.checked_at || null } : null } : {}),
   };
 }
 
@@ -275,7 +276,7 @@ function takeLinkNo(accountId) {
   return no;
 }
 
-/** 릴스 첫 1초 타이틀 스타일: 예약할 때 고른 걸 이 계정의 다음 기본으로 */
+/** 영상 타이틀 스타일: 예약할 때 고른 걸 이 계정의 다음 기본으로 */
 function rememberReelStyle(accountId, st) {
   const r = db.one("SELECT settings FROM social_accounts WHERE id = ? AND platform = 'instagram'", accountId);
   if (!r) return;
@@ -285,4 +286,39 @@ function rememberReelStyle(accountId, st) {
   db.run('UPDATE social_accounts SET settings = ?, updated_at = ? WHERE id = ?', db.S({ ...s, reel_title_style: v }), db.now(), accountId);
 }
 
-module.exports = { rememberReelStyle, PLATFORMS, LABEL, IG_DEFAULTS, igSettings, list, getOwned, resolve, addInstagram, addFacebook, test, refresh, refreshDue, update, remove, takeLinkNo, decorate };
+/**
+ * 인스타그램 음악(오디오 API)을 쓸 수 있는지: 같은 사람이 연결한 페이스북 페이지 중 이 인스타그램 계정이 연결된 페이지를 찾는다.
+ * (인스타그램 음악은 페이스북 로그인 토큰으로만 쓸 수 있어서, 페이스북 페이지 토큰으로 인스타그램에 올린다)
+ * 반환 { ok, fb_account_id, ig_user_id, page, reason, checked_at } — 계정 메타에 담아 두고 하루(못 찾았으면 6시간)마다 다시 확인
+ */
+async function igAudioLink(ownerId, igAccountId, { force = false } = {}) {
+  const ig = rowOwned(ownerId, Number(igAccountId));
+  if (ig.platform !== 'instagram') throw new AppError('VALIDATION', { message: '인스타그램 계정이 아니에요.' });
+  const meta = db.J(ig.meta, {});
+  const have = meta.ig_audio;
+  const ttl = have?.ok ? 24 * 3600000 : 6 * 3600000;
+  if (!force && have?.checked_at && Date.now() - Date.parse(have.checked_at) < ttl) return have;
+  const pages = db.all("SELECT id, name FROM social_accounts WHERE owner_id = ? AND platform = 'facebook' AND status != 'error' ORDER BY is_default DESC, id", ownerId);
+  let out = { ok: false, reason: pages.length ? '연결한 페이스북 페이지에 이 인스타그램 계정이 연결되어 있지 않아요.' : '페이스북 페이지가 연결되어 있지 않아요.', checked_at: db.now() };
+  const errs = [];
+  for (const pg of pages) {
+    try {
+      const fbAcct = resolve(ownerId, pg.id);
+      const linked = await fb.linkedInstagram(ownerId, fbAcct);
+      if (!linked) continue;
+      const same = String(linked.id) === String(ig.external_id) || (linked.username && ig.username && linked.username.toLowerCase() === ig.username.toLowerCase());
+      if (same) { out = { ok: true, fb_account_id: pg.id, ig_user_id: linked.id, page: pg.name || null, checked_at: db.now() }; break; }
+    } catch (e) { errs.push(`${pg.name || `페이지 #${pg.id}`}: ${e.message || e.code || ''}`.trim()); }
+  }
+  if (!out.ok && errs.length) out.reason = `페이스북 페이지에서 연결된 인스타그램을 확인하지 못했어요 (토큰에 instagram_basic 권한 필요). ${errs[0]}`.slice(0, 300);
+  mergeMeta(ig.id, { ig_audio: out });
+  return out;
+}
+
+/** 인스타그램 음악을 쓰다 권한 오류가 나면 계정에 적어 둠 (화면에 안내, 6시간 뒤 다시 확인) */
+function noteIgAudio(accountId, e) {
+  if (!accountId || !['PROVIDER_AUTH_FAILED', 'PROVIDER_FORBIDDEN', 'PROVIDER_BAD_REQUEST'].includes(e?.code)) return;
+  try { mergeMeta(Number(accountId), { ig_audio: { ok: false, reason: `인스타그램 음악을 쓸 권한이 없어요 (페이스북 토큰에 instagram_basic · instagram_content_publish 권한 필요): ${e.message || ''}`.slice(0, 300), checked_at: db.now() } }); } catch { /* 무시 */ }
+}
+
+module.exports = { noteIgAudio, igAudioLink, rememberReelStyle, PLATFORMS, LABEL, IG_DEFAULTS, igSettings, list, getOwned, resolve, addInstagram, addFacebook, test, refresh, refreshDue, update, remove, takeLinkNo, decorate };

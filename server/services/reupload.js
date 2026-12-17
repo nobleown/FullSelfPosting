@@ -130,7 +130,7 @@ function info(ownerId, pubId) {
 
 function snap(w, r) {
   const keys = w === 'threads'
-    ? ['post_text', 'comment_text', 'media_asset_ids', 'dedupe_key', 'platform_container_ids', 'publication_status', 'scheduled_at', 'actually_used', 'attempts', 'last_error_code', 'last_error_message']
+    ? ['post_text', 'comment_text', 'media_asset_ids', 'dedupe_key', 'platform_container_ids', 'publication_status', 'scheduled_at', 'actually_used', 'attempts', 'last_error_code', 'last_error_message', 'video_opts']
     : ['caption', 'comment_text', 'video_title', 'video_title_style', 'media_asset_ids', 'post_text', 'scheduled_at', 'status', 'containers', 'attempts', 'last_error_code', 'last_error_message'];
   const prev = {};
   for (const k of keys) prev[k] = r[k] ?? null;
@@ -141,7 +141,8 @@ function snap(w, r) {
 /**
  * 다시 올리기 예약.
  * body: { platforms: ['threads','instagram','facebook'], media_asset_ids?, scheduled_at?(비우면 지금), actually_used?,
- *         threads: { post_text?, comment_text? }, instagram: { caption?, video_title?, video_title_style?, deleted_manually? }, facebook: { post_text? } }
+ *         threads: { post_text?, comment_text? }, instagram: { caption?, video_title?, video_title_style?, deleted_manually? }, facebook: { post_text? },
+ *         video: { title?, style? } } — video: 다시 올리는 플랫폼 공통 영상 타이틀·스타일 (title: 문자열 = 그 문구, '' = 넣지 않음, null = 자동)
  * 보내지 않은 항목은 지금 내용 그대로. 예약할 때와 같은 검사(미디어 권리·검수, 광고 표시·링크, 써 보지 않은 경험)를 다시 한다.
  */
 function start(ownerId, pubId, body = {}) {
@@ -151,6 +152,7 @@ function start(ownerId, pubId, body = {}) {
   const want = PLATFORMS.filter((w) => (Array.isArray(body.platforms) ? body.platforms : []).map(String).includes(w));
   if (!want.length) throw new AppError('VALIDATION', { message: '다시 올릴 플랫폼을 하나 이상 골라 주세요.' });
   const rowFor = (w) => (w === 'threads' ? job : kids[w]);
+  const vb = body.video && typeof body.video === 'object' ? body.video : null;
   for (const w of want) {
     const r = rowFor(w);
     if (!r) throw new AppError('VALIDATION', { message: `${LABEL[w]}에는 이 글을 올리지 않았어요.` });
@@ -208,8 +210,8 @@ function start(ownerId, pubId, body = {}) {
     const caption = k.link_no ? igcaption.setLinkNo(raw, k.link_no) : raw;
     const v = igcaption.validate(caption, { actuallyUsed: used, hasAi: aiOf.instagram });
     if (!v.ok) fail(v);
-    const vt = body.instagram?.video_title;
-    const vs = body.instagram?.video_title_style;
+    const vt = vb && Object.hasOwn(vb, 'title') ? vb.title : body.instagram?.video_title;
+    const vs = vb?.style || body.instagram?.video_title_style;
     plan.instagram = { caption, video_title: typeof vt === 'string' ? reeltitle.clean(vt) : vt === null ? null : k.video_title,
       video_title_style: vs ? db.S(reeltitle.style(vs, require('./crosspost').decorate(k).reel_title_style)) : k.video_title_style ?? null, ids: mediaFor('instagram'), manual: !!body.instagram?.deleted_manually };
   }
@@ -219,7 +221,10 @@ function start(ownerId, pubId, body = {}) {
     if (!text) throw new AppError('VALIDATION', { message: '페이스북 본문이 비어 있어요.' });
     const v = writer.validateDraft({ post_text: text, comment_text: jobComment, actually_used: used, link_url: link, hasAiMedia: aiOf.facebook, reviews });
     if (!v.ok) fail(v);
-    plan.facebook = { text, ids: mediaFor('facebook') };
+    plan.facebook = { text, ids: mediaFor('facebook'),
+      // 영상 타이틀을 고쳤으면 페이스북도 같게 (세 플랫폼 같은 영상)
+      ...(vb && Object.hasOwn(vb, 'title') ? { video_title: typeof vb.title === 'string' ? reeltitle.clean(vb.title) : null } : {}),
+      ...(vb?.style ? { video_title_style: db.S(reeltitle.style(vb.style)) } : {}) };
   }
   db.tx(() => {
     if (plan.threads) {
@@ -229,6 +234,11 @@ function start(ownerId, pubId, body = {}) {
               platform_post_id = NULL, comment_id = NULL, permalink = NULL, published_at = NULL, scheduled_at = ?, attempts = 0, last_error_code = NULL, last_error_message = NULL,
               actually_used = ?, replaced = ? WHERE id = ?`,
       t.post, t.comment || null, db.S(t.ids), t.dedupe, when, used ? 1 : 0, db.S([...hist(job), snap('threads', job)]), job.id);
+      // 영상 타이틀·스타일을 고쳤으면 Threads 영상도 같게 (예약 단위 영상 꾸미기)
+      if (vb && (Object.hasOwn(vb, 'title') || vb.style)) {
+        const cp = require('./crosspost');
+        db.run('UPDATE publication_jobs SET video_opts = ? WHERE id = ?', db.S(cp.videoOpts({ ...(Object.hasOwn(vb, 'title') ? { title: vb.title } : {}), ...(vb.style ? { style: vb.style } : {}) }, cp.optsOf(job) || { bgm: { on: true } })), job.id);
+      }
     } else if (body.actually_used !== undefined) db.run('UPDATE publication_jobs SET actually_used = ? WHERE id = ?', used ? 1 : 0, job.id);
     for (const w of ['instagram', 'facebook']) {
       const x = plan[w];
@@ -238,14 +248,14 @@ function start(ownerId, pubId, body = {}) {
       if (x.manual) Object.assign(entry, { deleted_at: now, deleted_by: 'manual' });
       db.run(`UPDATE platform_posts SET caption = ?, video_title = ?, video_title_style = ?, media_asset_ids = ?, post_text = ?, scheduled_at = ?, status = 'scheduled', containers = '{}',
               platform_post_id = NULL, comment_id = NULL, permalink = NULL, published_at = NULL, attempts = 0, last_error_code = NULL, last_error_message = NULL, replaced = ?, updated_at = ? WHERE id = ?`,
-      w === 'instagram' ? x.caption : k.caption, w === 'instagram' ? x.video_title : k.video_title, w === 'instagram' ? x.video_title_style : k.video_title_style ?? null,
+      w === 'instagram' ? x.caption : k.caption, x.video_title !== undefined ? x.video_title : k.video_title, x.video_title_style !== undefined ? x.video_title_style : k.video_title_style ?? null,
       x.ids.join(',') === jobIds.join(',') ? null : db.S(x.ids), // 이 플랫폼만 다른 미디어
       w === 'facebook' && x.text !== jobPost ? x.text : null, // 페이스북만 다른 본문
       plan.threads ? null : when, // Threads도 다시 올리면 Threads 예약 시간을 따름
       db.S([...hist(k), entry]), now, k.id);
     }
   });
-  if (plan.instagram && body.instagram?.video_title_style) require('./social').rememberReelStyle(kids.instagram.account_id, db.J(plan.instagram.video_title_style, null));
+  if (plan.instagram && (vb?.style || body.instagram?.video_title_style)) require('./social').rememberReelStyle(kids.instagram.account_id, db.J(plan.instagram.video_title_style, null));
   console.log(`[publish] 다시 올리기 예약 #${job.id} (상품 #${p.id}): ${want.map((w) => LABEL[w]).join(', ')} · ${when === now ? '지금' : when}`);
   const pub = publisher.getOwned(ownerId, pubId);
   delete pub.replaced;
@@ -272,9 +282,10 @@ function restore(ownerId, pubId, only = null) {
       if (w === 'threads') {
         const clash = v.dedupe_key && db.one('SELECT id FROM publication_jobs WHERE dedupe_key = ? AND id != ?', v.dedupe_key, r.id);
         db.run(`UPDATE publication_jobs SET post_text = ?, comment_text = ?, media_asset_ids = ?, dedupe_key = ?, platform_container_ids = ?, publication_status = ?, scheduled_at = ?,
-                actually_used = ?, attempts = ?, last_error_code = ?, last_error_message = ?, platform_post_id = ?, comment_id = ?, permalink = ?, published_at = ?, replaced = ? WHERE id = ?`,
+                actually_used = ?, attempts = ?, last_error_code = ?, last_error_message = ?, platform_post_id = ?, comment_id = ?, permalink = ?, published_at = ?, replaced = ?, video_opts = ? WHERE id = ?`,
         v.post_text, v.comment_text, v.media_asset_ids, clash ? r.dedupe_key : v.dedupe_key, v.platform_container_ids || '{}', v.publication_status || 'published', v.scheduled_at,
-        v.actually_used, v.attempts || 0, v.last_error_code, v.last_error_message, e.post_id, e.comment_id, e.permalink, e.published_at, h.length ? db.S(h) : null, r.id);
+        v.actually_used, v.attempts || 0, v.last_error_code, v.last_error_message, e.post_id, e.comment_id, e.permalink, e.published_at, h.length ? db.S(h) : null,
+        Object.hasOwn(v, 'video_opts') ? v.video_opts : (r.video_opts ?? null), r.id);
       } else {
         db.run(`UPDATE platform_posts SET caption = ?, comment_text = ?, video_title = ?, video_title_style = ?, media_asset_ids = ?, post_text = ?, scheduled_at = ?, status = ?, containers = ?, attempts = ?,
                 last_error_code = ?, last_error_message = ?, platform_post_id = ?, comment_id = ?, permalink = ?, published_at = ?, replaced = ?, updated_at = ? WHERE id = ?`,

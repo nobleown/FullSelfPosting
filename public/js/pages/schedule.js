@@ -107,13 +107,13 @@ export async function render({ el, setTitle }) {
   function inpockView(list) {
     const dm = list.some((i) => i.dm);
     return `<div class="alert info" style="margin-bottom:12px">인포크에는 공개 API가 없어 자동으로 올리지 못해요. 아래 내용을 인포크에 그대로 등록해 주세요.
-        <div class="hint" style="margin-top:4px">① 인포크 링크에 아래 <b>제목("025. 제목")·쿠팡 링크·사진(게시물 사진)</b>으로 링크 추가 ${dm ? '② 인포크 매니저 → 댓글 자동 DM에서 키워드와 DM 문구를 그 인스타그램 게시물에 연결 (게시 후 게시물 주소가 보여요) ③' : '②'} "등록 완료"</div></div>
+        <div class="hint" style="margin-top:4px">① 인포크 링크에 아래 <b>제목("025. 제목")·쿠팡 링크·사진(쿠팡 상품 사진)</b>으로 링크 추가 ${dm ? '② 인포크 매니저 → 댓글 자동 DM에서 키워드와 DM 문구를 그 인스타그램 게시물에 연결 (게시 후 게시물 주소가 보여요) ③' : '②'} "등록 완료"</div></div>
       <label class="row hint" style="margin-bottom:8px"><input type="checkbox" id="inpAll" ${showDone ? 'checked' : ''}> 등록 완료한 것도 보기</label>
       ${list.length ? `<div class="stack">${list.map((i) => `<div class="card" data-inp="${i.id}">
         <div class="row between" style="gap:8px"><div style="min-width:0"><b>프로필링크 ${linkNoText(i.link_no)}번</b> · ${esc(i.account || '')}<div class="hint">${i.scheduled_at ? `${esc(dt(i.scheduled_at))} KST 예약` : ''} · 인스타그램 ${esc(i.ig_status_label)}${i.permalink ? ` · <a href="${esc(i.permalink)}" target="_blank" rel="noopener">게시물 ↗</a>` : ''}</div></div>
           ${i.inpock_status === 'done' ? `<button class="btn sm" data-pact="undone" data-id="${i.id}">등록 전으로</button>` : `<button class="btn sm primary" data-pact="done" data-id="${i.id}">등록 완료</button>`}</div>
         <div class="inp-body">
-        <div class="inp-img">${i.image ? `<img src="${esc(i.image.url)}" alt="" loading="lazy"><a class="btn sm ghost" href="${esc(i.image.file_url)}" download="${esc(i.image.file_name)}">사진 저장</a>${i.image.from_video ? '<div class="hint">영상 첫 장면</div>' : ''}` : '<div class="hint">게시물 사진 없음</div>'}</div>
+        <div class="inp-img">${i.image ? `<img src="${esc(i.image.url)}" alt="${i.image.source === 'coupang' ? '쿠팡 상품 사진' : ''}" loading="lazy"><a class="btn sm ghost" href="${esc(i.image.file_url)}" download="${esc(i.image.file_name)}">사진 저장</a>${i.image.source === 'coupang' ? '<div class="hint">쿠팡 상품 사진</div>' : i.image.from_video ? '<div class="hint">영상 첫 장면</div>' : ''}` : '<div class="hint">상품 사진 없음</div>'}</div>
         <dl class="kv">
           <dt>제목</dt><dd><span data-v="title">${esc(i.title)}</span> <button class="btn sm ghost" data-copy="title">복사</button> <button class="btn sm ghost" data-pact="title-edit" data-id="${i.id}">고치기</button> <button class="btn sm ghost" data-pact="title-regen" data-id="${i.id}" data-busy="짓는 중…">다시 짓기</button>
             <div class="hint">${TITLE_NOTE[i.title_source] || ''}</div></dd>

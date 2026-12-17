@@ -543,7 +543,7 @@ a.toast { display: block; text-decoration: none; cursor: pointer; }
 .th-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .th-when { flex: none; white-space: nowrap; font-weight: 400; }
 
-/* 인포크 등록할 것: 게시물 사진 + 내용 */
+/* 인포크 등록할 것: 쿠팡 상품 사진 + 내용 */
 .inp-body { display: flex; gap: 12px; align-items: flex-start; margin-top: 8px; }
 .inp-body .kv { flex: 1; min-width: 0; margin: 0; }
 .inp-img { width: 96px; flex: none; display: flex; flex-direction: column; gap: 6px; align-items: stretch; }

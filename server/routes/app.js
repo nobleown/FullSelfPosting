@@ -795,5 +795,38 @@ r.get('/inpock', (req, res) => res.json({ items: crosspost.inpockList(uid(req), 
 r.post('/inpock/:id/done', (req, res) => res.json({ item: crosspost.inpockDone(uid(req), int(req.params.id), req.body?.done !== false) }));
 r.patch('/inpock/:id', (req, res) => res.json({ item: crosspost.setTitle(uid(req), int(req.params.id), req.body?.title) }));
 r.post('/inpock/:id/title', a(async (req, res) => res.json({ item: await crosspost.regenTitle(uid(req), int(req.params.id)) })));
+// 인포크 등록에 넣을 사진(쿠팡 상품 대표 사진 우선, 없으면 게시물 미디어) — 저장용(attachment)·미리보기(?preview=1, inline)
+// 쿠팡 사진은 다른 사이트 주소라 브라우저에서 바로 저장이 막혀서 서버가 대신 받아 파일 이름(예: 025.jpg)으로 넘긴다
+r.get('/inpock/:id/image', a(async (req, res) => {
+  const src = crosspost.inpockImageSource(uid(req), int(req.params.id));
+  if (!src) throw new AppError('NOT_FOUND');
+  const inline = req.query.preview === '1' || req.query.inline === '1';
+  const disposition = (name) => `${inline ? 'inline' : 'attachment'}; filename="${name.replace(/[^\w.\-]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(name)}`;
+  res.setHeader('Cache-Control', 'private, max-age=3600');
+  if (src.kind === 'file') {
+    if (!src.file || !fs.existsSync(src.file)) throw new AppError('NOT_FOUND');
+    res.setHeader('Content-Disposition', disposition(src.file_name));
+    res.type(src.mime || 'application/octet-stream');
+    return res.sendFile(src.file, { acceptRanges: true });
+  }
+  const { request } = require('../providers/http');
+  let r;
+  try {
+    r = await request('download', src.url, { raw: true, ownerId: uid(req), timeoutMs: 15000, headers: { accept: 'image/*' }, endpointLabel: 'inpock image' });
+  } catch (e) {
+    throw new AppError('IMAGE_URL_FETCH_FAILED', { detail: e.detail || e.message });
+  }
+  const buf = r.body;
+  const mime = String(r.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+  if (!Buffer.isBuffer(buf) || !buf.length || !mime.startsWith('image/')) {
+    throw new AppError('IMAGE_URL_FETCH_FAILED', { message: '쿠팡 상품 사진을 이미지로 받지 못했어요.', detail: `content-type ${mime || '(없음)'}` });
+  }
+  if (buf.length > 15 * 1024 * 1024) throw new AppError('ASSET_TOO_LARGE', { message: '쿠팡 상품 사진이 너무 커요(15MB 초과).' });
+  const ext = { 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif' }[mime] || 'jpg';
+  const name = src.file_name.replace(/\.[a-z0-9]+$/i, `.${ext}`);
+  res.setHeader('Content-Disposition', disposition(name));
+  res.type(mime);
+  return res.send(buf);
+}));
 
 module.exports = r;

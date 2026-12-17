@@ -78,7 +78,7 @@ test('글 작성: 체크박스 제거 · AI 각도 자동 선택(auto) 지시문
   assert.ok(p1.includes('후보 1번은 반드시') && p1.includes('친구 집 갔더니') && p1.includes('전문가 지인 집에 갔더니'), '후보 3개 중 1개는 지인·전문가 접점형 필수');
   assert.ok(p1.includes('나이·성별·주거형태·직업·가족구성을 드러내지 않는 보편적'), '보편적 인물·상황');
   assert.ok(p1.includes('[인물 이야기 — 작성자는 아직 안 써 봤어요') && p1.includes('제품보다 주변 사람 먼저'), '기존 공정위 인물 지침 포함');
-  assert.ok(p1.length < 5200, `지시문 길이 ${p1.length}`);
+  assert.ok(p1.length < 6300, `지시문 길이 ${p1.length}`); // 확인된 것만·직접 본 것처럼(2026-12-17)·어그로 강도 지침(2026-12-17)까지 포함
   assert.equal(d.story_mode, 'auto');
   assert.equal(d.story, true);
   assert.equal(d.actually_used, false);

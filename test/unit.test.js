@@ -322,16 +322,28 @@ test('AI 이미지 다양화: 같은 글의 두 장은 구도·빛·느낌이 �
 test('글 검사: 산 것·쓴 기간 표현은 경험 조작, 리뷰를 출처로 말한 줄은 허용', () => {
   const ctx = { shape: { minLines: 2, maxLines: 6, max: 100 }, tone: '다정한 존댓말', actuallyUsed: false, copyRefs: [], recentFirst: [], ownBodies: [], forced: null };
   const codes = (t, c = ctx) => writer.screenCandidate(t, c).fatal.map((i) => i.code);
+  const allCodes = (t, c = ctx) => writer.screenCandidate(t, c).issues.map((i) => i.code); // 2026-12-17: 전언·말투는 탈락이 아니라 경고(순위 감점)
   assert.deepEqual(writer.findFakeReview('설거지 끝났는데 조용해요\n벌써 3주째인데 안 질려요\n이거 산 거 잘한 일'), ['3주째', '산 거']);
   assert.deepEqual(writer.findFakeReview('사고 나서 애가 조용해졌어요'), ['사고 나서']);
   assert.deepEqual(writer.findFakeReview('장난감 몇 주째 고민만 하다가\n등산 거리 재 보니'), [], '불편을 말하는 기간·다른 낱말은 괜찮음');
   const rv = '애 혼자 30분만 놀아 줬으면 싶은 날 있잖아요\n\n후기 보니까 설거지 끝날 때까지 조용하더래요\n몇 주째 안 질린대요';
-  assert.ok(codes(rv).includes('AI_HEARSAY') && codes(rv).includes('FAKE_REVIEW_RISK'), '리뷰 없이 쓰면 전언·기간 모두 걸림');
+  assert.ok(allCodes(rv).includes('AI_HEARSAY') && codes(rv).includes('FAKE_REVIEW_RISK'), '리뷰 없이 쓰면 전언은 경고·기간 조작은 탈락');
   assert.deepEqual(codes(rv, { ...ctx, reviews: true }), [], '리뷰를 넣은 글: 후기를 출처로 전한 줄은 허용');
   assert.ok(codes('후기 보니까 다들 좋대요\n\n이거 산 거 올해 제일 잘한 일', { ...ctx, reviews: true }).includes('FAKE_REVIEW_RISK'), '출처 없는 줄의 내 경험은 여전히 금지');
-  assert.ok(codes('정리가 금방 된대요\n\n벽에 붙이는 선반이라 편해요', { ...ctx, reviews: true }).includes('AI_HEARSAY'), '출처 없는 전언은 리뷰 모드에서도 금지');
+  assert.ok(allCodes('정리가 금방 된대요\n\n벽에 붙이는 선반이라 편해요', { ...ctx, reviews: true }).includes('AI_HEARSAY'), '출처 없는 전언은 리뷰 모드에서도 경고로 잡음');
   assert.deepEqual(codes('설거지 끝났는데 조용해요\n\n벌써 3주째인데 안 질려요', { ...ctx, actuallyUsed: true }), [], '실제로 써 봤으면 허용');
   const v = writer.validateDraft({ post_text: rv, comment_text: '', actually_used: false, link_url: '', reviews: true });
   assert.ok(!v.issues.some((i) => i.code === 'FAKE_REVIEW_RISK') && !v.warnings.some((i) => i.code === 'AI_HEARSAY'), JSON.stringify(v));
   assert.ok(writer.validateDraft({ post_text: rv, comment_text: '', actually_used: false, link_url: '' }).issues.some((i) => i.code === 'FAKE_REVIEW_RISK'), '리뷰 없으면 검사에서 걸림');
+});
+
+test('Claude 프롬프트 캐싱·모델별 비용: system은 캐시 블록으로 보내고, 캐시 토큰·Haiku 단가를 비용에 반영', () => {
+  const claude = require('../server/providers/claude');
+  assert.deepEqual(claude.systemBlocks('시스템 프롬프트'), [{ type: 'text', text: '시스템 프롬프트', cache_control: { type: 'ephemeral' } }], 'system 프롬프트 캐싱 블록');
+  assert.equal(claude.systemBlocks(''), undefined, '빈 system 은 보내지 않음');
+  const per = (model, usage) => claude.costKrw(model, usage);
+  assert.equal(per('claude-sonnet-5-5', { input_tokens: 1000000, output_tokens: 0 }), 3000, 'Sonnet 100만 입력 = $2 × 1500');
+  assert.equal(per('claude-haiku-5-5', { input_tokens: 1000000, output_tokens: 0 }), 150, 'Haiku 는 Sonnet의 1/20 단가');
+  assert.equal(per('claude-sonnet-5-5', { input_tokens: 0, cache_read_input_tokens: 1000000, output_tokens: 0 }), 300, '캐시 읽기는 입력의 0.1배');
+  assert.equal(per('claude-sonnet-5-5', { input_tokens: 0, cache_creation_input_tokens: 1000000, output_tokens: 0 }), 3750, '캐시 생성은 입력의 1.25배');
 });

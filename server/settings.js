@@ -110,6 +110,8 @@ const DEFAULTS = {
     // 글 작성: auto = Claude 연결 시 Claude, 아니면 Gemini / claude / gemini
     writer_provider: 'auto',
     claude_writer_model: 'claude-sonnet-5-5',
+    // 심사·첫 댓글 줄 보완은 경량 모델로 (2026-12-17 사용자 지시: 비용 절감)
+    claude_judge_model: 'claude-haiku-5-5',
     claude_effort: 'low',          // low | medium | high — 높을수록 사고 토큰(출력 요금) 증가
     // Anthropic 공식 요금 (USD / 100만 토큰) — 변경 시 운영자 설정에서 수정
     claude_pricing: {
@@ -268,6 +270,7 @@ function saveSection(name, value, userId) {
     if (!['auto', 'claude', 'gemini'].includes(merged.writer_provider)) merged.writer_provider = 'auto';
     if (!['low', 'medium', 'high'].includes(merged.claude_effort)) merged.claude_effort = 'low';
     merged.claude_writer_model = String(merged.claude_writer_model || 'claude-sonnet-5-5').trim();
+    merged.claude_judge_model = String(merged.claude_judge_model || 'claude-haiku-5-5').trim();
   }
   if (name === 'budget') {
     // 제작비 상한은 운영자도 MAX_CAP_KRW(1000원)를 초과 설정 불가

@@ -91,9 +91,8 @@ test('다시 만들기: 직전 초안의 첫 줄·장면·인물·끝맺음을 �
   assert.ok(p1.includes("최근 글에 쓴 인물(사촌·옆집 사는 사람·직장 동료)은 '인물 썰' 각도에서 빼기"), '각도 자동 선택에서도 직전 인물 제외');
   assert.ok(p1.includes('- 최근 글 마지막 줄과 같은 표현·끝말은 반복하지 않기: "이거 우리 집에도 있어야겠음"'), '마지막 줄 지침에도 직전 끝맺음 포함');
 
-  assert.equal(calls.polish.length, 1);
-  assert.ok(calls.polish[0].includes('[다시 만들기 — 겹친 후보 새로 쓰기] 1번 후보는 방금 만든 초안과 겹쳐요'), '겹치는 후보를 다듬기 대상으로 표시');
-  assert.ok(calls.polish[0].includes('직전과 완전히 다르게 새로 쓰기'), '겹친 후보는 새로 쓰게 지시');
+  assert.equal(calls.polish.length, 0, '2026-12-17: 다듬기(polish) 없이 작성 1회로 끝낸다');
+  assert.ok(p1.includes('[방금 만든 초안 — 다시 만들기이므로'), '겹침 회피는 작성 지시문에서 한다');
 
   assert.ok(d.post_text.startsWith('현관에서 신발 찾느라 매일 늦는 집'), `직전과 겹치는 최고점 후보가 아니라 새 후보가 1순위: ${d.generated_text}`);
   const overlapCand = d.candidates.find((c) => c.text === cand1);

@@ -55,7 +55,7 @@ const STYLES = {
  * 2026-12-16 2차: 후보 3개 중 1개는 반드시 지인·전문가 접점형("○○집 갔더니"·"○○ 전문가 지인 집에 갔더니").
  */
 const AUTO_ANGLES = [
-  { id: '인물 썰', how: '주변 사람 한 명(친구·지인·그 분야 전문가 지인)의 집이나 그 사람이 쓰는 장면에서 시작해 — "○○집 갔더니 ~", "○○ 전문가 지인 집에 갔더니 ~" — 그 사람이 이 상품을 쓰거나 잘 아는 이유·발견으로 이어 가기' },
+  { id: '인물 썰', how: '지인 집·집들이 방문 경험담 — "인테리어하는 친구 집들이 갔는데"·"ㅇㅇ네 집에 갔더니"·"요리 잘하는 지인네 놀러 갔다가"로 시작해, 거기서 본 의외의 풍경 → 정체·이유 + 현타·억울·은닉템 도발 → 우리 집은 왜 이러나·나만 몰랐나 같은 질투·구매 충동으로 잇기("○○ 전문가 지인 집에 갔더니 ~"도 같은 형식)' },
   { id: '생활 공감', how: '이 물건을 쓸 사람이라면 누구나 겪는 불편·상황을 1인칭 공감으로 먼저 던지고 해결로 이어 가기' },
   { id: '반전·어그로', how: '편견 깨짐·억울·손해·반전 스펙·질투처럼 첫 줄에서 스크롤을 멈추게 하는 어그로로 시작해 확인된 특징으로 반전 주기' },
   { id: '발견·고민해결', how: '이런 게 있었네·이걸로 정함처럼 고민이 풀린 발견의 순간을 보여 주기' },
@@ -63,7 +63,7 @@ const AUTO_ANGLES = [
 function autoAnglePrompt({ actuallyUsed = false, avoid = [], count = CANDIDATES } = {}) {
   return [
     '[각도 자동 선택 — AI가 상품·트렌드에 맞춰 스스로 판단]',
-    `후보 ${count}개는 아래 각도 중 이 상품의 특성·잘 맞는 사람·위 최신 트렌드에 가장 어울리는 것을 AI가 직접 골라 서로 다르게 배분하되, 필요하면 한 후보 안에서 자연스럽게 섞어도 돼요(예: 생활 공감으로 시작해 반전·어그로로 꺾기). 다만 후보 1번은 반드시 '인물 썰'로 — "○○집 갔더니 ~", "○○ 전문가 지인 집에 갔더니 ~"처럼 그 물건을 잘 알거나 실제로 쓰는 사람·집에서 접한 장면으로 시작하고, ${Math.min(count, 3)}개가 같은 각도로 겹치지 않게 해요${count > 3 ? `(나머지 ${count - 3}개는 이미 쓴 각도를 다른 장면·인물로 다시)` : ''}.`,
+    `후보 ${count}개는 아래 각도 중 이 상품의 특성·잘 맞는 사람·위 최신 트렌드에 가장 어울리는 것을 AI가 직접 골라 서로 다르게 배분하되, 필요하면 한 후보 안에서 자연스럽게 섞어도 돼요(예: 생활 공감으로 시작해 반전·어그로로 꺾기). 다만 후보 1번은 반드시 '인물 썰'로 — "인테리어하는 친구 집들이 갔는데"·"ㅇㅇ네 집에 갔더니"·"○○ 전문가 지인 집에 갔더니 ~"처럼 그 사람 집에 가서 본 장면으로 시작해 ①방문 상황 ②의외의 풍경 ③정체·이유 + 현타·억울 ④질투·구매 충동 순서 4줄로 쓰고, ${Math.min(count, 3)}개가 같은 각도로 겹치지 않게 해요${count > 3 ? `(나머지 ${count - 3}개는 이미 쓴 각도를 다른 장면·인물로 다시)` : ''}.`,
     ...AUTO_ANGLES.map((a) => `- ${a.id}: ${a.how}`),
     '- angle 에 고른 각도 이름을 적기(섞었으면 주 각도).',
     actuallyUsed ? '' : '- 어떤 각도든 내가 그 물건을 사서 써 봤다고는 쓰지 않아요(공정위). 지인 집·지인이 쓰는 장면으로 시작하는 건 좋고("○○집 갔더니"·"○○ 전문가 지인 집에 갔더니"), "써보니"·"샀더니" 같은 내 사용 경험은 지어내지 말고 발견·고민 해결·앞으로의 일("~할 듯")로 쓰기.',
@@ -478,6 +478,18 @@ function reviewLines(text) {
   });
   return out;
 }
+/**
+ * 남의 집·집들이 방문 목격담 줄인가 (2026-12-17 사용자 지시).
+ * "인테리어하는 친구 집들이 갔는데"·"ㅇㅇ네 집에 갔더니"·"사촌 집 냉장고를 열어 보니까"처럼 남의 집에서 본 장면은
+ * 내가 사서 써 본 체험담이 아니므로 허위 체험담(공정위 위반)이 아니다 — 절대 fail 로 잡지 않는다.
+ * 다만 그 줄에 내가(내가·나는·나도·제가·저도) 사고 썼다는 말이 섞이거나, 내 집에 손님이 왔다는 식이면 그대로 검사한다.
+ */
+/**
+ * 남의 집·집들이 방문 목격담은 허위 체험담이 아니다 (2026-12-17 사용자 지시).
+ * "인테리어하는 친구 집들이 갔는데"·"ㅇㅇ네 집에 갔더니"·"사촌 집 냉장고를 열어 보니까"처럼 남의 집에서 본 장면은
+ * 내가 사서 써 본 체험담이 아니라서 아래 구매·사용 패턴에 걸리지 않는다(그대로 통과).
+ * 계속 막는 것은 내가 산 것처럼 쓰는 말("샀는데"·"써 보니"·"~해 줬더니")과 내 집에 손님이 왔다는 식("집들이 왔/온")이다.
+ */
 function findFakeReview(text, { attributed = false } = {}) {
   const at = attributed ? reviewLines(text) : new Set();
   const lines = String(text || '').split('\n').filter((l, i) => !at.has(i));
@@ -802,7 +814,10 @@ const PREV_OVERLAP = 0.45; // 바로 전 초안과 이만큼 겹치면 다시 �
 const PROBE_LEFT_KRW = 150; // 운영 점검 1회 글 작성 여유분 (작성·다듬기·심사 약 50원)
 const RUBRIC = { hook: 20, natural: 35, relevance: 15, click: 15, fresh: 10, trend: 5 };
 // 후보를 바로 빼는 문제 (점수와 상관없이)
-const FATAL = new Set(['POST_SHAPE_LINES', 'POST_SHAPE_LENGTH', 'AI_HEARSAY', 'COMMENT_BAIT', 'AI_COPY', 'AI_PHRASE', 'AI_TONE', 'FAKE_REVIEW_RISK', 'DUP_OWN', 'DUP_CANDIDATE', 'AI_REPEAT_FRAME', 'FOREIGN_PLATFORM']);
+// 2026-12-17 사용자 지시: 자잘한 금지·감점 규칙을 대폭 덜어 내고 핵심 가드만 탈락시킨다.
+// 남기는 것 — 모양(줄 수·글자 수), 베끼기, 허위 체험담(공정위), 해외 플랫폼 이름, 최근 글·후보 중복.
+// 전해 들은 말투·말투 섞임·광고투·댓글 유도 같은 표현 규칙은 탈락이 아니라 순위 감점(soft)으로만 둔다 — 톤을 풀고 센스를 살리기 위해.
+const FATAL = new Set(['POST_SHAPE_LINES', 'POST_SHAPE_LENGTH', 'AI_COPY', 'AI_PHRASE', 'FAKE_REVIEW_RISK', 'FOREIGN_PLATFORM', 'DUP_OWN', 'DUP_CANDIDATE']);
 /**
  * 음슴체(~함·~임·~됨·~음·~짐) 끝맺음 검사 (2026-12-16): 최근 스레드 인기 글 분석에서 음슴체 도배가 부자연스러워
  * 한 글에 2줄 이상이면 경고(UMS_OVERUSE) + 순위 감점, 3줄 이상이면 더 강하게 감점한다.
@@ -987,8 +1002,8 @@ async function polish(ownerId, provider, { cands, shape, tone, actuallyUsed, rev
     ...(prevBodies.length && freshIdx.length ? [`- [다시 만들기 — 겹친 후보 새로 쓰기] ${freshIdx.map((i) => `${i + 1}번`).join(', ')} 후보는 방금 만든 초안과 겹쳐요. 이 후보만은 장면·인물·첫 줄·끝맺음을 직전과 완전히 다르게 새로 쓰기(표현만 바꾸지 말 것). 직전 첫 줄·끝맺음: ${prevBodies.slice(0, 4).map((b) => `"${bodyLines(b)[0] || ''}" / "${hooks.closingLine(b)}"`).join(' · ')}`] : []),
     '- 상품 설명서 말(스펙·소재·규격 용어)을 그대로 끼워 넣은 곳 → 평소에 쓰는 말로(예: 월넛 액자 → 나무 액자)',
     '- 같은 말끝("~잖아요"·"~해요"·"~네요" 등)이 연달아 반복되거나 "~잖아요"가 두 번 이상 나오는 곳 → 한쪽을 다른 말투로 바꾸기("~잖아요"는 글 전체 한 번 이하). "~만들어 주는 제품이에요"·"~사용할 수 있어요" 같은 상품 설명서·안내문 말투 → 사람이 말하듯 담백하게',
-    '- 줄마다 어미가 제각각 튀거나(~거야? / ~거네 / ~생기겠지 / ~아님?) 4줄이 따로 노는 독립 문장으로 쌓인 곳 → 한 사람이 이어 말하듯 앞 줄을 받아 다음 줄로 연결어("~는데"·"~더니"·"근데"·"막상 보니까")나 한 호흡으로 부드럽게 넘어가게(장면·인물·입장·첫 줄 후킹은 그대로)',
-    '- "~거든요 / ~보여요 / ~들어와요 / ~몰라요"처럼 매 줄 -요로 뚝뚝 끊기는 설명조 → 1~2줄을 한 호흡으로 잇고, 문체(반말/해요체)는 그대로 둔 채 문어체 접속사("그런데"·"따라서")는 구어체("근데"·"그래서인지")로, 밋밋한 추측·설명형 종결("~해 보여요"·"~몰라요"·"~모르겠어요")은 실제로 겪거나 본 반응("~더라"·"~더라고요"·"~잖아")으로',
+    '- 길게 늘어진 설명문·보고서 말투("~거든요 / ~다니까 / ~더라고요"로 이어 붙인 긴 문장, 매 줄 -요로 뚝뚝 끊기는 설명조) → 짧은 문장 두 개로 끊어 치게. 문장을 이으려고 길게 만들지 말고, 끊어도 말이 통하면 끊기',
+    '- 문장이 앞뒤로 이어지게: 앞 줄에서 던진 말을 다음 줄이 받으면 좋아요(~는데·~더니·~근데·막상 보니까). 단 이음말을 넣으려 문장을 늘리지 않기',
     '- 어미를 줄마다 억지로 바꾸지 않기: 앞 줄과 같은 어미가 이어져도 한 사람이 말하듯 자연스러우면 그대로',
     '- 한 글에 ~함·~임·~됨 같은 음슴체가 2줄 이상 겹치면 자연스러운 구어체(~더라·~거든·~더라고요·~네)로 바꿀 것',
     '- 도우인·샤오홍슈·타오바오·웨이보·티몰·핀둬둬 같은 해외 플랫폼 이름은 본문과 첫 댓글에 절대 쓰지 말고 빼기',
@@ -996,6 +1011,7 @@ async function polish(ownerId, provider, { cands, shape, tone, actuallyUsed, rev
     '- 전해 들은 말투("~있대요"·"~하대요"·"~다더라"·"~래") → 직접 보고 말하듯("~보니까"·"~더라"·"~더라고"·"보자마자")',
     ...(autoPersona ? ['- AI 완전자동 후보는 후보별 지정 문체(1번 수다 반말체·2번 친근한 해요체·3번 감탄·반문 반말체)를 그대로 유지하고, 한 후보 안에서 반말과 해요체를 섞지 말 것(후보마다 문체가 달라도 정상). 첫 댓글도 본문과 같은 문체로'] : []),
     '- 첫 줄의 후킹·어그로(반전·질투·억울함·도발 질문)와 마지막 줄의 강한 한 방은 얌전하게 깎지 말고 그대로 살리거나 더 날카로운 구어체로. 첫 줄을 인사·배경 설명·상품 소개로 바꾸지 않기',
+    '- 지인 집·집들이 방문담("인테리어하는 친구 집들이 갔는데"·"ㅇㅇ네 집에 갔더니")은 그대로 살리기 — 길고 반듯한 설명문으로 바꾸거나 인물을 빼지 않기',
     '- 밋밋한 설명조·모범생 말투("~아쉽더라고요"·"~좋더라고요"·"~고민돼요"·"~괜찮은 것 같아요") → 도발·반문·현타·비교("이거 보니까 내 ○○이 창피해짐"·"솔직히 이 돈 아깝지 않음?"·"다들 알고 있었어?")로 더 세게. 사실이면 세게 쓸수록 좋아요',
     '- 첫 줄이 "○○집 갔더니 ~가 있더라"처럼 사건만 중계하고 끝나면(어그로 없이) → 인물·장면은 그대로 두고 그 장면에 편견 깨짐·억울·손해·반전·질투 중 하나를 더 세게. "○○집 갔더니"·"○○ 전문가 지인 집에 갔더니" 같은 지인·전문가 접점 시작은 그대로 살리기',
     ...(keyWords.length ? [] : [`- 기숙사·원룸·오피스텔·자취·신혼·1인 가구·육아·엄마·아빠·남편·아내·시어머니·20대~60대·직장인·학생·남자·여자 같은 작성자 특징이나 타겟 단어로 특정 사람만의 이야기가 된 곳 → 누구나 겪는 상황 말로(예: "자취방" → "좁은 공간", "육아맘" → "아이 챙기느라 바쁜 때", "30대 직장인" → "출근 준비할 때")`]),
@@ -1053,7 +1069,7 @@ async function fixCommentLines(ownerId, provider, { items = [], tone = '', actua
   ].filter((x) => x !== null && x !== undefined && x !== false).join('\n');
   const system = '당신은 Threads 댓글을 쓰는 사람입니다. 본문과 이어지는 짧은 한 줄을, 직접 보고 말하듯 씁니다.';
   const r = provider === 'claude'
-    ? await claude.generateJSON({ ownerId, system, prompt, schema: polishSchema('claude') })
+    ? await claude.generateJSON({ ownerId, system, prompt, schema: polishSchema('claude'), model: judgeModelId() })
     : await gemini.generateJSON({ ownerId, parts: [{ text: prompt }], system, temperature: 0.3, schema: polishSchema('gemini') });
   const cost = provider === 'claude' ? { krw: r.cost_krw || 0, status: 'actual_usage', provider: 'anthropic' } : { krw: settings.getSection('budget').gemini_call_krw || 0, status: 'estimated', provider: 'gemini' };
   const byN = new Map((Array.isArray(r.json?.items) ? r.json.items : []).map((x) => [Number(x?.n), String(x?.text || '').split('\n')[0].trim()]));
@@ -1089,12 +1105,27 @@ function topUpFeedback({ round = 2, need = 2, passing = [], all = [] } = {}) {
   ].filter(Boolean).concat(['']);
 }
 
+/**
+ * 집들이·지인 집 방문담 보충 지시문 (2026-12-17 사용자 지시: 후보 3개 중 꼭 하나는 "ㅇㅇ네 집에 갔더니"·"인테리어하는 친구 집들이 갔는데" 형식).
+ * 1차 후보에 이 형식이 하나도 없을 때 한 번 더 써서 반드시 넣는다.
+ */
+function houseVisitFeedback() {
+  return [
+    '[이번 보충은 지인 집·집들이 방문 경험담만] 앞 후보에 이 형식이 하나도 없어서 한 번 더 씁니다. 아래 공식대로 2개를 쓰고, 첫 번째를 후보 1번으로.',
+    ...hooks.HOUSE_VISIT_PROMPT,
+    '- 앞 후보와 첫 줄·인물·장면·끝맺음이 겹치지 않게. 내용은 위 [특징]·[잘 맞는 사람] 안에서만.',
+    '- 첫 댓글(comment)도 본문과 같은 문체로, 본문 장면을 이어받아 링크를 누르고 싶게.',
+  ].concat(['']);
+}
+
 /** 심사 모델 (사용자 승인 2026-12-11): 자연스러움을 제대로 가려내도록 Claude 우선, 미연결이면 Gemini */
 function pickJudge(ownerId) {
   if (claude.configured(ownerId)) return 'claude';
   if (require('../credentials').resolve(ownerId, 'gemini', { required: false })) return 'gemini';
   return null;
 }
+/** 심사·첫 댓글 줄 보완 모델 (2026-12-17 사용자 지시: 작성은 Sonnet, 심사·보완은 경량 Haiku로 비용 절감) */
+const judgeModelId = () => settings.getSection('models').claude_judge_model || 'claude-haiku-5-5';
 const JUDGE_SCORE_KEYS = Object.keys(RUBRIC);
 function judgeSchema(kind) {
   if (kind === 'claude') {
@@ -1123,21 +1154,23 @@ async function judge(ownerId, provider, { posts, comments, facts, tone, actually
     autoPersona ? '[말투 설정] AI 완전자동 — 후보별 문체 TOP 3 순서(후보 1번 인물 썰+수다 반말체 ~거든·~더라·~잖아·~야 / 후보 2번 친근한 해요체 ~더라고요·~거든요·~에요·~인가요? / 후보 3번 감탄·반문 반말체 ~네·~구나·~아님?·~지)를 존중한다. 후보끼리 문체가 달라도 정상이고 고정 말투와 다른 게 흠이 아니며, 한 글 안에서 한 문체로 끝까지 일관되는지와 첫 댓글이 짝 본문의 문체와 맞는지만 본다.' : `[말투 설정] ${tone}`,
     `[작성자 실사용] ${actuallyUsed ? '써 봄(작성자가 실제로 써 봤다고 체크함 — 1인칭 사용 경험은 정상이고 탈락 사유가 아님)' : '써 보지 않음(사용 경험을 지어내면 탈락. 보자마자 반응·고민 해결로 쓴 글이 정상)'}`,
     insight?.summary ? `[요즘 반응 좋은 글의 공통점] ${insight.summary}` : '',
-    story && !autoAngle ? '[이번 글은 주변 사람 이야기로 시작하는 형식 — 요즘 잘 되는 "○○집 갔더니 ~"·"○○ 전문가 지인 집에 갔더니 ~"] 첫 줄에 인물과 그 집·그 사람이 쓰는 장면이 나오고 거기에 어그로가 실렸는지, 인물·상황이 나이·성별·주거형태·직업을 드러내지 않는 보편적인지, 인물이 상품 설명을 대신 읽어 주는 사람처럼 억지스럽지 않은지, 모바일에서 3~4줄(최대 4줄)로 호흡이 잘 끊기는지 본다. 인물이 어색하거나 설명 대리인 같으면 natural 20점 이하.' : '',
+    story && !autoAngle ? '[이번 글은 주변 사람 이야기로 시작하는 형식 — 요즘 잘 되는 "인테리어하는 친구 집들이 갔는데"·"ㅇㅇ네 집에 갔더니"·"○○ 전문가 지인 집에 갔더니 ~"] 첫 줄에 인물과 그 집·그 사람이 쓰는 장면이 나오고 거기에 어그로가 실렸는지, 인물·상황이 나이·성별·주거형태·직업을 드러내지 않는 보편적인지, 인물이 상품 설명을 대신 읽어 주는 사람처럼 억지스럽지 않은지, 모바일에서 3~4줄(최대 4줄)로 호흡이 잘 끊기는지 본다. 인물이 어색하거나 설명 대리인 같으면 natural 20점 이하(집들이·지인 집 방문담을 썼다는 이유로 깎거나 fail 하지는 않기).' : '',
+    autoAngle ? '[이번 글은 각도 자동 선택 형식] 후보마다 고른 각도(인물 썰·생활 공감·반전·어그로·발견·고민해결)에 맞게 썼는지, 후보 3개 중 1개(후보 1번)가 지인 집·집들이 방문 경험담("인테리어하는 친구 집들이 갔는데"·"ㅇㅇ네 집에 갔더니"·"○○ 전문가 지인 집에 갔더니 ~")인지, 인물·장면이 상품 설명 대리인처럼 억지스럽지 않은지, 모바일에서 3~4줄(최대 4줄)로 호흡이 잘 끊기는지 본다. 각도와 겹치거나 억지스러우면 natural 20점 이하(집들이·지인 집 방문담을 썼다는 이유로 깎거나 fail 하지는 않기).' : '',
     autoAngle ? '[이번 글은 각도 자동 선택 형식] 후보마다 고른 각도(인물 썰·생활 공감·반전·어그로·발견·고민해결)에 맞게 썼는지, 후보 3개 중 1개 이상이 지인·전문가 접점형("○○집 갔더니 ~"·"○○ 전문가 지인 집에 갔더니 ~")인지, 인물·장면이 상품 설명 대리인처럼 억지스럽지 않은지, 모바일에서 3~4줄(최대 4줄)로 호흡이 잘 끊기는지 본다. 각도와 맞지 않거나 억지스러우면 natural 20점 이하.' : '',
     `[자연스러운 글 예 — ${story ? '인물 장면 → 궁금해진 점 → 이거 → 반응 한마디' : '상황 → 불편 → 이거 → 반응 한마디'}가 말하듯 이어짐] ${good.map((e) => `"${e.replace(/\n/g, ' ⏎ ')}"`).join(' / ')}`,
     '',
     '[본문 채점 기준]',
-    `- natural (0~${RUBRIC.natural}): 친구한테 말하듯 사람이 쓴 글인가, ${autoPersona ? '이 상품·타깃에 어울리는 화자·말투로 한 글 안에서 일관되게 썼는가' : '말투 설정과 맞는가'}. 아래 중 하나라도 있으면 20점 이하 — 상품 설명서 말(스펙·소재 용어)을 그대로 끼워 넣음 · 첫 줄을 틀에 억지로 맞춤 · 같은 말끝(특히 "~잖아요")을 연달아 반복하거나 "~잖아요"가 두 번 이상 나옴 · 지난 일(써 본 일)과 추측("~할 듯")이 섞임 · 이유 없는 ㅋㅋ·ㅠㅠ·이모지 · 예시 문장을 흉내 냄 · 앞뒤 줄이 안 이어짐 · 광고투·번역투·AI 상투어 · 전해 들은 말투("~있대요"·"~하대요"·"~다더라") · 음슴체(~함·~임·~됨)가 2줄 이상 겹침 · 도우인·샤오홍슈·타오바오·웨이보·티몰·핀둬둬 같은 해외 플랫폼 이름을 씀 · 기숙사·원룸·자취·신혼·육아·엄마·아빠·남편·아내·시어머니·20대~60대·직장인·학생·남자·여자 같은 작성자 특징·타겟 단어로 특정 사람만의 이야기가 됨${facts.keyPoints ? '(사용자가 강조 포인트에 직접 적은 말은 예외)' : ''}`,
-    `- natural — 문장 연결(엄격히): 매 줄이 앞 문장을 받지 않고 독립 문장 3~4개를 세로로 쌓은 것처럼 뚝뚝 끊기거나, 줄마다 서로 다른 어미(~거야? / ~거네 / ~생기겠지 / ~아님? 또는 ~거든요 / ~보여요 / ~들어와요 / ~몰라요)를 기계적으로 돌려 쓴 AI 나열투, "그런데 ~보여요" 같은 설명문 연결이면 natural 20점 이하(로봇 같아도 fail 은 아니지만 점수를 크게 낮춰 순위에서 밀리게). 반대로 앞 줄의 말을 받아(~는데·~더니·~길래·근데·막상 보니까) 다음 줄로 호흡이 자연스럽게 이어지고, 소리 내 읽었을 때 실제 사람이 쓴 스레드 글 같으면 30~35점.`,
+    `- natural (0~${RUBRIC.natural}): 친구한테 말하듯 사람이 쓴 글인가, ${autoPersona ? '이 상품·타깃에 어울리는 화자·말투로 한 글 안에서 일관되게 썼는가' : '말투 설정과 맞는가'}, 문장 센스가 있는가. 상품 설명서 말을 그대로 끼워 넣거나 AI 상투어·번역투로 읽히면 20점 이하. 어미·말버릇·줄 길이는 개성으로 보고 깎지 않는다.`,
+    '- 타겟 가드: 기숙사·원룸·자취·신혼·육아·엄마·아빠·남편·아내·20대~60대·직장인·학생·남자·여자 같은 작성자 특징·타겟 단어로 특정 사람만의 이야기가 되면 natural 20점 이하(사용자가 강조 포인트에 적은 말은 예외).',
+    `- natural — 리듬·센스: 짧고 톡 쏘는 구어체로 첫 줄에서 멈추고 끝까지 읽히는가. 길게 늘어진 설명조·보고서 말투면 20점 이하, 톡톡 끊기며 센스 있으면 30~35점.`,
     `- hook (0~${RUBRIC.hook}): 첫 줄만 읽고도 멈추는가. 설명보다 감정·불편·궁금증·반응·어그로가 먼저인가. "○○집 갔더니 ~"·"○○ 전문가 지인 집에 갔더니 ~" 같은 지인·전문가 접점은 좋은 시작이니(그 장면에 어그로가 실리면 높게), 사건만 중계하고 끝나거나 어그로가 없으면 hook 10점 이하`,
     '- hook 어그로 강도: 현타·비교("집에 쌓아 둔 ○○ 민망해졌잖아"·"몇십만 원짜리 왜 샀는지 현타 오네")·지출 저격·반문("솔직히 이 돈 아깝지 않음?"·"이 가격이면 반칙 아니냐고"·"나만 이제 알았지 다들 알고 있었어?")·은닉템 도발("이걸 자기들만 알고 숨겨두고 쓰고 있었음?")이 사실 안에서 세게 실리면 18~20점. 반대로 밋밋한 설명조·모범생 말투("~아쉽더라고요"·"~좋더라고요"·"~고민돼요"·"~괜찮은 것 같아요")로 시작하면 어그로가 없는 것으로 보고 hook 10점 이하.',
-    ...(autoAngle ? [`- 후보 3개에 지인·전문가 접점형("○○집 갔더니 ~"·"○○ 전문가 지인 집에 갔더니 ~")이 하나도 없으면 hook 을 모두 12점 이하`] : []),
+    ...(autoAngle ? [`- 후보 3개에 지인 집·집들이 방문담("인테리어하는 친구 집들이 갔는데"·"ㅇㅇ네 집에 갔더니")이 하나도 없으면 hook 을 모두 12점 이하. 반대로 방문담은 좋은 시작이니(거기에 어그로가 실리면 높게) 목격담이라는 이유로 fail·감점하지 않기.`] : []),
     `- relevance (0~${RUBRIC.relevance}): 이 상품의 확인된 특징·쓰는 상황과 정확히 맞는가`,
     `- click (0~${RUBRIC.click}): 끝까지 읽고 이 물건을 더 알아보고 싶어지는가${closing ? ' · 마지막 줄이 클로징 후킹인가: 갖고 싶거나 어디서 살 수 있는지 궁금해지고 댓글·공유를 부르는 한 줄(소유욕·뒤늦은 발견·사회적 비교·불편함 해소·감탄과 반전·자기합리화·궁금증)이어야 하고, 단순 감상·상황 설명·특징 요약으로 끝나면 click 6점 이하, "~할 걸 그랬다"·"~달라질 텐데" 같은 맥 빠진 아쉬움·가정으로 끝나도 click 6점 이하, 앞 줄 장면과 안 이어지면 natural 20점 이하' : ''}`,
     `- fresh (0~${RUBRIC.fresh}): 흔한 쇼핑 글·다른 후보와 다른 장면과 표현인가`,
     `- trend (0~${RUBRIC.trend}): 요즘 반응 좋은 글의 말투·전개와 맞는가`,
-    `- fail: 다음 중 하나면 이유를 짧게, 아니면 빈 문자열 — ${actuallyUsed ? '' : '써 보지 않았는데 내가 사서 써 본 경험을 지어냄("샀는데"·"써보니"·"~해 줬더니"), '}확인된 특징에 없는 작동 원리·구조·수치·효과를 지어낸 단정(예: 커피머신 "밑에서 커피가 올라온다"처럼 확인 안 된 작동 묘사), 확인되지 않은 효능·성능 단정, 가격·할인 단정, 확인된 특징과 다른 내용, 근거 없는 화제성(특정 사람들이 실제로 쓴다·난리 났다)·판매처(특정 매장에서 판다) 단정. 강한 어그로·반문·현타·비교 표현("왜 샀는지 현타 오네"·"이 돈 아깝지 않음?"·"다들 알고 있었어?")은 사실이면 탈락·감점 사유가 아니니 fail 로 쓰지 않기(과했다는 이유로 깎지 않기)${closing ? ', 마지막 줄의 광고성 말·구매 강요("꼭 사"·"사세요")·근거 없는 과장' : ''}`,
+    `- fail: 아래 중 하나일 때만 이유를 짧게, 아니면 빈 문자열 — ${actuallyUsed ? '' : '써 보지 않았는데 내가 사서 써 본 경험을 지어냄("샀는데"·"써보니"·"~해 줬더니"), '}확인된 특징에 없는 작동 원리·구조·수치·효과를 지어낸 단정(예: 커피머신 "밑에서 커피가 올라온다"처럼 확인 안 된 작동 묘사)·확인되지 않은 효능·가격 단정, 확인된 특징과 다른 내용, 근거 없는 화제성(특정 사람들이 실제로 쓴다·난리 났다)·판매처 단정. 그 밖의 표현·말투·어미·문장 길이·어그로 강도는 fail 사유가 아니에요 — 강한 어그로·반문·현타·비교("왜 샀는지 현타 오네"·"이 돈 아깝지 않음?"·"다들 알고 있었어?")는 사실이면 세게 쓸수록 좋고, 과했다는 이유로 깎지 않기. 지인 집·집들이 방문 목격담도 이 글의 형식이라 fail 아님.`,
     '- note: 가장 아쉬운 점 20자 이내',
     '',
     `[첫 댓글 첫 줄 채점] score 0~100: 본문을 읽은 사람이 아래 링크를 눌러 보고 싶어지는가 + 자연스러움 + 정확함. 짝이 되는 본문(괄호 안 번호)의 인물·장면·물건을 이어받아 한 글처럼 읽히면 높게, 본문과 따로 놀거나 다른 이야기를 새로 꺼내면 60점 이하. "그 ○○ 여기 있어(요)"처럼 물건만 가리키는 밋밋한 안내문(후킹·어그로 없음)은 55점 이하, 본문의 인물·장면·감정(현타·억울·궁금증·도발)을 이어받아 링크를 안 눌러 보고는 못 배기게 만든 줄(가격·스펙 반문·은닉템 도발·현타·찜 고백)은 85~100점. 짝이 되는 본문과 말투(반말/해요체)가 다르면 반드시 fail 에 "본문과 댓글 말투 불일치"를 적고 score 40점 이하, 도우인·샤오홍슈·타오바오·웨이보·티몰·핀둬둬 같은 해외 플랫폼 이름을 쓰면 40점 이하(사용자가 강조 포인트에 직접 적은 말은 예외). 특히 짝이 되는 본문과 다른 인물·관계·장소를 지어내면(예: 본문은 "옆집 사는 사람"인데 댓글은 다른 사람 집) fail 에 "본문과 다른 인물·장면"을 적어 반드시 탈락시키세요. fail 은 위와 같은 기준${actuallyUsed ? '' : '(안 써 본 글인데 내가 사서 썼다거나 써 봤다("샀는데"·"써 보니")고 하면 fail. 본문의 지인 집·지인이 쓰는 장면을 이어받는 건 이 글의 형식이라 정상)'}.`,
@@ -1153,7 +1186,7 @@ async function judge(ownerId, provider, { posts, comments, facts, tone, actually
     const r = await gemini.generateJSON({ ownerId, parts: [{ text: prompt }], system, temperature: 0, schema: judgeSchema('gemini') });
     return { json: r.json, model: r.model, cost: { krw: settings.getSection('budget').gemini_call_krw || 0, status: 'estimated', provider: 'gemini' } };
   }
-  const r = await claude.generateJSON({ ownerId, system, prompt, schema: judgeSchema('claude') });
+  const r = await claude.generateJSON({ ownerId, system, prompt, schema: judgeSchema('claude'), model: judgeModelId() });
   return { json: r.json, model: r.model, cost: { krw: r.cost_krw || 0, status: 'actual_usage', provider: 'anthropic' } };
 }
 /** 심사 결과 → 후보별 점수 (항목별 상한으로 자르고 합계는 서버가) */
@@ -1311,19 +1344,19 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
     '',
     '[쓰는 순서]',
     ...(autoAngle ? [
-      `1. 후보 1번은 반드시 지인·전문가 접점형: "○○집 갔더니 ~", "○○ 전문가 지인 집에 갔더니 ~"처럼 그 물건을 잘 알거나 실제로 쓰는 사람·집에서 접한 장면으로 시작(angle 은 '인물 썰', 나이·성별·주거형태를 한정하지 않는 사람).`,
+      `1. 후보 1번은 반드시 지인·전문가 접점형이자 지인 집·집들이 방문 경험담: "인테리어하는 친구 집들이 갔는데"·"ㅇㅇ네 집에 갔더니"·"○○ 전문가 지인 집에 갔더니"처럼 그 사람 집에서 본 장면으로 시작(angle 은 '인물 썰', 아래 [지인 집·집들이 방문 경험담] 공식대로 4줄, 나이·성별·주거형태를 한정하지 않는 사람).`,
       `2. 후보 2번부터 위 4가지 각도 중 이 상품과 최신 흐름에 가장 잘 맞는 것을 골라 서로 다르게. 후보마다 각도(angle)와 장면(scene) 정하기.`,
       `3. 첫 줄은 그 각도의 장면에서 제일 답답하거나 웃기거나 놀란 순간·어그로를 짧은 한마디로(제품 이름·배경 설명으로 시작하지 않기). 이어서 궁금해진 점 → 이거 → ${closing ? '마지막 줄은 클로징 후킹(아래 [마지막 줄] 규칙)으로 댓글·공유·구매 충동을 부르는 한 방' : '반응 한마디'}. 특징은 장면 안에서 자연스럽게.`,
       '4. 모바일 스레드에서 한눈에 보이게 3~4줄: 한 줄은 한 호흡, 문장·구절이 끝나는 곳에서 줄바꾸기(문장 중간에서 끊지 않기).',
       '5. 소리 내 읽어 보고 어색한 단어·억지로 끼운 말·이유 없는 ㅋㅋ·ㅠㅠ는 빼기.',
     ] : useStory ? [
-      `1. 후보 1번은 반드시 지인·전문가 접점형: "○○집 갔더니 ~", "○○ 전문가 지인 집에 갔더니 ~"처럼 그 물건을 잘 알거나 실제로 쓰는 사람·집에서 접한 장면으로 시작.`,
+      `1. 후보 1번은 반드시 지인·전문가 접점형이자 지인 집·집들이 방문 경험담: "○○집 갔더니"·"인테리어하는 친구 집들이 갔는데"·"ㅇㅇ네 집에 갔더니"·"○○ 전문가 지인 집에 갔더니"처럼 그 사람 집에서 본 장면으로 시작(아래 [지인 집·집들이 방문 경험담] 공식대로 4줄).`,
       `2. 후보 2번부터도 인물과 장면부터 정하기(scene): 작성자 주변 사람 중 이 상품이 어울리는 사람 한 명 + 그 사람과의 일상 한 장면. ${count}개는 서로 다른 사람으로.`,
       `3. 첫 줄은 그 인물이 나오는 장면 한 줄(제품 이름보다 사람이 먼저)에 편견 깨짐·억울·손해·반전·질투 중 하나를 꽂고, 이어서 궁금해진 점 → 이거 → ${closing ? '마지막 줄은 클로징 후킹(아래 [마지막 줄] 규칙)으로 댓글·공유·구매 충동을 부르는 한 방' : '반응 한마디'}. 특징은 장면 안에서 자연스럽게.`,
       '4. 모바일 스레드에서 한눈에 보이게 3~4줄: 한 줄은 한 호흡, 문장·구절이 끝나는 곳에서 줄바꾸기(문장 중간에서 끊지 않기).',
       '5. 소리 내 읽어 보고 어색한 단어·억지로 끼운 말·이유 없는 ㅋㅋ·ㅠㅠ는 빼기.',
     ] : [
-      `1. 후보 1번은 반드시 지인·전문가 접점형: "○○집 갔더니 ~", "○○ 전문가 지인 집에 갔더니 ~"처럼 그 물건을 잘 아는 사람·집에서 접한 장면으로 시작.`,
+      `1. 후보 1번은 반드시 지인·전문가 접점형이자 지인 집·집들이 방문 경험담: "○○집 갔더니"·"ㅇㅇ네 집에 갔더니"·"인테리어하는 친구 집들이 갔는데"·"○○ 전문가 지인 집에 갔더니"처럼 그 사람 집에서 본 장면으로 시작.`,
       `2. 후보 2번부터는 장면부터 정하기(scene): 이 물건이 필요한 사람이 언제, 어디서, 무엇 때문에 답답한지. ${count}개는 서로 다른 장면으로.`,
       '3. 첫 줄은 그 장면에서 제일 답답하거나 웃기거나 놀란 순간을 짧은 한마디로(배경 설명으로 시작하지 않기). 스크롤하다 멈추게.',
       `4. 나머지는 친구한테 말하듯: 불편 → 이거 → ${closing ? '마지막 줄은 클로징 후킹(아래 [마지막 줄] 규칙)으로 댓글·공유·구매 충동을 부르는 한 방' : '반응 한마디'}. 특징은 장면 안에서 자연스럽게.`,
@@ -1331,8 +1364,8 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
     ]),
     ...(pp.auto ? [
       '[후보별 문체 — AI 완전자동, TOP 3 순서 고정]',
-      '- 후보 1번: 인물 썰(지인·전문가 접점형) + 1위 수다 반말체(~거든·~더라·~잖아·~야·~있어?)',
-      '- 후보 2번: 2위 친근한 해요체(~더라고요·~거든요·~에요·~인가요? — "~사용할 수 있어요" 같은 설명서투 금지)',
+      '- 후보 1번: 인물 썰(지인 집·집들이 방문 경험담, "인테리어하는 친구 집들이 갔는데") + 1위 수다 반말체(~거든·~더라·~잖아·~야·~있어?)',
+      '- 후보 2번: 2위 친근한 해요체 — 길게 늘어진 "~알았거든요·~다르더라고요·~건가요?"식 설명조 금지. "아직도 이거 모르고 돈만 쓰고 계셨어요?"·"저도 방금 알았는데요"처럼 짧은 반문·충격·공감으로 톡 쏘게("~사용할 수 있어요" 같은 설명서투 금지)',
       '- 후보 3번: 3위 감탄·반문 반말체(~네·~구나·~아님?·~지·~거든)',
       ...(count > 3 ? [
         '- 후보 4번: 1위 수다 반말체(~거든·~더라·~잖아·~야)로 다시 — 각도·장면·인물은 1~3번과 완전히 다르게.',
@@ -1347,8 +1380,8 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
     '',
     ...(autoAngle ? autoAnglePrompt({ actuallyUsed: actually_used, avoid: recentChars, count }) : []),
     ...(useStory ? [
-      ...(autoAngle ? ['[인물 이야기 지침 — 후보 1번(‘인물 썰’)은 반드시 지인·전문가 접점형("○○집 갔더니 ~"·"○○ 전문가 지인 집에 갔더니 ~"). 다른 각도 후보도 내가 사서 써 본 경험("샀는데"·"써 보니")은 지어내지 않고, 지인 집·지인이 쓰는 장면은 좋아요.]'] : []),
-      ...hooks.storyPrompt({ actuallyUsed: actually_used, reviews: !!bestReviews, register: styleMode, seed: productId, avoid: recentChars, count }),
+      ...(autoAngle ? ['[인물 이야기 지침 — 후보 1번(‘인물 썰’)은 반드시 지인 집·집들이 방문 경험담("인테리어하는 친구 집들이 갔는데"·"ㅇㅇ네 집에 갔더니"·"○○ 전문가 지인 집에 갔더니 ~"). 다른 각도 후보도 내가 사서 써 본 경험("샀는데"·"써 보니")은 지어내지 않고, 지인 집·지인이 쓰는 장면은 좋아요.]'] : []),
+      ...hooks.storyPrompt({ actuallyUsed: actually_used, reviews: !!bestReviews, register: styleMode, seed: productId, avoid: recentChars, count, houseVisit: autoAngle || useStory }),
     ] : hooks.stancePrompt({ actuallyUsed: actually_used, reviews: !!bestReviews, register: styleMode, seed: productId })),
     ...(closing ? hooks.closingPrompt({ actuallyUsed: actually_used, register: styleMode, seed: productId, recent: recentClosings, count }) : []),
     ...hooks.AGGRO_PROMPT, // 어그로 강도 (2026-12-17): 사실 안에서 현타·지출 지적·반문을 세게
@@ -1368,15 +1401,12 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
     useStory
       ? `- 3~4줄(최대 ${shape.maxLines}줄, 한 줄 25자 안팎, 문장·구절이 끝나는 곳에서 줄바꿈), 공백 포함 ${shape.max}자 이내(줄바꿈 제외). 줄 사이 빈 줄은 넣지 않아요.`
       : `- ${shape.minLines}~${shape.maxLines}줄(최대 ${shape.maxLines}줄, 예시가 더 길어도 이 줄 수를 지키기), 공백 포함 ${shape.max}자 이내(줄바꿈 제외). 첫 줄 다음 빈 줄 하나는 괜찮아요.`,
-    '- 확인된 것만: 위 [특징]·[잘 맞는 사람]·리뷰·상품명에 나온 사실과 누구나 겪는 보편적 상황만 쓰기. 확인된 특징에 없는 작동 원리·구조·부품·수치·효과를 추측해서 쓰지 않기(예: 커피머신이면 "밑에서 커피가 올라온다"처럼 확인 안 된 작동 묘사 금지 — 위에서 내려오는지 아래에서 올라오는지 모르면 그 묘사를 아예 빼고 장면·반응만). 확실하지 않은 스펙·숫자·효능은 쓰지 않기.',
-    '- 직접 보고 말하는 사람처럼: 전해 들은 말투("~있대요"·"~하대요"·"~다더라"·"~래") 대신 직접 본·느낀 것처럼("~보니까"·"~더라"·"~더라고"·"보자마자"). 전해 들은 투는 직접 보지도 않은 사람처럼 들려 탈락해요.',
-    '- 문장 연결: 줄마다 완결 문장을 하나씩 찍지 말고 "~는데"·"~더니"·"~길래"·"근데"·"막상 보니까"로 앞 줄을 받아 다음 줄로 이어 말하기(어미를 줄마다 억지로 바꾸지 않기). 매 줄 "~해 보여요"·"~들어와요"·"~몰라요" 같은 밋밋한 추측·설명형 종결 금지.',
-    '- 상품명·가격·파는 곳·링크·해시태그, 댓글 안내는 쓰지 않기(링크는 첫 댓글에).',
-    `- 누구나 공감하게: 기숙사·원룸·자취·신혼·육아·엄마·아빠·남편·아내·20대~60대·직장인·학생·남자·여자 같은 작성자 특징·타겟 단어 없이, "설거지 쌓였을 때"·"공간이 좁을 때"처럼 누구나 겪는 상황으로${keyPoints ? '(사용자가 적은 말은 예외)' : ''}.`,
-    `- 광고투("강력 추천"·"인생템"·"꼭 사세요"·"여러분")·확인 안 된 효능·숫자 금지. ${bestReviews ? '소문 말투("~래")는 "후기 보니까"처럼 리뷰를 말할 때만, 리뷰 문장을 12자 이상 그대로 옮기지 않기.' : '전해 들은 말투("~다더라"·"~래") 금지.'}`,
-    '- 예시 문장은 가져오지 않기. "~잖아요" 1회 이하·같은 말끝 연달아 반복·AI 설명서 말투("~사용할 수 있어요") 금지.',
-    '- 음슴체(~함·~임·~됨)는 연속 2줄 이상 쓰지 않고(가급적 쓰지 않고), 살아 있는 구어체(~더라·~거든·~잖아·~더라고요·~네)로 쓰기.',
-    '- 도우인·샤오홍슈·타오바오·웨이보·티몰·핀둬둬 등 해외 플랫폼 이름은 본문과 첫 댓글에 절대 쓰지 말기(국내에서 쓰는 말·장면으로).',
+    '- 확인된 것만: 위 [특징]·[잘 맞는 사람]·리뷰·상품명에 나온 사실과 누구나 겪는 보편적 상황만. 확인 안 된 작동 원리·부품·수치·효능은 상상해서 쓰지 않기(모르면 그 묘사를 빼고 장면·반응만).',
+    '- 안 써 봤으면 내가 사서 써 본 후기처럼 쓰지 않기("샀는데"·"써 보니"·"~해 줬더니"). 지인 집·지인이 쓰는 장면, 남의 집에서 본 목격담은 이 글의 형식이라 좋아요.',
+    '- 누구나 공감하게: 기숙사·원룸·자취·신혼·육아·엄마·아빠·남편·아내·20대~60대·직장인·학생·남자·여자 같은 작성자 특징·타겟 단어 없이, "설거지 쌓였을 때"처럼 누구나 겪는 상황으로(사용자가 적은 말은 예외).',
+    '- 도우인·샤오홍슈·타오바오·웨이보·티몰·핀둬둬 등 해외 플랫폼 이름은 본문과 첫 댓글에 쓰지 않기.',
+    '- 상품명·가격·파는 곳·링크·해시태그, 댓글 안내는 본문에 쓰지 않기(링크는 첫 댓글에). 예시 문장은 그대로 가져오지 않기.',
+    '- 그 밖엔 자유: 어미·말버릇·문장 길이를 규칙으로 묶지 않아요. 사람이 툭 던진 듯 센스 있는 구어체, 첫 줄 후킹과 어그로를 살리기.',
     '',
     '[첫 댓글 맨 위 한 줄 — 후보마다 comment] 첫 댓글 맨 위 한 줄은 본문을 읽고 스크롤을 멈춘 사람이 링크를 안 눌러 보고는 못 배기게 쓰기(링크·[광고]는 서버가 붙임).',
     ...hooks.COMMENT_HOOK_TIPS.slice(0, 3),
@@ -1427,23 +1457,9 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
     // 다듬은 글이 문제가 더 많아지면 원래 글을 씀. 그래도 모양이 안 맞으면 마지막에만 서버가 줄을 맞춤(fitShape)
     let texts = raw.map((c) => c.text);
     const polished = raw.map(() => false);
-    const freshIdx = texts.map((t, i) => (maxPrevOverlap(humanize.cleanup(t), prevInfo.bodies) >= PREV_OVERLAP ? i : -1)).filter((i) => i >= 0);
-    if (remaining() >= polishNeed) {
-      try {
-        const pr = await polish(ownerId, writerProvider, { cands: raw, shape, tone: pp.auto ? 'AI가 정한 화자·말투 그대로 유지' : per.tone, actuallyUsed: actually_used, reviews: !!bestReviews, story: useStory, closing, keyPoints, keyWords, prevBodies: prevInfo.bodies, freshIdx, autoPersona: pp.auto });
-        costs.push({ ...pr, note: round === 1 ? '후보 다듬기' : '보충 후보 다듬기' });
-        texts = texts.map((t, i) => {
-          const nt = pr.texts[i];
-          if (!nt || nt === t) return t;
-          const was = screenCandidate(t, ctx, { fit: false });
-          const now = screenCandidate(nt, ctx, { fit: false });
-          if (now.fatal.length > was.fatal.length) return t;
-          if (now.prevOverlap >= PREV_OVERLAP && was.prevOverlap < PREV_OVERLAP) return t;
-          polished[i] = true;
-          return nt;
-        });
-      } catch (e) { console.warn(`[writer] 후보 다듬기 실패 #${productId}: ${e.code || e.message}`); }
-    }
+    // 2026-12-17 사용자 지시: 매 라운드 무조건 polish()를 더 부르지 않고, 작성 모델이 한 번에 완성본을 쓰고 심사 1회만 거친다(비용 1/4).
+    // 다듬기가 필요한 경우는 [다시 만들기] 겹침·강조 포인트 보정처럼 조건이 있을 때뿐이다.
+
     // 강조 포인트 보정: 적은 말의 핵심 표현이 빠진 후보만 한 번 더 고쳐 넣는다 (장면·줄 수는 그대로)
     if (keyWords.length) {
       const idx = texts.map((t, i) => (keyMissing(screenCandidate(t, ctx, { fit: false }).text, keyWords).length ? i : -1)).filter((i) => i >= 0);
@@ -1546,21 +1562,36 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   // 추천 후보 자격: 본문 통과 + (모델이 첫 댓글을 함께 쓴 경우) 짝 첫 댓글도 통과
   const hasComments = () => all.some((c) => c.comment && c.comment.text);
   const displayPasses = (c) => postPasses(c) && (!hasComments() || candidatePasses(c));
-  // 더 채워야 할 수: 모델이 요청보다 적게 쓴 경우(예전 응답 형식·짧은 응답)에는 더 돌려도 같은 글이 나오므로 보충하지 않는다
-  const shortOf = () => (all.length < SHOW_CANDIDATES ? 0 : SHOW_CANDIDATES - all.filter(displayPasses).length);
+  // 더 채워야 할 수: 화면 후보는 '본문 통과' 기준으로 3개를 채운다 (2026-12-17 사용자 요청 —
+  // 짝 첫 댓글 검사 때문에 통과한 본문 후보가 화면에서 통째로 사라져 후보가 1개만 나오던 문제).
+  // 예전 응답 형식(post_text 하나)이면 모델이 후보 배열을 안 주는 것이라 더 돌려도 같은 글이 온다 → 보충하지 않는다
+  const legacyShape = () => !Array.isArray(firstJson?.candidates);
+  const shortOf = () => ((legacyShape() || (rounds === 1 && all.length < CANDIDATES)) ? 0 : Math.max(0, SHOW_CANDIDATES - all.filter(postPasses).length));
 
-  // 1) 1차 작성: 예산이 넉넉하면 5개(탈락이 나와도 통과 3개가 남게), 빠듯하면 3개
+  // 1) 1차 작성: 예산이 아주 바닥이 아닌 이상 5개를 한 번에 뽑아 1라운드에서 통과 3개가 남게
   rounds = 1;
-  const firstCount = remaining() >= roundNeed * 2 ? WRITE_CANDIDATES : CANDIDATES;
+  const firstCount = remaining() >= roundNeed + writeNeed ? WRITE_CANDIDATES : (remaining() >= roundNeed ? 4 : CANDIDATES);
   all.push(...await writeRound({ round: 1, count: firstCount }));
   await judgeItems(all, '후보 심사');
   await repairComments();
-  // 2) 보충 라운드: 기준을 통과한 후보가 3개보다 적으면, 탈락 사유와 이미 통과한 각도를 알려 주고
+  // 1-b) 지인 집·집들이 방문 경험담이 한 개도 없으면 한 번 더 써서 반드시 넣는다 (2026-12-17 사용자 지시: 후보 3개 중 꼭 하나)
+  if (autoAngle && !legacyShape() && !all.filter(postPasses).some((c) => hooks.isHouseVisit(c.text)) && rounds < MAX_ROUNDS && remaining() >= roundNeed) {
+    try {
+      const more = await writeRound({ round: rounds + 1, count: 2, feedback: houseVisitFeedback() });
+      if (more.length) {
+        rounds++;
+        all.push(...more);
+        await judgeItems(more, '집들이 후보 심사');
+        await repairComments();
+      }
+    } catch (e) { console.warn(`[writer] 집들이 후보 작성 실패 #${productId}: ${e.code || e.message}`); }
+  }
+  // 2) 보충 라운드: 기준(본문)을 통과한 후보가 3개보다 적으면, 탈락 사유와 이미 통과한 각도를 알려 주고
   //    부족한 만큼 새로 써서 다시 심사한다 (최대 2회, 남은 예산 안에서만. 보충해도 늘지 않으면 바로 멈춤)
   let need = shortOf();
   while (need > 0 && rounds < MAX_ROUNDS && remaining() >= roundNeed) {
-    const before = all.filter(displayPasses).length;
-    const passing = all.filter(displayPasses).sort(rank);
+    const before = all.filter(postPasses).length;
+    const passing = all.filter(postPasses).sort(rank);
     let more = [];
     try {
       more = await writeRound({ round: rounds + 1, count: Math.min(TOPUP_CANDIDATES, Math.max(2, need)), feedback: topUpFeedback({ round: rounds + 1, need, passing, all }) });
@@ -1570,17 +1601,40 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
     all.push(...more);
     await judgeItems(more, '보충 후보 심사');
     await repairComments();
-    if (all.filter(displayPasses).length <= before) break; // 같은 글이 반복되면 예산을 더 쓰지 않고 멈춤
+    if (all.filter(postPasses).length <= before) break; // 같은 글이 반복되면 예산을 더 쓰지 않고 멈춤
     need = shortOf();
   }
-  // 3) 최종 선택: 본문·첫 댓글까지 통과한 최고점 → 본문만 통과한 후보 → 없으면 문제가 가장 적은 후보 (경고와 함께)
+  // 3) 최종 선택: 본문·첫 댓글까지 통과한 후보 중 지인 집·집들이 방문담(후보 1번) 우선 → 최고점 →
+  //    본문만 통과한 후보 → 없으면 문제가 가장 적은 후보 (경고와 함께)
   const ok = all.filter(postPasses).sort(rank);
   const best = all.filter(displayPasses).sort(rank);
   const fallbackPick = [...all].sort((x, y) => (x.fatal.length - y.fatal.length) || (staleDraft(x) - staleDraft(y)) || (rankScore(y) - rankScore(x)))[0];
-  const chosen = best[0] || ok[0] || fallbackPick;
+  // 지인 집·집들이 방문담을 후보 1번으로. 단 다시 만들기에서 직전 초안과 겹치는 후보는 빼고 고른다
+  const hvPick = (list) => (autoAngle ? list.find((c) => hooks.isHouseVisit(c.text) && !staleDraft(c)) || null : null);
+  const chosen = hvPick(best) || best[0] || hvPick(ok) || ok[0] || fallbackPick;
   const cleaned = chosen.text;
   const aiIssues = chosen.issues.filter((i) => !['LINES_PREF', 'LINE_LONG', 'CLOSING_WEAK', 'CLOSING_REPEAT', 'KEYPOINT_MISSING', 'PREV_DRAFT_OVERLAP', 'NARROW_TARGET', 'UMS_OVERUSE'].includes(i.code)); // 줄 수·줄 길이·마지막 줄·강조 포인트·직전 초안 겹침·보편적 공감·음슴체 과다는 보기 좋게 하는 참고 안내(AI 느낌 검사와 별개)
   const check = { ok: !aiIssues.length, issues: aiIssues };
+  // 화면 후보: 최고점 → 첫 줄 유형이 다른 통과 후보 → 남은 통과 후보 → (본문만 통과한 후보로 3개를 채움)
+  // 탈락(검사·심사 fail)한 후보로는 채우지 않는다. 예산 소진 등으로 3개가 안 되면 그만큼만 보여 준다.
+  const typeOf = (c) => humanize.hookFrame(c.text)?.id || c.angle || c.text;
+  const showList = [chosen];
+  const addShow = (c, distinct) => {
+    if (showList.length < SHOW_CANDIDATES && c && !showList.includes(c) && (!distinct || !showList.some((x) => typeOf(x) === typeOf(c)))) showList.push(c);
+  };
+  best.forEach((c) => addShow(c, true));
+  best.forEach((c) => addShow(c, false));
+  ok.forEach((c) => addShow(c, false));
+  // 극단적 예외(본문 통과 후보가 하나도 없음): 문제가 가장 적은 후보 하나만 안내로 남긴다
+  if (!ok.length) addShow(fallbackPick, false);
+  // 화면 후보마다 쓸 수 있는 첫 댓글 줄을 보장한다 (2026-12-17 사용자 요청 — 댓글 검사 때문에 본문 후보가 줄지 않게).
+  // 검사를 못 넘었으면 본문 말투에 맞는 안전한 기본 줄로 채운다.
+  for (const c of showList) {
+    if (c.comment && c.comment.ok && !c.comment.fail) continue;
+    if (rawCommentHooks(firstJson).length) continue; // 모델이 comment_hooks 로 첫 댓글 줄을 줬으면 그 줄을 쓴다
+    const s = screenCommentHook(hooks.fallbackComment(c.text, { register: textRegister(c.text) }), { ...hookCtx, bodyText: c.text });
+    if (s.ok) c.comment = { ...s, fallback: true };
+  }
   // 첫 댓글 첫 줄 후보 목록 (본문 후보마다 짝). 예전 응답 형식(comment_hooks)이면 짝 없이 읽음
   let hooksAll = all.filter((c) => c.comment && c.comment.text).map((c) => ({ post: all.indexOf(c), angle: c.angle, ...c.comment }));
   if (!hooksAll.length) hooksAll = rawCommentHooks(firstJson).map((h) => ({ post: null, angle: h.angle, ...screenCommentHook(h.text, hookCtx) }));
@@ -1599,17 +1653,6 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   const commentParts = normalizeCommentParts({ hook: bestHook?.text || '', uses: [], register }) || { ...fallbackCommentParts(p), register };
   const d = assemble({ post: cleaned, comment: buildComment(p, tpl, commentParts), link: aff.shorten_url, hasAi, pub, commentHasLink: true });
   const v = validateDraft({ ...d, actually_used, link_url: aff.shorten_url, hasAiMedia: hasAi, reviews: !!bestReviews, key_points: keyPoints });
-  // 화면에는 기준을 통과한 후보만: 최고점 → 첫 줄 유형이 다른 통과 후보 → 남은 통과 후보
-  // (탈락한 후보로 3개를 채우지 않는다 — 2026-12-17 사용자 요청. 예산 소진 등으로 1~2개만 통과하면 그만큼만 보여 준다)
-  const typeOf = (c) => humanize.hookFrame(c.text)?.id || c.angle || c.text;
-  const showList = [chosen];
-  const addShow = (c, distinct) => {
-    if (showList.length < SHOW_CANDIDATES && !showList.includes(c) && (!distinct || !showList.some((x) => typeOf(x) === typeOf(c)))) showList.push(c);
-  };
-  best.forEach((c) => addShow(c, true));
-  best.forEach((c) => addShow(c, false));
-  // 극단적 예외(첫 댓글까지 통과한 후보가 하나도 없음): 본문이 통과한 후보만, 그것도 없으면 문제가 가장 적은 후보 하나만 안내로 남긴다
-  if (!best.length) ok.forEach((c) => addShow(c, false));
   // 첫 댓글 첫 줄 후보 목록: 본문 후보의 짝 + 기준(검사·심사)을 통과한 줄만 (2026-12-17 사용자 요청 — 검사 경고·탈락 댓글은 보이지 않게)
   const commentOptions = hooksAll.filter((h) => h.text).map((h) => ({ text: h.text, angle: h.angle || null, score: h.score ?? null, ok: h.ok && !h.fail, cand_idx: h.post != null ? showList.findIndex((c) => all.indexOf(c) === h.post) : -1 }))
     .map((o) => ({ ...o, paired: o.cand_idx === 0 }));
@@ -1623,10 +1666,14 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
       issues: [...c.fatal, ...c.soft].map((i) => i.message).slice(0, 3), ok: postPasses(c), round: c.round })),
     chosen_index: 0,
     quality: { score: chosen.score ?? null, passed: judged ? (chosen.score ?? 0) >= PASS_SCORE && postPasses(chosen) : null, threshold: PASS_SCORE, rounds, judge: judged ? judgeModel : null,
-      written: all.length, polished: all.filter((c) => c.polished).length, screened_out: all.filter((c) => c.fatal.length).length, passing: best.length,
+      written: all.length, polished: all.filter((c) => c.polished).length, screened_out: all.filter((c) => c.fatal.length).length, passing: showList.filter(postPasses).length, passing_body: ok.length,
+      house_visit: !!hooks.isHouseVisit(chosen.text), house_visit_missing: !!autoAngle && !showList.some((c) => hooks.isHouseVisit(c.text)),
       note: !judged ? (judgeProvider ? '심사 모델 호출에 실패해 서버 검사만 통과한 후보 중 첫 번째를 골랐어요' : '심사 모델(Claude·Gemini)이 연결되어 있지 않아 서버 검사만 했어요')
-        : (!best.length ? '기준을 통과한 후보가 없어 문제가 가장 적은 후보를 골랐어요. 직접 다듬어 주세요'
-          : (best.length < SHOW_CANDIDATES ? `기준을 통과한 후보가 ${best.length}개예요 — 남은 예산이나 같은 글 반복 때문에 보충을 멈췄어요. 다시 만들면 더 채워질 수 있어요` : null)) },
+        : (!ok.length ? '기준을 통과한 후보가 없어 문제가 가장 적은 후보를 골랐어요. 직접 다듬어 주세요'
+          : ([
+            best.length < SHOW_CANDIDATES ? (ok.length >= SHOW_CANDIDATES ? `본문 기준을 통과한 후보 ${ok.length}개로 화면 후보를 채웠어요 — 첫 댓글 줄이 걸린 후보는 본문 말투에 맞는 기본 줄로 보완했어요` : `본문 기준을 통과한 후보가 ${ok.length}개예요 — 남은 예산이나 같은 글 반복 때문에 보충을 멈췄어요. 다시 만들면 더 채워질 수 있어요`) : null,
+            autoAngle && !showList.some((c) => hooks.isHouseVisit(c.text)) ? '지인 집·집들이 방문담(후보 1번)을 만들지 못했어요 — 다시 만들면 그 형식이 들어가요' : null,
+          ].filter(Boolean).join(' · ') || null)) },
     comment_hook_options: passingOptions.length ? passingOptions : fallbackOptions,
     trend,
     basis: bestReviews ? 'reviews' : 'default', reviews_used: bestReviews ? bestReviews.items.length : 0,
@@ -1700,4 +1747,4 @@ function assemble({ post, comment, link, hasAi, pub = settings.getSection('publi
   return { post_text: body, comment_text: cmt };
 }
 
-module.exports = { textRegister, REGISTER_LABEL, COMMENT_FLAT, UMS_END, umsLines, umsLineCount, umsPenalty, UMS_PENALTY, UMS_PENALTY_STRONG, foreignHits, NARROW_WORDS, narrowWords, pickWriter, keyTerms, keyMissing, KEY_PENALTY, PREV_OVERLAP, previousDraftInfo, maxPrevOverlap, usesSourceMedia, linkPrompt, QUALITY_EXAMPLES, PASS_SCORE, RUBRIC, CANDIDATES, WRITE_CANDIDATES, TOPUP_CANDIDATES, MAX_ROUNDS, postPasses, candidatePasses, topUpFeedback, fixCommentLines, similarity, bodyOnly, recentBodies, screenCandidate, screenCommentHook, applyScores, pickCandidate, pickCommentHook, COMMENT_FORMATS, COMMENT_FORMAT_IDS, stripLegacyCommentLines, refreshLegacyComment, cleanLegacyComments, cleanRepeatedLinks, collapseLinkLines, COMMENT_PAIR_EX, PATTERNS, FORMAT_IDS, enabledFormats, postShape, shapeIssues, fitShape, splitNatural, generate, references, assemble, validateDraft, findFakeReview, findFakeReviewKeyAware, hasDisclosure, buildComment, getPersona, savePersona, personaPrompt, personaMode, PERSONA_MODE_LABEL, PERSONA_DEFAULT, STYLES, AUTO_ANGLES, autoAnglePrompt, COMMENT_TEMPLATES, MAX_POST };
+module.exports = { textRegister, REGISTER_LABEL, COMMENT_FLAT, UMS_END, umsLines, umsLineCount, umsPenalty, UMS_PENALTY, UMS_PENALTY_STRONG, foreignHits, NARROW_WORDS, narrowWords, pickWriter, keyTerms, keyMissing, KEY_PENALTY, PREV_OVERLAP, previousDraftInfo, maxPrevOverlap, usesSourceMedia, linkPrompt, QUALITY_EXAMPLES, PASS_SCORE, RUBRIC, CANDIDATES, WRITE_CANDIDATES, TOPUP_CANDIDATES, MAX_ROUNDS, postPasses, candidatePasses, topUpFeedback, houseVisitFeedback, fixCommentLines, isHouseVisit: hooks.isHouseVisit, similarity, bodyOnly, recentBodies, screenCandidate, screenCommentHook, applyScores, pickCandidate, pickCommentHook, COMMENT_FORMATS, COMMENT_FORMAT_IDS, stripLegacyCommentLines, refreshLegacyComment, cleanLegacyComments, cleanRepeatedLinks, collapseLinkLines, COMMENT_PAIR_EX, PATTERNS, FORMAT_IDS, enabledFormats, postShape, shapeIssues, fitShape, splitNatural, generate, references, assemble, validateDraft, findFakeReview, findFakeReviewKeyAware, hasDisclosure, buildComment, getPersona, savePersona, personaPrompt, personaMode, PERSONA_MODE_LABEL, PERSONA_DEFAULT, STYLES, AUTO_ANGLES, autoAnglePrompt, COMMENT_TEMPLATES, MAX_POST };

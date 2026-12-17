@@ -2,10 +2,11 @@ import { api, esc, linkNoText, dt, errorBox, busy, toast, empty, statusBadge, co
 import { threadsHtml, bindPreviewMedia } from '../threadsPreview.js';
 import { igHtml, fbHtml, bindSocialPreview, videoPlusOne } from '../socialPreview.js';
 import { normStyle, styleControls, bindStyleControls, hookTitleRow, bindHookTitleRow } from '../reelStyle.js';
+import { bgmState, bgmPayload, bgmSame, loadBgm, bgmCard } from '../bgmPicker.js';
 
-const EDIT_BTNS = [['media', '미디어 변경'], ['post', '본문 변경'], ['comment', '댓글 변경'], ['link', '쿠팡 링크 변경']];
+const EDIT_BTNS = [['media', '미디어 변경'], ['post', '본문 변경'], ['comment', '댓글 변경'], ['link', '쿠팡 링크 변경'], ['bgm', 'BGM 변경']];
 /** 고칠 수 있는 항목 (서버 publisher.editableParts 와 같은 기준) */
-const partsOf = (x) => (x.platform_post_id ? (x.publication_status === 'comment_failed' ? ['comment', 'link'] : []) : (['scheduled', 'failed'].includes(x.publication_status) ? ['media', 'post', 'comment', 'link', 'time', 'account'] : []));
+const partsOf = (x) => (x.platform_post_id ? (x.publication_status === 'comment_failed' ? ['comment', 'link'] : []) : (['scheduled', 'failed'].includes(x.publication_status) ? ['media', 'post', 'comment', 'link', 'time', 'account', 'bgm'] : []));
 const fullEditable = (x) => partsOf(x).includes('post');
 // 함께 올리는 인스타그램·페이스북 상태 (2026-12-15)
 const ACTIVE = ['scheduled', 'publishing', 'waiting_media'];
@@ -74,7 +75,7 @@ export async function render({ el, setTitle }) {
     <div class="row between"><div style="min-width:0">${fullEditable(x)
       ? `<a href="#/create/${x.product_id}/write" data-act="full" data-id="${x.id}" style="font-weight:700;color:inherit" title="전체 수정">${esc(x.product_title)}</a>`
       : `<a href="#/create/${x.product_id}/publish" style="font-weight:700;color:inherit">${esc(x.product_title)}</a>`}
-      <div class="hint">${dt(x.scheduled_at)}${x.account_username ? ` · ${esc(x.account_label || `@${x.account_username}`)}` : ''} · 미디어 ${x.media_asset_ids.length}개 · 시도 ${x.attempts}회</div></div>${statusBadge(x.publication_status, x.status_label)}</div>
+      <div class="hint">${dt(x.scheduled_at)}${x.account_username ? ` · ${esc(x.account_label || `@${x.account_username}`)}` : ''} · 미디어 ${x.media_asset_ids.length}개 · 시도 ${x.attempts}회${x.bgm && x.bgm.mode !== 'auto' ? ` · ${x.bgm.mode === 'none' ? '🔇 BGM 없음' : `🎵 ${esc(x.bgm.title || '고른 곡')}`}` : ''}</div></div>${statusBadge(x.publication_status, x.status_label)}</div>
     ${x.media_asset_ids.length ? `<div class="row" style="gap:6px;margin-top:8px;flex-wrap:wrap">${x.media_asset_ids.slice(0, 8).map((m) => `<img src="/api/assets/${m}/thumb" alt="" loading="lazy" style="width:44px;height:44px;object-fit:cover;border-radius:6px;background:var(--border)">`).join('')}${x.media_asset_ids.length > 8 ? `<span class="hint">+${x.media_asset_ids.length - 8}</span>` : ''}</div>` : ''}
     <div style="white-space:pre-wrap;font-size:13.5px;margin-top:8px;max-height:80px;overflow:hidden;color:var(--muted)">${esc(x.post_text)}</div>
     ${x.last_error_message ? `<div class="alert ${x.publication_status === 'verify_needed' ? 'warn' : 'bad'}" style="margin-top:8px">${esc(x.last_error_message)}<div class="code">${esc(x.last_error_code || '')}</div></div>` : ''}
@@ -271,6 +272,20 @@ async function openEdit(id, part, reload) {
     const ta = m.el.querySelector('#et');
     counter(ta, m.el.querySelector('#ec'), info.max_post);
     m.el.querySelector('#es').onclick = (e) => busy(e.currentTarget, () => save(m, { comment_text: ta.value }));
+    return;
+  }
+  // 영상 BGM: AI 자동 · 직접 고르기(미리듣기) · 안 넣기 (2026-12-17)
+  if (part === 'bgm') {
+    const bgmInfo = await loadBgm();
+    const st = bgmState(pub);
+    const m = modal(`${head('영상 BGM 변경')}<div id="bgmEdit"></div><div class="hint" style="margin-top:8px">영상이 있는 예약만 BGM 이 들어가고, 바꾸면 게시할 때 영상을 새로 만들어요 (이미 올라간 글은 바뀌지 않아요).</div>${foot('BGM 저장')}`, { wide: true });
+    const card = bgmCard(bgmInfo, st, { idPrefix: 'bgmEdit' });
+    m.el.querySelector('#bgmEdit').appendChild(card.el);
+    m.el.querySelector('#es').onclick = (e) => busy(e.currentTarget, async () => {
+      card.stop();
+      if (bgmSame(st, bgmState(pub))) { m.close(); toast('BGM 은 그대로예요.'); return; }
+      await save(m, bgmPayload(st));
+    });
     return;
   }
   if (part === 'link') {

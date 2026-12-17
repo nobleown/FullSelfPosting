@@ -4,6 +4,7 @@ import { watermarkPanel, watermarkNote } from '../watermark.js';
 import { threadsHtml, bindPreviewMedia, openMedia } from '../threadsPreview.js';
 import { igHtml, fbHtml, bindSocialPreview, videoPlusOne } from '../socialPreview.js';
 import { normStyle, styleControls, bindStyleControls, nameLike, hookTitleRow, bindHookTitleRow } from '../reelStyle.js';
+import { bgmState, bgmPayload, bgmLabel, loadBgm, bgmCard } from '../bgmPicker.js';
 
 const BASE_STEPS = [
   { id: 'discover', label: '상품 발견' },
@@ -1977,6 +1978,10 @@ async function stepPublish(env) {
   let soc = [];
   try { soc = (await api.get('/social-accounts')).items || []; } catch { soc = []; }
   const xp = crossState(soc, d, ej, media);
+  // 영상 배경음악 (2026-12-17): 영상이 있을 때만 — AI 자동 · 직접 고르기(미리듣기) · 안 넣기
+  const hasVideo = media.some((a) => a.asset_type === 'video');
+  const bgm = bgmState(ej);
+  const bgmInfo = hasVideo ? await loadBgm() : null;
   body.innerHTML = `
     ${!ready ? `<div class="alert bad" style="margin-bottom:12px"><b>글 검사를 통과하지 않았어요.</b><a href="#/create/${id}/write">글 작성으로 돌아가기</a></div>` : ''}
     <div class="card"><div class="card-head"><h2>발행 전 확인</h2></div>
@@ -1985,6 +1990,7 @@ async function stepPublish(env) {
       <dl class="kv"><dt>게시 계정</dt><dd id="accName">${esc(accName())}</dd><dt>상품</dt><dd>${esc(p().matched?.name || p().title)}</dd><dt>미디어</dt><dd>${media.length}개 ${media.filter((a) => a.ai_generated).length ? `(AI ${media.filter((a) => a.ai_generated).length}개)` : ''}</dd>
         <dt>첫 댓글</dt><dd>${d.comment_text ? '파트너스 링크·공정위 문구 포함' : '없음'}</dd></dl></div>
     <div class="card" id="xpost"></div>
+    ${hasVideo ? '<div id="bgmHost"></div>' : ''}
     <div class="card"><div class="card-head"><div><h2>올라갈 모습 미리보기</h2><div class="hint">스레드 · 인스타그램 · 페이스북에 이렇게 올라가요. 확인하기 쉽게 본문은 접지 않고 다 보여 줘요 (실제 인스타그램은 2줄 뒤 "더 보기"). 사진을 누르면 크게 봐요. 실제 화면과 글꼴·여백은 조금 다를 수 있어요.</div></div></div>
       <div class="hint pv3-swipe">옆으로 넘기면 인스타그램 · 페이스북 미리보기도 있어요 →</div>
       <div class="pv3" id="pv3"></div></div>
@@ -2022,22 +2028,27 @@ async function stepPublish(env) {
   xp.onChange(drawPv3);
   xp.mount(body.querySelector('#xpost'), { id, actuallyUsed: !!d.actually_used, title: p()?.title || '' });
   drawPv3();
+  const bgmCardBox = hasVideo ? bgmCard(bgmInfo, bgm, { idPrefix: 'bgmPick' }) : null;
+  if (bgmCardBox) body.querySelector('#bgmHost').appendChild(bgmCardBox.el);
+  // 예약을 고칠 때 BGM 을 건드리지 않았으면 보내지 않는다 (서버 값 그대로)
+  const bgmBody = () => (hasVideo && !(ej && bgmState(ej).mode === bgm.mode && (bgm.mode !== 'pick' || Number(bgmState(ej).track_id) === Number(bgm.track_id))) ? bgmPayload(bgm) : {});
   const go = (whenIso, label) => {
     const m = modal(`<div class="hint">${ej ? '예약 수정 확인' : '예약 전 확인'}</div><h2 style="margin:4px 0 12px">${ej ? (label === 'now' ? '고친 글을 지금 바로 올릴까요?' : '예약을 이렇게 바꿀까요?') : label === 'now' ? '지금 바로 올릴까요?' : '이 시간으로 예약할까요?'}</h2>${ej ? '<div class="hint" style="margin:-6px 0 10px">새 예약은 만들지 않아요. 원래 예약 1개가 이 내용·시간으로 바뀌어요.</div>' : ''}
       <div class="grid grid-2"><div class="card" style="padding:12px"><div class="hint">계정</div><b>${esc(accName())}</b></div><div class="card" style="padding:12px;margin:0"><div class="hint">발행 예정 시각</div><b>${label === 'now' ? '즉시' : `${dt(whenIso)} KST`}</b></div></div>
       ${xp.summary() ? `<div class="card" style="padding:12px;margin-top:10px"><div class="hint">함께 올리기 (같은 미디어·같은 시각)</div><b>${esc(xp.summary())}</b></div>` : ''}
+      ${hasVideo ? `<div class="card" style="padding:12px;margin-top:10px"><div class="hint">영상 배경음악</div><b>${esc(bgmLabel(bgm, bgmInfo))}</b></div>` : ''}
       <div class="card" style="padding:12px;margin-top:10px"><div class="hint">요청할 게시글 내용</div><div style="white-space:pre-wrap;font-size:13.5px;max-height:160px;overflow:auto">${esc(d.post_text)}</div></div>
       <div id="mo"></div><div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn" data-close>계속 수정</button><button class="btn primary" id="ok">${ej ? (label === 'now' ? '지금 올리기' : '수정 저장') : label === 'now' ? '지금 올리기' : '예약하기'}</button></div>`);
     m.el.querySelector('#ok').onclick = (e) => busy(e.currentTarget, async () => {
       try {
         if (ej) {
-          const r = await api.patch(`/publications/${ej.id}`, { media_asset_ids: media.map((a) => a.id), post_text: d.post_text, comment_text: d.comment_text || '', actually_used: !!d.actually_used, scheduled_at: whenIso, account_id: preview.account_id || undefined, finish_full_edit: true, ...(xp.videoTitle() || {}), ...(xp.targets(true) ? { targets: xp.targets(true) } : {}) });
+          const r = await api.patch(`/publications/${ej.id}`, { media_asset_ids: media.map((a) => a.id), post_text: d.post_text, comment_text: d.comment_text || '', actually_used: !!d.actually_used, scheduled_at: whenIso, account_id: preview.account_id || undefined, finish_full_edit: true, ...(xp.videoTitle() || {}), ...(xp.targets(true) ? { targets: xp.targets(true) } : {}), ...bgmBody() });
           m.close(); toast(label === 'now' ? '고친 글을 바로 올려요.' : '예약을 고쳤어요. 새 예약은 만들지 않았어요.');
           (r.warnings || []).forEach((w) => toast(w, 'warn', { ms: 9000 }));
           location.hash = '#/schedule';
           return;
         }
-        await api.post('/media/publish', { product_id: id, account_id: preview.account_id, media_asset_ids: media.map((a) => a.id), post_text: d.post_text, comment_text: d.comment_text, actually_used: !!d.actually_used, scheduled_at: whenIso, ...(xp.videoTitle() || {}), targets: xp.targets(false) || undefined });
+        await api.post('/media/publish', { product_id: id, account_id: preview.account_id, media_asset_ids: media.map((a) => a.id), post_text: d.post_text, comment_text: d.comment_text, actually_used: !!d.actually_used, scheduled_at: whenIso, ...(xp.videoTitle() || {}), targets: xp.targets(false) || undefined, ...(hasVideo ? bgmPayload(bgm) : {}) });
         m.close(); toast(label === 'now' ? '발행을 시작했어요.' : '예약했어요.'); location.hash = '#/schedule';
       } catch (x) { m.el.querySelector('#mo').innerHTML = errorBox(x); }
     });
@@ -2063,6 +2074,7 @@ async function stepPublish(env) {
       drawPv3();
     };
   });
+  return () => bgmCardBox?.stop();
 }
 
 /**

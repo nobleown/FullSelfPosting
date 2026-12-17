@@ -19,6 +19,8 @@ const { logError } = require('./logs');
  * - 영상은 다시 인코딩하지 않고 소리만 새로 넣는다(-c:v copy) — 서버(512MB)에서 몇 초 안에 끝난다.
  * - 고른 곡은 예약(publication_jobs.bgm_track_id)에 남겨, 다시 만들 때도 같은 곡을 쓴다.
  *   만들어진 사본은 media_assets 에 rights_note 로 표시해 두고 같은 영상·같은 곡·같은 볼륨이면 다시 만들지 않는다.
+ * - 2026-12-17 사용자 요청: 예약마다 BGM 을 직접 고르거나 끌 수 있다 (publication_jobs.bgm_mode).
+ *   auto = AI 자동 선택(기본, 예전과 같음) · pick = 사용자가 고른 곡(bgm_track_id) · none = 이 영상엔 BGM 안 넣기
  */
 const TAG = '공통 BGM';      // rights_note 앞부분 (만들어 둔 사본 찾기)
 const V = 'v1';              // 필터·믹싱 규칙이 바뀌면 올린다
@@ -33,6 +35,8 @@ const MOODS = [
 ];
 const MOOD_IDS = MOODS.map((m) => m.id);
 const moodLabel = (id) => MOODS.find((m) => m.id === id)?.label || id;
+/** BGM 처리 방법: auto(자동 선택) · pick(직접 고른 곡) · none(이 영상엔 안 넣기) */
+const MODES = ['auto', 'pick', 'none'];
 
 /** 올릴 수 있는 소리 파일 (확장자 허용 목록 — 내용은 아래 sniffAudio 로 다시 확인) */
 const AUDIO_EXT = { mp3: 'audio/mpeg', m4a: 'audio/mp4', mp4: 'audio/mp4', wav: 'audio/wav', ogg: 'audio/ogg' };
@@ -102,6 +106,39 @@ function list({ ownerId = null, enabledOnly = false } = {}) {
 }
 
 const get = (id) => decorate(db.one('SELECT * FROM bgm_tracks WHERE id = ?', Number(id)));
+
+/**
+ * 예약의 BGM 처리 방법. 예전 예약(값 없음)과 'pick' 인데 고른 곡이 없으면 자동 선택.
+ */
+function modeOf(job) {
+  if (job?.bgm_mode === 'none') return 'none';
+  if (job?.bgm_mode === 'pick' && Number(job?.bgm_track_id) > 0) return 'pick';
+  return 'auto';
+}
+
+/** 이 회원이 직접 고를 수 있는 곡인지 (켜 둔 곡만 · 운영자 공용 0 + 본인 곡) */
+function chosen(ownerId, trackId) {
+  const id = Number(trackId);
+  if (!(id > 0)) return null;
+  const t = db.one('SELECT * FROM bgm_tracks WHERE id = ? AND enabled = 1', id);
+  if (!t) return null;
+  const owner = Number(ownerId) || 0;
+  if (t.owner_id !== 0 && t.owner_id !== owner) return null;
+  return decorate(t);
+}
+
+/** 예약 목록·미리보기에 보여 줄 BGM 한 줄 (고른 곡 제목까지) */
+function summary(job) {
+  const mode = modeOf(job);
+  const t = job?.bgm_track_id ? db.one('SELECT id, title, mood FROM bgm_tracks WHERE id = ?', Number(job.bgm_track_id)) : null;
+  return {
+    mode,
+    track_id: t?.id || null,
+    title: t?.title || null,
+    mood: t?.mood || null,
+    label: mode === 'none' ? 'BGM 없음' : mode === 'pick' ? (t?.title || '고른 곡') : 'AI 자동 선택',
+  };
+}
 
 /**
  * BGM 올리기. 같은 파일(같은 해시)을 다시 올리면 기존 곡을 돌려준다.
@@ -254,12 +291,26 @@ async function aiPick(job, tracks, ctx) {
 async function choose(job, tracks = null) {
   const j = jobOf(job);
   if (!j) return null;
+  const mode = modeOf(j);
+  if (mode === 'none') return null;                 // 이 영상엔 BGM 을 넣지 않음
   const list2 = tracks || enabledTracks(j.owner_id);
-  if (!list2.length) return null;
-  if (j.bgm_track_id) {
+  if (mode === 'pick') {
+    const want = chosen(j.owner_id, j.bgm_track_id);
+    if (want) {
+      console.log(`[bgm] 예약 #${j.id || '-'} 직접 고른 곡 #${want.id} "${want.title}" (${moodLabel(want.mood)})`);
+      return want;
+    }
+    // 고른 곡이 지워졌거나 운영자가 껐다 → 자동 선택으로 (예약 상태도 auto 로 맞춘다)
+    console.log(`[bgm] 예약 #${j.id || '-'} 고른 곡 #${j.bgm_track_id || '-'} 을(를) 쓸 수 없어 자동 선택으로 바꿔요`);
+    if (j.id && db.one('SELECT id FROM publication_jobs WHERE id = ?', j.id)) {
+      db.run("UPDATE publication_jobs SET bgm_mode = 'auto', bgm_track_id = NULL WHERE id = ?", j.id);
+    }
+  } else if (j.bgm_track_id) {
+    // 자동 선택이 지난번에 고른 곡을 그대로 (미리보기와 실제 게시 영상의 BGM 이 달라지지 않게)
     const kept = list2.find((t) => t.id === Number(j.bgm_track_id));
     if (kept) return kept;
   }
+  if (!list2.length) return null;
   const ctx = context(j);
   let picked = await aiPick(j, list2, ctx);
   let source = 'ai';
@@ -313,11 +364,12 @@ const inflight = new Map(); // 같은 사본을 두 플랫폼이 동시에 만�
  */
 async function ensure(job, video) {
   const cfg = settings.getSection('bgm');
-  if (!cfg.enabled) return null;
   const j = jobOf(job);
   if (!j) return null;
+  if (modeOf(j) === 'none') return null;     // 사용자가 이 영상엔 BGM 안 넣기를 골랐다
+  if (!cfg.enabled) return null;             // 운영자가 BGM 자동 삽입을 꺼 둠
   const tracks = enabledTracks(j.owner_id);
-  if (!tracks.length) return null;           // 0곡이면 지금처럼 그대로 통과
+  if (!tracks.length && modeOf(j) !== 'pick') return null; // 0곡이면 지금처럼 그대로 통과
   const src = db.one('SELECT * FROM media_assets WHERE id = ? AND deleted_at IS NULL', Number(video?.id ?? video));
   if (!src || src.asset_type !== 'video') return null;
   const track = await choose(j, tracks);
@@ -363,6 +415,7 @@ async function ensure(job, video) {
 }
 
 module.exports = {
-  TAG, V, MOODS, MOOD_IDS, MAX_BYTES, MAX_SECONDS, AUDIO_EXT, moodLabel,
-  sniffAudio, absPath, list, get, add, update, remove, enabledTracks, choose, context, tagPick, mixTo, ensure, decorate,
+  TAG, V, MOODS, MOOD_IDS, MODES, MAX_BYTES, MAX_SECONDS, AUDIO_EXT, moodLabel,
+  sniffAudio, absPath, list, get, add, update, remove, enabledTracks, modeOf, chosen, summary,
+  choose, context, tagPick, mixTo, ensure, decorate,
 };

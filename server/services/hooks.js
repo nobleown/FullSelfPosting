@@ -250,7 +250,7 @@ const NOT_USED_CLOSING_EXAMPLES = [
  * 마지막 줄 지시 블록. 상품마다(seed) 시작 위치를 돌려 서로 다른 심리 3가지의 예시를 보여 주고,
  * recent(최근 글 마지막 줄)와 같은 표현·끝말은 피하게 한다.
  */
-function closingPrompt({ actuallyUsed = false, register = 'banmal', seed = 0, recent = [] } = {}) {
+function closingPrompt({ actuallyUsed = false, register = 'banmal', seed = 0, recent = [], count = 3 } = {}) {
   const pool = actuallyUsed ? CLOSING_EXAMPLES : NOT_USED_CLOSING_EXAMPLES;
   const start = (Math.abs(Number(seed) || 0) * 3) % pool.length;
   const picks = [];
@@ -263,7 +263,7 @@ function closingPrompt({ actuallyUsed = false, register = 'banmal', seed = 0, re
   return [
     ...(auto ? [TOP3_PROMPT] : []),
     '[마지막 줄 = 클로징 후킹] 마지막 줄을 단순한 감상·상황 설명·제품 특징 요약으로 끝내지 않아요(나쁜 예: "~가 갑자기 떠오름"·"~가 꽤 좋네"). 읽은 사람이 갖고 싶어지거나 어디서 살 수 있는지 궁금해지고, 댓글·저장·공유를 하게 만드는 한 방 — 공감 질문·양자택일·자조 개그·구매 충동 선언 중 하나로.',
-    `- 심리 7가지 중 이 상품에 가장 맞는 하나를 골라요(후보 3개는 서로 다른 방식으로): ${CLOSING_TYPES.map((t) => `${t.label}(${t.how})`).join(' · ')}`,
+    `- 심리 7가지 중 이 상품에 가장 맞는 하나를 골라요(후보 ${count}개는 서로 다른 방식으로): ${CLOSING_TYPES.map((t) => `${t.label}(${t.how})`).join(' · ')}`,
     `- ${auto ? '짧고 강한 한 줄로(후보의 문체에 맞춰 — 1·3번은 반말, 2번은 해요체)' : '짧고 강한 일상 반말 한 줄로'}, 바로 앞 줄의 장면과 자연스럽게 이어지게. 광고성 말·구매 강요("꼭 사"·"사세요")·꾸며낸 체험담·근거 없는 과장은 쓰지 않아요${actuallyUsed ? '' : '(안 써 봤으니 "써 보니"·"샀더니" 없이 바람·궁금함·아쉬움으로)'}.`,
     register === 'banmal' || auto ? '' : '- 말투는 [작성자] 설정을 따르고, 아래 예시에서는 방식만 가져오기.',
     recent.length ? `- 최근 글 마지막 줄과 같은 표현·끝말은 반복하지 않기: ${recent.slice(0, 3).map((x) => `"${x}"`).join(' / ')}` : '',
@@ -300,18 +300,36 @@ function recentCharacters(lines = []) {
 // 인물이 한 말을 "~다고 함"·"~이래"로 옮기면 전해 들은 말투로 걸려 탈락하므로(2026-12-13 점검: 3개 중 2개 탈락) 말하듯 풀어 쓰게 한다
 const SPEECH_TIP = '- 인물이 한 말은 "~다고 함"·"~이래"·"~다더라"로 옮기지 말고 아는 사정을 말하듯 풀어서: "허리 아프다고 맨날 그러시거든"·"빨래 널 데가 없다고 투덜대거든"·"선물 뭐 하냐고 물어봄"';
 /**
- * 첫 줄 어그로 공식 (2026-12-16 사용자 요청 2차: "3개 중 1개는 'ㅇㅇ집 갔더니'·'ㅇㅇ 전문가 친구가'로 시작"):
+ * 어그로 강도 지침 (2026-12-17 사용자 요청 3차: "어그로 강도 풀어서 로직 수정하자").
+ * 금지 규칙을 지키느라 "캠핑 가면 아쉽더라고요" 같은 밋밋한 모범생 문장이 나오는 문제를 고친다.
+ * 확인된 사실(가격·용도·외형·지인 목격·리뷰) 위에서는 현타·지출 저격·반문·은닉템 도발을 세게 쓴다.
+ * (사실 조작·허위 체험담·직접 구매 강요·타겟 한정 단어 금지는 그대로)
+ */
+const AGGRO_TIPS = [
+  '- 현타·비교 자극: "집에 쌓아 둔 ○○ 갑자기 민망해졌잖아"·"몇십만 원짜리 왜 샀는지 현타 오네"·"이거 보니까 내 ○○이 창피해짐"',
+  '- 지출 저격·반문 어그로: "솔직히 매일 돈 쓰는 거 아깝지 않음?"·"이 가격이면 반칙 수준 아니냐고"·"나만 이제 알았지 다들 알고 있었어?"·"이걸 왜 아무도 안 알려줬지"',
+  '- 은닉템·호기심 도발: "이걸 자기들만 알고 숨겨두고 쓰고 있었음?"·"첨엔 장난감인 줄 알았는데 진짜 쓸모가 있더라"·"이게 ○○이라고? 소리부터 달라짐"',
+];
+const AGGRO_PROMPT = [
+  '[어그로 — 세게, 단 사실 안에서] 위에서 확인된 것만 가지고 첫 줄·마지막 줄에서 도발·비교·반문·현타를 확실히 세게 써요. 밋밋한 설명조·모범생 말투("~아쉽더라고요"·"~좋더라고요"·"~고민돼요")로 시작하면 스크롤이 안 멈춰요.',
+  '- 세게 쓴다고 탈락하지 않아요. 탈락하는 것은 사실이 아닌 작동 방식·스펙·수치·효과, 내가 써 본 적 없는 체험담, "꼭 사세요" 같은 직접 구매 강요뿐이에요.',
+  ...AGGRO_TIPS,
+  '- 지인·전문가 접점과 붙이면 더 세다: "○○집 갔더니 이걸 숨겨두고 쓰고 있었음?"·"이거 몇십만 원짜리랑 비교되는 게 웃김"',
+  '- 어그로는 첫 줄과 마지막 줄 두 번까지. 세기만 하고 사실·말투 규칙은 지키기.',
+];
+
+/** 첫 줄 어그로 공식 (2026-12-16 사용자 요청 2차: "3개 중 1개는 'ㅇㅇ집 갔더니'·'ㅇㅇ 전문가 친구가'로 시작"):
  * 요즘 잘 되는 쇼핑 글은 그 상품을 잘 알거나 실제로 쓰는 사람·집을 통해 접한 이야기로 시작한다.
  * 첫 줄을 지인·전문가 접점 + 편견 깨짐·억울/손해·반전 스펙·질투/비교로 꽂고, 상황만 중계하고 끝내지 않는다.
  * 예시 문장은 결만 보여 주고 상품에 맞게 바꿔 쓰게 한다.
  */
-const STORY_HOOK_TIP = '- 첫 줄은 지인·전문가 접점 + 어그로: "친구네 집 갔더니 ~"·"○○ 전문가 지인 집에 갔더니 ~"처럼 그 사람이 쓰거나 잘 아는 장면으로 시작하고, 편견 깨짐("이게 3천 원짜리임")·억울·손해("나는 3년 동안 손으로 했음")·반전 스펙·질투·비교 중 하나를 얹기(상황만 중계하지 않기)';
-function storyPrompt({ actuallyUsed = false, reviews = false, register = 'banmal', seed = 0, avoid = [] } = {}) {
+const STORY_HOOK_TIP = '- 첫 줄은 지인·전문가 접점 + 어그로: "친구네 집 갔더니 ~"·"○○ 전문가 지인 집에 갔더니 ~"처럼 그 사람이 쓰거나 잘 아는 장면으로 시작하고, 편견 깨짐("이게 3천 원짜리임")·억울·손해("나는 3년 동안 손으로 했음")·반전 스펙·질투·현타·지출 저격·반문 중 하나를 세게 얹기(상황만 중계하지 않기)';
+function storyPrompt({ actuallyUsed = false, reviews = false, register = 'banmal', seed = 0, avoid = [], count = 3 } = {}) {
   const auto = register === 'auto';
   const pool = actuallyUsed ? STORY_EXAMPLES : NOT_USED_STORY_EXAMPLES;
   const start = Math.abs(Number(seed) || 0) % pool.length;
   const pick = [pool[start], pool[(start + 1) % pool.length]];
-  const who = `후보 3개는 서로 다른 사람으로(예: ${CHARACTERS.map((c) => c.label).join('·')} — 어울리는 다른 주변 사람도 좋아요). 나이·성별·주거형태·직업을 한정하지 않는 보편적인 사람으로(모든 사람이 공감하게).${avoid.length ? ` 최근 글에 쓴 인물(${avoid.join('·')})은 이번엔 빼기.` : ''}`;
+  const who = `후보 ${count}개는 서로 다른 사람으로(예: ${CHARACTERS.map((c) => c.label).join('·')} — 어울리는 다른 주변 사람도 좋아요). 나이·성별·주거형태·직업을 한정하지 않는 보편적인 사람으로(모든 사람이 공감하게).${avoid.length ? ` 최근 글에 쓴 인물(${avoid.join('·')})은 이번엔 빼기.` : ''}`;
   const ex = [
     `[${actuallyUsed ? '사용자가 고른 인물 이야기' : '안 써 봤을 때 잘 되는 인물 이야기'} — ${register === 'banmal' ? '말투·리듬·구성' : auto ? '리듬·문체·구성만(아래 후보별 TOP 3 문체 순서대로)' : '리듬·구성만(말투는 [작성자] 설정대로)'}만 느끼고 문장·인물·표현은 가져오지 않기]`,
     ...pick.map((e, i) => `[예시 ${i + 1}] ${e.split('\n').join(' ⏎ ')}`),
@@ -531,4 +549,4 @@ function proofFacts(p) {
   return out;
 }
 
-module.exports = { TOP3_STYLES, TOP3_PROMPT, HOOK_TYPES, EXAMPLE_TEXTS, FIRST_LINE_HOOKS, FIRST_LINE_EXAMPLES, firstLinePrompt, typeLabel, BODY_EXAMPLES, bodyExamplesPrompt, NOT_USED_EXAMPLES, stancePrompt, firstLineBrief, CHARACTERS, STORY_EXAMPLES, NOT_USED_STORY_EXAMPLES, recentCharacters, storyPrompt, CLOSING_TYPES, CLOSING_EXAMPLES, NOT_USED_CLOSING_EXAMPLES, closingPrompt, closingWeak, closingKey, closingLine, ENGAGE_SQL, engageOf, analyze, get, ensure, proofFacts, TOP_N };
+module.exports = { TOP3_STYLES, TOP3_PROMPT, AGGRO_TIPS, AGGRO_PROMPT, HOOK_TYPES, EXAMPLE_TEXTS, FIRST_LINE_HOOKS, FIRST_LINE_EXAMPLES, firstLinePrompt, typeLabel, BODY_EXAMPLES, bodyExamplesPrompt, NOT_USED_EXAMPLES, stancePrompt, firstLineBrief, CHARACTERS, STORY_EXAMPLES, NOT_USED_STORY_EXAMPLES, recentCharacters, storyPrompt, CLOSING_TYPES, CLOSING_EXAMPLES, NOT_USED_CLOSING_EXAMPLES, closingPrompt, closingWeak, closingKey, closingLine, ENGAGE_SQL, engageOf, analyze, get, ensure, proofFacts, TOP_N };

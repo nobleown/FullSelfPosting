@@ -637,8 +637,8 @@ test('글 작성: 장면 먼저 짧은 지시문 → 후보 3개 → 다듬기(�
   assert.deepEqual([calls.write.length, calls.polish.length, calls.judge.length], [1, 1, 1], '작성 1번(2차 작성 없음) → 다듬기 → 심사');
   // 지시문: 짧게, 장면 먼저, 입장(안 써 봄), 특징은 사람 말로
   const p1 = calls.write[0].messages[0].content;
-  assert.ok(p1.startsWith('Threads 쇼핑 게시물 본문 3개'), '후보 3개');
-  assert.ok(p1.length < 4700, `지시문 길이 ${p1.length}`); // 짝 댓글 한 줄 안내(2026-12-13)로 2700, 마지막 줄 클로징 후킹 규칙(2026-12-14)으로 3400, 최신 인기 글 분석·텐션 참고 블록(2026-12-16)으로 3950, 지인·전문가 접점 필수 + 보편적 공감 규칙(2026-12-16 2차)으로 4400, 해외 플랫폼·음슴체 금지 규칙(2026-12-16)으로 4700
+  assert.ok(p1.startsWith('Threads 쇼핑 게시물 본문 5개'), '후보 넉넉히 5개(탈락이 나와도 통과 3개가 남게)');
+  assert.ok(p1.length < 5800, `지시문 길이 ${p1.length}`); // 확인된 것만·직접 본 것처럼 쓰기 규칙(2026-12-17)으로 5,800까지
   assert.ok(p1.includes('[쓰는 순서]') && p1.includes('장면부터 정하기(scene)') && p1.includes('친구한테 말하듯'), '장면 먼저');
   assert.ok(p1.includes('평소 쓰는 말로') && p1.includes('월넛 → 나무'), '특징은 사람 말로');
   assert.ok(p1.includes('제품 이름보다 사람이 먼저') && p1.includes('서로 다른 사람으로') && !p1.includes('[잘 되는 첫 줄 유형') && !p1.includes('→ 이번엔'), '인물 이야기 형식: 첫 줄 유형 지시 대신 인물 먼저');
@@ -670,7 +670,7 @@ test('글 작성: 장면 먼저 짧은 지시문 → 후보 3개 → 다듬기(�
   assert.ok(pp.includes('장면·인물·내용·입장') && pp.includes('3~4줄(최대 4줄') && pp.includes('지인·전문가 접점') && pp.includes('"자취방" → "좁은 공간"'), '다듬기: 인물·장면은 그대로, 지인 접점은 살리고 타겟 단어는 보편적 상황으로');
   assert.ok(pp.includes('전해 들은 투로 옮긴 곳') && pp.includes('허리 아프다고 맨날 그러시거든'), '다듬기: 인물 말을 옮긴 전언투는 말하듯 풀기');
   assert.ok(pp.includes('마지막 줄이 단순 감상·상황 설명·특징 요약') && pp.includes('마지막 줄 한 줄만') && pp.includes('써 본 척 금지') && pp.includes('이미 그런 줄이면 그대로'), '다듬기: 약한 마지막 줄만 후킹 한 줄로 고침(이미 좋으면 그대로)');
-  assert.ok(!pp.includes('넷째 후보는 안 씀'), '후보는 3개까지만');
+  assert.ok(pp.includes('넷째 후보는 안 씀'), '요청한 5개 중 모델이 준 4개를 모두 다듬기 대상으로');
   // 심사: Claude, 자연스러움 35·후킹 20, 어색함 감점
   const j1 = calls.judge[0];
   assert.ok(j1.includes('natural (0~35)') && j1.includes('hook (0~20)') && j1.includes('trend (0~5)') && j1.includes('써 보지 않음'), '심사 기준');
@@ -682,25 +682,33 @@ test('글 작성: 장면 먼저 짧은 지시문 → 후보 3개 → 다듬기(�
   assert.ok(!j1.includes('강력 추천') && !j1.includes('달았더니'), '검사에서 걸린 글·다듬기 전 글은 심사에 안 보냄');
   // 결과: 다듬은 후보가 92점으로 본문, 긴 후보는 줄을 자르지 않고 말을 줄여서 통과
   assert.ok(d.post_text.startsWith(polishedTexts[0]), d.post_text);
-  assert.deepEqual([d.quality.score, d.quality.passed, d.quality.rounds, d.quality.threshold, d.quality.written, d.quality.polished, d.quality.screened_out], [92, true, 1, 90, 3, 2, 1]);
+  assert.equal(d.quality.score, 92);
+  assert.equal(d.quality.passed, true);
+  assert.equal(d.quality.rounds, 1);
+  assert.equal(d.quality.threshold, 90);
+  assert.equal(d.quality.written, 4, '쓴 4개를 모두 검사');
+  assert.equal(d.quality.polished, 2);
+  assert.equal(d.quality.screened_out, 1);
+  assert.equal(d.quality.passing, 3, '기준을 통과한 후보 수');
   assert.match(d.quality.judge, /claude/);
   assert.equal(d.story, true, '기본값은 인물 이야기 형식');
   assert.deepEqual(d.candidates[0].scores, { hook: 18, natural: 33, relevance: 15, click: 13, fresh: 9, trend: 4 });
   assert.deepEqual([d.candidates[0].scene, d.candidates[0].polished], ['외출 직전 현관에서 신발 찾는 사람', true]);
-  assert.equal(d.candidates.length, 3, '쓴 3개를 다 보여 줌');
+  assert.equal(d.candidates.length, 3, '화면에는 기준을 통과한 후보 3개만');
   const c2 = d.candidates.find((c) => c.text.startsWith('외출할 때마다 현관에서'));
   assert.ok(c2 && c2.ok && c2.polished && c2.text.split('\n').length === 4, `5줄 후보를 다듬기에서 4줄로 줄임(최대 4줄): ${JSON.stringify(c2)}`);
   assert.equal(d.shape.fixed_by, null, '서버가 줄을 잘라 내지 않음');
   const bad = d.candidates.find((c) => c.text.includes('강력 추천'));
-  assert.ok(bad && !bad.ok && !bad.polished, '다듬은 글이 더 나쁘면 원래 글 유지(문제 표시)');
+  assert.equal(bad, undefined, '탈락(광고투)한 후보는 후보 목록에 없음');
+  assert.ok(d.candidates.every((c) => c.ok), '보여 주는 후보는 모두 기준 통과');
   assert.equal(d.analysis, undefined);
   assert.equal(d.reference_posts, 2);
   assert.equal(d.trend.status, 'fresh');
   // 첫 댓글: 고른 본문과 짝으로 쓴 줄 + 쿠팡파트너스 링크는 1줄만 (본문과 이어지는 댓글, 2026-12-13)
   assert.ok(d.comment_text.startsWith('[광고]\n현관 좁은 집이면 여기\n\n'), d.comment_text);
   assert.equal(d.comment_text.split('\n').filter((l) => /^https?:\/\//.test(l.trim())).length, 1, `링크는 1줄만: ${d.comment_text}`);
-  assert.deepEqual(d.comment_hook_options.map((h) => [h.text, h.ok, !!h.paired]), [['현관 좁은 집이면 여기', true, true], ['외출 전에 신발 찾을 때 딱일 듯', true, false], ['정리가 금방 된대', false, false]], '고른 본문의 짝이 맨 앞, 전언투 줄은 검사 경고');
-  assert.ok(!d.comment_hook_options.some((h) => h.text.includes('넷째')), '후보 3개까지만');
+  assert.deepEqual(d.comment_hook_options.map((h) => [h.text, h.ok, !!h.paired]), [['현관 좁은 집이면 여기', true, true], ['외출 전에 신발 찾을 때 딱일 듯', true, false], ['넷째 댓글은 안 씀', true, false], ['정리가 금방 된대', false, false]], '고른 본문의 짝이 맨 앞, 전언투 줄은 검사 경고');
+  assert.ok(!d.comment_hook_options.some((h) => h.text === '정리가 금방 된대' && h.ok), '검사 경고 댓글은 ok 아님');
   assert.deepEqual(d.candidates.slice(0, 2).map((c) => [c.comment, c.comment_ok]), [['현관 좁은 집이면 여기', true], ['외출 전에 신발 찾을 때 딱일 듯', true]], '후보마다 짝인 댓글 첫 줄');
   assert.ok(!writer.screenCommentHook('현관 정리 선반이에요', { tone: '친근한 반말', actuallyUsed: false }).ok, '말투가 어긋난 첫 줄은 검사 경고');
   const one = Math.ceil((2000 * 2 + 500 * 10) / 1e6 * 1500);
@@ -776,11 +784,12 @@ test('인물 이야기 끄기·포맷 직접 선택: 끄면 예전 지시문(첫
   assert.equal(hookOf(dGood), dGood.candidates[0].comment, `고른 본문의 짝: ${dGood.comment_text}`);
   assert.ok(dGood.candidates[0].comment_ok);
   // 직전에 저장한 본문은 중복 글이라 탈락하므로 이번엔 다른 후보가 고른 본문이 됨 → 그 후보의 짝을 일부러 검사 탈락(전해 들은 말투)으로
-  cm[0] = '정리가 금방 된대'; cm[1] = '신발 찾을 때 딱일 듯'; cm[2] = '부착+수납 둘 다 챙긴 선반';
+  cm[0] = '정리가 금방 된대'; cm[1] = '신발 찾을 때 딱이래'; cm[2] = '부착+수납 둘 다 챙긴 선반이래';
   const dBad = await run({ story: false });
   const first = dBad.candidates[0];
   assert.equal(first.comment, '정리가 금방 된대');
   assert.equal(first.comment_ok, false, '짝 댓글이 검사 탈락');
+  assert.ok(dBad.candidates.every((c) => c.comment_ok === false), '짝 댓글이 모두 탈락하면 추천 후보는 없고 본문만 통과한 후보를 안내');
   assert.ok(dBad.comment_text.startsWith('[광고]\n') && !cm.includes(hookOf(dBad)), `짝이 탈락하면 다른 본문의 줄·직전 초안의 예전 줄을 가져오지 않음: ${dBad.comment_text}`);
   assert.ok(dBad.comment_parts?.hook && dBad.comment_parts.hook === hookOf(dBad), '상품 소개 줄이 첫 줄');
   products.patch(U, productId, { options: { story: true } }); // 다음 테스트를 위해 기본값으로
@@ -1334,7 +1343,7 @@ test('강조할 포인트 (2026-12-14): 적은 말의 핵심 표현이 후보마
   // 1) 처음엔 3개 다 빠졌지만 보정 한 번으로 모두 들어감
   const a = await run(true);
   const wp = a.calls.write[0];
-  assert.ok(wp.includes(`[사용자 요청 — 3개 후보 모두 반드시 반영] "${EXTRA}"`) && wp.includes('핵심 표현(재난·전문가·가방)을 본문 안에 사용자가 적은 그대로 넣기'), wp);
+  assert.ok(wp.includes(`[사용자 요청 — 5개 후보 모두 반드시 반영] "${EXTRA}"`) && wp.includes('핵심 표현(재난·전문가·가방)을 본문 안에 사용자가 적은 그대로 넣기'), wp);
   assert.ok(wp.includes('이 말이 든 줄은 "~다는"·"~대" 같은 전해 들은 투여도 괜찮아요(그 줄만 예외)'), '그 줄만 전해 들은 투 예외');
   assert.deepEqual([a.calls.write.length, a.calls.polish.length, a.calls.judge.length], [1, 2, 1], '작성 → 다듬기 → 강조 포인트 보정 → 심사');
   assert.ok(!a.calls.polish[0].includes('[꼭]') && a.calls.polish[0].includes('핵심 표현(재난·전문가·가방)이 빠진 후보'), '다듬기에도 알려 줌');
@@ -3932,8 +3941,8 @@ test('말투: 설정한 말투로 통일(반말 섞임·명사+요·전언 반�
   assert.ok(p1.includes('본문과 같은 말투(다정한 존댓말)') && p1.includes('선물 고르다 찾은 그 전동솔 여기 있어요'), '첫 댓글 첫 줄도 존댓말 (해요체 예)');
   assert.equal(bodies.length, 1, '다시 쓰지 않음 (2차 작성 없음)');
   assert.ok(d.post_text.startsWith(good), d.post_text);
-  const mixed = d.candidates.find((c) => c.angle === '섞임');
-  assert.ok(!mixed.ok && mixed.issues.some((m) => /반말 문장이 섞여/.test(m)), '말투가 섞인 후보는 탈락');
+  assert.equal(d.candidates.find((c) => c.angle === '섞임'), undefined, '말투가 섞인 후보는 후보 목록에 없음(탈락)');
+  assert.equal(d.quality.screened_out, 1, '말투가 섞인 후보는 검사에서 탈락');
   assert.deepEqual([d.quality.score, d.quality.passed, d.quality.rounds], [92, true, 1]);
   assert.ok(d.human_check.ok);
   assert.ok(d.comment_text.startsWith('[광고]\n양면으로 쓰는 원목 보드예요\n\n'), d.comment_text);
@@ -4249,7 +4258,8 @@ test('본문 모양(2~4줄·첫 줄 다음 빈 줄 허용·100자) + 서버 검�
   assert.ok(d.post_text.startsWith('굳이 흠을 찾자면'), d.post_text);
   assert.equal(d.shape.fixed_by, 'server', '긴 한 줄은 서버가 다듬음');
   assert.deepEqual(writer.shapeIssues(d.post_text), [], d.post_text);
-  assert.ok(d.candidates.find((c) => c.angle === '전언').issues.some((m) => m.includes('전해 들은')));
+  assert.equal(d.candidates.find((c) => c.angle === '전언'), undefined, '전해 들은 말투 후보는 후보 목록에 없음');
+  assert.ok(d.quality.screened_out >= 1);
   assert.ok(d.candidates.find((c) => c.angle === '단점2').ok, '실제로 써 봤으면 "써 보니"도 통과');
   assert.ok(d.validation.ok, JSON.stringify(d.validation));
   assert.equal(d.hook_options, undefined, '예전 첫 줄 바꾸기 필드 없음');
@@ -5529,8 +5539,9 @@ test('쿠팡 베스트 리뷰: 캡처·붙여넣기 → 리뷰만 저장(중복�
     assert.ok(wp.indexOf('[쿠팡 베스트 리뷰') < wp.indexOf('[쓰는 순서]'), '리뷰가 쓰는 순서보다 먼저');
     assert.ok(gem.find((g) => g.t.includes('[본문 후보]') && g.t.includes('[쿠팡 베스트 리뷰 요지')), '심사도 리뷰 기준으로');
     const byAngle = Object.fromEntries(d.candidates.map((c) => [c.angle, c]));
-    assert.ok(!byAngle['베낌'].ok && byAngle['베낌'].issues.some((m) => /참고 글과 같은 문장/.test(m)), '리뷰 문장 그대로 옮기면 탈락');
-    assert.ok(!byAngle['써본척'].ok && byAngle['써본척'].issues.some((m) => /샀는데/.test(m)), '써 본 척하면 탈락');
+    assert.equal(byAngle['베낌'], undefined, '리뷰 문장을 그대로 옮긴 후보는 후보 목록에 없음(탈락)');
+    assert.equal(byAngle['써본척'], undefined, '써 본 척한 후보는 후보 목록에 없음(탈락)');
+    assert.equal(d.candidates.every((c) => c.ok), true, '보여 주는 후보는 모두 기준 통과');
     assert.ok(d.post_text.startsWith(GOOD), d.post_text);
     assert.deepEqual([d.basis, d.reviews_used], ['reviews', 3]);
     assert.match(d.basis_note, /베스트 리뷰 3개를 기초로/);

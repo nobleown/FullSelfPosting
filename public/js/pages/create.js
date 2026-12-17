@@ -1852,7 +1852,7 @@ async function stepWrite(env) {
     body.querySelector('#genOut').innerHTML = `
       ${dr.basis_note ? `<div class="hint" style="margin-top:10px">${dr.basis === 'reviews' ? '📝' : 'ℹ️'} ${esc(dr.basis_note)}</div>` : ''}
       ${tr ? `<div class="hint" style="margin-top:10px">📈 ${tr.status === 'none' ? esc(tr.note || '최신 분석 없음') : `최신 분석: ${esc(tr.label || '')} 수집 ${n(tr.collected)}개 중 반응 상위 ${n(tr.sample)}개${tr.analyzed_at ? ` · ${ago(tr.analyzed_at)} 분석` : ''}${tr.note ? ` · ${esc(tr.note)}` : ''}`}</div>` : ''}
-      ${q ? `<div class="row" style="gap:6px;margin-top:8px;align-items:center"><b>품질 점수</b>${q.score != null ? scoreBadge(q.score, q.passed !== false) : '<span class="badge">심사 없음</span>'}<span class="faint" style="font-size:12.5px">기준 ${q.threshold}점 · ${q.passed ? '통과' : q.passed === false ? '기준 미달 (직접 다듬거나 다른 후보를 골라 보세요)' : '서버 검사만'} · 후보 ${q.written}개${q.polished ? ` 중 ${q.polished}개 다듬음` : ''}${q.screened_out ? ` · 검사 탈락 ${q.screened_out}개` : ''}${q.rounds > 1 ? ' · 90점 미달로 한 번 더 씀' : ''}</span></div>
+      ${q ? `<div class="row" style="gap:6px;margin-top:8px;align-items:center"><b>품질 점수</b>${q.score != null ? scoreBadge(q.score, q.passed !== false) : '<span class="badge">심사 없음</span>'}<span class="faint" style="font-size:12.5px">기준 ${q.threshold}점 · ${q.passed ? '통과' : q.passed === false ? '기준 미달 (직접 다듬거나 다른 후보를 골라 보세요)' : '서버 검사만'} · 후보 ${q.written}개${q.polished ? ` 중 ${q.polished}개 다듬음` : ''}${q.screened_out ? ` · 검사 탈락 ${q.screened_out}개` : ''}${q.passing != null ? ` · 기준 통과 ${q.passing}개` : ''}${q.rounds > 1 ? ` · 기준 미달 후보 보충 ${q.rounds - 1}회` : ''}</span></div>
         ${q.note ? `<div class="hint" style="margin-top:4px">${esc(q.note)}</div>` : ''}` : ''}
       ${an ? `<details class="hook-insight" style="margin-top:8px"><summary>상품 분석 · 작성 전략</summary><ul style="margin:6px 0 0">
         ${an.problem ? `<li>해결하는 불편: ${esc(an.problem)}</li>` : ''}${an.target ? `<li>공감할 사람: ${esc(an.target)}</li>` : ''}${an.moment ? `<li>불편한 순간: ${esc(an.moment)}</li>` : ''}${an.selling ? `<li>셀링포인트: ${esc(an.selling)}</li>` : ''}${an.emotion ? `<li>건드릴 감정: ${esc(an.emotion)}</li>` : ''}</ul>
@@ -1880,8 +1880,8 @@ async function stepWrite(env) {
     if (!gh) return;
     const nrv = rv?.reviews?.items?.length || 0;
     gh.textContent = useReviews && rv?.enough
-      ? `쿠팡 베스트 리뷰 ${nrv}개에서 구매자들이 공통으로 말한 장점·장면을 기초로, 장면을 먼저 정하고 친구한테 말하듯 후보 3개를 써요(리뷰 문장은 옮기지 않고, 실제로 써 보지 않았으면 써 본 것처럼 쓰지 않아요). 어색한 말을 한 번 더 다듬고, 자연스러움 위주 100점 기준으로 심사해 점수 순으로 보여 줘요.`
-      : `AI가 상품 특성과 최신 트렌드에 맞춰 주변 인물 썰·생활 공감·반전·어그로·발견·고민 해결 중 가장 어울리는 각도를 스스로 골라 후보 3개를 서로 다른 각도로 써요. 장면을 먼저 정하고 친구한테 말하듯 모바일에서 보기 좋은 최대 4줄로 쓰고, 상품 설명서 말·억지로 끼운 단어·넘치는 글자 수는 한 번 더 다듬어요(줄을 잘라 내지 않고). 자연스러움 위주 100점 기준으로 심사해 점수 순으로 보여 줘요. 강조할 포인트를 적으면 그 말을 후보마다 본문에 그대로 넣어요(빠지면 점수를 깎고 경고해요).${useReviews && rv ? ' (리뷰가 부족하면 지금 방식으로 써요)' : ''}`;
+      ? `쿠팡 베스트 리뷰 ${nrv}개에서 구매자들이 공통으로 말한 장점·장면을 기초로, 장면을 먼저 정하고 친구한테 말하듯 후보를 넉넉히 써요(리뷰 문장은 옮기지 않고, 실제로 써 보지 않았으면 써 본 것처럼 쓰지 않아요). 어색한 말을 한 번 더 다듬고, 자연스러움 위주 100점 기준으로 심사해 기준을 통과한 후보만 보여 줘요. 통과한 후보가 3개보다 적으면 탈락 사유를 알려 줘 다시 써서 채워요.`
+      : `AI가 상품 특성과 최신 트렌드에 맞춰 주변 인물 썰·생활 공감·반전·어그로·발견·고민 해결 중 가장 어울리는 각도를 스스로 골라 후보를 넉넉히 서로 다른 각도로 써요. 장면을 먼저 정하고 친구한테 말하듯 모바일에서 보기 좋은 최대 4줄로 쓰고, 상품 설명서 말·억지로 끼운 단어·넘치는 글자 수는 한 번 더 다듬어요(줄을 잘라 내지 않고). 확인된 특징에 없는 작동 원리·수치·효과는 쓰지 않고, 전해 들은 말투 대신 직접 본 것처럼 써요. 자연스러움 위주 100점 기준으로 심사해 **기준을 통과한 후보만** 보여 주고, 통과한 후보가 3개보다 적으면 탈락 사유를 알려 줘 다시 써서 채워요. 강조할 포인트를 적으면 그 말을 후보마다 본문에 그대로 넣어요(빠지면 점수를 깎고 경고해요).${useReviews && rv ? ' (리뷰가 부족하면 지금 방식으로 써요)' : ''}`;
   };
   // 쿠팡 베스트 리뷰: 체크하면 캡처·붙여넣기 → 리뷰 목록 · 충분하면 글쓰기의 기초
   let rvBusy = '';

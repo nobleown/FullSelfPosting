@@ -525,7 +525,7 @@ function inpockItem(r) {
   const no = igcaption.linkNoText(r.link_no);
   return {
     id: r.id, link_no: r.link_no, link_no_text: no, title: `${no}. ${short}`, title_text: short, title_source: r.link_title ? r.link_title_source || 'ai' : 'pending', product_title: name, link,
-    image: job ? inpockImage(r.media_asset_ids ? { ...job, media_asset_ids: r.media_asset_ids } : job, no) : null,
+    image: job ? inpockImage(r.media_asset_ids ? { ...job, media_asset_ids: r.media_asset_ids } : job, no, p, r.id) : null,
     dm: /\{키워드\}/.test(`${s.body_block}\n${s.comment_block}`), // 고정 문구에 댓글 DM 안내가 있을 때만 인포크 자동 DM 연결
     keyword: s.dm_keyword, dm_text: `요청하신 제품 정보 보내드려요 😊\n\n${no}. ${short}\n👉 ${link || '(쿠팡파트너스 링크)'}\n\n${pub.disclosure_text}`,
     account: acct?.username ? `@${acct.username}` : acct?.name || null, scheduled_at: r.scheduled_at || job?.scheduled_at || null,
@@ -533,19 +533,99 @@ function inpockItem(r) {
     inpock_status: r.inpock_status, done_at: r.inpock_done_at || null,
   };
 }
-/** 인포크 썸네일: 게시물에 들어가는 사진 (표지 → 첫 사진, 영상뿐이면 영상 첫 장면) */
-function inpockImage(job, no) {
+/** 쿠팡 상품 대표 사진 주소인지 (쿠팡 도메인만 — 저장된 주소로 엉뚱한 내부 주소를 대신 부르지 않게) */
+function isCoupangImageUrl(u) {
+  try {
+    const x = new URL(String(u || ''));
+    return x.protocol === 'https:' && /(^|\.)(coupangcdn\.com|coupang\.com)$/i.test(x.hostname);
+  } catch { return false; }
+}
+function imageExt(u) {
+  try {
+    const m = new URL(String(u || '')).pathname.match(/\.(jpe?g|png|webp|gif)$/i);
+    return m ? m[1].toLowerCase().replace(/^jpeg$/, 'jpg') : 'jpg';
+  } catch { return 'jpg'; }
+}
+/**
+ * 인포크에 넣을 쿠팡 상품 대표 사진. 연결한 쿠팡 후보의 사진 → 저장해 둔 쿠팡 검색 결과의 사진
+ * → 상품 발굴에서 확인한 쿠팡 사진 → 매칭 때 내려받아 둔 쿠팡 사진 자산 순서로 찾는다. 없으면 null.
+ */
+function coupangProductImage(p) {
+  if (!p) return null;
+  const fromUrl = (u) => (isCoupangImageUrl(u) ? { type: 'url', url: String(u) } : null);
+  if (p.matched_candidate_id) {
+    const c = db.one('SELECT coupang_product_id, image FROM coupang_candidates WHERE id = ?', p.matched_candidate_id);
+    const hit = fromUrl(c?.image);
+    if (hit) return hit;
+    if (c?.coupang_product_id) {
+      // 쿠팡 검색 결과 캐시에 같은 상품 번호의 대표 사진이 남아 있으면 (쿠팡 API 를 새로 부르지 않음)
+      for (const row of db.all('SELECT result FROM coupang_search_cache WHERE result LIKE ? ORDER BY created_at DESC LIMIT 5', `%"coupang_product_id":"${c.coupang_product_id}"%`)) {
+        const it = (db.J(row.result, []) || []).find((x) => String(x.coupang_product_id) === String(c.coupang_product_id));
+        const cacheHit = fromUrl(it?.image);
+        if (cacheHit) return cacheHit;
+      }
+    }
+  }
+  const d = db.one("SELECT json_extract(coupang, '$.image') AS image FROM discovery_products WHERE owner_id = ? AND product_id = ? AND coupang IS NOT NULL ORDER BY id DESC LIMIT 1", p.owner_id, p.id);
+  const dHit = fromUrl(d?.image);
+  if (dHit) return dHit;
+  const a = db.one("SELECT * FROM media_assets WHERE owner_id = ? AND product_id = ? AND source_type = 'coupang' AND asset_type = 'image' AND deleted_at IS NULL ORDER BY id DESC LIMIT 1", p.owner_id, p.id);
+  if (a) return { type: 'asset', asset: a };
+  return null;
+}
+/** 게시물에 들어가는 사진 (표지 → 첫 사진, 영상뿐이면 영상 첫 장면) — 쿠팡 상품 사진이 없을 때만 */
+function postMediaImage(job, no) {
   const ids = db.J(job.media_asset_ids, []).map(Number);
   const rows = ids.map((id) => db.one('SELECT * FROM media_assets WHERE id = ? AND deleted_at IS NULL', id)).filter(Boolean);
   const imgs = rows.filter((a) => a.asset_type === 'image');
   const img = imgs.find((a) => a.is_cover) || imgs[0];
   if (img) {
     const ext = String(img.storage_key || '').split('.').pop() || 'jpg';
-    return { asset_id: img.id, url: assets.decorate(img).thumb_url, file_url: `/api/assets/${img.id}/file`, file_name: `${no}.${ext}` };
+    return { source: 'post', asset_id: img.id, url: assets.decorate(img).thumb_url, file_url: `/api/assets/${img.id}/file`, file_name: `${no}.${ext}` };
   }
   const vid = rows.find((a) => a.asset_type === 'video');
-  if (vid && vid.thumb_key) return { asset_id: vid.id, url: `/api/assets/${vid.id}/thumb`, file_url: `/api/assets/${vid.id}/thumb`, file_name: `${no}.jpg`, from_video: true };
+  if (vid && vid.thumb_key) return { source: 'post', asset_id: vid.id, url: `/api/assets/${vid.id}/thumb`, file_url: `/api/assets/${vid.id}/thumb`, file_name: `${no}.jpg`, from_video: true };
   return null;
+}
+/** 인포크 썸네일: 쿠팡 상품 대표 사진 우선, 없으면 게시물 사진 (미리보기·저장 모두 `/api/inpock/:id/image` 로 받는다) */
+function inpockImage(job, no, p, postId) {
+  const cp = coupangProductImage(p);
+  if (cp?.type === 'url') {
+    return {
+      source: 'coupang', url: postId ? `/api/inpock/${postId}/image?preview=1` : cp.url,
+      file_url: postId ? `/api/inpock/${postId}/image` : cp.url, file_name: `${no}.${imageExt(cp.url)}`,
+    };
+  }
+  if (cp?.type === 'asset') {
+    const a = cp.asset;
+    const ext = String(a.storage_key || '').split('.').pop() || 'jpg';
+    return { source: 'coupang', asset_id: a.id, url: assets.decorate(a).thumb_url, file_url: `/api/assets/${a.id}/file`, file_name: `${no}.${ext}` };
+  }
+  return postMediaImage(job, no);
+}
+/**
+ * 인포크 사진 저장·미리보기 라우트가 쓸 원본: 쿠팡 상품 사진 → 게시물 미디어.
+ * { kind:'url', url, file_name } 또는 { kind:'file', file, mime, file_name }, 없으면 null.
+ */
+function inpockImageSource(ownerId, id) {
+  const r = db.one('SELECT * FROM platform_posts WHERE id = ?', id);
+  if (!r || r.owner_id !== ownerId) throw new AppError('NOT_FOUND');
+  const p = db.one('SELECT * FROM products WHERE id = ?', r.product_id);
+  const job = db.one('SELECT * FROM publication_jobs WHERE id = ?', r.publication_id);
+  const no = igcaption.linkNoText(r.link_no) || String(r.id);
+  const cp = coupangProductImage(p);
+  if (cp?.type === 'url') return { kind: 'url', url: cp.url, file_name: `${no}.${imageExt(cp.url)}` };
+  if (cp?.type === 'asset') {
+    const a = cp.asset;
+    return { kind: 'file', file: assets.absPath(a.storage_key), mime: a.mime, file_name: `${no}.${String(a.storage_key || '').split('.').pop() || 'jpg'}` };
+  }
+  const media = job ? postMediaImage(r.media_asset_ids ? { ...job, media_asset_ids: r.media_asset_ids } : job, no) : null;
+  if (!media) return null;
+  const a = media.asset_id ? db.one('SELECT * FROM media_assets WHERE id = ?', media.asset_id) : null;
+  if (!a) return null;
+  return media.from_video
+    ? { kind: 'file', file: assets.absPath(a.thumb_key || a.storage_key), mime: 'image/jpeg', file_name: media.file_name }
+    : { kind: 'file', file: assets.absPath(a.storage_key), mime: a.mime, file_name: media.file_name };
 }
 /** 제목이 아직 없는 인포크 등록할 것에 제목 짓기 (작업 루프에서 한 번에 2개까지) */
 async function fillTitles({ limit = 2 } = {}) {
@@ -584,4 +664,4 @@ function inpockDone(ownerId, id, done = true) {
   return inpockItem(db.one('SELECT * FROM platform_posts WHERE id = ?', id));
 }
 
-module.exports = { PLATFORMS, STATUS_LABEL, COMMENT, reelTitleFor, titledVideo, igVideo, prepareTitles, prepareReels, prepare, create, updateFor, editCaption, childrenOf, cancelFor, resetFor, cancel, retry, resolveVerify, process, tick, igImage, mediaPlan, inpockList, inpockItem, inpockDone, inpockImage, fillTitles, setTitle, regenTitle, getOwned, decorate };
+module.exports = { PLATFORMS, STATUS_LABEL, COMMENT, reelTitleFor, titledVideo, igVideo, prepareTitles, prepareReels, prepare, create, updateFor, editCaption, childrenOf, cancelFor, resetFor, cancel, retry, resolveVerify, process, tick, igImage, mediaPlan, inpockList, inpockItem, inpockDone, inpockImage, inpockImageSource, coupangProductImage, fillTitles, setTitle, regenTitle, getOwned, decorate };

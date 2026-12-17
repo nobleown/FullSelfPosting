@@ -1207,7 +1207,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   // 운영 점검(probe) 비용은 상품 한도에 넣지 않으므로(budget.asProbe) 상품 한도 대신 점검용 여유분으로 판단
   const capLeft = () => (budget.inProbe() ? PROBE_LEFT_KRW : budget.productSpent(productId).remaining);
   const left = capLeft();
-  if (left < 3) throw new AppError('BUDGET_EXCEEDED', { message: `스레드 1개 비용 상한(${budget.productSpent(productId).cap}원)에 도달해 글을 쓸 수 없어요.` });
+  if (left < 3) throw new AppError('BUDGET_EXCEEDED', { message: `스레드 1개 비용 상한(${budget.productSpent(productId).cap}원)에 도달해 글을 쓸 수 없어요.`, hint: '이미 만들어진 후보 중 하나를 골라 다듬으면 비용을 더 쓰지 않고 마무리할 수 있어요. 새로 쓰려면 운영자 관리 > AI 제작 설정의 "제작 1건당 최대 제작비"를 올려 스레드 1개 한도를 높여 주세요.' });
   const pub = settings.getSection('publishing');
   const a = analysisSvc.latest(productId)?.analysis;
   const info = db.J(p.attributes, {}).product_info || null;

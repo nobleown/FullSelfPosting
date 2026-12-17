@@ -328,7 +328,7 @@ async function generate(ownerId, productId, { account_id, actually_used = false,
   const writer = require('./writer');
   const budget = require('./budget');
   const left = budget.inProbe() ? 50 : budget.productSpent(productId).remaining;
-  if (left < 3) throw new AppError('BUDGET_EXCEEDED', { message: `스레드 1개 비용 상한(${budget.productSpent(productId).cap}원)에 도달해 인스타그램 글을 쓸 수 없어요.` });
+  if (left < 3) throw new AppError('BUDGET_EXCEEDED', { message: `스레드 1개 비용 상한(${budget.productSpent(productId).cap}원)에 도달해 인스타그램 글을 쓸 수 없어요.`, hint: '이미 만든 스레드 글을 고쳐 쓰거나, 운영자 관리 > AI 제작 설정의 "제작 1건당 최대 제작비"를 올려 스레드 1개 한도를 높여 주세요.' });
   const info = db.J(p.attributes, {}).product_info || null;
   const a = require('./analysis').latest(productId)?.analysis;
   const facts = (() => {

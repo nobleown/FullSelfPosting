@@ -121,7 +121,7 @@ async function suggest(ownerId, productId, { n = 5, actually_used = false, avoid
   const p = products.getOwned(productId, ownerId);
   const budget = require('./budget');
   const left = budget.inProbe() ? 50 : budget.productSpent(productId).remaining;
-  if (left < 1) throw new AppError('BUDGET_EXCEEDED', { message: `스레드 1개 비용 상한(${budget.productSpent(productId).cap}원)에 도달해 타이틀을 추천받을 수 없어요.` });
+  if (left < 1) throw new AppError('BUDGET_EXCEEDED', { message: `스레드 1개 비용 상한(${budget.productSpent(productId).cap}원)에 도달해 타이틀을 추천받을 수 없어요.`, hint: '타이틀을 직접 입력하거나, 운영자 관리 > AI 제작 설정의 "제작 1건당 최대 제작비"를 올려 스레드 1개 한도를 높여 주세요.' });
   const f = facts(p);
   const used = !!actually_used;
   const skip = (Array.isArray(avoid) ? avoid : []).map((x) => reeltitle.clean(x)).filter(Boolean).slice(0, 10);

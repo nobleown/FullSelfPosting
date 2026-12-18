@@ -697,7 +697,7 @@ test('글 작성: 장면 먼저 짧은 지시문 → 후보 3개 → 다듬기(�
   // 첫 댓글: 고른 본문과 짝으로 쓴 줄 + 쿠팡파트너스 링크는 1줄만 (본문과 이어지는 댓글, 2026-12-13)
   assert.ok(d.comment_text.startsWith('[광고]\n현관 좁은 집이면 여기\n\n'), d.comment_text);
   assert.equal(d.comment_text.split('\n').filter((l) => /^https?:\/\//.test(l.trim())).length, 1, `링크는 1줄만: ${d.comment_text}`);
-  assert.deepEqual(d.comment_hook_options.map((h) => [h.text, h.ok, !!h.paired]), [['현관 좁은 집이면 여기', true, true], ['외출 전에 신발 찾을 때 딱일 듯', true, false], ['넷째 댓글은 안 씀', true, false]], '고른 본문의 짝이 맨 앞, 검사 경고·탈락 댓글은 목록에서 빠짐');
+  assert.deepEqual(d.comment_hook_options.map((h) => [h.text, h.ok, !!h.paired]), [['현관 좁은 집이면 여기', true, true], ['넷째 댓글은 안 씀', true, false], ['외출 전에 신발 찾을 때 딱일 듯', true, false]], '고른 본문의 짝이 맨 앞, 나머지는 화면 후보 3개에 짝으로 맞춰 내려옴(점수·라인 경고 순)');
   assert.ok(!d.comment_hook_options.some((h) => h.text === '정리가 금방 된대'), '검사 경고 댓글은 후보 목록에 없음');
   const shownComments = d.candidates.map((c) => c.comment);
   assert.ok(shownComments.includes('현관 좁은 집이면 여기') && shownComments.includes('외출 전에 신발 찾을 때 딱일 듯'), '후보마다 짝인 댓글 첫 줄');
@@ -1152,13 +1152,13 @@ test('보편적 공감 (2026-12-16 2차): 작성자 특징·타겟 단어 없이
   for (const e of [...hooks.STORY_EXAMPLES, ...hooks.NOT_USED_STORY_EXAMPLES]) assert.deepEqual(writer.narrowWords(e), [], e);
   for (const c of hooks.CHARACTERS) assert.deepEqual(writer.narrowWords(c.label), [], c.label);
   assert.ok(hooks.storyPrompt({ actuallyUsed: false, seed: 0 }).join('\n').includes('나이·성별·주거형태·직업을 한정하지 않는 보편적인 사람으로'), '인물도 보편적으로');
-  // 서버 검사: 좁히는 말은 참고 경고(NARROW_TARGET, 탈락 아님) → 순위만 뒤로. 캐릭터를 직접 골랐거나 강조 포인트에 적은 말은 예외
+  // 서버 검사: 좁히는 말은 하드 가드 탈락(NARROW_TARGET) → 화면 후보에서 빠진다. 캐릭터를 직접 골랐거나 강조 포인트에 적은 말은 예외
   const ctx = { shape: { lines: 3, max: 100, minLines: 2, maxLines: 4 }, tone: '스레드 썰체', actuallyUsed: false, copyRefs: [], recentFirst: [], ownBodies: [], story: true };
   const body = (first) => `${first}\n벽에 붙이는 선반이 있음\n바닥이 비어 보임\n이건 사야겠음`;
   const narrow = writer.screenCandidate(body('자취하는 사람 집에 갔더니'), ctx, { fit: false });
-  assert.ok(narrow.soft.some((i) => i.code === 'NARROW_TARGET') && !narrow.fatal.some((i) => i.code === 'NARROW_TARGET'), JSON.stringify(narrow));
-  assert.ok(!writer.screenCandidate(body('자취하는 사람 집에 갔더니'), { ...ctx, customPersona: true }, { fit: false }).soft.some((i) => i.code === 'NARROW_TARGET'), '캐릭터 설정을 켰으면 예외');
-  assert.ok(!writer.screenCandidate(body('자취하는 사람 집에 갔더니'), { ...ctx, keyPoints: '자취하는 사람에게 좋은 선반' }, { fit: false }).soft.some((i) => i.code === 'NARROW_TARGET'), '강조 포인트에 직접 적은 말은 예외');
+  assert.ok(narrow.fatal.some((i) => i.code === 'NARROW_TARGET') && !narrow.soft.some((i) => i.code === 'NARROW_TARGET'), JSON.stringify(narrow));
+  assert.ok(!writer.screenCandidate(body('자취하는 사람 집에 갔더니'), { ...ctx, customPersona: true }, { fit: false }).fatal.some((i) => i.code === 'NARROW_TARGET'), '캐릭터 설정을 켰으면 예외');
+  assert.ok(!writer.screenCandidate(body('자취하는 사람 집에 갔더니'), { ...ctx, keyPoints: '자취하는 사람에게 좋은 선반' }, { fit: false }).fatal.some((i) => i.code === 'NARROW_TARGET'), '강조 포인트에 직접 적은 말은 예외');
   // 지인 집·전문가 지인 집에서 본 이야기로 시작해도 가짜 리뷰로 탈락하지 않음 (2026-12-16 사용자 요청)
   for (const first of ['친구 집 갔더니', '이 분야 전문가 지인 집에 갔더니', '옆집 사는 사람 집에 갔더니']) {
     const s = writer.screenCandidate(body(first), ctx, { fit: false });
@@ -1202,7 +1202,8 @@ test('마지막 줄 클로징 후킹 (2026-12-14): 감상·설명으로 끝나�
   assert.ok(hooks.closingPrompt({ register: 'haeyo' }).join('\n').includes('말투는 [작성자] 설정을 따르고'), '존댓말 설정이면 예시는 방식만');
   for (const sd of [0, 1, 2, 3, 4, 5, 6]) assert.equal(new Set(labelsIn(hooks.closingPrompt({ actuallyUsed: sd % 2 === 0, seed: sd }).join('\n'))).size, 3, `seed ${sd}`);
   // 서버 검사: 약한 마지막 줄은 참고 경고(CLOSING_WEAK)만 — 탈락시키지 않고 순위에서 뒤로. 포맷을 직접 고른 글(closing 꺼짐)엔 적용 안 함
-  const ctx = { shape: { lines: 3, max: 100, minLines: 2, maxLines: 4 }, tone: '스레드 썰체', actuallyUsed: true, copyRefs: [], recentFirst: [], ownBodies: [], story: true, closing: true, recentClosings: [] };
+  // (이 테스트의 본문에는 '엄마'가 있어 타겟 단어 하드 가드에 걸리므로 캐릭터 설정 예외로 검사한다)
+  const ctx = { shape: { lines: 3, max: 100, minLines: 2, maxLines: 4 }, tone: '스레드 썰체', actuallyUsed: true, copyRefs: [], recentFirst: [], ownBodies: [], story: true, closing: true, recentClosings: [], customPersona: true };
   const weak = writer.screenCandidate(`${story}우리 집 끈적한 선반이 갑자기 떠오름`, ctx, { fit: false });
   assert.ok(weak.soft.some((i) => i.code === 'CLOSING_WEAK') && !weak.fatal.length, JSON.stringify(weak));
   const good = writer.screenCandidate(`${story}여태 선반 꺼내서 닦았던 나는 뭐냐고ㅋㅋ`, { ...ctx, copyRefs: [] }, { fit: false });

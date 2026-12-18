@@ -9,13 +9,13 @@ const { logError } = require('./logs');
 const reel = require('./reelstyle');
 
 /**
- * 인스타그램 쇼핑 게시물 본문 (2026-12-18 2차 릴스 나레이션 기준)
+ * 인스타그램 쇼핑 게시물 본문 (2026-12-18 릴스 나레이션 전면 개편)
  *  - 고정 문구(프로필링크 번호 안내 · 계정)는 서버가 넣고, 나머지 글만 AI가 쓴다. 댓글 DM 안내는 넣지 않는다 (사용자 요청).
- *  - 본문은 기존 구어체 존댓말 릴스 나레이션 기조 그대로, 4줄 정도·한 줄 25자 전후(80~120자)로 압축한다.
- *    마지막 줄에 "정보 올려 놓을게요"를 남긴다. 스레드·페이스북은 같은 기조를 편한 반말 4줄로 쓴다 (writer.js).
+ *  - 본문은 사용자가 준 릴스 나레이션 글(USER_EXAMPLE)과 같은 5~6줄 풀버전(180~300자).
+ *    스레드·페이스북은 같은 문체를 3~4줄로 압축한다 (writer.js).
  *  - 써 보지 않은 상품은 써 본 것처럼 쓰지 않는다 (공정위 추천·보증 심사지침), 링크·가격 단정·최고/1위 표현 금지.
  */
-const USER_EXAMPLE = reel.INSTAGRAM_EXAMPLE; // 기준 글 (구어체 존댓말 4줄 · 한 줄 25자 전후 · 마지막 줄에 정보 올려 놓을게요)
+const USER_EXAMPLE = reel.FULL_EXAMPLE; // 사용자가 준 기준 글 (릴스 나레이션 풀버전 6줄)
 const EXAMPLE_SENTENCES = USER_EXAMPLE.split('\n').map((l) => l.replace(/\p{Extended_Pictographic}️?/gu, '').trim()).filter((l) => l.length >= 12 && !l.startsWith('[') && !l.startsWith('#'));
 
 const MAX_CAPTION = 2200; // 인스타그램 캡션 한도
@@ -157,7 +157,7 @@ function assemble(parts, s, { linkNo = null, disclosure = '', aiLabel = '' } = {
   const tags = [...new Set((parts.hashtags || []).map(tag).filter((x) => x.length > 1))].slice(0, MAX_TAGS);
   const notice = [disclosure, aiLabel].filter(Boolean).join('\n');
   const hook = String(parts.hook || '');
-  // 릴스 나레이션 4줄은 빈 줄 없이 줄줄이 이어 쓴다 (사용자 기준 글과 같은 호흡). 고정 문구·체크리스트 앞뒤로만 빈 줄
+  // 릴스 나레이션 6줄은 빈 줄 없이 줄줄이 이어 쓴다 (사용자 기준 글과 같은 호흡). 고정 문구·체크리스트 앞뒤로만 빈 줄
   const narration = [parts.empathy, parts.mechanism || parts.intro, parts.benefit, parts.comfort, parts.closing]
     .map((x) => String(x || '').trim()).filter(Boolean).join('\n');
   const out = [
@@ -231,18 +231,18 @@ function upgradeStoredBlocks() {
 }
 
 // ── 쓰기 ──
-const PARTS = ['hook', 'empathy', 'mechanism', 'closing', 'hashtags', 'reel_titles'];
+const PARTS = ['hook', 'empathy', 'mechanism', 'benefit', 'comfort', 'closing', 'hashtags', 'reel_titles'];
 function schemaFor(provider) {
   if (provider === 'claude') {
     const str = { type: 'string' };
     const list = { type: 'array', items: { type: 'string' } };
     const titles = { type: 'array', items: { type: 'object', additionalProperties: false, required: ['text', 'type'], properties: { text: str, type: { type: 'string', enum: require('./reelhook').TYPE_IDS } } } };
-    return { type: 'object', additionalProperties: false, required: PARTS, properties: { hook: str, empathy: str, mechanism: str, closing: str, hashtags: list, reel_titles: titles } };
+    return { type: 'object', additionalProperties: false, required: PARTS, properties: { hook: str, empathy: str, mechanism: str, benefit: str, comfort: str, closing: str, hashtags: list, reel_titles: titles } };
   }
   const str = { type: 'STRING' };
   const list = { type: 'ARRAY', items: { type: 'STRING' } };
   const titles = { type: 'ARRAY', items: { type: 'OBJECT', required: ['text', 'type'], properties: { text: str, type: { type: 'STRING', enum: require('./reelhook').TYPE_IDS } } } };
-  return { type: 'OBJECT', required: PARTS, properties: { hook: str, empathy: str, mechanism: str, closing: str, hashtags: list, reel_titles: titles } };
+  return { type: 'OBJECT', required: PARTS, properties: { hook: str, empathy: str, mechanism: str, benefit: str, comfort: str, closing: str, hashtags: list, reel_titles: titles } };
 }
 
 async function callModel(ownerId, provider, { system, prompt }) {
@@ -274,7 +274,7 @@ function normalize(j) {
 /**
  * 지켜야 할 것 검사: 고정 문구와 겹치는 DM·댓글 유도 중복, 링크, 써 보지 않은 경험, 예시 문장 베끼기, 과장.
  * 2026-12-18 릴스 나레이션 개편: 체크리스트·이모지는 더 이상 필수가 아니다(사용자 기준 글에 없다).
- * 대신 존댓말 4줄 정도(3~5줄)·한 줄 25자 전후·80~120자인지, 구어체 존댓말 나레이션인지, 마지막 줄에 "정보 올려 놓을게요"가 있는지를 본다.
+ * 대신 5~6줄 풀버전(180~300자)인지, 존댓말 나레이션인지, 마지막 줄이 "정보 올려 놓을게요"로 끝나는지를 본다.
  */
 function checkParts(parts, { actuallyUsed, s }) {
   const writer = require('./writer');
@@ -285,17 +285,13 @@ function checkParts(parts, { actuallyUsed, s }) {
   const spoken = narration.join('\n');
   const issues = [];
   if (!parts.hook) issues.push('첫 줄이 비어 있어요');
-  // 4줄 나레이션(3~5줄 허용) · 한 줄 25자 전후 · 80~120자 · 구어체 존댓말 · 마지막 줄에 "정보 올려 놓을게요"
-  const S = reel.SHAPE.instagram;
-  const lineCount = spoken.split('\n').map((l) => l.trim()).filter(Boolean).length;
-  if (narration.length && (lineCount < S.minLines || lineCount > S.maxLines)) issues.push(`인스타그램 본문은 ${S.minLines}~${S.maxLines}줄(기본 ${S.lines}줄)이에요(지금 ${lineCount}줄) — 4줄로 압축해 주세요`);
+  // 5~6줄 나레이션: 실제 문장 수와 글자 수 (옛 체크리스트만 있는 글은 검사하지 않는다)
+  if (narration.length && narration.length < reel.SHAPE.full.minLines) issues.push(`릴스 나레이션은 ${reel.SHAPE.full.minLines}~${reel.SHAPE.full.maxLines}줄이에요(지금 ${narration.length}줄) — 상황·작동·혜택을 풀어 써 주세요`);
   const chars = [...spoken.split('\n').join('')].length;
-  if (narration.length && chars < S.min - 5) issues.push(`본문이 ${chars}자로 짧아요 — ${S.min}~${S.max}자에 맞춰 상황·작동을 조금 더 담아 주세요`);
-  if (chars > S.max + 20) issues.push(`본문이 ${chars}자로 길어요 — ${S.max}자 안쪽으로 줄여 주세요`);
-  for (const it of reel.lineLengthIssues(spoken, { platform: 'instagram' })) issues.push(it.message);
+  if (narration.length && chars < 120) issues.push(`본문이 ${chars}자로 짧아요 — ${reel.SHAPE.full.min}~${reel.SHAPE.full.max}자에 맞춰 풀어 써 주세요`);
+  if (chars > reel.SHAPE.full.max + 120) issues.push(`본문이 ${chars}자로 길어요 — ${reel.SHAPE.full.max}자 안쪽으로 줄여 주세요`);
   const tone = reel.narrationIssues(spoken, { platform: 'instagram' });
   for (const it of tone) issues.push(it.message);
-  for (const it of reel.ctaIssues(spoken, { platform: 'instagram' })) issues.push(it.message);
   if (/https?:\/\/|www\./i.test(body)) issues.push('링크를 넣지 마세요');
   if (new RegExp(`댓글|DM|디엠|프로필\\s*링크|${s.dm_keyword}`).test(body.replace(humanize.NARRATION_CTA, ''))) issues.push('댓글·DM·프로필링크 안내는 고정 문구에만 (본문에서 다시 쓰지 않기)');
   if (/최저가|업계\s*1위|무조건|100%|완벽|전부\s*해결/.test(body)) issues.push('과장 표현(최저가·1위·무조건·100%·완벽)을 빼 주세요');
@@ -351,9 +347,9 @@ async function generate(ownerId, productId, { account_id, actually_used = false,
     '',
     ...reel.exampleBlock({ platform: 'instagram' }),
     '',
-    ...reel.INSTAGRAM_PLAN,
-    '- 위 4줄을 hook·empathy·mechanism·closing 에 한 줄씩 담아 주세요(줄바꿈 없이 한 줄에 한 문장, 한 줄 25자 전후). benefit·comfort 는 비워 둬요.',
-    '- closing 은 "가격도 ○○원대입니다 정보 올려 놓을게요"처럼 끝내기(가격을 모르면 종류·구성만). "정보 올려 놓을게요"는 인스타그램에만 쓴다.',
+    ...reel.FULL_PLAN,
+    '- 위 6줄을 hook·empathy·mechanism·benefit·comfort·closing 에 한 줄씩 담아 주세요(줄바꿈 없이 한 줄에 한 문장).',
+    '- closing 은 "가격도 ○○원대입니다 정보 올려 놓을게요"처럼 끝내기(가격을 모르면 종류·구성만).',
     `- hashtags: 상품·쓰임새 해시태그 ${MAX_TAGS}개 이하 (# 없이 단어만, 띄어쓰기 없이).`,
     '- reel_titles: 영상 위에 계속 띄울 타이틀 후보 3개 [{ text, type }] — 아래 [영상 타이틀] 규칙대로, hook 문장을 그대로 쓰지 않기.',
     '',

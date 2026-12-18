@@ -798,11 +798,12 @@ function pickReferences(ownerId, productId, ids, pl = null) {
   return all.slice(0, 3);
 }
 
-// 2026-12-11 사용자 피드백("어색하고 억지로 단어를 끼워 넣은 듯") 이후: 후보를 공들여 쓰고 → 다듬고 → 통과한 후보만 보여 준다.
+// 2026-12-11 사용자 피드백("어색하고 억지로 단어를 끼워 넣은 듯") 이후: 후보를 공들여 쓰고 → 다듬고 → 좋은 후보를 보여 준다.
 // 90점 미달 시 다시 쓰던 2차 작성은 뺐어요(피드백을 억지로 맞추다 더 어색해짐). 심사는 자연스러움 비중을 키움.
-// 2026-12-17 사용자 요청("탈락되는 것들은 어차피 못 쓰는 문장인데 후보로 노출된다"):
-//  1차에서 여유 있게 5개를 쓰고, 서버 검사·심사를 통과한 후보가 3개보다 적으면 탈락 사유를 알려 주고 보충 라운드를 돌려
-//  기준을 통과한 후보만 화면에 내보낸다(탈락 후보로 3개를 채우지 않음).
+// 2026-12-17 사용자 요청("탈락되는 것들은 어차피 못 쓰는 문장인데 후보로 노출된다"): 해외 플랫폼·허위 체험 같은 하드 가드로 거른다.
+// 2026-12-18 3차 사용자 요청("점수 미달로 숨기지 말고 내부에서 검토해 가장 적합한 3개를 보여 줘"):
+//  1차에서 여유 있게 5개를 쓰고, 하드 가드를 통과한 후보가 3개보다 적으면 하드 탈락 사유만 알려 주고 보충 라운드를 돌린다.
+//  심사 점수·스타일 감점은 순위 신호로만 쓰고, 하드 탈락 후보로는 3개를 채우지 않는다.
 const CANDIDATES = 3;      // 화면에 보여 줄 후보 수 (기준: 최소 3개를 채운다)
 const SHOW_CANDIDATES = 3; // 화면에 보여 줄 후보 (첫 줄 유형이 겹치지 않게)
 const WRITE_CANDIDATES = 5;   // 1차에서 넉넉히 쓰는 후보 수 (탈락이 나와도 통과 3개가 남게)
@@ -817,7 +818,13 @@ const RUBRIC = { hook: 20, natural: 35, relevance: 15, click: 15, fresh: 10, tre
 // 2026-12-17 사용자 지시: 자잘한 금지·감점 규칙을 대폭 덜어 내고 핵심 가드만 탈락시킨다.
 // 남기는 것 — 모양(줄 수·글자 수), 베끼기, 허위 체험담(공정위), 해외 플랫폼 이름, 최근 글·후보 중복.
 // 전해 들은 말투·말투 섞임·광고투·댓글 유도 같은 표현 규칙은 탈락이 아니라 순위 감점(soft)으로만 둔다 — 톤을 풀고 센스를 살리기 위해.
-const FATAL = new Set(['POST_SHAPE_LINES', 'POST_SHAPE_LENGTH', 'AI_COPY', 'AI_PHRASE', 'FAKE_REVIEW_RISK', 'FOREIGN_PLATFORM', 'DUP_OWN', 'DUP_CANDIDATE', 'NARRATION_CTA']);
+// 2026-12-18 3차: 하드 가드(탈락) — 공정위 위반(허위 구매·실사용 단정), 확인되지 않은 작동 원리·수치·효능 단정, 해외 플랫폼 이름,
+// 타겟·작성자 특징 단어, 예시 베끼기, 본문 모양 미달(서버가 fitShape 로 맞출 수 있는 것은 복구), 최근 글·후보 중복, 스레드 본문의 정보 안내 문구.
+// 심사 점수와 스타일 감점(fail 이라도 말투·문체 문제)은 화면 후보를 거르지 않고 순위를 매기는 참고 신호로만 쓴다.
+const FATAL = new Set(['POST_SHAPE_LINES', 'POST_SHAPE_LENGTH', 'AI_COPY', 'AI_PHRASE', 'FAKE_REVIEW_RISK', 'FOREIGN_PLATFORM', 'NARROW_TARGET', 'DUP_OWN', 'DUP_CANDIDATE', 'NARRATION_CTA']);
+/** 심사 fail 사유 중 말투·문체·표현 같은 스타일 문제(점수·순위 신호로만). 나머지 fail 은 사실·공정위 하드 탈락으로 본다. */
+const SOFT_FAIL_RE = /존댓말|반말|말투|문체|음슴체|어미|말버릇|정보\s*올려|안내\s*문구|어색/;
+const isHardFail = (fail) => !!String(fail || '').trim() && !SOFT_FAIL_RE.test(String(fail));
 /**
  * 음슴체(~함·~임·~됨·~음·~짐) 끝맺음 검사 (2026-12-16): 최근 스레드 인기 글 분석에서 음슴체 도배가 부자연스러워
  * 한 글에 2줄 이상이면 경고(UMS_OVERUSE) + 순위 감점, 3줄 이상이면 더 강하게 감점한다.
@@ -1081,8 +1088,11 @@ async function fixCommentLines(ownerId, provider, { items = [], tone = '', actua
   return { json: r.json, model: r.model, cost, texts: items.map((_, i) => byN.get(i + 1) || null) };
 }
 
-/** 본문 기준 통과: 서버 검사에서 바로 빼는 문제(fatal)도, 심사 탈락(fail)도 없음 */
-const postPasses = (c) => !!c && !(c.fatal || []).length && !c.fail;
+/**
+ * 하드 가드 통과 (화면 후보·기본 본문 자격): 서버 하드 탈락(fatal)도, 심사 하드 탈락(허위 체험·확인 안 된 단정 등)도 없음.
+ * 심사 점수와 스타일 감점(fail 이라도 말투·문체 문제)은 순위를 매기는 참고 신호로만 쓴다 (2026-12-18 3차).
+ */
+const postPasses = (c) => !!c && !(c.fatal || []).length && !isHardFail(c.fail);
 /** 추천 후보 조건: 본문이 통과하고, 짝이 되는 첫 댓글 줄도 검사·심사를 통과 */
 const candidatePasses = (c) => postPasses(c) && !!(c.comment && c.comment.ok && !c.comment.fail);
 
@@ -1091,18 +1101,18 @@ const candidatePasses = (c) => postPasses(c) && !!(c.comment && c.comment.ok && 
  * 같은 실수를 반복하지 않고, 비어 있는 각도로 새 후보를 쓰게 한다.
  */
 function topUpFeedback({ round = 2, need = 2, passing = [], all = [] } = {}) {
+  // 2026-12-18 3차: 점수 미달·스타일 감점은 보충 사유로 넘기지 않는다. 하드 탈락·중복·각도 겹침만 피하게 한다.
   const reasons = [...new Set(all.flatMap((c) => [
-    c.fail ? `심사 탈락: ${c.fail}` : null,
+    isHardFail(c.fail) ? `심사 탈락: ${c.fail}` : null,
     ...(c.fatal || []).map((i) => `검사 탈락: ${i.message}`),
-    ...(c.soft || []).filter((i) => ['AI_HEARSAY', 'FAKE_REVIEW_RISK', 'CLOSING_WEAK', 'LINE_LONG', 'UMS_OVERUSE', 'NARROW_TARGET', 'NARRATION_TONE', 'NARRATION_LINE_LEN'].includes(i.code)).map((i) => `주의: ${i.message}`),
   ].filter(Boolean)))].slice(0, 5);
   const passAngles = [...new Set(passing.map((c) => c.angle).filter(Boolean))];
   const usedAngles = [...new Set(all.map((c) => c.angle).filter(Boolean))];
   const fresh = AUTO_ANGLES.map((a) => a.id).filter((x) => !usedAngles.includes(x));
   return [
-    `[보충 라운드 ${Math.max(1, round - 1)} — 기준을 통과한 후보가 ${passing.length}개뿐이라 ${need}개를 더 씁니다] 앞 후보와 같은 실수를 하면 또 탈락해요. 아래를 피해서 완전히 새 후보를 쓰세요.`,
-    reasons.length ? `- 탈락·경고 사유(같은 사유가 나오면 또 탈락): ${reasons.map((x) => `"${x}"`).join(' / ')}` : '',
-    passing.length ? `- 이미 통과한 후보(첫 줄·각도·문체가 비슷하면 또 탈락): ${passing.map((c) => `${c.angle || '각도'} "${[...String(bodyLines(c.text)[0] || '')].slice(0, 24).join('')}"`).join(' / ')}` : '',
+    `[보충 라운드 ${Math.max(1, round - 1)} — 추천할 후보가 ${passing.length}개뿐이라 ${need}개를 더 씁니다] 하드 기준에 걸리거나 앞 후보와 겹치면 또 빠져요. 아래를 피해서 완전히 새 후보를 쓰세요.`,
+    reasons.length ? `- 탈락 사유(같은 사유가 나오면 또 빠져요): ${reasons.map((x) => `"${x}"`).join(' / ')}` : '',
+    passing.length ? `- 이미 뽑힌 후보(첫 줄·각도·문체가 비슷하면 또 빠져요): ${passing.map((c) => `${c.angle || '각도'} "${[...String(bodyLines(c.text)[0] || '')].slice(0, 24).join('')}"`).join(' / ')}` : '',
     fresh.length && passAngles.length ? `- 이번엔 아직 없는 각도로: ${fresh.join('·')}` : '',
     '- 확인된 특징·리뷰·상품명에 없는 작동 원리·구조·수치·효과는 쓰지 않기(확실하지 않으면 그 묘사를 빼고 장면·반응만).',
     '- 첫 줄은 어그로(편견 깨짐·억울·손해·반전·질투)를 살리고, 마지막 줄은 갖고 싶어지는 한마디로.',
@@ -1506,11 +1516,8 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
     } catch (e) { console.warn(`[writer] 첫 댓글 줄 보완 실패 #${productId}: ${e.code || e.message}`); return 0; }
   };
 
-  // 추천 후보 자격: 본문 통과 + (모델이 첫 댓글을 함께 쓴 경우) 짝 첫 댓글도 통과
-  const hasComments = () => all.some((c) => c.comment && c.comment.text);
-  const displayPasses = (c) => postPasses(c) && (!hasComments() || candidatePasses(c));
-  // 더 채워야 할 수: 화면 후보는 '본문 통과' 기준으로 3개를 채운다 (2026-12-17 사용자 요청 —
-  // 짝 첫 댓글 검사 때문에 통과한 본문 후보가 화면에서 통째로 사라져 후보가 1개만 나오던 문제).
+  // 추천 후보 자격: 하드 가드를 통과한 본문 (첫 댓글 줄은 화면 후보로 뽑힌 뒤 보완·기본 줄로 채운다)
+  // 더 채워야 할 수: 화면 후보 3개를 하드 가드 통과 후보로 채운다
   // 예전 응답 형식(post_text 하나)이면 모델이 후보 배열을 안 주는 것이라 더 돌려도 같은 글이 온다 → 보충하지 않는다
   const legacyShape = () => !Array.isArray(firstJson?.candidates);
   const shortOf = () => ((legacyShape() || (rounds === 1 && all.length < CANDIDATES)) ? 0 : Math.max(0, SHOW_CANDIDATES - all.filter(postPasses).length));
@@ -1522,7 +1529,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   await judgeItems(all, '후보 심사');
   await repairComments();
   // 1-b) 옛 "지인 집·집들이 방문담 후보 1번 강제" 보충 라운드는 2026-12-18 릴스 나레이션 개편으로 걷어냈다.
-  // 2) 보충 라운드: 기준(본문)을 통과한 후보가 3개보다 적으면, 탈락 사유와 이미 통과한 소구를 알려 주고
+  // 2) 보충 라운드: 하드 가드를 통과한 후보가 3개보다 적으면, 하드 탈락 사유와 이미 뽑힌 소구를 알려 주고
   //    부족한 만큼 새로 써서 다시 심사한다 (최대 2회, 남은 예산 안에서만. 보충해도 늘지 않으면 바로 멈춤)
   let need = shortOf();
   while (need > 0 && rounds < MAX_ROUNDS && remaining() >= roundNeed) {
@@ -1540,37 +1547,37 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
     if (all.filter(postPasses).length <= before) break; // 같은 글이 반복되면 예산을 더 쓰지 않고 멈춤
     need = shortOf();
   }
-  // 3) 최종 선택: 최고점 → 본문만 통과한 후보 → 없으면 문제가 가장 적은 후보 (경고와 함께)
+  // 3) 최종 선택 (2026-12-18 3차): 심사 점수·스타일 감점은 순위 신호로만 쓰고,
+  //    하드 가드(공정위·확인 안 된 단정·해외 플랫폼·타겟 단어·베끼기·모양 등)를 통과한 후보를 점수 순으로 화면에 3개 채운다.
   const ok = all.filter(postPasses).sort(rank);
-  const best = all.filter(displayPasses).sort(rank);
-  const fallbackPick = [...all].sort((x, y) => (x.fatal.length - y.fatal.length) || (staleDraft(x) - staleDraft(y)) || (rankScore(y) - rankScore(x)))[0];
+  const fallbackPick = [...all].sort((x, y) => (x.fatal.length - y.fatal.length) || (isHardFail(x.fail) - isHardFail(y.fail)) || (staleDraft(x) - staleDraft(y)) || (rankScore(y) - rankScore(x)))[0];
   // 다시 만들기에서 직전 초안과 겹치는 후보는 rank 가 이미 뒤로 미룬다
-  const chosen = best[0] || ok[0] || fallbackPick;
+  const chosen = ok[0] || fallbackPick;
   const cleaned = chosen.text;
   const aiIssues = chosen.issues.filter((i) => !['LINES_PREF', 'LINE_LONG', 'CLOSING_WEAK', 'CLOSING_REPEAT', 'KEYPOINT_MISSING', 'PREV_DRAFT_OVERLAP', 'NARROW_TARGET', 'UMS_OVERUSE', 'NARRATION_SHORT', 'NARRATION_TONE', 'NARRATION_LINE_LEN'].includes(i.code)); // 줄 수·줄 길이·마지막 줄·강조 포인트·직전 초안 겹침·보편적 공감·음슴체 과다·짧은 압축·반말/존댓말 참고 안내는 보기 좋게 하는 참고 안내(AI 느낌 검사와 별개)
   const check = { ok: !aiIssues.length, issues: aiIssues };
-  // 화면 후보: 최고점 → 첫 줄 유형이 다른 통과 후보 → 남은 통과 후보 → (본문만 통과한 후보로 3개를 채움)
-  // 탈락(검사·심사 fail)한 후보로는 채우지 않는다. 예산 소진 등으로 3개가 안 되면 그만큼만 보여 준다.
+  // 화면 후보: 하드 가드를 통과한 후보를 점수 순으로 → 첫 줄 유형/소구가 겹치지 않는 후보 먼저 → 남은 후보로 3개를 채운다.
+  // 하드 탈락 후보로는 3개를 채우지 않는다(원칙: 하드 탈락은 노출하지 않음). 예산 소진 등으로 3개가 안 되면 그만큼만 보여 준다.
   const typeOf = (c) => humanize.hookFrame(c.text)?.id || c.angle || c.text;
   const showList = [chosen];
   const addShow = (c, distinct) => {
     if (showList.length < SHOW_CANDIDATES && c && !showList.includes(c) && (!distinct || !showList.some((x) => typeOf(x) === typeOf(c)))) showList.push(c);
   };
-  best.forEach((c) => addShow(c, true));
-  best.forEach((c) => addShow(c, false));
+  ok.forEach((c) => addShow(c, true));
   ok.forEach((c) => addShow(c, false));
-  // 극단적 예외(본문 통과 후보가 하나도 없음): 문제가 가장 적은 후보 하나만 안내로 남긴다
+  // 극단적 예외(하드 가드를 통과한 후보가 하나도 없음): 문제가 가장 적은 후보 하나만 안내로 남긴다
   if (!ok.length) addShow(fallbackPick, false);
   // 화면 후보마다 쓸 수 있는 첫 댓글 줄을 보장한다 (2026-12-17 사용자 요청 — 댓글 검사 때문에 본문 후보가 줄지 않게).
   // 검사를 못 넘었으면 본문 말투에 맞는 안전한 기본 줄로 채운다.
+  let commentFallback = 0;
   for (const c of showList) {
     if (c.comment && c.comment.ok && !c.comment.fail) continue;
     if (rawCommentHooks(firstJson).length) continue; // 모델이 comment_hooks 로 첫 댓글 줄을 줬으면 그 줄을 쓴다
     const s = screenCommentHook(hooks.fallbackComment(c.text, { register: textRegister(c.text) }), { ...hookCtx, bodyText: c.text });
-    if (s.ok) c.comment = { ...s, fallback: true };
+    if (s.ok) { c.comment = { ...s, fallback: true }; commentFallback++; }
   }
-  // 첫 댓글 첫 줄 후보 목록 (본문 후보마다 짝). 예전 응답 형식(comment_hooks)이면 짝 없이 읽음
-  let hooksAll = all.filter((c) => c.comment && c.comment.text).map((c) => ({ post: all.indexOf(c), angle: c.angle, ...c.comment }));
+  // 첫 댓글 첫 줄 후보 목록: 화면 후보 3개에 짝으로 붙은 줄만 (말투 일치·후킹 검사를 통과한 줄). 예전 응답 형식(comment_hooks)이면 짝 없이 읽음
+  let hooksAll = showList.filter((c) => c.comment && c.comment.text).map((c) => ({ post: all.indexOf(c), show_idx: showList.indexOf(c), angle: c.angle, ...c.comment }));
   if (!hooksAll.length) hooksAll = rawCommentHooks(firstJson).map((h) => ({ post: null, angle: h.angle, ...screenCommentHook(h.text, hookCtx) }));
   // 첫 댓글 첫 줄: 고른 본문과 짝으로 쓴 줄(본문과 이어져야 하므로). 짝이 검사를 못 넘으면 상품명으로(다른 본문의 줄을 가져오면 본문과 따로 놀아서). 예전 응답 형식이면 점수 높은 줄
   const chosenIdx = all.indexOf(chosen);
@@ -1588,8 +1595,8 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   const threadComment = buildComment(p, tpl, commentParts);
   const d = assemble({ post: cleaned, comment: threadComment, link: aff.shorten_url, hasAi, pub, commentHasLink: true });
   const v = validateDraft({ ...d, actually_used, link_url: aff.shorten_url, hasAiMedia: hasAi, reviews: !!bestReviews, key_points: keyPoints });
-  // 첫 댓글 첫 줄 후보 목록: 본문 후보의 짝 + 기준(검사·심사)을 통과한 줄만 (2026-12-17 사용자 요청 — 검사 경고·탈락 댓글은 보이지 않게)
-  const commentOptions = hooksAll.filter((h) => h.text).map((h) => ({ text: h.text, angle: h.angle || null, score: h.score ?? null, ok: h.ok && !h.fail, cand_idx: h.post != null ? showList.findIndex((c) => all.indexOf(c) === h.post) : -1 }))
+  // 첫 댓글 첫 줄 후보 목록: 화면 후보 3개에 짝으로 맞춰 내려보낸다 (말투 일치·후킹 검사는 그대로)
+  const commentOptions = hooksAll.filter((h) => h.text).map((h) => ({ text: h.text, angle: h.angle || null, score: h.score ?? null, ok: h.ok && !h.fail, cand_idx: h.show_idx != null ? h.show_idx : -1 }))
     .map((o) => ({ ...o, paired: o.cand_idx === 0 }));
   const passingOptions = commentOptions.filter((o) => o.ok && o.text).sort((x, y) => (y.paired - x.paired) || ((y.score ?? -1) - (x.score ?? -1))).slice(0, 5);
   // 극단적 예외: 통과한 줄이 하나도 없으면 짝이 되는 줄 하나만 안내로 남긴다
@@ -1597,16 +1604,18 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   const draft = {
     ...d, generated_text: cleaned, actually_used, story: useStory, story_mode: autoAngle ? 'auto' : null, narration_style: reel.STYLE_LABEL, style: style || per.style,
     pattern: forced, pattern_label: forced ? PATTERNS[forced].label : null, format_forced: !!forced,
-    candidates: showList.map((c) => ({ text: c.text, comment: c.comment?.text || null, comment_ok: !!(c.comment && c.comment.ok && !c.comment.fail), angle: c.angle || null, scene: c.scene || null, polished: !!c.polished, score: c.score ?? null, scores: c.scores || null, note: c.note || null, fail: c.fail || null,
+    candidates: showList.map((c) => ({ text: c.text, comment: c.comment?.text || null, comment_ok: !!(c.comment && c.comment.ok && !c.comment.fail), angle: c.angle || null, scene: c.scene || null, polished: !!c.polished, score: c.score ?? null, scores: c.scores || null, note: c.note || null,
+      fail: postPasses(c) ? null : (c.fail || c.fatal?.[0]?.message || null),
       issues: [...c.fatal, ...c.soft].map((i) => i.message).slice(0, 5), ok: postPasses(c), round: c.round })),
     chosen_index: 0,
-    quality: { score: chosen.score ?? null, passed: judged ? (chosen.score ?? 0) >= PASS_SCORE && postPasses(chosen) : null, threshold: PASS_SCORE, rounds, judge: judged ? judgeModel : null,
-      written: all.length, polished: all.filter((c) => c.polished).length, screened_out: all.filter((c) => c.fatal.length).length, passing: showList.filter(postPasses).length, passing_body: ok.length,
+    quality: { score: chosen.score ?? null, passed: judged ? (chosen.score ?? 0) >= PASS_SCORE : null, threshold: PASS_SCORE, rounds, judge: judged ? judgeModel : null,
+      written: all.length, polished: all.filter((c) => c.polished).length, screened_out: all.filter((c) => c.fatal.length || isHardFail(c.fail)).length, passing: showList.filter(postPasses).length, passing_body: ok.length,
       style: reel.STYLE_LABEL,
       note: !judged ? (judgeProvider ? '심사 모델 호출에 실패해 서버 검사만 통과한 후보 중 첫 번째를 골랐어요' : '심사 모델(Claude·Gemini)이 연결되어 있지 않아 서버 검사만 했어요')
-        : (!ok.length ? '기준을 통과한 후보가 없어 문제가 가장 적은 후보를 골랐어요. 직접 다듬어 주세요'
+        : (!ok.length ? '하드 기준에 걸린 후보뿐이라 가장 나은 후보 1개를 안내와 함께 남겼어요. 직접 다듬어 주세요'
           : ([
-            best.length < SHOW_CANDIDATES ? (ok.length >= SHOW_CANDIDATES ? `본문 기준을 통과한 후보 ${ok.length}개로 화면 후보를 채웠어요 — 첫 댓글 줄이 걸린 후보는 본문 말투에 맞는 기본 줄로 보완했어요` : `본문 기준을 통과한 후보가 ${ok.length}개예요 — 남은 예산이나 같은 글 반복 때문에 보충을 멈췄어요. 다시 만들면 더 채워질 수 있어요`) : null,
+            showList.length < SHOW_CANDIDATES ? `추천할 후보가 ${showList.length}개예요 — 남은 예산이나 같은 글 반복 때문에 보충을 멈췄어요. 다시 만들면 더 채워질 수 있어요` : null,
+            commentFallback ? '첫 댓글 줄이 검사를 통과하지 못한 후보는 본문 말투에 맞는 기본 줄로 보완했어요' : null,
           ].filter(Boolean).join(' · ') || null)) },
     comment_hook_options: passingOptions.length ? passingOptions : fallbackOptions,
     trend,
@@ -1682,4 +1691,4 @@ function assemble({ post, comment, link, hasAi, pub = settings.getSection('publi
   return { post_text: body, comment_text: cmt };
 }
 
-module.exports = { textRegister, REGISTER_LABEL, COMMENT_FLAT, UMS_END, umsLines, umsLineCount, umsPenalty, UMS_PENALTY, UMS_PENALTY_STRONG, foreignHits, NARROW_WORDS, narrowWords, pickWriter, keyTerms, keyMissing, KEY_PENALTY, PREV_OVERLAP, previousDraftInfo, maxPrevOverlap, usesSourceMedia, linkPrompt, QUALITY_EXAMPLES, PASS_SCORE, RUBRIC, CANDIDATES, WRITE_CANDIDATES, TOPUP_CANDIDATES, MAX_ROUNDS, MIN_LINES, POST_MIN_CHARS, POST_MAX_CHARS, postPasses, candidatePasses, topUpFeedback, fixCommentLines, similarity, bodyOnly, recentBodies, screenCandidate, screenCommentHook, applyScores, pickCandidate, pickCommentHook, COMMENT_FORMATS, COMMENT_FORMAT_IDS, stripLegacyCommentLines, refreshLegacyComment, cleanLegacyComments, cleanRepeatedLinks, collapseLinkLines, COMMENT_PAIR_EX, PATTERNS, FORMAT_IDS, enabledFormats, postShape, shapeIssues, fitShape, splitNatural, generate, references, assemble, validateDraft, findFakeReview, findFakeReviewKeyAware, hasDisclosure, buildComment, getPersona, savePersona, personaPrompt, personaMode, PERSONA_MODE_LABEL, PERSONA_DEFAULT, STYLES, AUTO_ANGLES, autoAnglePrompt, COMMENT_TEMPLATES, MAX_POST, REEL_STYLE: reel };
+module.exports = { textRegister, REGISTER_LABEL, COMMENT_FLAT, UMS_END, umsLines, umsLineCount, umsPenalty, UMS_PENALTY, UMS_PENALTY_STRONG, foreignHits, NARROW_WORDS, narrowWords, pickWriter, keyTerms, keyMissing, KEY_PENALTY, PREV_OVERLAP, previousDraftInfo, maxPrevOverlap, usesSourceMedia, linkPrompt, QUALITY_EXAMPLES, PASS_SCORE, RUBRIC, CANDIDATES, WRITE_CANDIDATES, TOPUP_CANDIDATES, MAX_ROUNDS, MIN_LINES, POST_MIN_CHARS, POST_MAX_CHARS, postPasses, candidatePasses, isHardFail, SOFT_FAIL_RE, topUpFeedback, fixCommentLines, similarity, bodyOnly, recentBodies, screenCandidate, screenCommentHook, applyScores, pickCandidate, pickCommentHook, COMMENT_FORMATS, COMMENT_FORMAT_IDS, stripLegacyCommentLines, refreshLegacyComment, cleanLegacyComments, cleanRepeatedLinks, collapseLinkLines, COMMENT_PAIR_EX, PATTERNS, FORMAT_IDS, enabledFormats, postShape, shapeIssues, fitShape, splitNatural, generate, references, assemble, validateDraft, findFakeReview, findFakeReviewKeyAware, hasDisclosure, buildComment, getPersona, savePersona, personaPrompt, personaMode, PERSONA_MODE_LABEL, PERSONA_DEFAULT, STYLES, AUTO_ANGLES, autoAnglePrompt, COMMENT_TEMPLATES, MAX_POST, REEL_STYLE: reel };

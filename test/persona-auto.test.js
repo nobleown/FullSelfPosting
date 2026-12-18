@@ -32,30 +32,48 @@ test('일상글 바이럴 형식·주제: 스크롤을 멈추는 형식 10가지
     assert.ok(f.label && f.guide.length >= 20 && f.aim && f.hook, `형식마다 이름·설명·목표·첫 줄 방식: ${f.id}`);
   }
   const labels = daily.FORMATS.map((f) => f.label);
-  for (const need of ['공감 저격 한 줄', '밸런스 게임', '웃픈 일상 반전', '저장각 꿀팁', '세대·취향 투표', '역추천 요청', '소비 공감', '소소한 행복']) assert.ok(labels.includes(need), need);
+  for (const need of ['소신 발언·참견 유발', '초짧은 팩트 폭격', '저장각 실전 기준', '웃픈 소비·생활 실패 반전', '현실 딜레마 참견', '취향 저격 콕 집기', '살림·생활 룰 소신', '직장·사회 뼈 때림', '소비 기준·호구 탈출', '은근한 민폐·예민 포인트']) assert.ok(labels.includes(need), need);
+  // 밋밋한 일기·감성형·뻔한 양자택일 형식은 뺐다
+  for (const gone of ['small_joy', 'mood_weather', 'balance_game']) assert.ok(!daily.FORMATS.some((f) => f.id === gone), gone);
   for (const need of ['출근길', '점심메뉴', '자취 살림', '소비 습관', '충동구매', '야식', '잠', '날씨', '주말 루틴']) assert.ok(daily.DEFAULT_TOPICS.includes(need), need);
   assert.ok(daily.DEFAULT_TOPICS.length >= 30, '주제를 넓게');
   // 첫 줄 후킹 규칙은 프롬프트에 그대로 들어간다
   assert.ok(daily.HOOK_RULES.some((r) => r.includes('일기를 시작하듯')) && daily.HOOK_RULES.some((r) => r.includes('8~22자')));
-  // 일기처럼 시작하는 첫 줄은 다시 쓰기 대상
+  assert.ok(daily.HOOK_RULES.some((r) => r.includes('요일') && r.includes('시각')) && daily.HOOK_RULES.some((r) => r.includes('다들 어느 쪽이야?')));
+  // 일기처럼 시작하는 첫 줄은 다시 쓰기 대상 (요일·시각·오늘/어제/요즘)
   assert.ok(daily.WEAK_HOOK.test('오늘은 회사에서 진짜 웃긴 일이 있었음'));
   assert.ok(daily.WEAK_HOOK.test('요즘 퇴근하고 나면 아무것도 못 함'));
+  assert.ok(daily.WEAK_HOOK.test('월요일 아침 지하철 2호선인 사람만 아는'));
+  assert.ok(daily.WEAK_HOOK.test('수요일 저녁 8시 50분에 진심 고민 중이다 ㅋㅋ'));
+  assert.ok(daily.WEAK_HOOK.test('8시 50분에 애 재우고 나왔음'));
+  assert.ok(daily.WEAK_HOOK.test('금요일 퇴근길에 생각났음'));
   assert.ok(!daily.WEAK_HOOK.test('냉장고 문 열었다가 또 멍하니 섰음'));
-  assert.ok(!daily.WEAK_HOOK.test('월요일 아침 지하철 2호선인 사람만 아는'));
+  assert.ok(!daily.WEAK_HOOK.test('월급날에도 배달비를 아까워하는 사람만 아는'));
+  // 본문 속 요일·시각 읽기와 뻔한 설문 끝맺음
+  assert.ok(daily.BOT_TELL.test('애 재우고 나오니 8시 50분이네'));
+  assert.ok(daily.BOT_TELL.test('목요일 밤에 갑자기 생각났음'));
+  assert.ok(!daily.BOT_TELL.test('배달비 3천 원 아끼는 간단한 순서'));
+  assert.ok(daily.CLICHE_ENDING.test('배달비 아까운 사람 은근히 있음\n다들 어느 쪽이야?'));
+  assert.ok(daily.CLICHE_ENDING.test('김치찌개엔 계란 필수\n너희는 어때?'));
+  assert.ok(daily.CLICHE_ENDING.test('잘 산 것 같음\n다들 이런 거 있지? 😅'));
+  assert.ok(!daily.CLICHE_ENDING.test('배달비 아까우면 포장이 답\n내 돈은 아깝고 남의 돈은 안 아까움'));
 });
 
-test('일상글 프롬프트: auto(디폴트)는 화자·말투를 AI가 고르고, custom 일 때만 캐릭터·말투를 고정', () => {
+test('일상글 프롬프트: auto(디폴트)도 일관된 2030 화자 결을 유지하고, custom 일 때만 저장한 캐릭터·말투를 쓴다', () => {
   const auto = daily.composePrompt({ schedule: { persona_mode: 'auto', persona: '30대 자취 직장인', tone: 'witty' }, at: AT, topic: '출근길', fmt: daily.FORMATS[0] });
-  assert.ok(auto.auto && auto.prompt.includes('[화자 — AI가 고름]') && auto.prompt.includes('[말투 — AI가 고름]'), 'auto 는 AI가 화자·말투를 고름');
+  assert.ok(auto.auto && auto.prompt.includes('[화자 — 일관된 계정 캐릭터]') && auto.prompt.includes('[말투 — 고정된 결]'), 'auto 는 한 사람의 화자 결을 고정');
+  assert.ok(auto.prompt.includes('매 글마다 사람을 바꾸지 마세요') && auto.prompt.includes('생활·소비·살림 센스가 좋고 솔직하며 위트 있는 2030'), '일관된 2030 화자');
   assert.ok(!auto.prompt.includes('계정 캐릭터:') && !auto.prompt.includes('살짝 위트'), 'auto 는 저장된 캐릭터·말투를 강제하지 않음');
-  assert.ok(auto.system.includes('스스로 골라'), 'auto 시스템 프롬프트');
+  assert.ok(auto.system.includes('일관되게 유지') && auto.system.includes('2030'), 'auto 시스템 프롬프트');
   // 기존 테스트·화면이 의존하는 줄은 그대로
   for (const need of ['일상글', '형식:', '주제:', '게시 시각:', '첫 줄 여는 법:', '좋아요 눌러줘']) assert.ok(auto.prompt.includes(need), need);
-  assert.ok(auto.prompt.includes('(이번 글의 목표: 공감·좋아요)'), '형식마다 노리는 반응');
+  assert.ok(auto.prompt.includes('(이번 글의 목표: 댓글·리포스트·팔로우)'), '형식마다 노리는 반응');
+  assert.ok(auto.prompt.includes('[봇 티 제거') && auto.prompt.includes('요일') && auto.prompt.includes('다들 어느 쪽이야?'), '봇 티 제거 지시');
+  assert.ok(auto.prompt.includes('후보 3개'), '한 번에 후보 3개 요청');
   const custom = daily.composePrompt({ schedule: { persona_mode: 'custom', persona: '30대 자취 직장인', tone: 'witty' }, at: AT, topic: '야식', fmt: daily.FORMATS[1] });
   assert.ok(!custom.auto && custom.prompt.includes('계정 캐릭터: 30대 자취 직장인') && custom.prompt.includes('말투: 살짝 위트 있고 가벼운 말투(반말)'), 'custom 은 저장한 캐릭터·말투');
-  assert.ok(!custom.prompt.includes('[화자 — AI가 고름]'));
-  assert.ok(!custom.system.includes('스스로 골라'), 'custom 시스템 프롬프트는 예전 그대로');
+  assert.ok(!custom.prompt.includes('[화자 — 일관된 계정 캐릭터]'));
+  assert.ok(!custom.system.includes('일관되게 유지'), 'custom 시스템 프롬프트는 예전 그대로');
   // 광고·반응 구걸 금지와 사람 말투 규칙은 두 모드 모두 유지
   for (const p of [auto.prompt, custom.prompt]) {
     assert.ok(p.includes('반응 요청 문구는 절대 금지') && p.includes('상품·브랜드·광고 언급 없음'));
@@ -111,7 +129,7 @@ test('일상글 스케줄 persona_mode: 기본 auto · custom 저장 · 생성 �
     assert.equal(auto.persona, '30대 자취 직장인', '캐릭터 값은 지우지 않음');
     assert.equal(auto.tone, 'witty');
     await daily.previewNow(U, s.id);
-    assert.ok(prompts[1].includes('[화자 — AI가 고름]') && !prompts[1].includes('계정 캐릭터:'), prompts[1]);
+    assert.ok(prompts[1].includes('[화자 — 일관된 계정 캐릭터]') && !prompts[1].includes('계정 캐릭터:'), prompts[1]);
     assert.ok(prompts[1].includes('주제: 야식'), '사용자가 적은 주제 목록은 auto 에서도 참고');
     // 목록에도 방식이 실린다
     assert.deepEqual(daily.listSchedules(U).map((x) => x.persona_mode).sort(), ['auto', 'auto']);

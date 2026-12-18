@@ -591,6 +591,15 @@ function productFacts(p) {
   return { name: cand?.name || p.title, price: cand?.price ? `${Number(cand.price).toLocaleString('ko-KR')}원${cand.is_rocket ? ' · 로켓배송' : ''}` : '', rocket: !!cand?.is_rocket };
 }
 
+/** 확인된 쿠팡 가격 표기에서 원 단위 값과 가격대(예: 34,900원 → 3만 원대)를 뽑는다 — 작성·심사 프롬프트의 사실 근거 */
+function priceFacts(price) {
+  const text = String(price || '').split('·')[0].replace(/\s+/g, ' ').trim();
+  const num = Number(text.replace(/[^0-9]/g, ''));
+  if (!num) return { text: '', band: '' };
+  const band = num >= 10000 ? `${Math.floor(num / 10000)}만 원대` : num >= 1000 ? `${Math.floor(num / 1000)}천 원대` : '';
+  return { text, band };
+}
+
 const LINK_REPEAT = 1; // 첫 댓글의 쿠팡파트너스 링크는 1줄만 (2026-12-13 사용자 요청, 예전엔 3줄 반복)
 const EMOJI_RE = /\p{Extended_Pictographic}\uFE0F?/gu;
 
@@ -1095,6 +1104,11 @@ async function fixCommentLines(ownerId, provider, { items = [], tone = '', actua
  * 심사 점수와 스타일 감점(fail 이라도 말투·문체 문제)은 순위를 매기는 참고 신호로만 쓴다 (2026-12-18 3차).
  */
 const postPasses = (c) => !!c && !(c.fatal || []).length && !isHardFail(c.fail);
+/**
+ * 2순위(심사 주의) 노출 자격 (2026-12-18 5차): 서버 FATAL(공정위 허위 사용·해외 플랫폼·예시 베끼기·중복·모양 미달·스레드 CTA)은 없고
+ * 심사 fail 이 사실·공정위 위반인 후보. 1순위(하드 통과)가 3개 미만일 때만 점수 순으로 부족분을 채우고, 카드에 사유와 ok:false 를 표시한다.
+ */
+const canShowCaution = (c) => !!c && !(c.fatal || []).length && isHardFail(c.fail);
 /** 추천 후보 조건: 본문이 통과하고, 짝이 되는 첫 댓글 줄도 검사·심사를 통과 */
 const candidatePasses = (c) => postPasses(c) && !!(c.comment && c.comment.ok && !c.comment.fail);
 
@@ -1153,6 +1167,12 @@ async function judge(ownerId, provider, { posts, comments, facts, tone, actually
     '아래는 한 상품을 소개하는 쇼핑 글 후보(스레드·페이스북에 같은 본문으로 올라가는 글)와 첫 댓글 첫 줄 후보예요. 지금까지의 인스타그램 릴스 나레이션 기조를 편한 반말로 쓴 글이라고 생각하고 엄격하게 채점하세요. 무난한 글은 70점대예요. 90점 이상은 그 사람이 실제로 영상을 보며 말하는 것처럼 자연스럽고 첫 줄에서 멈추게 되는 글에만 주세요.',
     `[상품] ${facts.name}`,
     `[확인된 특징] ${facts.features || '(상품명 범위만)'}`,
+    facts.summary ? `[상품 요약 — 확인된 사실] ${facts.summary}` : '',
+    facts.targetUsers ? `[잘 맞는 사람 — 확인된 사실] ${facts.targetUsers}` : '',
+    facts.price
+      ? `[확인된 쿠팡 가격] ${facts.price}${facts.priceBand ? ` (${facts.priceBand})` : ''} — "${facts.priceBand || '~원대'}"·"${facts.price}" 같은 가격대·원 단위 표기는 이 확인된 가격 범위 안이면 사실이에요. 가격을 언급했다는 이유로 fail 하지 말고, 확인된 가격과 다른 가격을 단정할 때만 fail 하세요.`
+      : '[확인된 가격] 없음 — 본문이 가격을 언급했더라도 가격 언급 자체는 fail 사유로 삼지 말고 note 에만 적으세요.',
+    facts.hookProof ? `[확인된 화제성 근거 — 여기 있는 화제성 사실은 확인된 것] ${facts.hookProof}` : '',
     facts.unverified ? `[확인 안 된 특징 — 이걸 확인된 것처럼 단정하면 fail] ${facts.unverified}` : '',
     facts.reviews ? `[쿠팡 베스트 리뷰 요지 — 본문은 이 리뷰를 기초로 써야 해요. 리뷰와 상관없는 내용 위주면 상품 연관성 감점. "후기 보니까 ~래요"처럼 리뷰를 출처로 전한 구매자 경험은 지어낸 경험이 아니에요] ${facts.reviews}` : '',
     facts.keyPoints ? `[사용자가 직접 적은 강조 포인트 — 본문에 이 말의 핵심 표현${facts.keyWords.length ? `(${facts.keyWords.join('·')})` : ''}이 드러나야 해요. 빠졌거나 다른 이야기면 relevance 5점 이하, note 에 "강조 포인트 빠짐". 이 말이 든 줄의 전해 들은 투("~다는"·"~대")는 사용자가 쓴 말이라 감점·탈락 사유가 아니에요] ${facts.keyPoints}` : '',
@@ -1169,7 +1189,7 @@ async function judge(ownerId, provider, { posts, comments, facts, tone, actually
     `- click (0~${RUBRIC.click}): 끝까지 읽고 이 물건을 더 알아보고 싶어지는가, 마지막 줄이 가격대·구성·실속이나 가벼운 여운으로 끝나는가(어색하면 click 8점 이하). "정보 올려 놓을게요" 같은 안내 문구가 있으면 click 8점 이하.`,
     `- fresh (0~${RUBRIC.fresh}): 흔한 쇼핑 글·다른 후보와 다른 상황과 표현인가.`,
     `- trend (0~${RUBRIC.trend}): 요즘 반응 좋은 릴스 나레이션의 말투·전개와 맞는가.`,
-    `- fail: 아래 중 하나일 때만 이유를 짧게, 아니면 빈 문자열 — ${actuallyUsed ? '' : '써 보지 않았는데 사서 써 본 경험을 지어냄("샀는데"·"써보니"·"며칠 써 보니"·"우리 집에 두고 쓰니"), '}확인된 특징에 없는 작동 원리·구조·수치·효과를 지어낸 단정·확인되지 않은 효능·가격 단정, 확인된 특징과 다른 내용, 근거 없는 화제성(특정 사람들이 실제로 쓴다·난리 났다)·판매처 단정. 첫 줄이 약함·마무리에 실속 없음·가격 언급 없음·존댓말·"정보 올려 놓을게요"·어색함 같은 품질·문체 문제는 fail 이 아니라 점수와 note 에만 적어요. 그 밖의 표현·문장 길이도 fail 사유가 아니에요.`,
+    `- fail: 아래 중 하나일 때만 이유를 짧게, 아니면 빈 문자열 — ${actuallyUsed ? '' : '써 보지 않았는데 사서 써 본 경험을 지어냄("샀는데"·"써보니"·"며칠 써 보니"·"우리 집에 두고 쓰니"), '}위 [상품]·[확인된 특징]·[상품 요약]·[잘 맞는 사람]·[확인된 가격]·[확인된 화제성 근거]에 있는 사실(가격대·원 단위 표기 포함)은 확인된 것이라 사실 위반으로 fail 하지 마세요. 근거에 전혀 없는 작동 원리·구조·수치·효능·소재를 지어낸 단정, 확인되지 않은 효능, 근거에 없는 가격 단정, 확인된 특징과 다른 내용, 근거 없는 화제성(특정 사람들이 실제로 쓴다·난리 났다)·판매처 단정만 fail 입니다. 확인된 가격이 없는 상품에서 가격을 언급했다는 것 자체는 fail 사유가 아니에요(note 에만). 첫 줄이 약함·마무리에 실속 없음·가격 언급 없음·존댓말·"정보 올려 놓을게요"·어색함 같은 품질·문체 문제는 fail 이 아니라 점수와 note 에만 적어요. 그 밖의 표현·문장 길이도 fail 사유가 아니에요.`,
     '- note: 가장 아쉬운 점 20자 이내',
     '',
     `[첫 댓글 첫 줄 채점] score 0~100: 본문을 읽은 사람이 아래 링크를 눌러 보고 싶어지는가 + 자연스러움 + 정확함. 짝이 되는 본문(괄호 안 번호)의 상황·제품을 이어받아 한 글처럼 읽히면 높게, 본문과 따로 놀거나 다른 이야기를 새로 꺼내면 60점 이하. "그 ○○ 여기 있어(요)"처럼 물건만 가리키는 밋밋한 안내문은 55점 이하, 본문의 상황·가격·기능을 이어받아 링크를 안 눌러 보고는 못 배기게 만든 줄은 85~100점. 짝이 되는 본문과 말투가 다르면(본문은 편한 반말인데 댓글이 존댓말) 반드시 fail 에 "본문과 댓글 말투 불일치"를 적고 score 40점 이하, 도우인·샤오홍슈·타오바오·웨이보·티몰·핀둬둬 같은 해외 플랫폼 이름을 쓰면 40점 이하(사용자가 강조 포인트에 직접 적은 말은 예외). 본문에 없는 상황·수치를 지어내면 fail 에 "본문에 없는 내용"을 적어 반드시 탈락시키세요. fail 은 위와 같은 기준${actuallyUsed ? '' : '(안 써 본 글인데 사서 썼거나 써 봤다("샀는데"·"써 보니")고 하면 fail)'}.`,
@@ -1244,6 +1264,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   const a = analysisSvc.latest(productId)?.analysis;
   const info = db.J(p.attributes, {}).product_info || null;
   const f = productFacts(p);
+  const price = priceFacts(f.price);
   const shape = postShape(pub);
   const hasAi = !!db.one("SELECT id FROM media_assets WHERE product_id = ? AND ai_generated = 1 AND include_in_post = 1 AND deleted_at IS NULL LIMIT 1", productId);
   const prevDraft = typeof p.draft === 'string' ? db.J(p.draft, {}) : (p.draft || {});
@@ -1331,6 +1352,8 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
     `Threads 쇼핑 게시물 본문 ${count}개를 한국어로 써 주세요. 지금까지의 인스타그램 릴스 나레이션 기조(영상을 보며 제품을 옆에서 설명하듯 말하는 글)는 그대로 두고, 편한 반말 4줄(한 줄 25자 전후, 80~120자)로, "정보 올려 놓을게요" 없이 씁니다. 이 본문은 스레드와 페이스북에 같은 글로 올라가요.`,
     '',
     `[상품] ${f.name}`,
+    info?.summary ? `[상품 요약] ${info.summary}` : '',
+    price.text ? `[확인된 쿠팡 가격] ${price.text}${price.band ? ` (${price.band})` : ''} — 가격은 이 확인된 가격 범위 안에서만("${price.band || price.text}"·"${price.text}" 등), 다른 가격은 쓰지 않기` : '',
     keyPoints ? `[사용자 요청 — ${count}개 후보 모두 반드시 반영] "${keyPoints}"` : '',
     keyPoints ? `- 이 말의 핵심 표현${keyWords.length ? `(${keyWords.join('·')})` : ''}을 본문 안에 사용자가 적은 그대로 넣기. 다른 말로 바꾸거나 빼지 않기. 상황·장면도 이 말에 맞춰 정하기(말에 사람·출처가 나오면 그 이야기로).\n- 사용자가 직접 적은 표현이라, 이 말이 든 줄은 "~다는"·"~대" 같은 전해 들은 투여도 괜찮아요(그 줄만 예외).` : '',
     ...(bestReviews ? reviewsSvc.prompt(bestReviews, { actuallyUsed: actually_used }) : [
@@ -1390,7 +1413,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   const writeNeed = writerProvider === 'claude' ? 45 : geminiCallKrw; // 후보 여러 개를 쓰는 1회분 여유
   const roundNeed = writeNeed + polishNeed + judgeNeed;               // 보충 라운드 1회 최소 비용 (넘지 않게)
   const hookCtx = { tone: pp.tone, actuallyUsed: actually_used, keyPoints };
-  const facts = { name: f.name, keyPoints, keyWords, features: features.slice(0, 8).join(' / '), unverified: (a?.unverified_features || []).slice(0, 4).join(' / '), reviews: bestReviews ? bestReviews.items.slice(0, 5).map((r) => (r.headline || r.text).slice(0, 60)).join(' / ') : '' };
+  const facts = { name: f.name, keyPoints, keyWords, features: features.slice(0, 8).join(' / '), summary: String(info?.summary || '').trim(), targetUsers: (info?.target_users || []).slice(0, 5).join(' / '), price: price.text, priceBand: price.band, hookProof: hookProof.join(' / '), unverified: (a?.unverified_features || []).slice(0, 4).join(' / '), reviews: bestReviews ? bestReviews.items.slice(0, 5).map((r) => (r.headline || r.text).slice(0, 60)).join(' / ') : '' };
   const judgeArgs = { facts, tone: per.tone, actuallyUsed: actually_used, insight, story: useStory, closing, autoAngle, autoPersona: pp.auto };
   // 여러 라운드에 걸쳐 쌓이는 후보·심사 상태
   const all = [];
@@ -1549,12 +1572,13 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
     if (all.filter(postPasses).length <= before) break; // 같은 글이 반복되면 예산을 더 쓰지 않고 멈춤
     need = shortOf();
   }
-  // 3) 최종 선택 (2026-12-18 3차): 심사 점수·스타일 감점은 순위 신호로만 쓰고,
-  //    하드 가드(공정위·확인 안 된 단정·해외 플랫폼·타겟 단어·베끼기·모양 등)를 통과한 후보를 점수 순으로 화면에 3개 채운다.
-  const ok = all.filter(postPasses).sort(rank);
+  // 3) 최종 선택 (2026-12-18 5차): 2단 노출 — 1순위는 서버 FATAL·심사 하드 fail 이 없는 후보(점수 순),
+  //    1순위가 3개 미만이면 서버 FATAL 이 없는 심사 주의 후보로 부족분을 채워 항상 3개를 보여 준다(사유·ok:false 표시). 서버 FATAL 후보는 넣지 않는다.
+  const ok = all.filter(postPasses).sort(rank); // 1순위: 서버 FATAL·심사 하드 fail 없음
+  const cautionPool = all.filter(canShowCaution).sort(rank); // 2순위(부족분 채움): 서버 FATAL 없이 심사 하드 fail 만 있는 후보
   const fallbackPick = [...all].sort((x, y) => (x.fatal.length - y.fatal.length) || (isHardFail(x.fail) - isHardFail(y.fail)) || (staleDraft(x) - staleDraft(y)) || (rankScore(y) - rankScore(x)))[0];
   // 다시 만들기에서 직전 초안과 겹치는 후보는 rank 가 이미 뒤로 미룬다
-  const chosen = ok[0] || fallbackPick;
+  const chosen = ok[0] || cautionPool[0] || fallbackPick;
   const cleaned = chosen.text;
   const aiIssues = chosen.issues.filter((i) => !['LINES_PREF', 'LINE_LONG', 'CLOSING_WEAK', 'CLOSING_REPEAT', 'KEYPOINT_MISSING', 'PREV_DRAFT_OVERLAP', 'NARROW_TARGET', 'UMS_OVERUSE', 'NARRATION_SHORT', 'NARRATION_TONE', 'NARRATION_LINE_LEN'].includes(i.code)); // 줄 수·줄 길이·마지막 줄·강조 포인트·직전 초안 겹침·보편적 공감·음슴체 과다·짧은 압축·반말/존댓말 참고 안내는 보기 좋게 하는 참고 안내(AI 느낌 검사와 별개)
   const check = { ok: !aiIssues.length, issues: aiIssues };
@@ -1567,8 +1591,13 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   };
   ok.forEach((c) => addShow(c, true));
   ok.forEach((c) => addShow(c, false));
-  // 극단적 예외(하드 가드를 통과한 후보가 하나도 없음): 문제가 가장 적은 후보 하나만 안내로 남긴다
-  if (!ok.length) addShow(fallbackPick, false);
+  // 2순위(부족분 채움): 1순위가 3개 미만이면 심사 주의 후보로 항상 3개가 되게 채운다. 서버 FATAL 후보로는 채우지 않는다.
+  if (showList.length < SHOW_CANDIDATES) {
+    cautionPool.forEach((c) => addShow(c, true));
+    cautionPool.forEach((c) => addShow(c, false));
+  }
+  // 극단적 예외(서버 FATAL 까지 통과한 후보가 하나도 없음): 문제가 가장 적은 후보 하나만 안내로 남긴다
+  if (!ok.length && !cautionPool.length) addShow(fallbackPick, false);
   // 화면 후보마다 쓸 수 있는 첫 댓글 줄을 보장한다 (2026-12-17 사용자 요청 — 댓글 검사 때문에 본문 후보가 줄지 않게).
   // 검사를 못 넘었으면 본문 말투에 맞는 안전한 기본 줄로 채운다.
   let commentFallback = 0;
@@ -1603,27 +1632,30 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   const passingOptions = commentOptions.filter((o) => o.ok && o.text).sort((x, y) => (y.paired - x.paired) || ((y.score ?? -1) - (x.score ?? -1))).slice(0, 5);
   // 극단적 예외: 통과한 줄이 하나도 없으면 짝이 되는 줄 하나만 안내로 남긴다
   const fallbackOptions = commentOptions.length ? [commentOptions.slice().sort((x, y) => (y.paired - x.paired) || ((y.score ?? -1) - (x.score ?? -1)))[0]] : [];
-  // 진단용: 하드 기준으로 빠진 후보와 사유를 말줄임 없이 남긴다 (화면 표시는 선택)
-  const excluded = all.filter((c) => !postPasses(c)).map((c) => {
+  // 진단용: 화면에서 빠진 하드 탈락 후보와 사유를 말줄임 없이 남긴다 (2순위로 노출한 심사 주의 후보는 빠진 후보가 아니므로 제외)
+  const shownSet = new Set(showList);
+  const excluded = all.filter((c) => !shownSet.has(c) && !postPasses(c)).map((c) => {
     const reasons = [];
     if (isHardFail(c.fail)) reasons.push(`심사 탈락: ${c.fail}`);
     if ((c.fatal || []).length) reasons.push(`검사 탈락: ${c.fatal[0].message}`);
     return { round: c.round || 1, angle: c.angle || null, code: c.fatal?.[0]?.code || (isHardFail(c.fail) ? 'JUDGE_FAIL' : null), reason: reasons.join(' / ') };
   });
+  const cautionShown = showList.filter(canShowCaution).length;
   const draft = {
     ...d, generated_text: cleaned, actually_used, story: useStory, story_mode: autoAngle ? 'auto' : null, narration_style: reel.STYLE_LABEL, style: style || per.style,
     pattern: forced, pattern_label: forced ? PATTERNS[forced].label : null, format_forced: !!forced,
     candidates: showList.map((c) => ({ text: c.text, comment: c.comment?.text || null, comment_ok: !!(c.comment && c.comment.ok && !c.comment.fail), angle: c.angle || null, scene: c.scene || null, polished: !!c.polished, score: c.score ?? null, scores: c.scores || null, note: c.note || null,
       fail: postPasses(c) ? null : (c.fail || c.fatal?.[0]?.message || null),
-      issues: [...c.fatal, ...c.soft].map((i) => i.message).slice(0, 5), ok: postPasses(c), round: c.round })),
+      issues: [...c.fatal, ...c.soft].map((i) => i.message).slice(0, 5), ok: postPasses(c), caution: canShowCaution(c), round: c.round })),
     chosen_index: 0,
     quality: { score: chosen.score ?? null, passed: judged ? (chosen.score ?? 0) >= PASS_SCORE : null, threshold: PASS_SCORE, rounds, judge: judged ? judgeModel : null,
-      written: all.length, polished: all.filter((c) => c.polished).length, screened_out: excluded.length, excluded, passing: showList.filter(postPasses).length, passing_body: ok.length,
+      written: all.length, polished: all.filter((c) => c.polished).length, screened_out: excluded.length, excluded, passing: showList.length, passing_body: ok.length, caution: cautionShown,
       style: reel.STYLE_LABEL,
       note: !judged ? (judgeProvider ? '심사 모델 호출에 실패해 서버 검사만 통과한 후보 중 첫 번째를 골랐어요' : '심사 모델(Claude·Gemini)이 연결되어 있지 않아 서버 검사만 했어요')
-        : (!ok.length ? '하드 기준에 걸린 후보뿐이라 가장 나은 후보 1개를 안내와 함께 남겼어요. 직접 다듬어 주세요'
+        : (!ok.length && !cautionPool.length ? '하드 기준에 걸린 후보뿐이라 가장 나은 후보 1개를 안내와 함께 남겼어요. 직접 다듬어 주세요'
           : ([
-            showList.length < SHOW_CANDIDATES ? `추천할 후보가 ${showList.length}개예요 — 남은 예산이나 같은 글 반복 때문에 보충을 멈췄어요. 다시 만들면 더 채워질 수 있어요` : null,
+            showList.length < SHOW_CANDIDATES ? `보여 줄 후보가 ${showList.length}개예요 — 남은 예산이나 같은 글 반복 때문에 보충을 멈췄어요. 다시 만들면 더 채워질 수 있어요` : null,
+            cautionShown ? `심사 주의 후보 ${cautionShown}개를 포함했어요 — 사유를 확인하고 골라 주세요` : null,
             commentFallback ? '첫 댓글 줄이 검사를 통과하지 못한 후보는 본문 말투에 맞는 기본 줄로 보완했어요' : null,
           ].filter(Boolean).join(' · ') || null)) },
     comment_hook_options: passingOptions.length ? passingOptions : fallbackOptions,
@@ -1700,4 +1732,4 @@ function assemble({ post, comment, link, hasAi, pub = settings.getSection('publi
   return { post_text: body, comment_text: cmt };
 }
 
-module.exports = { textRegister, REGISTER_LABEL, COMMENT_FLAT, UMS_END, umsLines, umsLineCount, umsPenalty, UMS_PENALTY, UMS_PENALTY_STRONG, foreignHits, NARROW_WORDS, narrowWords, pickWriter, keyTerms, keyMissing, KEY_PENALTY, PREV_OVERLAP, previousDraftInfo, maxPrevOverlap, usesSourceMedia, linkPrompt, QUALITY_EXAMPLES, PASS_SCORE, RUBRIC, CANDIDATES, WRITE_CANDIDATES, TOPUP_CANDIDATES, MAX_ROUNDS, MIN_LINES, POST_MIN_CHARS, POST_MAX_CHARS, postPasses, candidatePasses, isHardFail, HARD_FAIL_RE, topUpFeedback, fixCommentLines, similarity, bodyOnly, recentBodies, screenCandidate, screenCommentHook, applyScores, pickCandidate, pickCommentHook, COMMENT_FORMATS, COMMENT_FORMAT_IDS, stripLegacyCommentLines, refreshLegacyComment, cleanLegacyComments, cleanRepeatedLinks, collapseLinkLines, COMMENT_PAIR_EX, PATTERNS, FORMAT_IDS, enabledFormats, postShape, shapeIssues, fitShape, splitNatural, generate, references, assemble, validateDraft, findFakeReview, findFakeReviewKeyAware, hasDisclosure, buildComment, getPersona, savePersona, personaPrompt, personaMode, PERSONA_MODE_LABEL, PERSONA_DEFAULT, STYLES, AUTO_ANGLES, autoAnglePrompt, COMMENT_TEMPLATES, MAX_POST, REEL_STYLE: reel };
+module.exports = { textRegister, REGISTER_LABEL, COMMENT_FLAT, UMS_END, umsLines, umsLineCount, umsPenalty, UMS_PENALTY, UMS_PENALTY_STRONG, foreignHits, NARROW_WORDS, narrowWords, pickWriter, keyTerms, keyMissing, KEY_PENALTY, PREV_OVERLAP, previousDraftInfo, maxPrevOverlap, usesSourceMedia, linkPrompt, QUALITY_EXAMPLES, PASS_SCORE, RUBRIC, CANDIDATES, WRITE_CANDIDATES, TOPUP_CANDIDATES, MAX_ROUNDS, MIN_LINES, POST_MIN_CHARS, POST_MAX_CHARS, postPasses, candidatePasses, canShowCaution, priceFacts, isHardFail, HARD_FAIL_RE, topUpFeedback, fixCommentLines, similarity, bodyOnly, recentBodies, screenCandidate, screenCommentHook, applyScores, pickCandidate, pickCommentHook, COMMENT_FORMATS, COMMENT_FORMAT_IDS, stripLegacyCommentLines, refreshLegacyComment, cleanLegacyComments, cleanRepeatedLinks, collapseLinkLines, COMMENT_PAIR_EX, PATTERNS, FORMAT_IDS, enabledFormats, postShape, shapeIssues, fitShape, splitNatural, generate, references, assemble, validateDraft, findFakeReview, findFakeReviewKeyAware, hasDisclosure, buildComment, getPersona, savePersona, personaPrompt, personaMode, PERSONA_MODE_LABEL, PERSONA_DEFAULT, STYLES, AUTO_ANGLES, autoAnglePrompt, COMMENT_TEMPLATES, MAX_POST, REEL_STYLE: reel };

@@ -1,11 +1,11 @@
 'use strict';
 /**
- * 릴스 나레이션 문체 전면 개편 (2026-12-18 사용자 지시)
- *  - "그냥 기존의 로직 다 무시하고 내가 위에 준 글처럼 나오게 로직 수정해.
- *     대신 문장의 길이가 스레드랑 페이스북, 인스타가 다르기 때문에 인스타는 본문에 위 내용처럼 길이를 넣으면 되지만
- *     스레드와 페이스북은 위 문체를 유지하면서 압축해서 넣어줘"
- *  - 사용자가 준 기준 글(휴대폰 케이스) = 인스타그램 풀버전 6줄, 같은 문체를 3~4줄로 압축한 것이 스레드·페이스북.
- *  - 옛 규칙(후보 1번 지인 집·집들이 강제, TOP 3 문체 순서, 한 후보 안 어미 통일, 100자·4줄 족쇄)은 폐지.
+ * 릴스 나레이션 문체 (2026-12-18 2차 사용자 지시)
+ *  - "지금 문체나 기조는 그대로 유지하면서 스레드는 편한반말로 작성되도록 하고
+ *     스레드와 인스타그램은 25자 전후로 줄바꿈해서 4줄정도만 나오도록 수정해줘.
+ *     그리고 스레드와 페이스북에는 정보 올려놓을게요 단어 빼도록해."
+ *  - 스레드·페이스북(같은 본문): 편한 반말 릴스 나레이션, 4줄 정도, 한 줄 25자 전후(80~110자), "정보 올려 놓을게요" 없음.
+ *  - 인스타그램: 기존 구어체 존댓말(하십시오체+해요체) 그대로, 4줄 정도, 한 줄 25자 전후, "정보 올려 놓을게요" 남김.
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -23,42 +23,40 @@ const reel = require('../server/services/reelstyle');
 const chars = (t) => [...String(t).split('\n').join('')].length;
 const lines = (t) => String(t).split('\n').filter((l) => l.trim());
 
-test('기준 글: 인스타그램은 5~6줄 풀버전(180~300자), 스레드·페이스북은 같은 문체를 3~4줄(120~180자)로 압축', () => {
-  // 사용자가 준 글 그대로 (받아쓰기 오타만 바로잡음)
-  assert.equal(reel.USER_EXAMPLE_LINES.length, 6, '인스타그램 풀버전 6줄');
-  assert.ok(reel.USER_EXAMPLE_LINES[0].includes('바꿨을 뿐인데'), '첫 줄은 반전·해방 훅');
-  assert.ok(reel.USER_EXAMPLE_LINES[1].includes('잖아요'), '2줄은 상황 공감(해요체)');
-  assert.ok(reel.USER_EXAMPLE_LINES[2].includes('시작됩니다'), '3줄은 작동 설명(하십시오체)');
-  assert.ok(/거죠$/.test(reel.USER_EXAMPLE_LINES[3]), '4줄은 혜택');
-  assert.ok(/더라고요$/.test(reel.USER_EXAMPLE_LINES[4]), '5줄은 추가 장점');
-  assert.ok(reel.USER_EXAMPLE_LINES[5].includes('정보 올려 놓을게요'), '6줄은 가격·정보 안내');
-  assert.ok(reel.USER_EXAMPLE_LINES[5].includes('보조 배터리') === false && reel.USER_EXAMPLE_LINES[0].includes('보조 배터리'), '보조배터리 오타만 바로잡음');
+test('기준 글: 스레드·페이스북은 편한 반말 4줄, 인스타그램은 존댓말 4줄 — 한 줄 25자 전후', () => {
+  const th = { n: lines(reel.THREADS_EXAMPLE).length, c: chars(reel.THREADS_EXAMPLE) };
+  assert.equal(th.n, 4, '스레드 4줄');
+  assert.ok(th.c >= 80 && th.c <= 120, `스레드 글자 수 ${th.c}`);
+  assert.ok(lines(reel.THREADS_EXAMPLE).every((l) => [...l].length >= 18 && [...l].length <= 32), '한 줄 25자 전후');
+  for (const l of reel.THREADS_EXAMPLE_LINES) assert.ok(!/(습니다|입니다|됩니다|해요|잖아요|더라고요|거든요|정보 올려 놓을게요)[\s.,!?~]*$/.test(l), `존댓말 끝맺음 없음: ${l}`);
+  assert.ok(/(어|거든|야|지|네|구나|더라|잖아|인데)[\s.,!?~]*$/.test(lines(reel.THREADS_EXAMPLE).at(-1)), '마지막 줄은 반말');
+  assert.ok(!/습니다|해요|잖아요|더라고요|정보 올려 놓을게요/.test(reel.THREADS_EXAMPLE), '존댓말·정보 안내 없음');
+  assert.deepEqual(reel.narrationIssues(reel.THREADS_EXAMPLE, { platform: 'threads' }), []);
+  assert.deepEqual(reel.ctaIssues(reel.THREADS_EXAMPLE, { platform: 'threads' }), []);
 
-  const full = { n: lines(reel.FULL_EXAMPLE).length, c: chars(reel.FULL_EXAMPLE) };
-  assert.ok(full.n >= reel.SHAPE.full.minLines && full.n <= reel.SHAPE.full.maxLines, `인스타 줄 수 ${full.n}`);
-  assert.ok(full.c >= reel.SHAPE.full.min && full.c <= reel.SHAPE.full.max, `인스타 글자 수 ${full.c}`);
-
-  const comp = { n: lines(reel.COMPACT_EXAMPLE).length, c: chars(reel.COMPACT_EXAMPLE) };
-  assert.ok(comp.n >= reel.SHAPE.compact.minLines && comp.n <= reel.SHAPE.compact.maxLines, `스레드 줄 수 ${comp.n}`);
-  assert.ok(comp.c >= reel.SHAPE.compact.min && comp.c <= reel.SHAPE.compact.max, `스레드 글자 수 ${comp.c}`);
-  // 압축본도 같은 문체(하십시오체+해요체)를 유지한다
-  assert.ok(reel.COMPACT_EXAMPLE.includes('없어졌습니다') && reel.COMPACT_EXAMPLE.includes('잖아요') && reel.COMPACT_EXAMPLE.includes('정보 올려 놓을게요'));
+  const ig = { n: lines(reel.INSTAGRAM_EXAMPLE).length, c: chars(reel.INSTAGRAM_EXAMPLE) };
+  assert.equal(ig.n, 4, '인스타그램 4줄');
+  assert.ok(ig.c >= 80 && ig.c <= 120, `인스타그램 글자 수 ${ig.c}`);
+  assert.ok(lines(reel.INSTAGRAM_EXAMPLE).every((l) => [...l].length >= 18 && [...l].length <= 34), '한 줄 25자 전후');
+  assert.ok(reel.INSTAGRAM_EXAMPLE.includes('잖아요') && reel.INSTAGRAM_EXAMPLE.includes('됩니다'), '구어체 존댓말(하십시오체+해요체)');
+  assert.ok(/정보 올려 놓을게요$/.test(lines(reel.INSTAGRAM_EXAMPLE).at(-1)), '마지막 줄에 정보 올려 놓을게요');
+  assert.deepEqual(reel.narrationIssues(reel.INSTAGRAM_EXAMPLE, { platform: 'instagram' }), []);
+  assert.deepEqual(reel.ctaIssues(reel.INSTAGRAM_EXAMPLE, { platform: 'instagram' }), []);
 });
 
-test('문체 지침: 하십시오체+해요체를 섞는 릴스 나레이션이고, 반말·설명서 말투는 쓰지 않는다', () => {
-  const short = reel.toneBlock({ compact: true }).join('\n');
-  const long = reel.toneBlock({ compact: false }).join('\n');
-  for (const b of [short, long]) {
-    assert.ok(b.includes('하십시오체') && b.includes('해요체'), '두 말투를 섞는 문체');
-    assert.ok(b.includes('반말'), '반말 금지');
-    assert.ok(b.includes('설명서 말투'), '설명서 말투 금지');
-    assert.ok(b.includes('정보 올려 놓을게요') === false || true);
-  }
-  assert.ok(short.includes('3~4줄') && short.includes('120~180자'), '스레드·페이스북 압축 길이');
-  assert.ok(long.includes('5~6줄') && long.includes('180~300자'), '인스타그램 풀버전 길이');
-  // 예시 블록은 두 길이 모두 제공된다 (문장은 베끼지 말라고 알려 준다)
-  assert.ok(reel.exampleBlock({ compact: true }).join('\n').includes('문장은 절대 가져오지 않기'));
-  assert.ok(reel.exampleBlock({ compact: false }).join('\n').includes('사용자가 준 기준 글'));
+test('문체 지침: 스레드·페이스북은 편한 반말 4줄, 인스타그램은 존댓말 4줄, 정보 안내는 인스타그램만', () => {
+  const th = reel.toneBlock({ platform: 'threads' }).join('\n');
+  const ig = reel.toneBlock({ platform: 'instagram' }).join('\n');
+  assert.ok(th.includes('편한 반말') && th.includes('4줄') && th.includes('25자 전후') && th.includes('80~120자'));
+  assert.ok(th.includes('"정보 올려 놓을게요" 같은 안내 문구는 쓰지 않아요'));
+  assert.ok(th.includes('하십시오체') && th.includes('쓰지 않아요'), '스레드에서 존댓말 금지');
+  assert.ok(ig.includes('구어체 존댓말') && ig.includes('하십시오체') && ig.includes('해요체'));
+  assert.ok(ig.includes('4줄') && ig.includes('25자 전후') && ig.includes('정보 올려 놓을게요'));
+  assert.ok(reel.THREADS_PLAN.join('\n').includes('4줄') && reel.THREADS_PLAN.join('\n').includes('25자 전후'));
+  assert.ok(reel.INSTAGRAM_PLAN.join('\n').includes('정보 올려 놓을게요'));
+  assert.ok(reel.exampleBlock({ platform: 'threads' }).join('\n').includes('문장은 절대 가져오지 않기'));
+  assert.ok(reel.exampleBlock({ platform: 'threads' }).join('\n').includes('스레드·페이스북 예'));
+  assert.ok(reel.exampleBlock({ platform: 'instagram' }).join('\n').includes('인스타그램 예'));
 });
 
 test('옛 규칙은 걷어냈다: 지인 집·집들이 후보 1번 강제도, TOP 3 문체 순서도 없다', () => {
@@ -68,75 +66,99 @@ test('옛 규칙은 걷어냈다: 지인 집·집들이 후보 1번 강제도, T
   assert.equal(hooks.TOP3_STYLES, undefined, 'TOP 3 문체 순서 제거');
   assert.equal(hooks.TOP3_PROMPT, undefined, 'TOP 3 순서 지시 제거');
   assert.equal(writer.isHouseVisit, undefined);
-  // 후보 3개는 같은 문체, 소구만 다르다
   assert.deepEqual(writer.AUTO_ANGLES.map((a) => a.id), ['해방·반전', '불편 공감·해결', '핵심 기능·가성비']);
   const ap = writer.autoAnglePrompt({ count: 3 }).join('\n');
-  assert.ok(ap.includes('같은 문체') && !ap.includes('후보 1번은 반드시'), ap.slice(0, 120));
+  assert.ok(ap.includes('편한 반말') && ap.includes('스레드·페이스북 공통') && !ap.includes('후보 1번은 반드시'), ap.slice(0, 160));
 });
 
-test('본문 모양: 3~4줄 · 120~180자 (운영자 설정이 옛 기본값 100자여도 180자로 넉넉하게)', () => {
+test('본문 모양: 편한 반말 3~5줄(기본 4줄) · 120자 상한 — 옛 설정값이 있어도 새 기준', () => {
   const before = settings.getSection('publishing');
   try {
     settings.saveSection('publishing', { post_max_chars: 100, post_lines: 2 });
     const s = writer.postShape();
-    assert.equal(s.max, 180, '옛 100자 설정이 새 압축 문체를 자르지 않는다');
-    assert.deepEqual([s.minLines, s.maxLines, s.lines], [3, 4, 3]);
-    // 기준 글은 두 말투가 섞여 있어도 모양 검사를 통과한다 (스레드 길이로 압축한 것)
-    assert.deepEqual(writer.shapeIssues(reel.COMPACT_EXAMPLE), [], '압축 예시 통과');
-    // 6줄 풀버전은 서버가 3줄로 압축한다 (첫 줄 훅과 마지막 안내는 살린다)
-    const fitted = writer.fitShape(reel.FULL_EXAMPLE);
-    assert.ok(lines(fitted).length >= 3 && lines(fitted).length <= 4, lines(fitted).length);
-    assert.ok(fitted.startsWith('와 이거 휴대폰 케이스'), '첫 줄 훅 유지');
-    assert.ok(fitted.endsWith('정보 올려 놓을게요'), '마지막 안내 유지');
+    assert.equal(s.max, 120, '옛 100자 설정이 새 문체를 자르지 않는다');
+    assert.equal(s.maxLines, 5);
+    assert.equal(s.minLines, 3);
+    assert.deepEqual(writer.shapeIssues(reel.THREADS_EXAMPLE), [], '기준 글 통과');
+    assert.deepEqual(writer.shapeIssues(reel.INSTAGRAM_EXAMPLE), [], '인스타 예시(115자)도 스레드 상한 120 안');
+    // 6줄·긴 글은 서버가 최대 5줄·120자로 다듬는다 (첫 줄 훅 유지)
+    const long = '와 이거 현관 선반 하나 붙였을 뿐인데 바닥에 신발이 다 사라졌어\n신발이 늘 널브러져 있어서 들어올 때마다 발 디딜 곳이 없었거든\n이건 벽에 붙이는 선반이라 신발을 위로 올려 둘 수 있어\n높이도 원하는 대로 맞춰서 붙일 수 있더라\n문 닫을 때 안 부딪히는지 재 보면 좋아\n가격도 2만 원대라 부담 없어';
+    const fitted = writer.fitShape(long);
+    assert.ok(lines(fitted).length >= 3 && lines(fitted).length <= 5, lines(fitted).length);
+    assert.ok(chars(fitted) <= 120, chars(fitted));
+    assert.ok(fitted.startsWith('와 이거 현관 선반'), '첫 줄 훅 유지');
     assert.deepEqual(writer.shapeIssues(fitted), []);
   } finally {
     settings.saveSection('publishing', before);
   }
 });
 
-test('릴스 나레이션 검사: 반말 줄이 2개 이상이면 참고 경고, 존댓말 섞임은 통과', () => {
-  assert.deepEqual(reel.narrationIssues(reel.COMPACT_EXAMPLE), [], '기준 글 통과');
-  assert.deepEqual(reel.narrationIssues(reel.FULL_EXAMPLE), [], '풀버전 통과');
-  const banmal = reel.narrationIssues('같은 동네 지인이 쓰는 걸 보니까\n설거지가 금방 끝나더라\n나는 아직도 손으로 헹구구나');
-  assert.ok(banmal.some((i) => i.code === 'NARRATION_TONE'), JSON.stringify(banmal));
-  // 반말이 한 줄 섞인 정도는 경고하지 않는다 (하십시오체·해요체가 뼈대면 자연스러움)
-  assert.deepEqual(reel.narrationIssues('와 이거 선반 하나 달았을 뿐인데\n현관이 이렇게 넓어졌습니다\n바닥이 다 보이는 거죠'), []);
-  // 화면 검사에서도 치명(fatal)으로 빼지 않는다
-  const s = writer.screenCandidate(reel.COMPACT_EXAMPLE, { shape: writer.postShape(), tone: 'AI 자동', actuallyUsed: false, copyRefs: [], recentFirst: [], ownBodies: [] });
+test('문체 검사: 스레드는 존댓말이 남으면 경고, 인스타그램은 반말이 섞이면 경고, 정보 안내는 플랫폼별로 다르게', () => {
+  assert.deepEqual(reel.narrationIssues(reel.THREADS_EXAMPLE, { platform: 'threads' }), []);
+  assert.deepEqual(reel.narrationIssues(reel.INSTAGRAM_EXAMPLE, { platform: 'instagram' }), []);
+  // 스레드에 존댓말이 남으면 경고
+  const mixed = reel.narrationIssues('와 이거 선반 하나 달았을 뿐인데\n현관이 이렇게 넓어졌습니다\n바닥이 다 보이는 거죠', { platform: 'threads' });
+  assert.ok(mixed.some((i) => i.code === 'NARRATION_TONE'), JSON.stringify(mixed));
+  // 인스타그램(존댓말)에 반말이 2줄 이상이면 경고
+  const ban = reel.narrationIssues('케이스 하나 바꿨을 뿐인데\n배터리 걱정이 사라졌어\n케이스 뒤 버튼만 누르면 충전되거든\n가격도 3만 원대야', { platform: 'instagram' });
+  assert.ok(ban.some((i) => i.code === 'NARRATION_TONE'), JSON.stringify(ban));
+  // 1줄 섞인 정도는 자연스러워 경고하지 않는다 (인스타그램)
+  assert.deepEqual(reel.narrationIssues('와 이거 선반 하나 달았을 뿐인데\n현관이 이렇게 넓어졌습니다\n바닥이 다 보이는 거죠', { platform: 'instagram' }), []);
+  // 스레드·페이스북 공통 본문에는 "정보 올려 놓을게요" — 탈락
+  const cta = reel.ctaIssues('와 이거 케이스 하나 바꿨을 뿐인데\n가격도 3만 원대야 정보 올려 놓을게요', { platform: 'threads' });
+  assert.ok(cta.some((i) => i.code === 'NARRATION_CTA'), JSON.stringify(cta));
+  // 인스타그램은 있어야 하고 없으면 알림
+  assert.deepEqual(reel.ctaIssues(reel.INSTAGRAM_EXAMPLE, { platform: 'instagram' }), []);
+  assert.ok(reel.ctaIssues(reel.INSTAGRAM_EXAMPLE.replace(' 정보 올려 놓을게요', ''), { platform: 'instagram' }).some((i) => i.code === 'NARRATION_CTA_MISSING'));
+});
+
+test('후보 검사: 100자 안팎 스레드 반말 본문은 경고 없이 통과, "정보 올려 놓을게요"가 들어가면 탈락', () => {
+  const ctx = { shape: writer.postShape(), tone: 'AI 자동', actuallyUsed: false, copyRefs: [], recentFirst: [], ownBodies: [] };
+  const s = writer.screenCandidate(reel.THREADS_EXAMPLE, ctx);
   assert.deepEqual(s.fatal, [], JSON.stringify(s.fatal));
-  assert.equal(s.text, reel.COMPACT_EXAMPLE, '그대로 통과');
+  assert.deepEqual(s.issues.map((i) => i.code), [], '기준 글은 경고도 없다');
+  assert.equal(s.text, reel.THREADS_EXAMPLE, '그대로 통과');
+  assert.ok(!s.issues.some((i) => i.code === 'NARRATION_SHORT'), '100자 안팎에 NARRATION_SHORT 경고 없음');
+
+  const withCta = `${reel.THREADS_EXAMPLE}\n정보 올려 놓을게요`;
+  const sc = writer.screenCandidate(withCta, ctx);
+  assert.ok(sc.fatal.some((i) => i.code === 'NARRATION_CTA'), '스레드·페이스북 본문의 정보 안내는 탈락');
+
+  const polite = '와 이거 선반 하나 달았을 뿐인데\n현관이 이렇게 넓어졌습니다\n바닥이 다 보이는 거죠\n가격도 2만 원대입니다';
+  const sp = writer.screenCandidate(polite, ctx);
+  assert.ok(sp.issues.some((i) => i.code === 'NARRATION_TONE'), '스레드에 존댓말이 남으면 경고');
+  assert.ok(!sp.fatal.some((i) => i.code === 'NARRATION_TONE'), '경고로 남기고 바로 빼지는 않는다');
+
+  const longLine = '와 이거 현관 선반 하나 붙였을 뿐인데 바닥에 신발이 다 사라졌어\n신발이 늘 널브러져 있어서 들어올 때마다 발 디딜 곳이 없었거든\n이건 벽에 붙이는 선반이라 신발을 위로 올려 둘 수 있어\n가격도 2만 원대라 부담 없어';
+  const sl = writer.screenCandidate(longLine, ctx);
+  assert.ok(sl.issues.some((i) => i.code === 'LINE_LONG'), '한 줄이 32자를 넘으면 25자 전후로 끊으라고 경고');
 });
 
 test('공정위 최소선: 제품·상황 기반 1인칭 나레이션은 통과, 사서 써 봤다는 단정만 막는다', () => {
-  // 사용자 기준 글의 표현들
-  for (const line of reel.USER_EXAMPLE_LINES) assert.deepEqual(writer.findFakeReview(line), [], `나레이션 통과: ${line}`);
-  assert.deepEqual(writer.findFakeReview(reel.COMPACT_EXAMPLE), []);
-  // 노골적인 허위 구매·실사용 단정은 그대로 막는다
+  for (const line of reel.THREADS_EXAMPLE_LINES) assert.deepEqual(writer.findFakeReview(line), [], `나레이션 통과: ${line}`);
+  for (const line of reel.INSTAGRAM_EXAMPLE_LINES) assert.deepEqual(writer.findFakeReview(line), [], `나레이션 통과: ${line}`);
   for (const t of ['며칠 써 보니 좋더라고요', '우리 집에 두고 쓰니 편합니다', '이거 샀는데 진짜 좋아요', '제가 직접 사용해 봤습니다']) {
     assert.ok(writer.findFakeReview(t).length, `막아야 함: ${t}`);
   }
-  // 본문 검사에서도 나레이션은 통과하고 위험한 줄만 걸린다
   const ctx = { shape: writer.postShape(), tone: 'AI 자동', actuallyUsed: false, copyRefs: [], recentFirst: [], ownBodies: [] };
-  const okText = `${reel.COMPACT_EXAMPLE.split('\n')[0]}\n${reel.COMPACT_EXAMPLE.split('\n')[1]}\n며칠 써 보니 훨씬 편하더라고요`;
+  const okText = `${reel.THREADS_EXAMPLE.split('\n')[0]}\n${reel.THREADS_EXAMPLE.split('\n')[1]}\n며칠 써 보니 훨씬 편하더라고요`;
   assert.ok(writer.screenCandidate(okText, ctx).fatal.some((i) => i.code === 'FAKE_REVIEW_RISK'), '허위 사용 경험은 탈락');
 });
 
-test('인스타그램 본문: 기준 글 6줄이 순서대로 들어가고, 이모지·체크리스트를 덧붙이지 않는다', () => {
+test('인스타그램 본문: 존댓말 4줄이 순서대로 들어가고, 이모지·체크리스트를 덧붙이지 않는다', () => {
   const acct = { settings: { dm_keyword: '나도', handle: '@home.spoon_', body_block: '🔎 제품 링크는 프로필링크 {번호}번에 담아 뒀어요\n🛒 {계정} 프로필 위 링크를 누르면 바로 볼 수 있어요', disclosure: 'bottom', next_link_no: 27 } };
   const parts = {
-    hook: '와 이거 수세미 거치대 하나 바꿨을 뿐인데 싱크대를 닦을 일이 없어졌습니다',
-    empathy: '설거지 끝나고 수세미를 내려놓을 때마다 자리가 애매해서 물이 고이잖아요',
-    mechanism: '근데 이건 수도꼭지에 끼워 두면 물이 아래로 빠지고 수세미가 그 자리에서 마르는 방식입니다',
-    benefit: '바닥에 던져 둘 필요 없이 물받침까지 한 번에 정리되는 거죠',
-    comfort: '실리콘이라 흐르지 않고 흡착력이 좋아서 잘 안 밀리더라고요',
-    closing: '색상별로 다 있는데 가격도 1만 원대입니다 정보 올려 놓을게요',
-    hashtags: ['수세미거치대', '싱크대정리', '주방템'],
+    hook: '식기세척기 하나 들였을 뿐인데 설거지 걱정이 사라졌습니다',
+    empathy: '설거지는 매일 쌓이는데 식기세척기는 없어서 늘 부담이잖아요',
+    mechanism: '그릇을 넣고 버튼만 누르면 알아서 씻고 건조까지 됩니다',
+    closing: '자리도 덜 차지하고 3만 원대입니다 정보 올려 놓을게요',
+    hashtags: ['식기세척기', '설거지', '주방템'],
   };
-  assert.deepEqual(igcaption.checkParts(parts, { actuallyUsed: false, s: acct.settings }), [], '같은 문체의 6줄이면 검사 통과');
+  assert.deepEqual(igcaption.checkParts(parts, { actuallyUsed: false, s: acct.settings }), [], '존댓말 4줄이면 검사 통과');
   const cap = igcaption.assemble(parts, acct.settings, { linkNo: null, disclosure: '쿠팡파트너스 활동의 일환으로 수수료를 받을 수 있습니다' });
-  const order = [parts.hook, parts.empathy, parts.mechanism, parts.benefit, parts.comfort, parts.closing].map((l) => cap.indexOf(l));
-  assert.ok(order.every((x) => x >= 0), '6줄 모두 들어감');
-  assert.deepEqual([...order].sort((a, b) => a - b), order, '훅 → 공감 → 작동 → 혜택 → 편의 → 안내 순서');
+  const order = [parts.hook, parts.empathy, parts.mechanism, parts.closing].map((l) => cap.indexOf(l));
+  assert.ok(order.every((x) => x >= 0), '4줄 모두 들어감');
+  assert.deepEqual([...order].sort((a, b) => a - b), order, '훅 → 공감 → 작동 → 안내 순서');
   assert.ok(cap.indexOf('프로필링크 000번에') > order[0], '첫 줄 다음에 고정 문구');
   assert.equal(cap.split('🔎 제품 링크는').length - 1, 2, '고정 문구 두 번');
   assert.ok(!/✅/u.test(cap), '체크리스트 없음');
@@ -144,33 +166,33 @@ test('인스타그램 본문: 기준 글 6줄이 순서대로 들어가고, 이�
   assert.ok(igcaption.validate(cap).ok, JSON.stringify(igcaption.validate(cap).issues));
 });
 
-test('인스타그램 검사: 반말 나레이션은 경고하고, 마지막 줄 "정보 올려 놓을게요"는 댓글 유도로 보지 않는다', () => {
+test('인스타그램 검사: 반말 나레이션·줄 수·길이를 경고하고, "정보 올려 놓을게요"는 인스타그램에서만 남긴다', () => {
   const s = { dm_keyword: '나도' };
   const banmal = {
-    hook: '와 이거 케이스 하나 바꿨을 뿐인데', empathy: '배터리 없으면 마음이 조급해지더라',
-    mechanism: '케이스에 배터리가 들어 있어서 버튼만 누르면 충전된다', benefit: '보조배터리 안 챙겨도 되지',
-    comfort: '모서리까지 감싸 주니 든든하더라', closing: '가격도 3만 원대다 정보 올려 놓을게요', hashtags: ['케이스'],
+    hook: '식기세척기 하나 들였을 뿐인데 설거지 걱정이 사라졌어', empathy: '설거지는 매일 쌓이는데 늘 부담이잖아',
+    mechanism: '그릇을 넣고 버튼만 누르면 알아서 씻고 건조까지 되거든', closing: '자리도 덜 차지하고 3만 원대야 정보 올려 놓을게요', hashtags: ['식기세척기'],
   };
   const issues = igcaption.checkParts(banmal, { actuallyUsed: false, s });
-  assert.ok(issues.some((x) => x.includes('릴스 나레이션은 존댓말')), JSON.stringify(issues));
-  // 기준 글의 "정보 올려 놓을게요"는 고정 댓글 안내와 겹쳐도 막지 않는다
+  assert.ok(issues.some((x) => x.includes('구어체 존댓말')), JSON.stringify(issues));
+  // "정보 올려 놓을게요"가 없으면 알림
   const parts = {
-    hook: '와 이거 수세미 거치대 하나 바꿨을 뿐인데 싱크대를 닦을 일이 없어졌습니다',
-    empathy: '설거지 끝나고 수세미를 내려놓을 때마다 자리가 애매해서 물이 고이잖아요',
-    mechanism: '근데 이건 수도꼭지에 끼워 두면 물이 아래로 빠지고 수세미가 그 자리에서 마르는 방식입니다',
-    benefit: '바닥에 던져 둘 필요 없이 물받침까지 한 번에 정리되는 거죠',
-    comfort: '실리콘이라 흐르지 않고 흡착력이 좋아서 잘 안 밀리더라고요',
-    closing: '댓글에 정보 올려 놓을게요', hashtags: [],
+    hook: '식기세척기 하나 들였을 뿐인데 설거지 걱정이 사라졌습니다',
+    empathy: '설거지는 매일 쌓이는데 식기세척기는 없어서 늘 부담이잖아요',
+    mechanism: '그릇을 넣고 버튼만 누르면 알아서 씻고 건조까지 됩니다',
+    closing: '자리도 덜 차지하고 3만 원대입니다', hashtags: [],
   };
-  assert.deepEqual(igcaption.checkParts(parts, { actuallyUsed: false, s }), [], '정보 올려 놓을게요는 허용');
+  assert.ok(igcaption.checkParts(parts, { actuallyUsed: false, s }).some((x) => x.includes('정보 올려 놓을게요')), '정보 안내가 없으면 알림');
+  // 6줄 풀버전은 4줄로 압축하라고 알림
+  const six = { hook: '훅', empathy: '공감입니다', mechanism: '작동입니다', benefit: '혜택입니다', comfort: '편의입니다', closing: '가격 1만 원대입니다 정보 올려 놓을게요', hashtags: [] };
+  assert.ok(igcaption.checkParts(six, { actuallyUsed: false, s }).some((x) => x.includes('4줄로 압축')), '줄 수 검사');
 });
 
-test('인스타그램 생성 지시문: 풀버전 6줄 구성과 릴스 나레이션 문체, 기준 글 예시가 들어간다', () => {
-  assert.equal(igcaption.USER_EXAMPLE, reel.FULL_EXAMPLE, '기준 글이 그대로 예시');
+test('인스타그램 생성 지시문: 존댓말 4줄 구성과 기준 글 예시가 들어간다', () => {
+  assert.equal(igcaption.USER_EXAMPLE, reel.INSTAGRAM_EXAMPLE, '인스타그램 기준 글이 그대로 예시');
   assert.deepEqual(igcaption.normalize({
-    hook: '훅', empathy: '공감', mechanism: '작동', benefit: '혜택', comfort: '편의', closing: '안내', hashtags: ['a'],
-  }).mechanism, '작동', '새 6줄 필드를 읽는다');
-  // 옛 응답(intro·features·checklist)도 그대로 읽어 조립한다
+    hook: '훅', empathy: '공감', mechanism: '작동', closing: '안내', hashtags: ['a'],
+  }).mechanism, '작동', '4줄 필드를 읽는다');
+  // 옛 응답(intro·benefit·comfort·features·checklist)도 그대로 읽어 조립한다
   const legacy = igcaption.normalize({ hook: '훅', empathy: '공감', intro: '소개', features: ['특1', '특2'], checklist: ['하나'], closing: '마무리', hashtags: ['a'] });
   assert.equal(legacy.mechanism, '소개');
   assert.deepEqual(legacy.features, ['특1', '특2']);

@@ -71,14 +71,14 @@ test('글 작성: 체크박스 제거 · AI 각도 자동 선택(auto) 지시문
   try { d = await writer.generate(OWNER, pid, { persona: { tone: '친근한 반말' }, story: 'auto', actually_used: false }); } finally { mk.restore(); creds.remove(OWNER, 'anthropic'); }
 
   const p1 = prompts[0];
-  assert.ok(p1.includes('[후보별 소구 — 같은 문체, 다른 이야기]'), '후보별 소구 블록');
+  assert.ok(p1.includes('[후보별 소구 — 같은 소구, 다른 이야기]'), '후보별 소구 블록');
   for (const label of ['해방·반전', '불편 공감·해결', '핵심 기능·가성비']) assert.ok(p1.includes(`- ${label}:`) || p1.includes(`${label}:`), `소구 ${label}`);
-  assert.ok(p1.includes('같은 문체, 다른 이야기') && p1.includes('소구를 하나씩 맡아요'), '소구를 하나씩 배분');
+  assert.ok(p1.includes('같은 소구, 다른 이야기') && p1.includes('소구를 하나씩 맡아요'), '소구를 하나씩 배분');
   assert.ok(p1.includes('공정위') && p1.includes('써 봤다고는 쓰지 않아요') && p1.includes('제품 기능·상황에 대한 나레이션은 그대로 좋아요'), '안 써 본 경험 금지 유지');
-  assert.ok(p1.includes('[문체 — 릴스 나레이션 구어체 존댓말') && p1.includes('[쓰는 순서 — 3~4줄]'), '릴스 나레이션 문체·압축 구성');
+  assert.ok(p1.includes('[문체 — 스레드용 릴스 나레이션 · 편한 반말') && p1.includes('[쓰는 순서 — 4줄, 한 줄 25자 전후]'), '편한 반말 릴스 나레이션 문체·4줄 구성');
   assert.ok(p1.includes('나이·성별·주거형태·직업·가족구성을 드러내지 않는 보편적'), '보편적 인물·상황');
-  assert.ok(p1.includes('[릴스 나레이션 예 — 같은 상품을 스레드·페이스북 길이로 압축한 것'), '압축 예시 포함');
-  assert.ok(p1.length < 8400, `지시문 길이 ${p1.length}`); // 확인된 것만·직접 본 것처럼·어그로 강도 + 리듬·댓글 후킹 + 지인 집·집들이 방문 경험담 공식(2026-12-17)까지 포함
+  assert.ok(p1.includes('[스레드·페이스북 예 — 편한 반말 4줄'), '스레드·페이스북 예시 포함');
+  assert.ok(p1.length < 10000, `지시문 길이 ${p1.length}`); // 확인된 것만·직접 본 것처럼·어그로 강도 + 리듬·댓글 후킹 + 지인 집·집들이 방문 경험담 공식(2026-12-17)까지 포함
   assert.equal(d.story_mode, 'auto');
   assert.equal(d.story, true);
   assert.equal(d.actually_used, false);

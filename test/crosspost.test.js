@@ -114,7 +114,7 @@ test('인스타그램 본문: 사용자 예시 구성 + 최근 인스타그램 �
   assert.equal(briefCalls, 1, '최근 인스타그램 쇼핑 글 흐름 분석 1회');
   assert.equal(calls, 2, '써 본 척 표현("써 보니") → 한 번 다시 씀');
   assert.match(lastPrompt, /최근 인스타그램 쇼핑 글 흐름/);
-  assert.match(lastPrompt, /와 이거 휴대폰 케이스 하나 바꿨을 뿐인데/, '사용자 예시(릴스 나레이션 기준 글) 구성 참고');
+  assert.match(lastPrompt, /케이스 하나 바꿨을 뿐인데 배터리 걱정이 없어졌습니다/, '기준 글(인스타그램 존댓말 4줄) 구성 참고');
   assert.match(lastPrompt, /케이블 홀/, '강조 포인트 반영');
   const cap = r.caption;
   assert.ok(cap.startsWith('와 이거 콘센트 선반 하나 달았을 뿐인데'), '첫 줄은 반전·해방 훅');
@@ -819,23 +819,18 @@ test('인스타그램 본문 검사: "~잖아요" 연속 반복·같은 말끝 �
   assert.ok(issues.includes('같은 말끝이 연달아 반복돼요. 문장 끝맺음을 자연스럽게 섞어 주세요'), JSON.stringify(issues));
   assert.ok(issues.includes('AI 설명서 같은 말투를 빼고 사람이 말하듯 자연스럽게 고치세요'), JSON.stringify(issues));
 
-  // 자연스러운 본문은 통과
+  // 자연스러운 본문은 통과 (존댓말 4줄 · 한 줄 25자 전후 · 80~120자 · 마지막 줄에 정보 안내)
   const clean = {
-    hook: '설거지는 매일 쌓이는데 식기세척기 놓을 자리가 없어서 고민이었어요. 🍳',
-    empathy: '주방이 좁으면 식기세척기는 엄두도 안 나죠.',
-    mechanism: '그런데 이 미니 식기세척기는 물만 넣고 버튼을 누르면 세척이 시작됩니다.',
-    benefit: '호스도 공구도 없이 조리대 한쪽에 올려 두고 쓰는 거죠.',
-    comfort: '3인용이라 그릇이 한 번에 들어가니 설거지가 훨씬 줄더라고요.',
-    intro: '이 미니 식기세척기는 1~2인 가구 주방에 맞는 3인용 세척 공간을 담았어요.',
-    features: ['작은 크기라 조리대 한쪽에도 자리를 잡아요.', '전원만 꽂으면 설치가 끝나요.'],
-    checklist: ['3인용 세척', '간편 설치', '작은 크기'],
-    closing: '주방이 좁아 늘 고민이었다면 한번 살펴보세요.',
+    hook: '식기세척기 하나 들였을 뿐인데 설거지 걱정이 사라졌습니다',
+    empathy: '설거지는 매일 쌓이는데 식기세척기는 없어서 늘 부담이잖아요',
+    mechanism: '그릇을 넣고 버튼만 누르면 알아서 씻고 건조까지 됩니다',
+    closing: '자리도 덜 차지하고 3만 원대입니다 정보 올려 놓을게요',
     hashtags: ['식기세척기'], reel_title: '',
   };
   assert.deepEqual(igcaption.checkParts(clean, { actuallyUsed: false, s }), []);
 
-  // 잖아요 없이 같은 말끝(~해요)만 연달아 반복해도 잡는다
-  const same = { ...clean, empathy: '주방이 좁으면 식기세척기는 엄두도 안 돼요.', mechanism: '그런데 이 미니 식기세척기는 버튼만 누르면 세척이 시작돼요.' };
+  // 잖아요 없이 같은 말끝(~돼요)만 연달아 반복해도 잡는다
+  const same = { ...clean, empathy: '그릇을 넣고 버튼만 누르면 세척이 돼요', mechanism: '호스 없이 조리대에 올려 두면 설치도 금방 돼요' };
   const sameIssues = igcaption.checkParts(same, { actuallyUsed: false, s });
   assert.ok(sameIssues.includes('같은 말끝이 연달아 반복돼요. 문장 끝맺음을 자연스럽게 섞어 주세요'), JSON.stringify(sameIssues));
   assert.ok(!sameIssues.some((x) => x.includes('"~잖아요" 같은 표현이 반복돼요')), JSON.stringify(sameIssues));

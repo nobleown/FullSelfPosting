@@ -6,52 +6,23 @@ const products = require('./products');
 const social = require('./social');
 const { AppError } = require('../errors');
 const { logError } = require('./logs');
+const reel = require('./reelstyle');
 
 /**
- * 인스타그램 쇼핑 게시물 본문 (사용자 요청 2026-12-15)
+ * 인스타그램 쇼핑 게시물 본문 (2026-12-18 릴스 나레이션 전면 개편)
  *  - 고정 문구(프로필링크 번호 안내 · 계정)는 서버가 넣고, 나머지 글만 AI가 쓴다. 댓글 DM 안내는 넣지 않는다 (사용자 요청).
- *  - 사용자가 준 최근 인기 쇼핑 인스타그램 본문(USER_EXAMPLE)의 구성을 먼저 따르고,
- *    수집기가 모은 최근 인스타그램 쇼핑 글의 반응 상위 글을 12시간마다 분석(약 2원)해 요즘 흐름을 더한다.
+ *  - 본문은 사용자가 준 릴스 나레이션 글(USER_EXAMPLE)과 같은 5~6줄 풀버전(180~300자).
+ *    스레드·페이스북은 같은 문체를 3~4줄로 압축한다 (writer.js).
  *  - 써 보지 않은 상품은 써 본 것처럼 쓰지 않는다 (공정위 추천·보증 심사지침), 링크·가격 단정·최고/1위 표현 금지.
  */
-const USER_EXAMPLE = `콘센트 위에 선반 하나 달았을 뿐인데, 치렁치렁하던 충전기 주변이 이렇게 달라지네요 😳✨
-
-[고정 문구]
-
-전원선이랑 충전기는 매일 쓰니까 치울 수도 없고,
-콘센트 주변에 널브러져 있으면 볼 때마다 신경 쓰이잖아요.🔌
-
-이 콘센트 선반 거치대는
-콘센트 위의 자투리 공간을 수납공간처럼 활용할 수 있어서 꽤 실용적이에요.
-
-드라이버로 기존 콘센트 덮개 나사를 풀어 끼우는 방식이라
-별도 선반을 크게 설치하는 것보다 간단하게 공간을 만들 수 있고요.🪛
-
-휴대폰이나 스마트워치 충전할 때 올려두기 좋고,
-자주 쓰는 충전기나 작은 소품을 한곳에 모아두기도 편해요.
-
-특히 케이블 홀이 있어서
-선을 아래로 깔끔하게 정리하기 좋은 것도 마음에 드는 포인트!✨
-
-✅ 콘센트 위 자투리 공간 활용
-✅ 충전기·케이블 정리에 유용
-✅ 휴대폰·스마트워치 거치 가능
-✅ 드라이버로 설치하는 간편한 구조
-
-바닥이나 가구 위에 충전기가 자꾸 쌓여서 고민이었다면
-이런 콘센트 선반 하나 눈여겨보셔도 좋겠어요.🙌
-
-[고정 문구]
-
-#콘센트선반 #충전기정리 #케이블정리 #수납거치대 #공간활용`;
+const USER_EXAMPLE = reel.FULL_EXAMPLE; // 사용자가 준 기준 글 (릴스 나레이션 풀버전 6줄)
 const EXAMPLE_SENTENCES = USER_EXAMPLE.split('\n').map((l) => l.replace(/\p{Extended_Pictographic}️?/gu, '').trim()).filter((l) => l.length >= 12 && !l.startsWith('[') && !l.startsWith('#'));
 
 const MAX_CAPTION = 2200; // 인스타그램 캡션 한도
 const CHECK = '✅'; // 체크리스트 기호
 const MAX_TAGS = 5;
 
-// ── 첫 줄(hook) 끝 이모지 1개 (사용자 요청 2026-12-16: USER_EXAMPLE 처럼) ──
-// 이미 있으면 그대로 (중복으로 붙이지 않음, 여러 개면 첫 하나만), 없으면 상품·문맥에 어울리는 것 1개.
+// ── 첫 줄(hook) 끝 이모지 1개 (2026-12-16) — 지금은 조립에 쓰지 않는다. 릴스 나레이션은 이모지 없이 담백하게 쓴다.
 const EMOJI_END = /[\p{Extended_Pictographic}\uFE0F\u200D\u{1F3FB}-\u{1F3FF}]+$/u;
 const EMOJI_ONE = /\p{Extended_Pictographic}\uFE0F?(?:\u200D\p{Extended_Pictographic}\uFE0F?)*/gu;
 const PUNCT_END = /[.!?~…,，、]+$/u;
@@ -176,28 +147,33 @@ const tag = (t) => `#${String(t || '').replace(/^#+/, '').replace(/[^\p{L}\p{N}_
  * 인스타그램 본문 조립 (사용자 예시 순서):
  * 첫 줄 후킹 → 고정 문구 → 공감 → 소개 → 특징 문단 → ✅ 체크리스트 → 마무리 → 고정 문구 → (광고 표시) → 해시태그
  */
+/**
+ * 인스타그램 본문 조립 (2026-12-18 릴스 나레이션 개편):
+ * 첫 줄 훅 → 고정 문구 → 상황 공감 → 작동·기능 → 쓰는 모습·혜택 → 추가 장점·편의 → (옛 features·checklist 가 남아 있으면) → 마무리 → 고정 문구 → (광고 표시) → 해시태그
+ * 사용자 기준 예시처럼 이모지·체크리스트 없이 줄줄이 이어 쓰는 것이 기본이다.
+ */
 function assemble(parts, s, { linkNo = null, disclosure = '', aiLabel = '' } = {}) {
   const block = fill(s.body_block, s, linkNo);
   const tags = [...new Set((parts.hashtags || []).map(tag).filter((x) => x.length > 1))].slice(0, MAX_TAGS);
   const notice = [disclosure, aiLabel].filter(Boolean).join('\n');
-  // 첫 줄 끝 이모지 1개 (문맥: 첫 줄 + 특징·체크리스트·해시태그)
-  const hook = withHookEmoji(parts.hook, [parts.hook, ...(parts.features || []), ...(parts.checklist || []), ...(parts.hashtags || [])].join(' '));
+  const hook = String(parts.hook || '');
+  // 릴스 나레이션 6줄은 빈 줄 없이 줄줄이 이어 쓴다 (사용자 기준 글과 같은 호흡). 고정 문구·체크리스트 앞뒤로만 빈 줄
+  const narration = [parts.empathy, parts.mechanism || parts.intro, parts.benefit, parts.comfort, parts.closing]
+    .map((x) => String(x || '').trim()).filter(Boolean).join('\n');
   const out = [
     s.disclosure === 'top' && notice ? notice : '',
     hook,
     block,
-    parts.empathy,
-    parts.intro,
+    narration,
     ...(parts.features || []),
     (parts.checklist || []).length ? parts.checklist.map((x) => `${CHECK} ${String(x).replace(/^[✔️✅☑️\s-]+/u, '')}`).join('\n') : '',
-    parts.closing,
     block,
     s.disclosure !== 'top' && notice ? notice : '',
     tags.join(' '),
   ].map((x) => String(x || '').trim()).filter(Boolean);
   return out.join('\n\n');
 }
-/** 고정 댓글 (번호는 미리보기로 다음 번호, 예약할 때 받은 번호로 setLinkNo) */
+
 function commentText(s, no = s.next_link_no) { return fill(s.comment_block, s, no); }
 
 /**
@@ -255,19 +231,20 @@ function upgradeStoredBlocks() {
 }
 
 // ── 쓰기 ──
-const PARTS = ['hook', 'empathy', 'intro', 'features', 'checklist', 'closing', 'hashtags', 'reel_titles'];
+const PARTS = ['hook', 'empathy', 'mechanism', 'benefit', 'comfort', 'closing', 'hashtags', 'reel_titles'];
 function schemaFor(provider) {
   if (provider === 'claude') {
     const str = { type: 'string' };
     const list = { type: 'array', items: { type: 'string' } };
     const titles = { type: 'array', items: { type: 'object', additionalProperties: false, required: ['text', 'type'], properties: { text: str, type: { type: 'string', enum: require('./reelhook').TYPE_IDS } } } };
-    return { type: 'object', additionalProperties: false, required: PARTS, properties: { hook: str, empathy: str, intro: str, features: list, checklist: list, closing: str, hashtags: list, reel_titles: titles } };
+    return { type: 'object', additionalProperties: false, required: PARTS, properties: { hook: str, empathy: str, mechanism: str, benefit: str, comfort: str, closing: str, hashtags: list, reel_titles: titles } };
   }
   const str = { type: 'STRING' };
   const list = { type: 'ARRAY', items: { type: 'STRING' } };
   const titles = { type: 'ARRAY', items: { type: 'OBJECT', required: ['text', 'type'], properties: { text: str, type: { type: 'STRING', enum: require('./reelhook').TYPE_IDS } } } };
-  return { type: 'OBJECT', required: PARTS, properties: { hook: str, empathy: str, intro: str, features: list, checklist: list, closing: str, hashtags: list, reel_titles: titles } };
+  return { type: 'OBJECT', required: PARTS, properties: { hook: str, empathy: str, mechanism: str, benefit: str, comfort: str, closing: str, hashtags: list, reel_titles: titles } };
 }
+
 async function callModel(ownerId, provider, { system, prompt }) {
   if (provider === 'claude') {
     const r = await require('../providers/claude').generateJSON({ ownerId, system, prompt, schema: schemaFor('claude') });
@@ -280,31 +257,43 @@ async function callModel(ownerId, provider, { system, prompt }) {
 const clean = (t, max) => [...String(t || '').replace(/https?:\/\/\S+/g, '').replace(/\r/g, '').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim()].slice(0, max).join('').trim();
 function normalize(j) {
   const arr = (v, n, max) => (Array.isArray(v) ? v : []).map((x) => clean(x, max)).filter(Boolean).slice(0, n);
+  const one = (v, max) => clean(v, max);
   return {
-    hook: clean(j?.hook, 120), empathy: clean(j?.empathy, 200), intro: clean(j?.intro, 200),
-    features: arr(j?.features, 4, 200), checklist: arr(j?.checklist, 5, 40).map((x) => x.replace(/^[✔️✅☑️\s-]+/u, '')),
-    closing: clean(j?.closing, 160), hashtags: arr(j?.hashtags, MAX_TAGS, 30).map((x) => x.replace(/\s+/g, '')),
-    // 영상 타이틀: 후킹형 후보 (상품명 나열·과장은 generate 에서 reelhook.pick 으로 거름)
+    hook: one(j?.hook, 120), empathy: one(j?.empathy, 200),
+    mechanism: one(j?.mechanism || j?.intro, 220), benefit: one(j?.benefit, 220), comfort: one(j?.comfort, 180),
+    closing: one(j?.closing, 160), hashtags: arr(j?.hashtags, MAX_TAGS, 30).map((x) => x.replace(/\s+/g, '')),
+    // 옛 응답(한 문단 소개 + 특징 묶음 + 체크리스트)도 그대로 읽어 조립한다 (예전 글·테스트 호환)
+    intro: one(j?.intro, 220), features: arr(j?.features, 4, 200), checklist: arr(j?.checklist, 5, 40).map((x) => x.replace(/^[✔️✅☑️\s-]+/u, '')),
+    // 영상 타이틀: 후킹형 후보 (상품명 나열·과장은 generate 에서 reelhook.pick 으로 걸름)
     reel_titles: (Array.isArray(j?.reel_titles) ? j.reel_titles : []).map((x) => ({ text: require('./reeltitle').clean(typeof x === 'string' ? x : x?.text), type: x?.type || '' })).filter((x) => x.text).slice(0, 5),
     reel_title: require('./reeltitle').clean(j?.reel_title || (Array.isArray(j?.reel_titles) ? (typeof j.reel_titles[0] === 'string' ? j.reel_titles[0] : j.reel_titles[0]?.text) : '')),
   };
 }
 
 /** 지켜야 할 것 검사: 고정 문구와 겹치는 DM·댓글 유도 중복, 링크, 써 보지 않은 경험, 예시 문장 베끼기, 과장 */
+/**
+ * 지켜야 할 것 검사: 고정 문구와 겹치는 DM·댓글 유도 중복, 링크, 써 보지 않은 경험, 예시 문장 베끼기, 과장.
+ * 2026-12-18 릴스 나레이션 개편: 체크리스트·이모지는 더 이상 필수가 아니다(사용자 기준 글에 없다).
+ * 대신 5~6줄 풀버전(180~300자)인지, 존댓말 나레이션인지, 마지막 줄이 "정보 올려 놓을게요"로 끝나는지를 본다.
+ */
 function checkParts(parts, { actuallyUsed, s }) {
   const writer = require('./writer');
   const humanize = require('./humanize');
-  const body = [parts.hook, parts.empathy, parts.intro, ...parts.features, ...parts.checklist, parts.closing, parts.reel_title || ''].join('\n');
-  // 말끝 반복·AI 설명서 말투 검사는 실제 본문 문장만 (체크리스트 명사형·영상 타이틀 제외)
-  const spoken = [parts.hook, parts.empathy, parts.intro, ...(parts.features || []), parts.closing].join('\n');
+  const legacy = [...(parts.features || []), ...(parts.checklist || [])];
+  const narration = [parts.hook, parts.empathy, parts.mechanism || parts.intro, parts.benefit, parts.comfort, parts.closing].filter(Boolean);
+  const body = [...narration, ...legacy, parts.reel_title || ''].join('\n');
+  const spoken = narration.join('\n');
   const issues = [];
   if (!parts.hook) issues.push('첫 줄이 비어 있어요');
-  // 첫 줄 끝 이모지 1개 (2026-12-16): 없으면 붙이고(assemble), 이렇게 모델에게도 한 번 더 알려 준다
-  if (parts.hook && !EMOJI_END.test(parts.hook.trim())) issues.push('첫 줄 끝에 어울리는 이모지 1개 (예: 🧺·🔌·🧼)');
-  if (parts.features.length < 2) issues.push('특징 문단이 2개보다 적어요');
-  if (parts.checklist.length < 3) issues.push('체크리스트가 3개보다 적어요');
+  // 5~6줄 나레이션: 실제 문장 수와 글자 수 (옛 체크리스트만 있는 글은 검사하지 않는다)
+  if (narration.length && narration.length < reel.SHAPE.full.minLines) issues.push(`릴스 나레이션은 ${reel.SHAPE.full.minLines}~${reel.SHAPE.full.maxLines}줄이에요(지금 ${narration.length}줄) — 상황·작동·혜택을 풀어 써 주세요`);
+  const chars = [...spoken.split('\n').join('')].length;
+  if (narration.length && chars < 120) issues.push(`본문이 ${chars}자로 짧아요 — ${reel.SHAPE.full.min}~${reel.SHAPE.full.max}자에 맞춰 풀어 써 주세요`);
+  if (chars > reel.SHAPE.full.max + 120) issues.push(`본문이 ${chars}자로 길어요 — ${reel.SHAPE.full.max}자 안쪽으로 줄여 주세요`);
+  const tone = reel.narrationIssues(spoken);
+  for (const it of tone) issues.push(it.message);
   if (/https?:\/\/|www\./i.test(body)) issues.push('링크를 넣지 마세요');
-  if (new RegExp(`댓글|DM|디엠|프로필\\s*링크|${s.dm_keyword}`).test(body)) issues.push('댓글·DM·프로필링크 안내는 고정 문구에만 (본문에서 다시 쓰지 않기)');
+  if (new RegExp(`댓글|DM|디엠|프로필\\s*링크|${s.dm_keyword}`).test(body.replace(humanize.NARRATION_CTA, ''))) issues.push('댓글·DM·프로필링크 안내는 고정 문구에만 (본문에서 다시 쓰지 않기)');
   if (/최저가|업계\s*1위|무조건|100%|완벽|전부\s*해결/.test(body)) issues.push('과장 표현(최저가·1위·무조건·100%·완벽)을 빼 주세요');
   if (!actuallyUsed) {
     const hits = writer.findFakeReview(body);
@@ -313,7 +302,7 @@ function checkParts(parts, { actuallyUsed, s }) {
   const copied = EXAMPLE_SENTENCES.filter((x) => body.includes(x));
   if (copied.length) issues.push('예시 문장을 그대로 쓰지 마세요');
   for (const it of humanize.speechIssues(spoken)) issues.push(it.message);
-  return issues;
+  return [...new Set(issues)];
 }
 
 /**
@@ -343,7 +332,7 @@ async function generate(ownerId, productId, { account_id, actually_used = false,
   let brief = null;
   try { brief = await ensureBrief(ownerId); } catch { brief = getBrief(ownerId); }
   const provider = writer.pickWriter(ownerId);
-  const system = '당신은 한국 인스타그램 살림·리빙 쇼핑 계정 운영자입니다. 친근한 해요체로, 과장 없이 상품의 쓰임새가 그려지게 씁니다.';
+  const system = '당신은 인스타그램 릴스·쇼핑 숏폼의 나레이션을 쓰는 사람입니다. 영상을 보는 사람에게 제품을 옆에서 설명해 주듯, 존댓말 구어체로 담담하게 씁니다. 공정거래위원회 추천·보증 심사지침을 지키고 확인된 사실만 씁니다.';
   const prompt = [
     '인스타그램 쇼핑 게시물 본문의 각 부분을 한국어로 쓰세요. 프로필링크 번호 안내·계정 같은 고정 문구는 서버가 넣으니 쓰지 마세요.',
     '',
@@ -354,26 +343,23 @@ async function generate(ownerId, productId, { account_id, actually_used = false,
     keyPoints ? `[꼭 강조할 포인트] ${keyPoints} — 첫 줄이나 특징 문단에 반드시 자연스럽게 넣기` : '',
     threadsPost ? `[같은 상품으로 Threads에 올릴 글 — 장면·포인트만 참고, 문장은 새로] ${threadsPost.split('\n').join(' ⏎ ')}` : '',
     '',
-    '[구성 — 아래 사용자 예시(최근 인기 쇼핑 인스타그램 본문)의 순서·리듬·말투를 우선 따르기. 문장·표현은 그대로 가져오지 않기]',
-    USER_EXAMPLE,
+    ...reel.toneBlock({ compact: false }),
     '',
-    '- hook: 더보기 전에 보이는 첫 줄 1~2문장. "~했을 뿐인데 ~가 이렇게 달라지네요"처럼 작은 변화·전후 대비로 궁금하게, 맨 끝에 이모지 1개 (상품·쓰임새에 어울리는 것).',
-    '- empathy: 생활 속 불편을 사람 말투로 1~2줄, 끝에 이모지 1개. 같은 어미("~잖아요"·"~거든요"·"~있어요"·"~해요" 등)를 연달아 쓰지 않기.',
-    '- intro: "이 ○○는" 으로 시작해 무엇을 해 주는지 1~2줄.',
-    '- features: 쓰임새·구조·장점 문단 2~4개. 문단마다 1~2줄, 줄바꿈은 \\n, 문단 끝에 어울리는 이모지 0~1개.',
-    '- checklist: 핵심 장점 4~5개, 각 20자 이내 명사형 (✅ 기호는 서버가 붙임).',
-    '- closing: "~고민이었다면 ~눈여겨보셔도 좋겠어요"처럼 권유가 아닌 공감형 마무리 1~2줄, 이모지 1개.',
+    ...reel.exampleBlock({ compact: false }),
+    '',
+    ...reel.FULL_PLAN,
+    '- 위 6줄을 hook·empathy·mechanism·benefit·comfort·closing 에 한 줄씩 담아 주세요(줄바꿈 없이 한 줄에 한 문장).',
+    '- closing 은 "가격도 ○○원대입니다 정보 올려 놓을게요"처럼 끝내기(가격을 모르면 종류·구성만).',
     `- hashtags: 상품·쓰임새 해시태그 ${MAX_TAGS}개 이하 (# 없이 단어만, 띄어쓰기 없이).`,
     '- reel_titles: 영상 위에 계속 띄울 타이틀 후보 3개 [{ text, type }] — 아래 [영상 타이틀] 규칙대로, hook 문장을 그대로 쓰지 않기.',
     '',
     '[사람이 쓴 것처럼 자연스럽게]',
-    '- "~잖아요"는 글 전체에서 최대 1번만 쓰거나 아예 쓰지 않기 (두 줄 연속 금지).',
-    '- 앞뒤 문장·줄의 끝맺음이 같은 어미(~잖아요·~거든요·~있어요·~해요·~돼요·~네요·~고요)로 연달아 반복되지 않게 자연스럽게 변주하기.',
-    '- "~만들어 주는 제품이에요"·"~하는 제품이에요"·"~사용할 수 있어요"·"~부담이 덜하고요" 같은 AI 상품 설명서·요약투 금지. 사람이 직접 소개하듯 담백하고 자연스러운 구어체로 쓰기.',
+    '- "~잖아요"는 글 전체에서 두 번 이상 쓰지 않기.',
+    '- "~만들어 주는 제품이에요"·"~하는 제품이에요"·"~사용할 수 있어요" 같은 AI 상품 설명서·요약투 금지. 영상 보며 말하듯 담백하게.',
     '',
     actually_used ? '[작성자가 실제로 써 봤어요] 겪은 일을 1인칭으로 써도 돼요. 기간·횟수 같은 숫자는 [꼭 강조할 포인트]에 적힌 것만.'
       : '[작성자는 아직 안 써 봤어요 — 공정위 추천·보증 심사지침] "써 보니"·"샀는데"·"사용해 보니"·"우리 집에 두니" 처럼 써 본 경험으로 쓰지 말고, 상품 설명·쓰임새 소개로만.',
-    '- 링크·가격·할인·"최저가"·"1위"·"무조건"·"100%" 금지. 확인된 특징에 없는 기능·숫자는 지어내지 않기.',
+    '- 링크·할인·"최저가"·"1위"·"무조건"·"100%" 금지. 가격은 확인된 경우에만 "~원대"로 가볍게, 확인된 특징에 없는 기능·숫자는 지어내지 않기.',
     '- 댓글·DM·프로필링크 안내 문장은 쓰지 않기 (고정 문구와 겹침).',
     '',
     require('./reelhook').rulesPrompt({ n: 3, actuallyUsed: !!actually_used }),
@@ -391,8 +377,8 @@ async function generate(ownerId, productId, { account_id, actually_used = false,
   let r = await callModel(ownerId, provider, { system, prompt });
   let cost = r.krw;
   const hookTitles = (pt) => { const t = require('./reelhook').pick(pt.reel_titles.length ? pt.reel_titles : [pt.reel_title], { name: facts.name, actuallyUsed: !!actually_used }); return { ...pt, reel_titles: t, reel_title: t[0]?.text || '' }; };
-  // 첫 줄 끝 이모지 1개 (서버가 문맥에 맞게 채움 — 모델이 빠뜨려도 항상 붙는다)
-  const withEmoji = (pt) => ({ ...pt, hook: withHookEmoji(pt.hook, [facts.name, pt.hook, ...pt.features, ...pt.hashtags].join(' ')) });
+  // 릴스 나레이션은 이모지 없이 담백하게 쓴다 (사용자 기준 글에 이모지가 없다) — 첫 줄에 모델이 넣은 이모지만 그대로 둔다
+  const withEmoji = (pt) => pt;
   let parts = withEmoji(hookTitles(normalize(r.json)));
   let issues = checkParts(parts, { actuallyUsed: !!actually_used, s });
   if (issues.length) {

@@ -99,8 +99,8 @@ test('인스타그램 본문: 사용자 예시 구성 + 최근 인스타그램 �
       VALUES (?, ?, ?, ?, ?, ?, ?, 'tikhub', 1, 'accepted', 'instagram')`, OWNER, `ig-${i}`, `정리템 하나로 달라진 주방 😳\n📌 댓글에 "정보" 남겨주시면 DM 드려요\n이 수납함은 틈새에 쏙 들어가요\n✔️ 공간 활용 ${i}`, new Date(Date.now() - i * 3600000).toISOString(), db.now(), 500 - i * 10, 120 - i);
   }
   let calls = 0; let briefCalls = 0; let lastPrompt = '';
-  const draft1 = { hook: '콘센트 위에 하나 달았을 뿐인데 충전기 주변이 달라지네요 😳', empathy: '충전기는 매일 쓰니까 치울 수도 없잖아요.🔌', intro: '이 콘센트 선반은 자투리 공간을 수납공간처럼 써요.', features: ['써 보니 케이블 홀 덕분에 깔끔해요.', '드라이버로 덮개 나사만 풀어 끼우면 돼요.🪛'], checklist: ['자투리 공간 활용', '케이블 정리', '간편 설치'], closing: '충전기가 쌓여 고민이었다면 눈여겨보셔도 좋겠어요.🙌', hashtags: ['콘센트선반', '충전기정리', '케이블정리', '수납', '공간활용', '살림템', '인테리어'] };
-  const draft2 = { ...draft1, features: ['케이블 홀이 있어 선을 아래로 정리하기 좋아요.', '드라이버로 덮개 나사만 풀어 끼우면 돼요.🪛'] };
+  const draft1 = { hook: '와 이거 콘센트 선반 하나 달았을 뿐인데 충전기 주변이 이렇게 달라지네요', empathy: '전원선이랑 충전기는 매일 쓰니까 치울 수도 없고, 콘센트 주변에 널브러져 있으면 볼 때마다 신경 쓰이잖아요', mechanism: '이 선반은 콘센트 위 자투리 공간을 수납공간처럼 써서, 드라이버로 덮개 나사만 풀어 끼우면 설치가 끝납니다', benefit: '휴대폰이나 스마트워치를 올려 두고 충전기와 작은 소품을 한곳에 모아 둘 수 있는 거죠', comfort: '써 보니 케이블 홀 덕분에 선이 아래로 정리돼서 훨씬 깔끔하더라고요', closing: '바닥에 충전기가 자꾸 쌓여 고민이었다면 가격도 2만 원대입니다 정보 올려 놓을게요', hashtags: ['콘센트선반', '충전기정리', '케이블정리', '수납', '공간활용', '살림템', '인테리어'] };
+  const draft2 = { ...draft1, comfort: '케이블 홀이 있어서 선을 아래로 정리할 수 있으니 훨씬 깔끔하더라고요' };
   const m = mockFetch([[/generativelanguage\.googleapis\.com/, (u, o) => {
     const body = JSON.parse(o.body);
     const text = JSON.stringify(body);
@@ -114,14 +114,15 @@ test('인스타그램 본문: 사용자 예시 구성 + 최근 인스타그램 �
   assert.equal(briefCalls, 1, '최근 인스타그램 쇼핑 글 흐름 분석 1회');
   assert.equal(calls, 2, '써 본 척 표현("써 보니") → 한 번 다시 씀');
   assert.match(lastPrompt, /최근 인스타그램 쇼핑 글 흐름/);
-  assert.match(lastPrompt, /콘센트 위에 선반 하나 달았을 뿐인데/, '사용자 예시 구성 참고');
+  assert.match(lastPrompt, /와 이거 휴대폰 케이스 하나 바꿨을 뿐인데/, '사용자 예시(릴스 나레이션 기준 글) 구성 참고');
   assert.match(lastPrompt, /케이블 홀/, '강조 포인트 반영');
   const cap = r.caption;
-  assert.ok(cap.startsWith('콘센트 위에 하나 달았을 뿐인데'), '첫 줄은 후킹');
+  assert.ok(cap.startsWith('와 이거 콘센트 선반 하나 달았을 뿐인데'), '첫 줄은 반전·해방 훅');
   const block = '🔎 제품 링크는 프로필링크 181번에 담아 뒀어요\n🛒 @home.spoon_ 프로필 위 링크를 누르면 바로 볼 수 있어요';
   assert.equal(cap.split(block).length - 1, 2, '고정 문구 두 번 (첫 줄 다음·마무리 다음), 번호 미리보기 181');
   assert.ok(cap.indexOf(block) > cap.indexOf('달라지네요'), '첫 줄 다음에 고정 문구');
-  assert.match(cap, /✅ 자투리 공간 활용\n✅ 케이블 정리/);
+  for (const line of [draft2.hook, draft2.empathy, draft2.mechanism, draft2.benefit, draft2.comfort, draft2.closing]) assert.ok(cap.includes(line), `본문 줄 포함: ${line.slice(0, 20)}`);
+  assert.ok(!/✅/.test(cap), '체크리스트는 더 이상 넣지 않는다 (사용자 기준 글에 없다)');
   assert.ok(!/📌|‼️|✔️/u.test(cap), '다른 계정 문구·기호 없음');
   assert.ok(!/DM|디엠|댓글/.test(cap), '댓글 DM 안내 없음 (프로필링크로만)');
   assert.ok(cap.includes(DISC), '쿠팡파트너스 광고 표시');
@@ -626,7 +627,7 @@ test('영상 타이틀: 세 플랫폼 같은 영상에 영상 내내 · 워터�
   assert.equal(igcaption.withHookEmoji('이게 된다고요? 😳✨'), '이게 된다고요? 😳', '여러 개면 1개만');
   assert.equal(igcaption.withHookEmoji('아무 단서도 없는 문장'), '아무 단서도 없는 문장 ✨', '모르면 ✨');
   const cap = igcaption.assemble({ hook: '충전기 주변이 이렇게 달라지네요', empathy: '공감', intro: '소개', features: ['특징 하나', '특징 둘'], checklist: ['하나', '둘', '셋'], closing: '마무리', hashtags: ['충전기정리'] }, social.list(OWNER, 'instagram')[0].settings, { disclosure: DISC });
-  assert.match(cap.split('\n').find((l) => l.includes('충전기 주변이')), /🔌$/u, '본문 첫 줄 끝에 이모지 1개');
+  assert.ok(!/🔌/u.test(cap.split('\n').find((l) => l.includes('충전기 주변이'))), '릴스 나레이션은 이모지 없이 담백하게');
 
   // 영상 내내: 시작 1초 뒤에도 타이틀이 남아 있다 (공통 영상)
   makeVideo(dir, 'ft-src.mp4', { size: '360x640', seconds: 3 });
@@ -804,6 +805,9 @@ test('인스타그램 본문 검사: "~잖아요" 연속 반복·같은 말끝 �
   const bad = {
     hook: '설거지는 매일 쌓이는데 식기세척기 놓을 자리는 없잖아요. 🍳',
     empathy: '타공이나 설치가 필요하다고 하면 시작도 전에 포기하게 되잖아요. 🧼',
+    mechanism: '그런데 이 미니 식기세척기는 물만 넣고 버튼을 누르면 세척이 시작됩니다.',
+    benefit: '호스도 공구도 없이 조리대 한쪽에 올려 두고 쓰는 거죠.',
+    comfort: '이 미니 식기세척기는 3인용 세척 공간을 만들어 주는 제품이에요.',
     intro: '이 미니 식기세척기는 설치 부담은 줄이고, 1~2인 가구 주방에 맞는 3인용 세척 공간을 만들어 주는 제품이에요.',
     features: ['작은 크기라 주방 한쪽에 올려두기 좋아요.', '전원만 꽂으면 바로 사용할 수 있어요.'],
     checklist: ['3인용 세척', '간편 설치', '작은 크기'],
@@ -819,6 +823,9 @@ test('인스타그램 본문 검사: "~잖아요" 연속 반복·같은 말끝 �
   const clean = {
     hook: '설거지는 매일 쌓이는데 식기세척기 놓을 자리가 없어서 고민이었어요. 🍳',
     empathy: '주방이 좁으면 식기세척기는 엄두도 안 나죠.',
+    mechanism: '그런데 이 미니 식기세척기는 물만 넣고 버튼을 누르면 세척이 시작됩니다.',
+    benefit: '호스도 공구도 없이 조리대 한쪽에 올려 두고 쓰는 거죠.',
+    comfort: '3인용이라 그릇이 한 번에 들어가니 설거지가 훨씬 줄더라고요.',
     intro: '이 미니 식기세척기는 1~2인 가구 주방에 맞는 3인용 세척 공간을 담았어요.',
     features: ['작은 크기라 조리대 한쪽에도 자리를 잡아요.', '전원만 꽂으면 설치가 끝나요.'],
     checklist: ['3인용 세척', '간편 설치', '작은 크기'],
@@ -828,7 +835,7 @@ test('인스타그램 본문 검사: "~잖아요" 연속 반복·같은 말끝 �
   assert.deepEqual(igcaption.checkParts(clean, { actuallyUsed: false, s }), []);
 
   // 잖아요 없이 같은 말끝(~해요)만 연달아 반복해도 잡는다
-  const same = { ...clean, features: ['작은 크기라 조리대 한쪽에 딱 들어가서 편해요.', '전원만 꽂으면 설치가 간단해요.'] };
+  const same = { ...clean, empathy: '주방이 좁으면 식기세척기는 엄두도 안 돼요.', mechanism: '그런데 이 미니 식기세척기는 버튼만 누르면 세척이 시작돼요.' };
   const sameIssues = igcaption.checkParts(same, { actuallyUsed: false, s });
   assert.ok(sameIssues.includes('같은 말끝이 연달아 반복돼요. 문장 끝맺음을 자연스럽게 섞어 주세요'), JSON.stringify(sameIssues));
   assert.ok(!sameIssues.some((x) => x.includes('"~잖아요" 같은 표현이 반복돼요')), JSON.stringify(sameIssues));

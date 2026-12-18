@@ -126,7 +126,7 @@ test('쇼핑글 페르소나: 기본이 AI 완전자동, personaPrompt 가 auto/
   assert.equal(writer.savePersona(701, { age: '30대' }).mode, 'auto', 'mode 를 안 보내면 auto');
   assert.equal(writer.getPersona(701).age, '30대', '예전 값은 유지');
   const auto = writer.personaPrompt({ mode: 'auto', tone: '다정한 존댓말', age: '30대' });
-  assert.ok(auto.auto && auto.tone === 'AI 자동' && auto.register === 'banmal');
+  assert.ok(auto.auto && auto.tone === 'AI 자동' && auto.register === 'haeyo', '고정 말투 검사를 하지 않는다(톤 AI 자동)');
   assert.ok(auto.lines.join('\n').includes('고정 캐릭터 없음') && auto.lines.join('\n').includes('AI가 직접 정해'));
   assert.ok(!auto.lines.join('\n').includes('다정한 존댓말'), 'auto 는 저장된 말투를 강제하지 않음');
   const custom = writer.personaPrompt({ mode: 'custom', tone: '다정한 존댓말', age: '30대', gender: '여자', job: '주부' });
@@ -164,17 +164,17 @@ test('쇼핑글 작성: auto 면 화자·말투를 AI가 고르고 말투 검사
     const wp = prompts[0];
     assert.ok(wp.includes('[작성자 — AI 완전자동: 고정 캐릭터 없음]') && wp.includes('AI가 직접 정해'), 'auto 지시문');
     assert.ok(!wp.includes('[말투 — 반드시 지키기'), 'auto 는 고정 말투 지시 없음');
-    assert.ok(wp.includes('본문의 화자가 쓴 그 말투 그대로'), '첫 댓글도 본문 화자 말투를 이어받기');
+  assert.ok(wp.includes('본문과 같은 존댓말(해요체)'), '첫 댓글도 본문과 같은 존댓말로');
     // TOP 3 문체 순서 지시: 후보 1번 수다 반말체 → 후보 2번 친근한 해요체 → 후보 3번 감탄·반문 반말체
-    const i1 = wp.indexOf('후보 1번'), i2 = wp.indexOf('후보 2번'), i3 = wp.indexOf('후보 3번');
-    assert.ok(i1 >= 0 && i2 > i1 && i3 > i2 && wp.includes('수다 반말체') && wp.includes('친근한 해요체') && wp.includes('감탄·반문 반말체'), 'TOP 3 문체 순서 지시');
-    assert.ok(wp.includes('각 후보의 comment') && wp.includes('같은 문체'), '첫 댓글도 같은 문체');
+  const i1 = wp.indexOf('1번 해방·반전'), i2 = wp.indexOf('2번 불편 공감·해결'), i3 = wp.indexOf('3번 핵심 기능·가성비');
+  assert.ok(i1 >= 0 && i2 > i1 && i3 > i2 && wp.includes('[문체 — 릴스 나레이션 구어체 존댓말'), '후보 3개는 같은 문체, 다른 소구');
+  assert.ok(wp.includes('[첫 댓글 맨 위 한 줄 — 후보마다 comment]'), '후보마다 짝 첫 댓글');
     assert.ok(wp.includes('도우인·샤오홍슈·타오바오·웨이보') && wp.includes('해외 플랫폼 이름은 본문과 첫 댓글에 쓰지 않기'), '해외 플랫폼 이름 금지 지시');
     // 2026-12-17: 어미·음슴체 제한은 프롬프트에서 덜어 냄(톤을 풀기 위해). 서버 검사는 경고로만 남는다.
     assert.ok(!wp.includes('음슴체(~함·~임·~됨)는 연속 2줄 이상'), '어미 제한 규칙은 프롬프트에서 뺌');
     assert.equal(polishPrompts.length, 0, '다듬기(polish)를 따로 부르지 않는다 — 작성 1회 + 심사 1회(2026-12-17 비용 절감)');
     assert.ok(wp.includes('[꼭 지킬 것') && wp.includes('해외 플랫폼 이름은 본문과 첫 댓글에 쓰지 않기'), '핵심 가드 지시문');
-    assert.ok(wp.includes('후보별 문체') && wp.includes('후보마다 한 문체로'), '후보별 문체 존중');
+  assert.ok(!wp.includes('수다 반말체') && !wp.includes('TOP 3'), '옛 TOP 3 문체 강제는 뺐다');
     assert.ok(d1.post_text.includes('훈훈한 바람'), d1.post_text);
     assert.ok(!d1.human_check.issues.some((i) => i.code === 'AI_TONE'), JSON.stringify(d1.human_check.issues));
     assert.ok((d1.candidates || []).every((c) => !c.issues.some((m) => m.includes('존댓말 문장이 섞여'))));

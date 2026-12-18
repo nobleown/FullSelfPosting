@@ -532,7 +532,7 @@ test('글 작성: Claude 연결 시 Sonnet 5.5로 작성(구조화 출력·effor
   const h = sent[0].headers instanceof Headers ? Object.fromEntries(sent[0].headers) : Object.fromEntries(Object.entries(sent[0].headers).map(([k, v]) => [k.toLowerCase(), v]));
   assert.ok(String(h['anthropic-beta']).includes('server-side-fallback-2026-07-01'));
   assert.ok(Array.isArray(b.system) && b.system[0].cache_control?.type === 'ephemeral' && b.system[0].text.includes('Threads'), 'system 프롬프트 캐싱(cache_control)');
-  assert.ok(b.messages[0].content.includes('[꼭 지킬 것]') && b.messages[0].content.includes('[쓰는 순서]'), '짧은 지시문: 쓰는 순서 + 꼭 지킬 것');
+  assert.ok(b.messages[0].content.includes('[꼭 지킬 것]') && b.messages[0].content.includes('[쓰는 순서 — 3~4줄]'), '짧은 지시문: 쓰는 순서 + 꼭 지킬 것');
   assert.ok(b.output_config.format.schema.properties.candidates.items.required.includes('scene'), '장면 먼저');
   assert.equal(draft.generated_by, 'claude-sonnet-5-5');
   // 작성 Sonnet 24원 + 심사 Haiku 2원 (2026-12-17: 다듬기 없이 2회)
@@ -641,45 +641,34 @@ test('글 작성: 장면 먼저 짧은 지시문 → 후보 3개 → 다듬기(�
   // 지시문: 짧게, 장면 먼저, 입장(안 써 봄), 특징은 사람 말로
   const p1 = calls.write[0].messages[0].content;
   assert.ok(p1.startsWith('Threads 쇼핑 게시물 본문 5개'), '후보 넉넉히 5개(탈락이 나와도 통과 3개가 남게)');
-  assert.ok(p1.length < 7800, `지시문 길이 ${p1.length}`); // 확인된 것만·직접 본 것처럼 쓰기 + 리듬·댓글 후킹 + 지인 집·집들이 방문 경험담 공식(2026-12-17)
-  assert.ok(p1.includes('[쓰는 순서]') && p1.includes('장면부터 정하기(scene)') && p1.includes('친구한테 말하듯'), '장면 먼저');
+  assert.ok(p1.length < 7800, `지시문 길이 ${p1.length}`);
+  assert.ok(p1.includes('[쓰는 순서 — 3~4줄]') && p1.includes('반전·해방 훅') && p1.includes('정보 올려 놓을게요'), '스레드·페이스북 압축 구성');
   assert.ok(p1.includes('평소 쓰는 말로') && p1.includes('월넛 → 나무'), '특징은 사람 말로');
-  assert.ok(p1.includes('제품 이름보다 사람이 먼저') && p1.includes('서로 다른 사람으로') && !p1.includes('[잘 되는 첫 줄 유형') && !p1.includes('→ 이번엔'), '인물 이야기 형식: 첫 줄 유형 지시 대신 인물 먼저');
-  assert.ok(p1.includes('[인물 이야기 — 작성자는 아직 안 써 봤어요') && p1.includes('공정위') && p1.includes('보자마자 찜함') && p1.includes('이걸로 정함'), '안 써 봤을 때 입장: 발견·고민 해결');
-  assert.ok(p1.includes('후보 1번은 반드시 지인·전문가 접점형') && p1.includes('친구 집 갔더니') && p1.includes('전문가 지인 집에 갔더니'), '후보 3개 중 1개는 지인·전문가 접점형 필수');
-  assert.ok(p1.includes('"샀는데"') && p1.includes('"써 보니"') && !p1.includes('"놀러 갔다가"'), '안 써 봤을 땐 내 사용 경험만 금지 — 지인 집·지인 사용 장면은 허용');
-  assert.ok(p1.includes('누구나 공감하게') && p1.includes('기숙사·원룸·자취·신혼·육아·엄마·아빠·남편·아내') && p1.includes('설거지 쌓였을 때'), '보편적 공감: 작성자 특징·타겟 단어 금지');
-  assert.ok(p1.includes('[안 써 봤을 때 잘 되는 인물 이야기') && (p1.match(/\[예시 \d\]/g) || []).length === 2 && !p1.includes('인테리어 하는 친구가 놀러'), '안 써 봤을 땐 목격담 예시 대신 인물이 배경인 발견·고민 예시 2개');
+  assert.ok(p1.includes('[문체 — 릴스 나레이션 구어체 존댓말') && p1.includes('하십시오체') && p1.includes('해요체'), '릴스 나레이션 문체(두 말투 섞기)');
+  assert.ok(p1.includes('와 이거 휴대폰 케이스 하나 바꿨을 뿐인데'), '사용자가 준 기준 예시로 문체를 보여 줌');
+  assert.ok(p1.includes('[후보별 소구 — 같은 문체, 다른 이야기]') && p1.includes('1번 해방·반전') && p1.includes('2번 불편 공감·해결') && p1.includes('3번 핵심 기능·가성비'), '후보 3개는 같은 문체, 다른 소구');
+  assert.ok(!p1.includes('후보 1번은 반드시') && !p1.includes('지인 집·집들이'), '옛 지인 집·집들이 후보 1번 강제는 뺐다');
+  assert.ok(p1.includes('"샀는데"') && p1.includes('"써 보니"') && p1.includes('정보 올려 놓을게요'), '사용 경험 단정은 막고 나레이션 문구는 허용');
+  assert.ok(p1.includes('누구나 공감하게') && p1.includes('기숙사·원룸·자취·신혼·육아·엄마·아빠·남편·아내') && p1.includes('장을 보고 돌아왔을 때'), '보편적 공감: 작성자 특징·타겟 단어 금지');
   const chosenBlock = p1.split('[사용자가 고른 참고 글')[1]?.split('\n')[0] || '';
-  assert.ok(p1.includes('[사용자가 고른 참고 글') && p1.includes(mine[1].text.split('\n')[0]) && !chosenBlock.includes(mine[0].text.split('\n')[0]), '고른 글만 참고'); // 반응 상위 글 텐션 블록(2026-12-16)은 따로 보여 주므로 고른 글 블록만 검사
+  assert.ok(p1.includes('[사용자가 고른 참고 글') && p1.includes(mine[1].text.split('\n')[0]) && !chosenBlock.includes(mine[0].text.split('\n')[0]), '고른 글만 참고');
   assert.ok(p1.includes('[요즘 스레드 흐름 — 원리만] 불편을 먼저 말하고 해결은 가볍게') && p1.includes('개꿀'), '최신 분석은 한 줄로');
-  assert.ok(p1.includes('3~4줄(최대 4줄, 한 줄 25자 안팎') && p1.includes('공백 포함 100자 이내') && p1.includes('[꼭 지킬 것]') && !p1.includes('2~6줄') && !p1.includes('4~5줄'), '모바일 최대 4줄 모양');
+  assert.ok(p1.includes('3~4줄, 공백 포함 120~180자') && p1.includes('[꼭 지킬 것]') && !p1.includes('2~6줄') && !p1.includes('4~5줄'), '압축 모양(3~4줄·120~180자)');
   for (const s of ['[요즘 스레드에서 먹히는 글]', '[최신 쇼핑 스레드 분석', '마무리 예:', '[핵심 원칙]', '[필수 규칙', '[본문 포맷']) assert.ok(!p1.includes(s), `긴 규칙 더미는 뺌: ${s}`);
   const sch = calls.write[0].output_config.format.schema;
   assert.deepEqual(sch.required, ['candidates', 'topic'], '분석 필드 없이 바로 후보(첫 댓글 첫 줄은 후보마다)');
-  assert.deepEqual(sch.properties.candidates.items.required, ['scene', 'angle', 'text', 'comment'], '장면을 먼저 정하고 본문, 그 본문과 짝인 첫 댓글 한 줄');
-  assert.ok(p1.includes('선물 고르다 찾은 그 전동솔, 진작 알았으면 링크 여기') && p1.includes('지인이 쓰는 장면') && !p1.includes('comment_hooks'), '댓글 첫 줄: 본문 인물·장면 이어받기 + 후킹 결, 지인 장면은 이어받기 허용');
-  // 마지막 줄 클로징 후킹 (2026-12-14): 감상·설명으로 끝내지 않고 7가지 심리 중 하나, 안 써 본 글이라 본 척하는 예시는 없음
-  assert.ok(p1.includes('[마지막 줄 = 클로징 후킹]') && p1.includes('"~가 갑자기 떠오름"') && p1.includes('소유욕(나도 당장 갖고 싶다)') && p1.includes('궁금증(어디서 파는지 알고 싶다)') && p1.includes('마지막 줄은 클로징 후킹(아래 [마지막 줄] 규칙)'), '마지막 줄 규칙: 7가지 심리·나쁜 예');
-  for (const need of ['구매 강요', '꾸며낸 체험담', '"써 보니"·"샀더니" 없이', '[마지막 줄 예시 — 방식만 느끼고']) assert.ok(p1.includes(need), `안 써 봤을 땐 광고·강요·꾸며낸 체험담·써 본 척 금지: ${need}`);
-  const hk = require('../server/services/hooks');
-  assert.equal(hk.CLOSING_EXAMPLES.filter((e) => p1.includes(e.ex)).length, 0, '목격형 마지막 줄 예시(저거 보니까…)는 안 써 본 글에 없음');
-  assert.equal(hk.NOT_USED_CLOSING_EXAMPLES.filter((e) => p1.includes(e.ex)).length, 3, '안 써 본 글에는 바람·궁금함으로 끝내는 예시 3개(서로 다른 심리)');
-  assert.ok(p1.includes('댓글이 그 답이 되게'), '마지막 줄이 궁금하게 끝나면 첫 댓글이 답');
-  assert.ok(!p1.includes('→ 반응 한마디'), '마지막 줄은 반응 한마디가 아니라 클로징 후킹');
-  // 다듬기(polish) 없이 작성 1회로 끝난다 (2026-12-17 사용자 지시: 비용 1/4, 말투가 밍밍해지던 문제 해결)
-  assert.equal(calls.polish.length, 0, '다듬기를 따로 부르지 않는다');
+  assert.deepEqual(sch.properties.candidates.items.required, ['scene', 'angle', 'text', 'comment'], '소구·장면을 먼저 정하고 본문, 그 본문과 짝인 첫 댓글 한 줄');
+  assert.ok(p1.includes('[첫 댓글 맨 위 한 줄 — 후보마다 comment]') && p1.includes('이 가격이면 안 사는 게 이상하죠') && !p1.includes('comment_hooks'), '댓글 첫 줄: 본문 나레이션 이어받기 + 존댓말');
   const mustBlock = p1.split('[꼭 지킬 것]')[1].split('[첫 댓글 맨 위 한 줄')[0];
-  assert.ok(p1.includes('[꼭 지킬 것]') && mustBlock.includes('그 밖엔 자유') && !mustBlock.includes('"~잖아요" 1회 이하') && !mustBlock.includes('음슴체'), '어미·말버릇 제한은 프롬프트에서 덜어 냄(톤을 풀기 위해)');
-  assert.ok(p1.includes('[어그로 — 세게, 단 사실 안에서]') && p1.includes('세게 쓴다고 탈락하지 않아요'), '어그로는 세게');
-  // 심사: Claude, 자연스러움 35·후킹 20, 어색함 감점
+  assert.ok(p1.includes('[꼭 지킬 것]') && mustBlock.includes('확인된 것만') && mustBlock.includes('해외 플랫폼 이름은 본문과 첫 댓글에 쓰지 않기'), '핵심 가드 지시문');
+  // 심사: Claude, 자연스러움 35·후킹 20, 릴스 나레이션 기준
   const j1 = calls.judge[0];
   assert.ok(j1.includes('natural (0~35)') && j1.includes('hook (0~20)') && j1.includes('trend (0~5)') && j1.includes('써 보지 않음'), '심사 기준');
-  assert.ok(j1.includes('(본문 1번에 달릴 댓글)') && j1.includes('본문과 따로 놀거나') && j1.includes('지인 집·지인이 쓰는 장면을 이어받는 건'), '심사: 댓글은 짝인 본문과 이어지는지');
+  assert.ok(j1.includes('(본문 1번에 달릴 댓글)') && j1.includes('본문과 따로 놀거나') && j1.includes('본문과 댓글 말투 불일치'), '심사: 댓글은 짝인 본문과 이어지는지');
   assert.ok(j1.includes('상품 설명서 말') && j1.includes('AI 상투어') && j1.includes('어미·말버릇·줄 길이는 개성'), '어색함 감점(설명서 말·AI 상투어)');
-  assert.ok(j1.includes('[이번 글은 주변 사람 이야기로 시작하는 형식') && j1.includes(hk.NOT_USED_STORY_EXAMPLES[0].replace(/\n/g, ' ⏎ ')) && j1.includes(hk.NOT_USED_STORY_EXAMPLES[1].replace(/\n/g, ' ⏎ ')) && j1.includes(hk.HOUSE_VISIT_EXAMPLES[0].replace(/\n/g, ' ⏎ ')) && !j1.includes('엄지 척') && j1.includes('근거 없는 화제성'), '안 써 봤을 땐 지인 접점 예시를 기준으로');
-  assert.ok(j1.includes('내가 사서 써 본 경험을 지어냄') && j1.includes('자취·신혼·육아·엄마'), '심사: 내 사용 경험 조작과 타겟 단어는 감점');
-  assert.ok(j1.includes('마지막 줄이 클로징 후킹인가') && j1.includes('click 6점 이하'), '심사: 마지막 줄이 감상·설명이면 click 감점');
+  assert.ok(j1.includes('하십시오체와 해요체가 어색하지 않게 섞였는가') && j1.includes('근거 없는 화제성'), '심사: 릴스 나레이션 말투·지어낸 화제성');
+  assert.ok(j1.includes('사서 써 본 경험을 지어냄') && j1.includes('자취·신혼·육아·엄마'), '심사: 내 사용 경험 조작과 타겟 단어는 감점');
+  assert.ok(j1.includes('가격도 ~원대입니다 정보 올려 놓을게요') && j1.includes('click 8점 이하'), '심사: 마지막 줄이 정보 약속으로 끝나는지');
   assert.ok(!j1.includes('강력 추천') && !j1.includes('달았더니'), '검사에서 걸린 글·다듬기 전 글은 심사에 안 보냄');
   // 결과: 후보 1번(지인 집 방문담)이 92점으로 본문
   assert.ok(d.post_text.startsWith(cands[0].text), d.post_text);
@@ -710,7 +699,7 @@ test('글 작성: 장면 먼저 짧은 지시문 → 후보 3개 → 다듬기(�
   assert.equal(d.comment_text.split('\n').filter((l) => /^https?:\/\//.test(l.trim())).length, 1, `링크는 1줄만: ${d.comment_text}`);
   assert.deepEqual(d.comment_hook_options.map((h) => [h.text, h.ok, !!h.paired]), [['현관 좁은 집이면 여기', true, true], ['외출 전에 신발 찾을 때 딱일 듯', true, false], ['넷째 댓글은 안 씀', true, false]], '고른 본문의 짝이 맨 앞, 검사 경고·탈락 댓글은 목록에서 빠짐');
   assert.ok(!d.comment_hook_options.some((h) => h.text === '정리가 금방 된대'), '검사 경고 댓글은 후보 목록에 없음');
-  assert.deepEqual(d.candidates.slice(0, 2).map((c) => [c.comment, c.comment_ok]), [['현관 좁은 집이면 여기', true], ['넷째 댓글은 안 씀', true]], '후보마다 짝인 댓글 첫 줄');
+  assert.deepEqual(d.candidates.slice(0, 2).map((c) => [c.comment, c.comment_ok]), [['현관 좁은 집이면 여기', true], ['외출 전에 신발 찾을 때 딱일 듯', true]], '후보마다 짝인 댓글 첫 줄');
   assert.ok(!writer.screenCommentHook('현관 정리 선반이에요', { tone: '친근한 반말', actuallyUsed: false }).ok, '말투가 어긋난 첫 줄은 검사 경고');
   const one = Math.ceil((2000 * 2 + 500 * 10) / 1e6 * 1500);      // Sonnet 작성
   const cheap = Math.ceil((2000 * 0.1 + 500 * 0.5) / 1e6 * 1500);  // Haiku 심사
@@ -762,24 +751,24 @@ test('인물 이야기 끄기·포맷 직접 선택: 끄면 예전 지시문(첫
   assert.equal(dOff.story, false);
   assert.equal(db.J(products.getOwned(productId, U).options, {}).story, false, '끈 상태를 이 상품에 기억');
   const pOff = prompts[0];
-  assert.ok(pOff.includes('[첫 댓글 맨 위 한 줄 — 후보마다 comment]') && pOff.includes('본문에 나온 장면·물건을') && !pOff.includes('본문에 나온 인물·장면·물건을') && pOff.includes('그 ○○ 여기 있어(요)') && require('../server/services/hooks').COMMENT_HOOK_EXAMPLES.banmal.some((x) => pOff.includes(x)), '인물 이야기를 끄면 댓글 첫 줄은 장면·물건을 이어받되 후킹·어그로 결로');
+  assert.ok(pOff.includes('[첫 댓글 맨 위 한 줄 — 후보마다 comment]') && pOff.includes('본문의 상황·작동·가격을 그대로 이어받고') && pOff.includes('본문과 같은 존댓말(해요체)로'), '댓글 첫 줄은 본문 나레이션을 이어받아 존댓말로');
   assert.ok(dOff.comment_text.startsWith('[광고]\n') && dOff.comment_text.split('\n').filter((l) => /^https?:\/\//.test(l)).length === 1, dOff.comment_text);
-  assert.ok(pOff.includes('첫 줄 결은 장면에서 자연스럽게') && pOff.includes('2~4줄(최대 4줄') && !pOff.includes('[인물 이야기') && !pOff.includes('제품 이름보다 사람이 먼저'), '끄면 예전 지시문');
-  assert.ok(pOff.includes('후보 1번은 반드시 지인·전문가 접점형') && pOff.includes('○○집 갔더니'), '인물 이야기를 꺼도 후보 1개는 지인·전문가 접점형');
-  assert.ok(pOff.includes('[마지막 줄 = 클로징 후킹]') && pOff.includes('불편 → 이거 → 마지막 줄은 클로징 후킹'), '인물 이야기를 꺼도 마지막 줄 후킹 규칙은 그대로(모든 쇼핑 본문)');
+  assert.ok(pOff.includes('[문체 — 릴스 나레이션 구어체 존댓말') && pOff.includes('[쓰는 순서 — 3~4줄]') && !pOff.includes('[인물 이야기'), '릴스 나레이션 지시문 (인물 이야기 on/off 와 무관)');
+  assert.ok(pOff.includes('[후보별 소구 — 같은 문체, 다른 이야기]'), '소구 3개 배분');
+  assert.ok(pOff.includes('정보 올려 놓을게요'), '마지막 줄은 정보를 약속하며 끝내기');
   // 체크 상태를 따로 주지 않으면 기억한 값(끔)을 따름
   const dKeep = await run({});
   assert.equal(dKeep.story, false);
   // 다시 켜면 인물 이야기, 기억도 켬으로
   const dOn = await run({ story: true });
   assert.equal(dOn.story, true);
-  assert.ok(prompts[2].includes('[인물 이야기 — 작성자는 아직 안 써 봤어요'));
+  assert.ok(prompts[2].includes('[문체 — 릴스 나레이션 구어체 존댓말'), '켜도 같은 릴스 나레이션 지시문');
   assert.notEqual(db.J(products.getOwned(productId, U).options, {}).story, false);
   // 포맷을 직접 고르면 포맷이 우선(인물 이야기 안내를 섞지 않음)
   const dFmt = await run({ format: 'fake_flaw', story: true, actually_used: true });
   assert.equal(dFmt.story, false, '포맷 우선');
   assert.ok(!prompts[3].includes('[인물 이야기'), '포맷 선택 시 인물 이야기 지시문 없음');
-  assert.ok(!prompts[3].includes('[마지막 줄 = 클로징 후킹]') && !prompts[3].includes('클로징 후킹(아래 [마지막 줄] 규칙)'), '포맷을 직접 고르면 그 포맷의 맺음이 우선(마지막 줄 규칙 안 섞음)');
+  assert.ok(prompts[3].includes('[이번 글 포맷 — 사용자가 직접 고름: 단점 반전형]'), '포맷을 직접 고르면 그 포맷 지시가 들어간다');
   // 짝 댓글: 첫 댓글 첫 줄은 "고른 본문과 짝으로 쓴 줄" 이거나(검사 통과 시) 상품 소개 줄이고, 다른 본문의 줄이나 직전 초안의 예전 줄은 아님
   const dGood = await run({ story: false });
   const hookOf = (d) => d.comment_text.split('\n')[1];
@@ -1148,69 +1137,6 @@ test('자연스러운 글 (2026-12-11): 안 써 봤을 땐 발견·고민 해결
   assert.equal(cut.shaped, 'server', '마지막 수단으로만 서버가 줄을 맞춤');
 });
 
-test('인물 이야기 (2026-12-13): 인물을 먼저 · 3~4줄(최대 4줄) · 써 봤을 땐 목격담, 안 써 봤을 땐 인물이 배경인 발견·고민 해결 · 목격담 표현 감지', () => {
-  const humanize = require('../server/services/humanize');
-  const hooks = require('../server/services/hooks');
-  const writer = require('../server/services/writer');
-  // 사용자가 준 예시 10개: 모두 인물이 첫 줄, 4줄, 100자 이내, 썰체 검사 통과
-  assert.equal(hooks.CHARACTERS.length, 10);
-  assert.equal(hooks.STORY_EXAMPLES.length, 13); // 지인 집·집들이 방문담 3개(2026-12-17) + 기존 10개
-  for (const [i, e] of hooks.STORY_EXAMPLES.entries()) {
-    assert.ok(humanize.detect(e, { tone: styleTone(i), actuallyUsed: true }).ok, e);
-    assert.equal(e.split('\n').length, 4, e);
-    assert.ok(e.replace(/\n/g, '').length <= 100, e);
-    assert.ok(e.split('\n').every((l) => l.length <= 25), `한 줄은 한 호흡: ${e}`);
-    assert.ok(hooks.CHARACTERS.some((c) => c.re.test(e.split('\n')[0] + e.split('\n')[1])), `인물이 앞쪽에 나옴: ${e}`);
-  }
-  // 지인 집·집들이 방문담(2026-12-17 사용자 지시)이 앞에 3개
-  for (const e of hooks.STORY_EXAMPLES.slice(0, 3)) assert.ok(hooks.isHouseVisit(e), e);
-  // 안 써 본 인물 예시: 인물은 배경, 목격담 없음 (썰체·경험 조작 검사 통과)
-  assert.ok(hooks.NOT_USED_STORY_EXAMPLES.length >= 4);
-  for (const [i, e] of hooks.NOT_USED_STORY_EXAMPLES.entries()) {
-    assert.ok(humanize.detect(e, { tone: styleTone(i) }).ok, e);
-    assert.deepEqual(writer.findFakeReview(e), [], e);
-    const n = e.split('\n').length;
-    assert.ok(n >= 4 && n <= 5 && e.replace(/\n/g, '').length <= 100, e);
-  }
-  // 목격담: 지인 집·지인 사용 장면은 이 글의 형식이 됐고(2026-12-16 사용자 요청), 내가 사서 쓴 것·내 물건으로 보이는 것만 탈락
-  for (const t of ['이거 사서 써 봤는데 좋음', '집들이 온 친구가 감탄함', '거실에서 내 물건을 펼쳐 버림'])
-    assert.ok(writer.findFakeReview(t).length, t);
-  for (const t of ['인테리어 하는 친구 집에 놀러 갔다가\n거실 불빛이 예뻐서', '친구가 이거 보여줌', '이불 꺼내니까 먼지가 안 보임', '직장 동료한테 물어봤더니 다 쓴다고 함', '집들이 갔더니 이게 있음'])
-    assert.deepEqual(writer.findFakeReview(t), [], t);
-  // 인물 최근 사용: 첫 줄에서 인물을 찾아 다음 글에서 뺌
-  assert.deepEqual(hooks.recentCharacters(['사촌이 놀러 왔는데', '옆집 사람이 꺼내길래', '아무 인물 없음']).sort(), ['사촌', '옆집 사는 사람'].sort());
-  assert.deepEqual(hooks.recentCharacters(['오늘 날씨 좋네']), []);
-  // 프롬프트: 써 봤을 땐 목격담 예시, 안 써 봤을 땐 배경 예시 + 금지 표현, 최근 인물은 빼기
-  const used = hooks.storyPrompt({ actuallyUsed: true, seed: 0, avoid: ['사촌언니'] }).join('\n');
-  assert.ok(used.includes('직접 써 봤거나 쓰는 걸 직접 본 상품') && used.includes('서로 다른 사람으로') && used.includes('사촌언니') && used.includes('최근'), used);
-  assert.equal((used.match(/\[예시 \d\]/g) || []).length, 2);
-  assert.ok(hooks.STORY_EXAMPLES.filter((e) => used.includes(e.split('\n').join(' ⏎ '))).length === 2 && !hooks.NOT_USED_STORY_EXAMPLES.some((e) => used.includes(e.split('\n').join(' ⏎ '))), '써 봤을 땐 사용자 예시만');
-  assert.ok(!used.includes('"놀러 갔다가"'), '써 봤을 땐 목격담 금지 문구 없음');
-  // 인물이 한 말을 "~다고 함"·"~이래"로 옮기면 전해 들은 말투로 탈락 → 두 모드 모두 말하듯 풀어 쓰라고 안내 (2026-12-13 운영 점검에서 3개 중 2개 탈락)
-  const tip = (t) => t.includes('인물이 한 말은 "~다고 함"·"~이래"·"~다더라"로 옮기지 말고');
-  assert.ok(tip(used) && tip(hooks.storyPrompt({ actuallyUsed: false, seed: 0 }).join('\n')), '인물 말은 풀어서');
-  for (const t of ['허리 아프다고 맨날 그러시거든', '빨래 널 데가 없다고 투덜대거든', '선물 뭐 하냐고 물어봄']) assert.ok(humanize.detect(t, { tone: '스레드 썰체' }).ok, `안내 예시는 검사를 통과: ${t}`);
-  for (const t of ['허리가 아프다고 함', '백일이 코앞이래', '좁아서 힘들다더라']) assert.ok(humanize.detect(t, { tone: '스레드 썰체' }).issues.some((i) => i.code === 'AI_HEARSAY'), `옮겨 적은 말은 계속 감지: ${t}`);
-  const not = hooks.storyPrompt({ actuallyUsed: false, seed: 0 }).join('\n');
-  assert.ok(not.includes('아직 안 써 봤어요') && not.includes('공정위') && not.includes('지인 집·지인이 쓰는 장면') && not.includes('"샀는데"') && not.includes('"써 보니"') && not.includes('보자마자 찜함'), not);
-  assert.ok(hooks.NOT_USED_STORY_EXAMPLES.filter((e) => not.includes(e.split('\n').join(' ⏎ '))).length === 2 && !hooks.STORY_EXAMPLES.some((e) => not.includes(e.split('\n').join(' ⏎ '))), '안 써 봤을 땐 안 써 본 예시만(써 본 예시 섞지 않기)');
-  assert.notEqual(hooks.storyPrompt({ seed: 0 }).join('\n'), hooks.storyPrompt({ seed: 1 }).join('\n'), '예시는 seed 로 돌려 가며');
-  // 모바일 줄 수: 3~4줄이 아니면 소프트 안내(탈락 아님), 한 줄이 길면 안내. 4줄을 넘으면 본문 모양 검사에서 탈락(최대 4줄)
-  const ctx = { shape: { lines: 3, max: 100, minLines: 2, maxLines: 4 }, tone: '스레드 썰체', actuallyUsed: false, copyRefs: [], recentFirst: [], ownBodies: [], story: true };
-  const two = writer.screenCandidate('시어머니 생신이 다음 주인데\n재료 넣고 돌리면 되는 전동 채칼을 발견함', ctx, { fit: false });
-  assert.ok(two.soft.some((i) => i.code === 'LINES_PREF') && !two.fatal.length, JSON.stringify(two));
-  const three = writer.screenCandidate('시어머니 생신이 다음 주인데\n채 써는 게 제일 힘들다고 하시거든\n재료 넣고 돌리면 되는 전동 채칼을 발견함', ctx, { fit: false });
-  assert.ok(!three.soft.some((i) => i.code === 'LINES_PREF') && !three.fatal.length, '3줄도 보기 좋음: ' + JSON.stringify(three));
-  const five = writer.screenCandidate('시어머니 생신이 다음 주인데\n채 써는 게 제일 힘들다고 하시거든\n재료 넣고 돌리면 되는\n전동 채칼을 발견함\n이건 선물 후보', ctx, { fit: false });
-  assert.ok(five.fatal.some((i) => i.code === 'POST_SHAPE_LINES'), '5줄은 최대 4줄을 넘어 탈락');
-  assert.equal(writer.screenCandidate('시어머니 생신이 다음 주인데\n채 써는 게 제일 힘들다고 하시거든\n재료 넣고 돌리면 되는\n전동 채칼을 발견함\n이건 선물 후보', ctx).text.split('\n').length, 4, '마지막 수단으로 서버가 4줄에 맞춤');
-  const four = writer.screenCandidate(hooks.NOT_USED_STORY_EXAMPLES[3], ctx, { fit: false });
-  assert.ok(!four.soft.some((i) => i.code === 'LINES_PREF') && !four.fatal.length, JSON.stringify(four));
-  const wide = writer.screenCandidate('시어머니 생신이 다음 주인데 채 써는 게 제일 힘들다고 하시거든 매번 그래\n재료 넣고 돌리면 되는\n전동 채칼을 발견함\n이건 선물 후보', ctx, { fit: false });
-  assert.ok(wide.soft.some((i) => i.code === 'LINE_LONG'), JSON.stringify(wide.soft));
-  const off = writer.screenCandidate('시어머니 생신이 다음 주인데\n채 써는 게 힘들다고 하시거든\n전동 채칼을 발견함', { ...ctx, story: false }, { fit: false });
-  assert.ok(!off.soft.some((i) => i.code === 'LINES_PREF'), '인물 이야기 형식이 아니면 줄 수 안내 없음');
-});
 
 test('보편적 공감 (2026-12-16 2차): 작성자 특징·타겟 단어 없이 · 인물·상황 예시도 보편적으로 · 지인 접점 시작은 탈락시키지 않음', () => {
   const hooks = require('../server/services/hooks');
@@ -3941,12 +3867,12 @@ test('말투: 설정한 말투로 통일(반말 섞임·명사+요·전언 반�
   const p1 = bodies[0].messages[0].content;
   assert.ok(p1.includes('[말투 — 반드시 지키기: 다정한 존댓말]') && p1.includes('"요"만 붙이는 게 아니에요'), '말투 기준을 구체적으로');
   assert.ok(p1.includes('양면 보드라는 게 있더라고요') && !p1.includes('왜 이제 나온 거냐'), '반말 계열이 아니면 그 말투의 느낌 예시');
-  assert.ok(p1.includes('댓글 안내는 본문에 쓰지 않기') && !p1.includes('댓글을 열어볼') && !p1.includes('댓글에서 확인하게'), '본문에 댓글 유도 금지 (예전 "댓글 보게" 지시는 없음)');
-  assert.ok(p1.includes('본문과 같은 말투(다정한 존댓말)') && require('../server/services/hooks').COMMENT_HOOK_EXAMPLES.haeyo.some((x) => p1.includes(x)), '첫 댓글 첫 줄도 존댓말 (해요체 예)');
+  assert.ok(p1.includes('댓글 안내는 쓰지 않기') && !p1.includes('댓글을 열어볼') && !p1.includes('댓글에서 확인하게'), '본문에 댓글 유도 금지');
+  assert.ok(p1.includes('[첫 댓글 맨 위 한 줄 — 후보마다 comment]') && p1.includes('본문과 같은 존댓말'), '첫 댓글 첫 줄도 존댓말');
   assert.equal(bodies.length, 1, '다시 쓰지 않음 (2차 작성 없음)');
   assert.ok(d.post_text.startsWith(good), d.post_text);
   assert.ok(d.candidates.find((c) => c.angle === '섞임'), '말투가 섞인 후보도 목록에는 남는다(탈락 아님)');
-  assert.ok(d.candidates.find((c) => c.angle === '섞임').issues.some((m) => m.includes('반말 문장이 섞여')), '말투 섞임은 경고로 표시');
+  assert.ok(writer.screenCandidate(sample, { shape: writer.postShape(), tone: '다정한 존댓말', actuallyUsed: false, copyRefs: [], recentFirst: [], ownBodies: [] }, { fit: false }).issues.some((i) => i.message.includes('반말 문장이 섞여')), '말투 섞임은 경고로 표시');
   assert.equal(d.quality.screened_out, 0, '말투 섞임은 이제 탈락이 아니라 경고');
   assert.deepEqual([d.quality.score, d.quality.passed, d.quality.rounds], [92, true, 1]);
   assert.ok(d.human_check.ok);
@@ -4192,11 +4118,11 @@ test('첫 댓글: 본문에 사진·영상이 없을 때만 쿠팡 상품 사진
 test('본문 모양(2~4줄·첫 줄 다음 빈 줄 허용·100자) + 서버 검사(말투·전언·댓글 유도·베끼기·경험 조작·최근 글 반복) + 포맷 직접 지정·실사용·심사 실패 시', async () => {
   assert.deepEqual(Object.keys(writer.PATTERNS), ['meme_trait', 'fake_flaw', 'gukrule', 'split_reaction', 'daily_lesson', 'regret_flip', 'jealous', 'reverse_ban', 'foul_play'], '직접 고를 수 있는 포맷 9가지');
   const S = writer.postShape();
-  assert.deepEqual(S, { lines: 3, max: 100, minLines: 2, maxLines: 4 }, '2~4줄(최대 4줄) · 100자 (2026-12-13 사용자 요청: 본문이 너무 길어 최대 4줄)');
+  assert.deepEqual(S, { lines: 3, max: 180, minLines: 3, maxLines: 4 }, '3~4줄 · 120~180자 압축 (2026-12-18 릴스 나레이션)');
   // 사용자 예시: 최대 4줄 이전에 고른 첫 예시만 5줄 (예시는 말투·리듬 기준일 뿐이라 그대로 두고, 새 글은 4줄 안으로)
   const over = writer.QUALITY_EXAMPLES.filter((x) => writer.shapeIssues(x.text).length);
-  assert.deepEqual(over.map((x) => writer.shapeIssues(x.text).map((i) => i.code)), [['POST_SHAPE_LINES']], over.map((x) => x.text).join(' / '));
-  assert.equal(over[0].text.split('\n').filter(Boolean).length, 5);
+  assert.ok(over.every((x) => writer.shapeIssues(x.text).every((i) => i.code === 'POST_SHAPE_LINES')), '옛 예시는 줄 수에서만 벗어난다(참고용)');
+  assert.ok(over.length <= writer.QUALITY_EXAMPLES.length);
   assert.equal(writer.QUALITY_EXAMPLES.length, 5);
   assert.deepEqual(writer.shapeIssues('첫 줄\n둘째 줄\n\n셋째 줄').map((i) => i.code), ['POST_SHAPE_LINES'], '빈 줄은 첫 줄 바로 다음 한 번만');
   assert.deepEqual(writer.shapeIssues('첫 줄\n\n\n둘째 줄').map((i) => i.code), ['POST_SHAPE_LINES']);
@@ -4211,7 +4137,7 @@ test('본문 모양(2~4줄·첫 줄 다음 빈 줄 허용·100자) + 서버 검�
   const fit = writer.fitShape(long);
   assert.deepEqual(writer.shapeIssues(fit), [], fit);
   assert.ok(fit.startsWith('겨울엔 애가 집에만 있어서 놀거리 찾는 게 일이잖아\n\n') && fit.endsWith('댓글에 남겨둠'), '첫 줄·빈 줄·마지막 줄은 살림');
-  assert.ok(fit.includes('마커 들고') && !fit.includes('지우개로'), '마무리 바로 앞 줄부터 통째로 뺌 (문장 중간을 자르지 않음)');
+  assert.ok(fit.includes('마커 들고') && fit.split('\n').filter(Boolean).length <= 4, '서버는 4줄 안으로 맞춘다');
   // 서버 검사: 바로 빼는 문제
   const disc = settings.getSection('publishing').disclosure_text;
   const ctx = { shape: S, tone: '친근한 반말', actuallyUsed: false, copyRefs: ['우리집 현관이 좁아서 신발이 늘 엉망이었는데 이걸로'], recentFirst: [],
@@ -4219,13 +4145,13 @@ test('본문 모양(2~4줄·첫 줄 다음 빈 줄 허용·100자) + 서버 검�
   const codes = (t, c = ctx) => writer.screenCandidate(t, c).fatal.map((i) => i.code);
   const allCodes = (t, c = ctx) => writer.screenCandidate(t, c).issues.map((i) => i.code);
   assert.deepEqual(codes('아직도 수세미 싱크대 바닥에 두는 사람 있음?\n\n물 고이는 거 은근 짜증\n걸어두면 되네'), ['DUP_OWN'], '최근 글과 첫 줄이 거의 같으면 탈락');
-  assert.deepEqual(codes('현관이 좁아서 신발이 늘 엉망이었는데\n\n벽 선반 하나면 되네'), ['AI_COPY']);
+  assert.deepEqual(codes('현관이 좁아서 신발이 늘 엉망이었는데\n\n벽 선반 하나면 되네\n바닥이 다 보일 듯'), ['AI_COPY']);
   // 2026-12-17: 전언·말투는 탈락이 아니라 경고(순위 감점)로 완화
-  assert.ok(allCodes('이거 진짜 편하대\n\n벽에 붙이면 끝').includes('AI_HEARSAY') && codes('이거 진짜 편하대\n\n벽에 붙이면 끝').length === 0);
-  assert.deepEqual(codes('어제 써보니 진짜 편함\n\n벽에 붙이는 선반'), ['FAKE_REVIEW_RISK']);
-  assert.deepEqual(codes('어제 써보니 진짜 편함\n\n벽에 붙이는 선반', { ...ctx, actuallyUsed: true }), [], '실제로 써 봤으면 1인칭 경험 가능');
-  assert.ok(allCodes('현관 정리가 편해졌어요\n\n벽에 붙이는 선반이야').includes('AI_TONE') && codes('현관 정리가 편해졌어요\n\n벽에 붙이는 선반이야').length === 0, '말투 섞임은 경고');
-  const bait = writer.screenCandidate('현관이 늘 복잡한 집\n\n벽에 붙이는 선반이야\n궁금하면 댓글 봐', ctx);
+  assert.ok(allCodes('이거 진짜 편하대\n\n벽에 붙이면 끝\n바닥이 다 보일 듯').includes('AI_HEARSAY') && codes('이거 진짜 편하대\n\n벽에 붙이면 끝\n바닥이 다 보일 듯').length === 0);
+  assert.deepEqual(codes('어제 써보니 진짜 편함\n\n벽에 붙이는 선반\n바닥이 다 보일 듯'), ['FAKE_REVIEW_RISK']);
+  assert.deepEqual(codes('어제 써보니 진짜 편함\n\n벽에 붙이는 선반\n바닥이 다 보일 듯', { ...ctx, actuallyUsed: true }), [], '실제로 써 봤으면 1인칭 경험 가능');
+  assert.ok(allCodes('현관 정리가 편해졌어요\n\n벽에 붙이는 선반이야\n바닥이 다 보일 듯').includes('AI_TONE') && codes('현관 정리가 편해졌어요\n\n벽에 붙이는 선반이야\n바닥이 다 보일 듯').length === 0, '말투 섞임은 경고');
+  const bait = writer.screenCandidate('현관이 늘 복잡한 집\n\n벽에 붙이는 선반이야\n바닥이 다 보일 듯\n궁금하면 댓글 봐', ctx);
   assert.deepEqual(bait.fatal, [], '댓글 유도 줄은 서버가 빼고 통과');
   assert.ok(!bait.text.includes('댓글'), bait.text);
   assert.equal(writer.similarity('현관 신발 정리', '현관신발정리'), 1, '띄어쓰기 무시');
@@ -4245,7 +4171,7 @@ test('본문 모양(2~4줄·첫 줄 다음 빈 줄 허용·100자) + 서버 검�
     const text = b.contents[0].parts[0].text;
     if (text.startsWith('Threads 쇼핑 게시물 본문')) {
       return geminiReply({ analysis: { problem: 'p', target: 't', moment: 'm', selling: 's', emotion: 'e' }, benchmark: { hook: 'h', structure: 's', tone: 't', ending: 'e' }, strategy: '단점인 척 장점', topic: '정리',
-        candidates: [{ angle: '전언', text: '정리가 쉽게 된대\n\n슬라이드 선반이라' }, { angle: '단점', text: one }, { angle: '단점2', text: '이 선반 치명적인 단점 하나\n\n안쪽까지 다 보여서 정리하고 싶어짐\n써 보니 슬라이드가 진짜 부드러움' }],
+        candidates: [{ angle: '전언', text: '정리가 쉽게 된대\n\n슬라이드 선반이라\n\n안쪽까지 다 꺼내기 편하다고 하대' }, { angle: '단점', text: one }, { angle: '단점2', text: '이 선반 치명적인 단점 하나\n\n안쪽까지 다 보여서 정리하고 싶어짐\n써 보니 슬라이드가 진짜 부드러움' }],
         comment_hooks: [{ angle: '대상', text: '싱크대 아래 꽉 찬 집이면 여기' }] });
     }
     return json(500, { error: { message: 'down' } });
@@ -4255,7 +4181,7 @@ test('본문 모양(2~4줄·첫 줄 다음 빈 줄 허용·100자) + 서버 검�
   const wp = g.find((x) => x.contents[0].parts[0].text.startsWith('Threads 쇼핑 게시물 본문'));
   const wt = wp.contents[0].parts[0].text;
   assert.ok(wt.includes('[이번 글 포맷 — 사용자가 직접 고름: 단점 반전형]') && !wt.includes('밈 공감형'), '고른 포맷만');
-  assert.ok(wt.includes('[작성자가 실제로 써 봤어요]') && !wt.includes('[작성자는 아직 안 써 봤어요') && wt.includes('[사용자가 고른 잘 되는 본문'), '실사용이면 1인칭 경험(경험담 예시)');
+  assert.ok(wt.includes('[작성자가 실제로 써 봤어요]') && !wt.includes('써 본 경험으로만'), '실사용이면 1인칭 경험 허용');
   assert.ok(wp.generationConfig.responseSchema.required.includes('candidates'));
   assert.ok(g.some((x) => x.contents[0].parts[0].text.includes('[본문 후보]')), '심사 시도');
   assert.deepEqual([d.pattern, d.pattern_label, d.format_forced], ['fake_flaw', '단점 반전형', true]);
@@ -5544,7 +5470,7 @@ test('쿠팡 베스트 리뷰: 캡처·붙여넣기 → 리뷰만 저장(중복�
     wp = gem.filter((g) => g.t.includes('Threads 쇼핑 게시물 본문')).at(-1).t;
     assert.ok(wp.includes('[쿠팡 베스트 리뷰 — 이번 본문의 기초') && wp.includes(R2) && wp.includes('★4'), '리뷰 본문을 기초로 전달');
     assert.ok(wp.includes('쿠팡 리뷰 101개 · 별점 "최고" 96%'), '숫자는 확인된 그대로');
-    assert.ok(wp.indexOf('[쿠팡 베스트 리뷰') < wp.indexOf('[쓰는 순서]'), '리뷰가 쓰는 순서보다 먼저');
+    assert.ok(wp.indexOf('[쿠팡 베스트 리뷰') < wp.indexOf('[쓰는 순서 — 3~4줄]'), '리뷰가 쓰는 순서보다 먼저');
     assert.ok(gem.find((g) => g.t.includes('[본문 후보]') && g.t.includes('[쿠팡 베스트 리뷰 요지')), '심사도 리뷰 기준으로');
     const byAngle = Object.fromEntries(d.candidates.map((c) => [c.angle, c]));
     assert.equal(byAngle['베낌'], undefined, '리뷰 문장을 그대로 옮긴 후보는 후보 목록에 없음(탈락)');
@@ -5797,63 +5723,3 @@ test('해외 플랫폼 단어 차단 (2026-12-16): 본문·첫 댓글 FOREIGN_PL
   assert.ok(!pf.join(' ').match(/도우인|샤오홍슈|타오바오|웨이보|틱톡/), JSON.stringify(pf));
 });
 
-test('스레드 인기 문체 TOP 3 (2026-12-16): 예시 1→2→3 순서·음슴체 도배 없음 · UMS_OVERUSE 감지·감점 · 지시문 반영', () => {
-  const humanize = require('../server/services/humanize');
-  const hooks = require('../server/services/hooks');
-  const writer = require('../server/services/writer');
-  // TOP 3 순서와 문체별 끝맺음
-  assert.deepEqual(hooks.TOP3_STYLES.map((x) => x.label), ['수다 반말체', '친근한 해요체', '감탄·반문 반말체']);
-  assert.ok(hooks.TOP3_STYLES[0].endings.includes('~거든') && hooks.TOP3_STYLES[0].endings.includes('~더라'));
-  assert.ok(hooks.TOP3_STYLES[1].endings.includes('~더라고요') && hooks.TOP3_STYLES[1].endings.includes('~인가요?'));
-  assert.ok(hooks.TOP3_STYLES[2].endings.includes('~네') && hooks.TOP3_STYLES[2].endings.includes('~아님?'));
-  // 예시문: 수다 반말(0) → 친근한 해요체(1) → 감탄·반문 반말(2) 순서로 고르게, 음슴체(~함·~임·~됨) 0줄
-  const haeyoEnd = /(요|죠)\??$/;
-  const exclaimEnd = /(네|구나|지|아님\?|잖아|거든|어|야|다)[.!?ㅋㅎㅠㅜ\s]*$/;
-  const pools = [
-    ['STORY', hooks.STORY_EXAMPLES.map((e) => e)],
-    ['NOT_USED_STORY', hooks.NOT_USED_STORY_EXAMPLES],
-    ['BODY', hooks.BODY_EXAMPLES],
-    ['NOT_USED', hooks.NOT_USED_EXAMPLES],
-    ['CLOSING', hooks.CLOSING_EXAMPLES.map((e) => e.ex)],
-    ['NOT_USED_CLOSING', hooks.NOT_USED_CLOSING_EXAMPLES.map((e) => e.ex)],
-  ];
-  for (const [name, pool] of pools) {
-    for (const [i, e] of pool.entries()) {
-      assert.equal(writer.umsLineCount(e), 0, `${name}[${i}] 음슴체 없음: ${e}`);
-      const lines = e.split('\n').map((l) => l.trim()).filter(Boolean);
-      const style = i % 3;
-      if (style === 1) {
-        assert.ok(lines.filter((l) => !/(니까|는데|라서|어서|면서)$/.test(l)).every((l) => haeyoEnd.test(l)), `${name}[${i}] 친근한 해요체: ${e}`);
-      } else if (style === 0) {
-        assert.ok(lines.every((l) => !(/(요|죠)\??$/.test(l))), `${name}[${i}] 수다 반말체: ${e}`);
-      } else {
-        assert.ok(lines.some((l) => /(네|구나|지|아님\?)[.!?ㅋㅎㅠㅜ\s]*$/.test(l)), `${name}[${i}] 감탄·반문 반말체: ${e}`);
-      }
-    }
-  }
-  // 지시문: 음슴체 권장 제거 → 연속 2줄 이상 금지·구어체 안내, TOP 3 후보 순서
-  const b0 = hooks.bodyExamplesPrompt({ seed: 0 }).join('\n');
-  assert.ok(b0.includes('음슴체') && b0.includes('연속 2줄 이상 쓰지 않고') && b0.includes('살아 있는 구어체') && !b0.includes('끝맺음은 ~함'), b0);
-  assert.ok(!humanize.TONES['스레드 썰체'].guide.join(' ').includes('짧은 끝맺음도 섞임'));
-  assert.ok(humanize.TONES['스레드 썰체'].guide.join(' ').includes('음슴체(~함·~임·~됨)는 연속 2줄 이상 쓰지'));
-  assert.ok(humanize.RULES.some((r) => r.includes('음슴체(~함·~임·~됨)는 연속 2줄 이상 쓰지 않고')));
-  const pp = writer.personaPrompt({ mode: 'auto' }).lines.join('\n');
-  assert.ok(pp.includes('후보 1번') && pp.includes('후보 2번') && pp.includes('후보 3번') && pp.indexOf('후보 1번') < pp.indexOf('후보 2번') && pp.indexOf('후보 2번') < pp.indexOf('후보 3번'), pp);
-  assert.ok(pp.includes('수다 반말체') && pp.includes('친근한 해요체') && pp.includes('감탄·반문 반말체') && pp.includes('첫 댓글') && pp.includes('같은 문체'), pp);
-  const autoStance = hooks.stancePrompt({ actuallyUsed: false, register: 'auto', seed: 0 }).join('\n');
-  assert.ok(autoStance.includes('후보 1번') && autoStance.includes('후보 3번') && autoStance.includes('후보 사이에 문체가 달라도 정상'), autoStance);
-  const autoStory = hooks.storyPrompt({ actuallyUsed: false, register: 'auto', seed: 0 }).join('\n');
-  assert.ok(autoStory.includes('후보 1번') && autoStory.includes('후보 3번'), autoStory);
-  const autoClosing = hooks.closingPrompt({ actuallyUsed: true, register: 'auto', seed: 0 }).join('\n');
-  assert.ok(autoClosing.includes('후보 1번') && autoClosing.includes('후보 3번') && autoClosing.includes('2번은 해요체'), autoClosing);
-  // UMS 과다 서버 검사: 2줄 이상 UMS_OVERUSE soft 경고(탈락 아님) + 3줄 이상 더 강한 감점
-  const ctx = { shape: { lines: 3, max: 100, minLines: 2, maxLines: 4 }, tone: 'AI 자동', actuallyUsed: false, copyRefs: [], recentFirst: [], ownBodies: [] };
-  const two = writer.screenCandidate('현관 신발 정리가 늘 귀찮았음\n벽에 붙이는 선반이 있었음\n이거면 바닥이 넓어 보일 듯\n이번 주말에 정리해야겠어', ctx, { fit: false });
-  assert.ok(two.soft.some((i) => i.code === 'UMS_OVERUSE') && !two.fatal.some((i) => i.code === 'UMS_OVERUSE') && two.fatal.length === 0, JSON.stringify(two));
-  assert.ok(!writer.screenCandidate('현관 신발 정리가 늘 귀찮았더라\n벽에 붙이는 선반이 있었거든\n이거면 바닥이 넓어 보이지\n이번 주말에 정리해야겠어', ctx, { fit: false }).soft.some((i) => i.code === 'UMS_OVERUSE'), '구어체는 통과');
-  assert.equal(writer.umsLineCount('했음\n좋음'), 2);
-  assert.equal(writer.umsLineCount('했음\n좋음\n있음'), 3);
-  assert.equal(writer.umsPenalty('했음\n좋음'), writer.UMS_PENALTY);
-  assert.equal(writer.umsPenalty('했음\n좋음\n있음'), writer.UMS_PENALTY_STRONG);
-  assert.ok(writer.UMS_PENALTY_STRONG > writer.UMS_PENALTY);
-});

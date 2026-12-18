@@ -164,10 +164,10 @@ test('쇼핑글 작성: auto 면 화자·말투를 AI가 고르고 말투 검사
     const wp = prompts[0];
     assert.ok(wp.includes('[작성자 — AI 완전자동: 고정 캐릭터 없음]') && wp.includes('AI가 직접 정해'), 'auto 지시문');
     assert.ok(!wp.includes('[말투 — 반드시 지키기'), 'auto 는 고정 말투 지시 없음');
-  assert.ok(wp.includes('본문과 같은 존댓말(해요체)'), '첫 댓글도 본문과 같은 존댓말로');
+  assert.ok(wp.includes('편한 반말(~더라·~잖아·~야·~네)로'), '첫 댓글도 편한 반말 본문과 같은 반말로');
     // TOP 3 문체 순서 지시: 후보 1번 수다 반말체 → 후보 2번 친근한 해요체 → 후보 3번 감탄·반문 반말체
   const i1 = wp.indexOf('1번 해방·반전'), i2 = wp.indexOf('2번 불편 공감·해결'), i3 = wp.indexOf('3번 핵심 기능·가성비');
-  assert.ok(i1 >= 0 && i2 > i1 && i3 > i2 && wp.includes('[문체 — 릴스 나레이션 구어체 존댓말'), '후보 3개는 같은 문체, 다른 소구');
+  assert.ok(i1 >= 0 && i2 > i1 && i3 > i2 && wp.includes('[문체 — 스레드용 릴스 나레이션 · 편한 반말'), '후보 3개는 같은 문체, 다른 소구');
   assert.ok(wp.includes('[첫 댓글 맨 위 한 줄 — 후보마다 comment]'), '후보마다 짝 첫 댓글');
     assert.ok(wp.includes('도우인·샤오홍슈·타오바오·웨이보') && wp.includes('해외 플랫폼 이름은 본문과 첫 댓글에 쓰지 않기'), '해외 플랫폼 이름 금지 지시');
     // 2026-12-17: 어미·음슴체 제한은 프롬프트에서 덜어 냄(톤을 풀기 위해). 서버 검사는 경고로만 남는다.

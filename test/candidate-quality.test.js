@@ -104,17 +104,17 @@ test('탈락한 후보는 후보 목록에 없고, 통과 후보가 모자라면
   assert.ok(p1.startsWith('Threads 쇼핑 게시물 본문 5개'), '1차는 여유 후보 5개를 쓴다');
   assert.ok(p1.includes('확인된 것만') && p1.includes('확인 안 된 작동 원리·부품·수치·효능은 상상해서 쓰지 않기'), '확인된 특징에 없는 작동 묘사 금지 지침');
   assert.ok(!p1.includes('전해 들은 말투("~있대요"'), '전언·어미 규칙은 프롬프트에서 덜어 냄(톤을 풀기 위해)');
-  assert.ok(p1.includes('[후보별 소구 — 같은 문체, 다른 이야기]') && p1.includes('해방·반전') && p1.includes('불편 공감·해결') && p1.includes('핵심 기능·가성비'), '후보 3개는 같은 문체, 다른 소구');
+  assert.ok(p1.includes('[후보별 소구 — 같은 소구, 다른 이야기]') && p1.includes('해방·반전') && p1.includes('불편 공감·해결') && p1.includes('핵심 기능·가성비'), '후보 3개는 같은 문체, 다른 소구');
   // 어그로 강도 (2026-12-17 사용자 요청): 사실은 지키고 표현은 세게 — 밋밋한 모범생 문장 금지
-  assert.ok(p1.includes('[문체 — 릴스 나레이션 구어체 존댓말') && p1.includes('[쓰는 순서 — 3~4줄]') && p1.includes('정보 올려 놓을게요'), '릴스 나레이션 문체·압축 구성 지시');
-  assert.ok(p1.includes('반말(~더라·~거든·~잖아·~야·~네)로 끝내지 않아요'), '존댓말 나레이션 지시');
+  assert.ok(p1.includes('[문체 — 스레드용 릴스 나레이션 · 편한 반말') && p1.includes('[쓰는 순서 — 4줄, 한 줄 25자 전후]') && p1.includes('스레드와 페이스북에 같은 글로 올라가요'), '편한 반말 릴스 나레이션 문체·4줄 구성 지시');
+  assert.ok(p1.includes('편한 반말(~더라·~거든·~잖아·~야·~네') && p1.includes('"정보 올려 놓을게요" 같은 안내 문구는 쓰지 않아요'), '스레드·페이스북 반말 지시와 정보 안내 제외');
   // 2026-12-17 사용자 지시: 매 라운드 polish()를 더 부르지 않고 작성 1회 + 심사 1회로 끝낸다(비용 절감)
   assert.equal(mk.calls.polish.length, 0, '다듬기(polish)를 따로 부르지 않는다');
   assert.ok(mk.calls.judge[0].includes('지어낸 단정'), '심사: 지어낸 작동 묘사는 fail');
   assert.ok(mk.calls.judge[0].includes('작은 변화 → 반전·해방') && mk.calls.judge[0].includes('hook 10점 이하'), '심사: 첫 줄 반전·해방이면 높게, 배경 설명이면 낮게');
   assert.ok(mk.calls.judge[0].includes('fail 사유가 아니에요'), '심사: 표현·어미·어그로 강도는 fail 아님(톤을 풀기 위해)');
-  assert.ok(mk.calls.judge[0].includes('하십시오체와 해요체가 어색하지 않게 섞였는가') && mk.calls.judge[0].includes('natural 20점 이하'), '심사: 릴스 나레이션 말투 기준');
-  assert.ok(mk.calls.judge[0].includes('가격도 ~원대입니다 정보 올려 놓을게요'), '심사: 마지막 줄이 정보 약속으로 끝나는지');
+  assert.ok(mk.calls.judge[0].includes('편한 반말(~더라·~거든·~잖아·~야·~네)로 자연스러운가') && mk.calls.judge[0].includes('natural 20점 이하'), '심사: 편한 반말 릴스 나레이션 말투 기준');
+  assert.ok(mk.calls.judge[0].includes('마지막 줄이 가격대·구성·실속이나 가벼운 여운으로 끝나는가') && mk.calls.judge[0].includes('"정보 올려 놓을게요" 같은 안내 문구가 있으면 click 8점 이하'), '심사: 마무리 기준과 정보 안내 제외');
   // 첫 댓글: 본문과 말투 불일치는 fail, "그 ○○ 여기 있어" 안내문은 낮게
   assert.ok(mk.calls.judge[0].includes('본문과 댓글 말투 불일치') && mk.calls.judge[0].includes('score 40점 이하'), '심사: 본문·댓글 말투 불일치 fail');
   assert.ok(mk.calls.judge[0].includes('그 ○○ 여기 있어(요)') && mk.calls.judge[0].includes('55점 이하') && mk.calls.judge[0].includes('85~100점'), '심사: 밋밋한 안내문은 낮게, 후킹·어그로 줄은 높게');

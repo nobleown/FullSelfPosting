@@ -57,8 +57,8 @@ const STYLES = {
 const AUTO_ANGLES = reel.ANGLES;
 function autoAnglePrompt({ actuallyUsed = false, avoid = [], count = CANDIDATES } = {}) {
   return [
-    '[후보별 소구 — 같은 문체, 다른 이야기]',
-    `후보 ${Math.min(count, 3)}개는 아래 소구를 하나씩 맡아요(나머지 후보는 이미 쓴 소구를 다른 상황으로 다시). 문체는 셋 다 같은 릴스 나레이션 구어체 존댓말이에요.`,
+    '[후보별 소구 — 같은 소구, 다른 이야기]',
+    `후보 ${Math.min(count, 3)}개는 아래 소구를 하나씩 맡아요(나머지 후보는 이미 쓴 소구를 다른 상황으로 다시). 문체는 셋 다 같은 편한 반말 릴스 나레이션이에요(스레드·페이스북 공통).`,
     ...AUTO_ANGLES.map((a, i) => `- ${i + 1}번 ${a.id}: ${a.how}`),
     '- angle 에 맡은 소구 이름을 적기.',
     actuallyUsed ? '' : '- 어느 소구든 내가 그 물건을 사서 써 봤다고는 쓰지 않아요(공정위). 제품 기능·상황에 대한 나레이션은 그대로 좋아요.',
@@ -67,16 +67,18 @@ function autoAnglePrompt({ actuallyUsed = false, avoid = [], count = CANDIDATES 
 }
 
 /**
- * 본문 모양 (2026-12-18 릴스 나레이션 개편): 스레드·페이스북은 같은 문체를 3~4줄, 공백 포함 120~180자로 압축한다.
- * 운영자 설정 publishing.post_max_chars 가 예전 기본값(100)으로 저장돼 있어도 새 문체가 100자에 잘리지 않도록
- * 기본 하한(180)을 둔다. post_lines 는 권장 줄 수(서버가 다듬을 때 기준).
+ * 본문 모양 (2026-12-18 2차: 스레드 = 편한 반말 4줄·한 줄 25자 전후, 80~120자, 3~5줄 허용).
+ * 스레드·페이스북은 같은 본문(편한 반말)을 그대로 쓴다.
+ * 운영자 설정 publishing.post_max_chars 가 예전 기본값(100)으로 저장돼 있어도 새 기준 120자에 잘리지 않도록
+ * 기본 하한(120)을 둔다. post_lines 는 권장 줄 수(서버가 다듬을 때 기준, 기본 4줄).
  */
-const MAX_LINES = 4; // 쇼핑 본문 최대 줄 수 (릴스 나레이션 압축: 3~4줄)
-const MIN_LINES = 3;
-const POST_MIN_CHARS = reel.SHAPE.compact.min;
-const POST_MAX_CHARS = reel.SHAPE.compact.max;
+const MAX_LINES = reel.SHAPE.threads.maxLines; // 3~5줄 (기본 4줄)
+const MIN_LINES = reel.SHAPE.threads.minLines;
+const POST_MIN_CHARS = reel.SHAPE.threads.min;
+const POST_MAX_CHARS = reel.SHAPE.threads.max;
 function postShape(pub = settings.getSection('publishing')) {
-  return { lines: Math.max(MIN_LINES, Math.min(MAX_LINES, Math.floor(Number(pub.post_lines) || MIN_LINES))), max: Math.max(POST_MAX_CHARS, Math.min(MAX_POST, Math.floor(Number(pub.post_max_chars) || POST_MAX_CHARS))), minLines: MIN_LINES, maxLines: MAX_LINES };
+  const recommended = Math.floor(Number(pub.post_lines) || reel.SHAPE.threads.lines);
+  return { lines: Math.max(MIN_LINES, Math.min(MAX_LINES, recommended)), max: POST_MAX_CHARS, minLines: MIN_LINES, maxLines: MAX_LINES };
 }
 const bodyLines = (t) => String(t || '').split('\n').map((l) => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
 /** 빈 줄이 첫 줄 바로 다음 한 번이 아니면 true */
@@ -432,7 +434,7 @@ function personaPrompt(per = {}, { example = true } = {}) {
       auto: true, register: 'haeyo', tone: 'AI 자동',
       lines: [
         '[작성자 — AI 완전자동: 고정 캐릭터 없음]',
-        '- 화자와 말투는 아래 [문체 — 릴스 나레이션 구어체 존댓말] 하나로 정해져 있어요. 이 문체로 이 상품에 가장 잘 맞는 상황·작동 설명을 AI가 직접 정해 씁니다.',
+        '- 화자와 말투는 아래 [문체]의 편한 반말 릴스 나레이션 하나로 정해져 있어요. 이 문체로 이 상품에 가장 잘 맞는 상황·작동 설명을 AI가 직접 정해 씁니다.',
         '- 화자는 나이·성별·직업·주거형태·가족구성을 드러내지 않는 보편적인 사람으로(기숙사·원룸·자취·신혼·육아·엄마·아빠·남편·아내·20대~60대·직장인·학생 금지). 어느 독자가 읽어도 자기 이야기 같은 상황으로 쓰세요.',
       ],
     };
@@ -579,6 +581,8 @@ function validateDraft({ post_text, comment_text, actually_used = false, link_ur
   }
   // AI 느낌 검사 (경고): 광고 고지·AI 표시·링크 문구는 제외하고 본문만 검사
   const warnings = humanize.detect(post_text, { remove: [pub.disclosure_text, pub.ai_label_text, link_url] }).issues.filter((i) => !(reviews && i.code === 'AI_HEARSAY' && hearsayOnlyAttributed(post_text)));
+  // 스레드·페이스북 본문(같은 글)에 "정보 올려 놓을게요"가 남아 있으면 알린다 (인스타그램에만 쓰는 문구)
+  for (const i of reel.ctaIssues(post_text, { platform: 'threads' })) if (!warnings.some((w) => w.code === i.code)) warnings.push(i);
   return { ok: issues.length === 0, issues, warnings };
 }
 
@@ -813,7 +817,7 @@ const RUBRIC = { hook: 20, natural: 35, relevance: 15, click: 15, fresh: 10, tre
 // 2026-12-17 사용자 지시: 자잘한 금지·감점 규칙을 대폭 덜어 내고 핵심 가드만 탈락시킨다.
 // 남기는 것 — 모양(줄 수·글자 수), 베끼기, 허위 체험담(공정위), 해외 플랫폼 이름, 최근 글·후보 중복.
 // 전해 들은 말투·말투 섞임·광고투·댓글 유도 같은 표현 규칙은 탈락이 아니라 순위 감점(soft)으로만 둔다 — 톤을 풀고 센스를 살리기 위해.
-const FATAL = new Set(['POST_SHAPE_LINES', 'POST_SHAPE_LENGTH', 'AI_COPY', 'AI_PHRASE', 'FAKE_REVIEW_RISK', 'FOREIGN_PLATFORM', 'DUP_OWN', 'DUP_CANDIDATE']);
+const FATAL = new Set(['POST_SHAPE_LINES', 'POST_SHAPE_LENGTH', 'AI_COPY', 'AI_PHRASE', 'FAKE_REVIEW_RISK', 'FOREIGN_PLATFORM', 'DUP_OWN', 'DUP_CANDIDATE', 'NARRATION_CTA']);
 /**
  * 음슴체(~함·~임·~됨·~음·~짐) 끝맺음 검사 (2026-12-16): 최근 스레드 인기 글 분석에서 음슴체 도배가 부자연스러워
  * 한 글에 2줄 이상이면 경고(UMS_OVERUSE) + 순위 감점, 3줄 이상이면 더 강하게 감점한다.
@@ -833,10 +837,11 @@ function foreignHits(text, keyPoints = '') {
 
 function writerSchema(kind) {
   // 본문 후보는 장면을 먼저 정하고 쓴다 (장면 → 본문 순서로 나오게 scene 을 앞에)
+  // 2026-12-18 2차: text = 스레드·페이스북 공통 본문(편한 반말 4줄) · comment = 첫 댓글 맨 위 한 줄(반말)
   const cand = kind === 'claude'
     ? { type: 'object', additionalProperties: false, required: ['scene', 'angle', 'text', 'comment'], properties: {
-      scene: { type: 'string', description: '먼저 정한 장면: 누가·언제·어떤 불편 (한 문장)' }, angle: { type: 'string', description: '이 후보의 입장·각도 (10자 이내)' }, text: { type: 'string' },
-      comment: { type: 'string', description: '이 본문 바로 아래 첫 댓글 맨 위 한 줄 (본문의 인물·장면·물건을 이어받기)' } } }
+      scene: { type: 'string', description: '먼저 정한 장면: 누가·언제·어떤 불편 (한 문장)' }, angle: { type: 'string', description: '이 후보의 입장·각도 (10자 이내)' }, text: { type: 'string', description: '스레드·페이스북 본문 — 편한 반말 4줄(한 줄 25자 전후, 80~120자), "정보 올려 놓을게요" 없이' },
+      comment: { type: 'string', description: '본문 바로 아래 첫 댓글 맨 위 한 줄 — 편한 반말 본문에 이어지는 반말' } } }
     : { type: 'OBJECT', required: ['scene', 'angle', 'text', 'comment'], properties: { scene: { type: 'STRING' }, angle: { type: 'STRING' }, text: { type: 'STRING' }, comment: { type: 'STRING' } } };
   // 첫 댓글 첫 줄은 본문 후보마다 함께 쓴다(candidates[].comment) — 본문과 댓글이 이어지게 (2026-12-13). 예전 응답의 comment_hooks 는 읽기만 함
   if (kind === 'claude') {
@@ -885,7 +890,8 @@ function screenCandidate(text, ctx, { fit = true } = {}) {
   let t = humanize.stripCommentBait(humanize.cleanup(text));
   let shaped = null;
   if (fit && shapeIssues(t, ctx.shape).length) { t = fitShape(t, ctx.shape); shaped = 'server'; }
-  const issues = [...shapeIssues(t, ctx.shape), ...humanize.detect(t, { tone: ctx.tone, refs: ctx.copyRefs, recentFirst: ctx.recentFirst, maxLine: humanize.NARRATION_MAX_LINE }).issues]
+  const threadMaxLine = reel.SHAPE.threads.lineMax;
+  const issues = [...shapeIssues(t, ctx.shape), ...humanize.detect(t, { tone: ctx.tone, refs: ctx.copyRefs, recentFirst: ctx.recentFirst, maxLine: threadMaxLine }).issues]
     .filter((i) => !(ctx.forced && i.code === 'AI_REPEAT_FRAME')) // 사용자가 포맷을 직접 고른 경우엔 같은 틀이 의도
     .filter((i) => !(ctx.reviews && i.code === 'AI_HEARSAY' && hearsayOnlyAttributed(t))) // 리뷰를 넣은 글: "후기 보니까 ~래"는 출처가 있는 말
     .filter((i) => !(ctx.keyTerms?.length && i.code === 'AI_HEARSAY' && hearsayOnlyInKeyLines(t, ctx.keyTerms))); // 사용자가 적은 강조 포인트가 든 줄
@@ -900,15 +906,15 @@ function screenCandidate(text, ctx, { fit = true } = {}) {
   // 음슴체(~함·~임·~됨) 2줄 이상 → 참고 경고 + 순위 감점 (탈락은 아님)
   const umsCount = umsLineCount(t);
   if (umsCount >= 2) issues.push({ code: 'UMS_OVERUSE', message: `음슴체(~함·~임·~됨)로 끝나는 줄이 ${umsCount}개예요 — 살아 있는 구어체(~더라·~거든·~잖아·~더라고요·~네)로 바꿔 주세요` });
-  // 릴스 나레이션 문체 (2026-12-18): 반말로 끝나는 줄이 2개 이상이면 참고 경고 / 너무 짧은 압축 본문도 알림
-  issues.push(...reel.narrationIssues(t));
-  issues.push(...reel.shortCompact(t));
-  // 모양 참고 경고 (탈락 아님): 3~4줄·한 줄 65자 안이 이 문체의 호흡이다
+  // 스레드 문체 (2026-12-18 2차): 편한 반말이어야 한다 — 존댓말 줄 경고 / "정보 올려 놓을게요" 쓰면 탈락 / 너무 짧은 본문도 알림
+  issues.push(...reel.narrationIssues(t, { platform: 'threads' }));
+  issues.push(...reel.ctaIssues(t, { platform: 'threads' }));
+  issues.push(...reel.shortCompact(t, { platform: 'threads' }));
+  // 모양 참고 경고 (탈락 아님): 3~5줄(기본 4줄)·한 줄 25자 전후(최대 32자)가 이 문체의 호흡이다
   {
     const ls = bodyLines(t);
-    if (ls.length < MIN_LINES || ls.length > MAX_LINES) issues.push({ code: 'LINES_PREF', message: `릴스 나레이션 압축은 3~4줄이에요(지금 ${ls.length}줄)` });
-    const longest = Math.max(0, ...ls.map((l) => [...l].length));
-    if (longest > humanize.NARRATION_MAX_LINE) issues.push({ code: 'LINE_LONG', message: `한 줄이 길어요(${longest}자) — ${humanize.NARRATION_MAX_LINE}자 안에서 한 호흡으로 끊어 주세요` });
+    if (ls.length < MIN_LINES || ls.length > MAX_LINES) issues.push({ code: 'LINES_PREF', message: `스레드 본문은 3~5줄(기본 4줄)이에요(지금 ${ls.length}줄)` });
+    for (const it of reel.lineLengthIssues(t, { platform: 'threads' })) issues.push({ code: 'LINE_LONG', message: it.message });
   }
   if (ctx.closing) {
     // 마지막 줄 후킹 (2026-12-14): 감상·설명으로 끝나거나 최근 글과 같은 끝말이면 참고 경고 + 순위만 (바로 빼지는 않음)
@@ -995,7 +1001,7 @@ function polishSchema(kind) {
 }
 async function polish(ownerId, provider, { cands, shape, tone, actuallyUsed, reviews, story = false, closing = false, keyPoints = '', keyWords = [], mustKey = false, prevBodies = [], freshIdx = [], autoPersona = false }) {
   const prompt = [
-    `아래 Threads 쇼핑 글 후보를 소리 내 읽듯 하나씩 읽고, 사람이 쓴 것처럼 어색한 곳만 고쳐 주세요. 새로 쓰지 말고 상황·내용·입장은 그대로 두세요. 줄 나눔은 3~4줄·한 줄 65자 안으로만 맞추고 그 밖엔 그대로 두세요.${freshIdx.length ? ' 단, 직전 초안과 겹치는 후보(아래 [다시 만들기])는 상황·첫 줄·끝맺음을 완전히 새로 써도 됩니다.' : ''}`,
+    `아래 Threads 쇼핑 글 후보를 소리 내 읽듯 하나씩 읽고, 사람이 쓴 것처럼 어색한 곳만 고쳐 주세요. 새로 쓰지 말고 상황·내용·입장은 그대로 두세요. Threads·페이스북 본문은 편한 반말 3~5줄(기본 4줄)·한 줄 25자 전후로만 맞추고 그 밖엔 그대로 두세요.${freshIdx.length ? ' 단, 직전 초안과 겹치는 후보(아래 [다시 만들기])는 상황·첫 줄·끝맺음을 완전히 새로 써도 됩니다.' : ''}`,
     '',
     '[고칠 것]',
     ...(prevBodies.length && freshIdx.length ? [`- [다시 만들기 — 겹친 후보 새로 쓰기] ${freshIdx.map((i) => `${i + 1}번`).join(', ')} 후보는 방금 만든 초안과 겹쳐요. 이 후보만은 장면·인물·첫 줄·끝맺음을 직전과 완전히 다르게 새로 쓰기(표현만 바꾸지 말 것). 직전 첫 줄·끝맺음: ${prevBodies.slice(0, 4).map((b) => `"${bodyLines(b)[0] || ''}" / "${hooks.closingLine(b)}"`).join(' · ')}`] : []),
@@ -1008,8 +1014,8 @@ async function polish(ownerId, provider, { cands, shape, tone, actuallyUsed, rev
     '- 도우인·샤오홍슈·타오바오·웨이보·티몰·핀둬둬 같은 해외 플랫폼 이름은 본문과 첫 댓글에 절대 쓰지 말고 빼기',
     '- 확인된 특징(원문·리뷰·상품명)에 없는 작동 원리·구조·수치·효과를 추측해 단정한 곳(예: 커피머신이 "밑에서 커피가 올라온다"는 식의 확인 안 된 작동 묘사) → 그 묘사를 빼고 장면·반응만 남기기(확실하지 않으면 아예 쓰지 않기)',
     '- 전해 들은 말투("~있대요"·"~하대요"·"~다더라"·"~래") → 직접 보고 말하듯("~보니까"·"~더라"·"~더라고"·"보자마자")',
-    ...(autoPersona ? ['- AI 완전자동 후보는 릴스 나레이션 문체(하십시오체 ~습니다·~됩니다 + 해요체 ~잖아요·~거죠·~더라고요)를 그대로 유지하고 반말로 바꾸지 말 것. 첫 댓글도 본문과 같은 존댓말로'] : []),
-    '- 첫 줄의 반전·해방 훅과 마지막 줄의 "정보 올려 놓을게요"는 그대로 살리기. 첫 줄을 인사·배경 설명·상품 소개로 바꾸지 않기',
+    ...(autoPersona ? ['- AI 완전자동 후보의 Threads 본문은 편한 반말(~더라·~거든·~잖아·~야·~네)을 그대로 유지하고 존댓말로 바꾸지 말 것. 첫 댓글도 본문과 같은 반말로'] : []),
+    '- 첫 줄의 반전·해방 훅은 그대로 살리기. 첫 줄을 인사·배경 설명·상품 소개로 바꾸지 않기. Threads·페이스북 본문은 편한 반말, "정보 올려 놓을게요" 없이 끝내기',
     '- 지인 집 방문담·인물 썰로 바꾸지 말기 — 이 글은 영상을 보며 설명하는 릴스 나레이션이고, 확인된 기능·상황 얘기로 끝까지 가기',
     '- 밋밋한 설명조·모범생 말투("~아쉽더라고요"·"~좋더라고요"·"~고민돼요") → 영상을 보며 말하듯 생생하게("~할 필요가 없어졌습니다"·"~하니 훨씬 편하더라고요"). 사실 안에서 구체적으로',
     '- 첫 줄이 사건만 중계하고 끝나면(반전·해방이 없이) → 같은 상황은 그대로 두고 "와 이거 ○○ 하나 바꿨을 뿐인데 ~"처럼 무엇이 없어졌는지 한 줄에 담기',
@@ -1088,7 +1094,7 @@ function topUpFeedback({ round = 2, need = 2, passing = [], all = [] } = {}) {
   const reasons = [...new Set(all.flatMap((c) => [
     c.fail ? `심사 탈락: ${c.fail}` : null,
     ...(c.fatal || []).map((i) => `검사 탈락: ${i.message}`),
-    ...(c.soft || []).filter((i) => ['AI_HEARSAY', 'FAKE_REVIEW_RISK', 'CLOSING_WEAK', 'LINE_LONG', 'UMS_OVERUSE', 'NARROW_TARGET'].includes(i.code)).map((i) => `주의: ${i.message}`),
+    ...(c.soft || []).filter((i) => ['AI_HEARSAY', 'FAKE_REVIEW_RISK', 'CLOSING_WEAK', 'LINE_LONG', 'UMS_OVERUSE', 'NARROW_TARGET', 'NARRATION_TONE', 'NARRATION_LINE_LEN'].includes(i.code)).map((i) => `주의: ${i.message}`),
   ].filter(Boolean)))].slice(0, 5);
   const passAngles = [...new Set(passing.map((c) => c.angle).filter(Boolean))];
   const usedAngles = [...new Set(all.map((c) => c.angle).filter(Boolean))];
@@ -1100,7 +1106,8 @@ function topUpFeedback({ round = 2, need = 2, passing = [], all = [] } = {}) {
     fresh.length && passAngles.length ? `- 이번엔 아직 없는 각도로: ${fresh.join('·')}` : '',
     '- 확인된 특징·리뷰·상품명에 없는 작동 원리·구조·수치·효과는 쓰지 않기(확실하지 않으면 그 묘사를 빼고 장면·반응만).',
     '- 첫 줄은 어그로(편견 깨짐·억울·손해·반전·질투)를 살리고, 마지막 줄은 갖고 싶어지는 한마디로.',
-    '- 첫 댓글(comment)도 본문과 같은 문체로, 전해 들은 말투 없이.',
+    '- 첫 댓글(comment)도 편한 반말 본문과 같은 반말로, 전해 들은 말투 없이.',
+    '- 본문은 편한 반말 4줄(한 줄 25자 전후, 80~120자), "정보 올려 놓을게요" 없이.',
   ].filter(Boolean).concat(['']);
 }
 
@@ -1129,31 +1136,31 @@ function judgeSchema(kind) {
  * 경험 조작·확인 안 된 효능·가격 단정은 점수와 상관없이 탈락(fail). 점수 합계는 서버가 낸다.
  */
 async function judge(ownerId, provider, { posts, comments, facts, tone, actuallyUsed, insight }) {
-  const good = [reel.COMPACT_EXAMPLE];
+  const good = reel.THREADS_EXAMPLE;
   const prompt = [
-    '아래는 한 상품을 소개하는 쇼핑 글 후보와 첫 댓글 첫 줄 후보예요. 인스타그램 릴스 나레이션처럼, 영상을 보며 제품을 옆에서 설명해 주는 말이라고 생각하고 엄격하게 채점하세요. 무난한 글은 70점대예요. 90점 이상은 그 사람이 실제로 영상을 보며 말하는 것처럼 자연스럽고 첫 줄에서 멈추게 되는 글에만 주세요.',
+    '아래는 한 상품을 소개하는 쇼핑 글 후보(스레드·페이스북에 같은 본문으로 올라가는 글)와 첫 댓글 첫 줄 후보예요. 지금까지의 인스타그램 릴스 나레이션 기조를 편한 반말로 쓴 글이라고 생각하고 엄격하게 채점하세요. 무난한 글은 70점대예요. 90점 이상은 그 사람이 실제로 영상을 보며 말하는 것처럼 자연스럽고 첫 줄에서 멈추게 되는 글에만 주세요.',
     `[상품] ${facts.name}`,
     `[확인된 특징] ${facts.features || '(상품명 범위만)'}`,
     facts.unverified ? `[확인 안 된 특징 — 이걸 확인된 것처럼 단정하면 fail] ${facts.unverified}` : '',
     facts.reviews ? `[쿠팡 베스트 리뷰 요지 — 본문은 이 리뷰를 기초로 써야 해요. 리뷰와 상관없는 내용 위주면 상품 연관성 감점. "후기 보니까 ~래요"처럼 리뷰를 출처로 전한 구매자 경험은 지어낸 경험이 아니에요] ${facts.reviews}` : '',
     facts.keyPoints ? `[사용자가 직접 적은 강조 포인트 — 본문에 이 말의 핵심 표현${facts.keyWords.length ? `(${facts.keyWords.join('·')})` : ''}이 드러나야 해요. 빠졌거나 다른 이야기면 relevance 5점 이하, note 에 "강조 포인트 빠짐". 이 말이 든 줄의 전해 들은 투("~다는"·"~대")는 사용자가 쓴 말이라 감점·탈락 사유가 아니에요] ${facts.keyPoints}` : '',
-    `[문체 — 이 글은 릴스 나레이션 구어체 존댓말이다] 하십시오체(~없어졌습니다·~됩니다)를 뼈대로 해요체(~잖아요·~거죠·~더라고요)를 섞은 말투가 정상이다. 반말(~더라·~거든·~야)로 끝나는 글이나, 설명서 말투("~사용할 수 있어요"·"~만들어 주는 제품이에요")는 문체를 못 지킨 것으로 본다.${tone && tone !== 'AI 자동' ? ` (사용자가 고른 말투: ${tone} — 이 말투의 결은 살리되 위 릴스 나레이션 구조를 따른다)` : ''}`,
+    `[문체 — 이 글은 편한 반말 릴스 나레이션이다(스레드·페이스북 공통 본문)] 지금까지의 릴스 나레이션 기조(작은 변화→반전 훅, 상황 공감, 핵심 작동, 가격대·구성 마무리)를 편한 반말(~더라·~거든·~잖아·~야·~네)로 쓴 4줄·한 줄 25자 전후(80~120자)의 글이 정상이다. 존댓말(~습니다·~잖아요·~더라고요)이 섞이거나 음슴체·설명서 말투("~사용할 수 있어요"·"~만들어 주는 제품이에요")면 문체를 못 지킨 것이다. "정보 올려 놓을게요"는 쓰지 않는다(인스타그램에만 쓰는 문구).${tone && tone !== 'AI 자동' ? ` (사용자가 고른 말투: ${tone} — 이번 글은 위 편한 반말 기준을 따른다)` : ''}`,
     `[작성자 실사용] ${actuallyUsed ? '써 봄(작성자가 실제로 써 봤다고 체크함 — 1인칭 사용 경험은 정상이고 탈락 사유가 아님)' : '써 보지 않음(사서 써 본 경험을 지어내면 탈락. 제품 기능·상황에 대한 나레이션은 정상)'}`,
     insight?.summary ? `[요즘 반응 좋은 글의 공통점] ${insight.summary}` : '',
-    `[이 문체의 기준 예 — 같은 문체를 3줄로 압축한 것. 말투·호흡·구성 비교용] "${good[0].replace(/\n/g, ' ⏎ ')}"`,
+    `[이 문체의 기준 예 — 편한 반말 4줄] "${good.replace(/\n/g, ' ⏎ ')}"`,
     '',
     '[본문 채점 기준]',
-    `- natural (0~${RUBRIC.natural}): 영상을 보며 옆에서 설명해 주는 사람처럼 자연스러운가. 하십시오체와 해요체가 어색하지 않게 섞였는가(한 글 안에서 이 두 말투를 섞는 게 이 문체다), 반말로 끝나거나 상품 설명서 말을 그대로 끼워 넣거나 AI 상투어·번역투로 읽히면 20점 이하. 어미·말버릇·줄 길이는 개성으로 보고 깎지 않는다.`,
+    `- natural (0~${RUBRIC.natural}): 영상을 보며 옆에서 설명해 주는 사람처럼 자연스러운가. 편한 반말(~더라·~거든·~잖아·~야·~네)로 자연스러운가(존댓말이 섞이거나 음슴체가 도배되면 20점 이하), 상품 설명서 말을 그대로 끼워 넣거나 AI 상투어·번역투로 읽히면 20점 이하. 어미·말버릇·줄 길이는 개성으로 보고 깎지 않는다.`,
     '- 타겟 가드: 기숙사·원룸·자취·신혼·육아·엄마·아빠·남편·아내·20대~60대·직장인·학생·남자·여자 같은 작성자 특징·타겟 단어로 특정 사람만의 이야기가 되면 natural 20점 이하(사용자가 강조 포인트에 적은 말은 예외).',
-    `- hook (0~${RUBRIC.hook}): 첫 줄만 읽고도 멈추는가. "와 이거 ○○ 하나 바꿨을 뿐인데 ~할 필요가 없어졌습니다"처럼 작은 변화 → 반전·해방이 한 줄에 담겼는가. 인사·배경 설명·제품 이름 나열로 시작하거나, 밋밋한 설명조("~아쉽더라고요"·"~좋더라고요")면 hook 10점 이하.`,
+    `- hook (0~${RUBRIC.hook}): 첫 줄만 읽고도 멈추는가. "와 이거 ○○ 하나 바꿨을 뿐인데 ~할 필요가 없어졌어"처럼 작은 변화 → 반전·해방이 한 줄에 담겼는가. 인사·배경 설명·제품 이름 나열로 시작하거나, 밋밋한 설명조("~아쉽더라고요"·"~좋더라고요")면 hook 10점 이하.`,
     `- relevance (0~${RUBRIC.relevance}): 이 상품의 확인된 특징·쓰는 상황과 정확히 맞는가.`,
-    `- click (0~${RUBRIC.click}): 끝까지 읽고 이 물건을 더 알아보고 싶어지는가, 마지막 줄이 "가격도 ~원대입니다 정보 올려 놓을게요"처럼 정보를 약속하며 끝나는가(없거나 어색하면 click 8점 이하).`,
+    `- click (0~${RUBRIC.click}): 끝까지 읽고 이 물건을 더 알아보고 싶어지는가, 마지막 줄이 가격대·구성·실속이나 가벼운 여운으로 끝나는가(어색하면 click 8점 이하). "정보 올려 놓을게요" 같은 안내 문구가 있으면 click 8점 이하.`,
     `- fresh (0~${RUBRIC.fresh}): 흔한 쇼핑 글·다른 후보와 다른 상황과 표현인가.`,
     `- trend (0~${RUBRIC.trend}): 요즘 반응 좋은 릴스 나레이션의 말투·전개와 맞는가.`,
-    `- fail: 아래 중 하나일 때만 이유를 짧게, 아니면 빈 문자열 — ${actuallyUsed ? '' : '써 보지 않았는데 사서 써 본 경험을 지어냄("샀는데"·"써보니"·"며칠 써 보니"·"우리 집에 두고 쓰니"), '}확인된 특징에 없는 작동 원리·구조·수치·효과를 지어낸 단정·확인되지 않은 효능·가격 단정, 확인된 특징과 다른 내용, 근거 없는 화제성(특정 사람들이 실제로 쓴다·난리 났다)·판매처 단정. 그 밖의 표현·말투·문장 길이는 fail 사유가 아니에요.`,
+    `- fail: 아래 중 하나일 때만 이유를 짧게, 아니면 빈 문자열 — ${actuallyUsed ? '' : '써 보지 않았는데 사서 써 본 경험을 지어냄("샀는데"·"써보니"·"며칠 써 보니"·"우리 집에 두고 쓰니"), '}확인된 특징에 없는 작동 원리·구조·수치·효과를 지어낸 단정·확인되지 않은 효능·가격 단정, 확인된 특징과 다른 내용, 근거 없는 화제성(특정 사람들이 실제로 쓴다·난리 났다)·판매처 단정, 본문에 존댓말이 남거나 "정보 올려 놓을게요"가 들어감. 그 밖의 표현·문장 길이는 fail 사유가 아니에요.`,
     '- note: 가장 아쉬운 점 20자 이내',
     '',
-    `[첫 댓글 첫 줄 채점] score 0~100: 본문을 읽은 사람이 아래 링크를 눌러 보고 싶어지는가 + 자연스러움 + 정확함. 짝이 되는 본문(괄호 안 번호)의 상황·제품을 이어받아 한 글처럼 읽히면 높게, 본문과 따로 놀거나 다른 이야기를 새로 꺼내면 60점 이하. "그 ○○ 여기 있어(요)"처럼 물건만 가리키는 밋밋한 안내문은 55점 이하, 본문의 상황·가격·기능을 이어받아 링크를 안 눌러 보고는 못 배기게 만든 줄은 85~100점. 짝이 되는 본문과 말투가 다르면(본문은 존댓말인데 댓글이 반말) 반드시 fail 에 "본문과 댓글 말투 불일치"를 적고 score 40점 이하, 도우인·샤오홍슈·타오바오·웨이보·티몰·핀둬둬 같은 해외 플랫폼 이름을 쓰면 40점 이하(사용자가 강조 포인트에 직접 적은 말은 예외). 본문에 없는 상황·수치를 지어내면 fail 에 "본문에 없는 내용"을 적어 반드시 탈락시키세요. fail 은 위와 같은 기준${actuallyUsed ? '' : '(안 써 본 글인데 사서 썼거나 써 봤다("샀는데"·"써 보니")고 하면 fail)'}.`,
+    `[첫 댓글 첫 줄 채점] score 0~100: 본문을 읽은 사람이 아래 링크를 눌러 보고 싶어지는가 + 자연스러움 + 정확함. 짝이 되는 본문(괄호 안 번호)의 상황·제품을 이어받아 한 글처럼 읽히면 높게, 본문과 따로 놀거나 다른 이야기를 새로 꺼내면 60점 이하. "그 ○○ 여기 있어(요)"처럼 물건만 가리키는 밋밋한 안내문은 55점 이하, 본문의 상황·가격·기능을 이어받아 링크를 안 눌러 보고는 못 배기게 만든 줄은 85~100점. 짝이 되는 본문과 말투가 다르면(본문은 편한 반말인데 댓글이 존댓말) 반드시 fail 에 "본문과 댓글 말투 불일치"를 적고 score 40점 이하, 도우인·샤오홍슈·타오바오·웨이보·티몰·핀둬둬 같은 해외 플랫폼 이름을 쓰면 40점 이하(사용자가 강조 포인트에 직접 적은 말은 예외). 본문에 없는 상황·수치를 지어내면 fail 에 "본문에 없는 내용"을 적어 반드시 탈락시키세요. fail 은 위와 같은 기준${actuallyUsed ? '' : '(안 써 본 글인데 사서 썼거나 써 봤다("샀는데"·"써 보니")고 하면 fail)'}.`,
     '',
     '[본문 후보] (⏎ = 줄바꿈)',
     ...posts.map((c, i) => `${i + 1}) ${c.text.replace(/\n/g, ' ⏎ ')}`),
@@ -1309,7 +1316,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   ] : [];
   // 후보 작성 지시문 (count = 이번 라운드에서 쓸 후보 수, feedback = 보충 라운드에서 넘기는 탈락 사유)
   const buildPrompt = ({ count = CANDIDATES, feedback = [] } = {}) => [
-    `Threads 쇼핑 게시물 본문 ${count}개를 한국어로 써 주세요. 인스타그램 릴스 나레이션처럼, 영상을 보며 제품을 옆에서 설명해 주듯 말하는 글이요. 스레드·페이스북에 올라가니까 같은 문체를 3~4줄로 압축합니다.`,
+    `Threads 쇼핑 게시물 본문 ${count}개를 한국어로 써 주세요. 지금까지의 인스타그램 릴스 나레이션 기조(영상을 보며 제품을 옆에서 설명하듯 말하는 글)는 그대로 두고, 편한 반말 4줄(한 줄 25자 전후, 80~120자)로, "정보 올려 놓을게요" 없이 씁니다. 이 본문은 스레드와 페이스북에 같은 글로 올라가요.`,
     '',
     `[상품] ${f.name}`,
     keyPoints ? `[사용자 요청 — ${count}개 후보 모두 반드시 반영] "${keyPoints}"` : '',
@@ -1323,11 +1330,11 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
     ...linkPrompt(p),
     creative ? `[같이 올라가는 이미지] ${creative.scene_ko || creative.scene} — 본문이 이 장면과 어긋나지 않게` : '',
     '',
-    ...reel.toneBlock({ compact: true }),
+    ...reel.toneBlock({ platform: 'threads' }),
     '',
-    ...reel.exampleBlock({ compact: true }),
+    ...reel.exampleBlock({ platform: 'threads' }),
     '',
-    ...reel.COMPACT_PLAN,
+    ...reel.THREADS_PLAN,
     '',
     ...pp.lines, // 화자·말투: 릴스 나레이션 문체(캐릭터 설정이면 저장한 말투를 위 문체 위에)
     actually_used ? '[작성자가 실제로 써 봤어요] 겪은 일을 1인칭으로 써도 돼요(기간·횟수는 사용자가 적은 것만). 그래도 릴스 나레션 문체와 줄 수는 그대로.' : '',
@@ -1348,15 +1355,14 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
     ...feedback, // 보충 라운드: 앞 후보의 탈락 사유·피해야 할 소구
     ...reel.GUARD,
     '',
-    '[첫 댓글 맨 위 한 줄 — 후보마다 comment] 첫 댓글 맨 위 한 줄은 본문 나레이션을 이어받아, 링크를 안 눌러 보고는 못 배기게 써요(링크·[광고]는 서버가 붙임).',
-    '- 본문 마지막 줄이 "정보 올려 놓을게요"로 끝나면, 그 댓글 줄이 그 정보라는 걸 알려 주듯 한 줄로.',
-    '- 본문의 상황·작동·가격을 그대로 이어받고 새 이야기·새 인물은 만들지 않기. 예) "이 가격이면 안 사는 게 이상하죠" · "저도 보자마자 찜해 둔 거예요" · "배터리 걱정 없어지는 게 제일 크더라고요" — 문장은 가져오지 말고 결만.',
-    '- 본문과 같은 존댓말(해요체)로. 25자 안팎, 이모지·해시태그 없이. 반말("~더라"·"~잖아")로 끝내지 않기.',
+    '[첫 댓글 맨 위 한 줄 — 후보마다 comment] 첫 댓글 맨 위 한 줄은 편한 반말 본문 나레이션을 이어받아, 링크를 안 눌러 보고는 못 배기게 써요(링크·[광고]는 서버가 붙임).',
+    '- 본문의 상황·작동·가격을 그대로 이어받고 새 이야기·새 인물은 만들지 않기. 예) "이 가격이면 안 사는 게 이상하지" · "보자마자 찜해 둔 거야" — 문장은 가져오지 말고 결만.',
+    '- 편한 반말(~더라·~잖아·~야·~네)로. 25자 안팎, 이모지·해시태그 없이. 존댓말로 끝내지 않기.',
     `- 본문과 똑같은 문장·표현을 반복하지 않기. ${actually_used ? '' : '내가 사서 써 봤다("샀는데"·"써 보니")고는 쓰지 않기(공정위).'}`,
     '',
-    `[출력] candidates(scene·angle·text·comment — 소구와 장면을 먼저 정하고 그 장면으로 본문, 그 본문에 이어지는 첫 댓글 한 줄) · topic(10자 이내)`,
+    `[출력] candidates(scene·angle·text·comment — 소구와 장면을 먼저 정하고 그 장면으로 본문(편한 반말 4줄), 그 본문에 이어지는 첫 댓글 한 줄) · topic(10자 이내)`,
   ].filter((x) => x !== null && x !== undefined && x !== false).filter((x, i, arr) => !(x === '' && arr[i - 1] === '')).join('\n');
-  const system = '당신은 Threads·인스타그램 릴스·쇼핑 숏폼의 나레이션을 쓰는 사람입니다. 영상을 보는 사람에게 제품을 옆에서 설명해 주듯, 존댓말 구어체로 담백하게 씁니다. 공정거래위원회 추천·보증 심사지침을 지키고 확인된 사실만 씁니다.';
+  const system = '당신은 Threads·인스타그램 릴스·쇼핑 숏폼의 나레이션을 쓰는 사람입니다. 영상을 보는 사람에게 제품을 옆에서 설명해 주듯, 편한 반말로 담백하게 씁니다. 공정거래위원회 추천·보증 심사지침을 지키고 확인된 사실만 씁니다.';
 
   const costs = [];
   const spent = () => costs.reduce((x, c) => x + (c.cost.krw || 0), 0);
@@ -1541,7 +1547,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   // 다시 만들기에서 직전 초안과 겹치는 후보는 rank 가 이미 뒤로 미룬다
   const chosen = best[0] || ok[0] || fallbackPick;
   const cleaned = chosen.text;
-  const aiIssues = chosen.issues.filter((i) => !['LINES_PREF', 'LINE_LONG', 'CLOSING_WEAK', 'CLOSING_REPEAT', 'KEYPOINT_MISSING', 'PREV_DRAFT_OVERLAP', 'NARROW_TARGET', 'UMS_OVERUSE', 'NARRATION_SHORT'].includes(i.code)); // 줄 수·줄 길이·마지막 줄·강조 포인트·직전 초안 겹침·보편적 공감·음슴체 과다·짧은 압축은 보기 좋게 하는 참고 안내(AI 느낌 검사와 별개)
+  const aiIssues = chosen.issues.filter((i) => !['LINES_PREF', 'LINE_LONG', 'CLOSING_WEAK', 'CLOSING_REPEAT', 'KEYPOINT_MISSING', 'PREV_DRAFT_OVERLAP', 'NARROW_TARGET', 'UMS_OVERUSE', 'NARRATION_SHORT', 'NARRATION_TONE', 'NARRATION_LINE_LEN'].includes(i.code)); // 줄 수·줄 길이·마지막 줄·강조 포인트·직전 초안 겹침·보편적 공감·음슴체 과다·짧은 압축·반말/존댓말 참고 안내는 보기 좋게 하는 참고 안내(AI 느낌 검사와 별개)
   const check = { ok: !aiIssues.length, issues: aiIssues };
   // 화면 후보: 최고점 → 첫 줄 유형이 다른 통과 후보 → 남은 통과 후보 → (본문만 통과한 후보로 3개를 채움)
   // 탈락(검사·심사 fail)한 후보로는 채우지 않는다. 예산 소진 등으로 3개가 안 되면 그만큼만 보여 준다.
@@ -1579,7 +1585,8 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   const tpl = Number(comment_template) || per.comment_template || 1;
   // 짝 댓글이 없으면 상품 소개 줄로 (parts 가 비면 buildComment 가 직전 초안의 예전 첫 줄을 되살리므로 여기서 직접 채움)
   const commentParts = normalizeCommentParts({ hook: bestHook?.text || '', uses: [], register }) || { ...fallbackCommentParts(p), register };
-  const d = assemble({ post: cleaned, comment: buildComment(p, tpl, commentParts), link: aff.shorten_url, hasAi, pub, commentHasLink: true });
+  const threadComment = buildComment(p, tpl, commentParts);
+  const d = assemble({ post: cleaned, comment: threadComment, link: aff.shorten_url, hasAi, pub, commentHasLink: true });
   const v = validateDraft({ ...d, actually_used, link_url: aff.shorten_url, hasAiMedia: hasAi, reviews: !!bestReviews, key_points: keyPoints });
   // 첫 댓글 첫 줄 후보 목록: 본문 후보의 짝 + 기준(검사·심사)을 통과한 줄만 (2026-12-17 사용자 요청 — 검사 경고·탈락 댓글은 보이지 않게)
   const commentOptions = hooksAll.filter((h) => h.text).map((h) => ({ text: h.text, angle: h.angle || null, score: h.score ?? null, ok: h.ok && !h.fail, cand_idx: h.post != null ? showList.findIndex((c) => all.indexOf(c) === h.post) : -1 }))
@@ -1634,7 +1641,8 @@ function pickCandidate(ownerId, productId, index) {
   const v = validateDraft({ post_text: out.post_text, comment_text: out.comment_text, actually_used: !!d.actually_used, link_url: aff.shorten_url, hasAiMedia: hasAi, reviews: d.basis === 'reviews', key_points: d.key_points || '' });
   feedback.record(ownerId, productId, 'pick', { before, after: c.text, score: c.score });
   const options = Array.isArray(d.comment_hook_options) ? d.comment_hook_options.map((o) => ({ ...o, paired: o.cand_idx === Number(index) })).sort((x, y) => (y.paired - x.paired)) : d.comment_hook_options;
-  const draft = { ...d, post_text: out.post_text, ...(swap ? { comment_text: out.comment_text, comment_parts: normalizeCommentParts(parts) } : {}), comment_hook_options: options, generated_text: c.text, chosen_index: Number(index), shape: { ...(d.shape || postShape(pub)), fixed_by: null }, validation: v,
+  const draft = { ...d, post_text: out.post_text, ...(swap ? { comment_text: out.comment_text, comment_parts: normalizeCommentParts(parts) } : {}),
+    comment_hook_options: options, generated_text: c.text, chosen_index: Number(index), shape: { ...(d.shape || postShape(pub)), fixed_by: null }, validation: v,
     quality: d.quality ? { ...d.quality, score: c.score ?? null, passed: c.score != null ? c.score >= (d.quality.threshold || PASS_SCORE) && c.ok : d.quality.passed } : d.quality };
   products.patch(ownerId, productId, { draft });
   return draft;

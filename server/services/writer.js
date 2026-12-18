@@ -818,13 +818,15 @@ const RUBRIC = { hook: 20, natural: 35, relevance: 15, click: 15, fresh: 10, tre
 // 2026-12-17 사용자 지시: 자잘한 금지·감점 규칙을 대폭 덜어 내고 핵심 가드만 탈락시킨다.
 // 남기는 것 — 모양(줄 수·글자 수), 베끼기, 허위 체험담(공정위), 해외 플랫폼 이름, 최근 글·후보 중복.
 // 전해 들은 말투·말투 섞임·광고투·댓글 유도 같은 표현 규칙은 탈락이 아니라 순위 감점(soft)으로만 둔다 — 톤을 풀고 센스를 살리기 위해.
-// 2026-12-18 3차: 하드 가드(탈락) — 공정위 위반(허위 구매·실사용 단정), 확인되지 않은 작동 원리·수치·효능 단정, 해외 플랫폼 이름,
-// 타겟·작성자 특징 단어, 예시 베끼기, 본문 모양 미달(서버가 fitShape 로 맞출 수 있는 것은 복구), 최근 글·후보 중복, 스레드 본문의 정보 안내 문구.
-// 심사 점수와 스타일 감점(fail 이라도 말투·문체 문제)은 화면 후보를 거르지 않고 순위를 매기는 참고 신호로만 쓴다.
-const FATAL = new Set(['POST_SHAPE_LINES', 'POST_SHAPE_LENGTH', 'AI_COPY', 'AI_PHRASE', 'FAKE_REVIEW_RISK', 'FOREIGN_PLATFORM', 'NARROW_TARGET', 'DUP_OWN', 'DUP_CANDIDATE', 'NARRATION_CTA']);
-/** 심사 fail 사유 중 말투·문체·표현 같은 스타일 문제(점수·순위 신호로만). 나머지 fail 은 사실·공정위 하드 탈락으로 본다. */
-const SOFT_FAIL_RE = /존댓말|반말|말투|문체|음슴체|어미|말버릇|정보\s*올려|안내\s*문구|어색/;
-const isHardFail = (fail) => !!String(fail || '').trim() && !SOFT_FAIL_RE.test(String(fail));
+// 2026-12-18 4차: 심사 fail 은 원칙적으로 순위·점수 신호(soft)로만 쓰고, 명백히 사실·공정위 위반인 경우에만 하드 탈락(HARD_FAIL_RE)으로 남긴다.
+// 서버 하드 가드(탈락) — 공정위 위반(허위 구매·실사용 단정), 확인되지 않은 작동 원리·수치·효능 단정, 해외 플랫폼 이름,
+// 예시 베끼기, 본문 모양 미달(서버가 fitShape 로 맞출 수 있는 것은 복구), 최근 글·후보 중복, 스레드 본문의 정보 안내 문구.
+// 작성자 특징·타겟 단어(NARROW_TARGET)는 4차에서 하드 탈락에서 빼고 참고 경고 + 순위 감점(soft)으로 되돌렸다(공정위·사실 위반이 아님).
+// 심사 점수와 품질·문체 fail(첫 줄 약함·마무리·가격 없음·어색·존댓말 등)은 화면 후보를 거르지 않고 순위를 매기는 참고 신호로만 쓴다.
+const FATAL = new Set(['POST_SHAPE_LINES', 'POST_SHAPE_LENGTH', 'AI_COPY', 'AI_PHRASE', 'FAKE_REVIEW_RISK', 'FOREIGN_PLATFORM', 'DUP_OWN', 'DUP_CANDIDATE', 'NARRATION_CTA']);
+/** 심사 fail 중 명백한 사실·공정위 위반(화이트리스트 → 블랙리스트). 나머지 fail 은 순위·점수 신호(soft)로만 쓴다. */
+const HARD_FAIL_RE = /공정위|허위|지어낸|조작|사용해\s*본|실사용|써\s*본|써\s*보니|샀는데|확인\s*되지\s*않|미확인|근거\s*없|사실과\s*다른|특징과\s*다른|작동\s*원리|효능|과장|단정|가격\s*조작|화제성/;
+const isHardFail = (fail) => !!String(fail || '').trim() && HARD_FAIL_RE.test(String(fail));
 /**
  * 음슴체(~함·~임·~됨·~음·~짐) 끝맺음 검사 (2026-12-16): 최근 스레드 인기 글 분석에서 음슴체 도배가 부자연스러워
  * 한 글에 2줄 이상이면 경고(UMS_OVERUSE) + 순위 감점, 3줄 이상이면 더 강하게 감점한다.
@@ -1167,7 +1169,7 @@ async function judge(ownerId, provider, { posts, comments, facts, tone, actually
     `- click (0~${RUBRIC.click}): 끝까지 읽고 이 물건을 더 알아보고 싶어지는가, 마지막 줄이 가격대·구성·실속이나 가벼운 여운으로 끝나는가(어색하면 click 8점 이하). "정보 올려 놓을게요" 같은 안내 문구가 있으면 click 8점 이하.`,
     `- fresh (0~${RUBRIC.fresh}): 흔한 쇼핑 글·다른 후보와 다른 상황과 표현인가.`,
     `- trend (0~${RUBRIC.trend}): 요즘 반응 좋은 릴스 나레이션의 말투·전개와 맞는가.`,
-    `- fail: 아래 중 하나일 때만 이유를 짧게, 아니면 빈 문자열 — ${actuallyUsed ? '' : '써 보지 않았는데 사서 써 본 경험을 지어냄("샀는데"·"써보니"·"며칠 써 보니"·"우리 집에 두고 쓰니"), '}확인된 특징에 없는 작동 원리·구조·수치·효과를 지어낸 단정·확인되지 않은 효능·가격 단정, 확인된 특징과 다른 내용, 근거 없는 화제성(특정 사람들이 실제로 쓴다·난리 났다)·판매처 단정, 본문에 존댓말이 남거나 "정보 올려 놓을게요"가 들어감. 그 밖의 표현·문장 길이는 fail 사유가 아니에요.`,
+    `- fail: 아래 중 하나일 때만 이유를 짧게, 아니면 빈 문자열 — ${actuallyUsed ? '' : '써 보지 않았는데 사서 써 본 경험을 지어냄("샀는데"·"써보니"·"며칠 써 보니"·"우리 집에 두고 쓰니"), '}확인된 특징에 없는 작동 원리·구조·수치·효과를 지어낸 단정·확인되지 않은 효능·가격 단정, 확인된 특징과 다른 내용, 근거 없는 화제성(특정 사람들이 실제로 쓴다·난리 났다)·판매처 단정. 첫 줄이 약함·마무리에 실속 없음·가격 언급 없음·존댓말·"정보 올려 놓을게요"·어색함 같은 품질·문체 문제는 fail 이 아니라 점수와 note 에만 적어요. 그 밖의 표현·문장 길이도 fail 사유가 아니에요.`,
     '- note: 가장 아쉬운 점 20자 이내',
     '',
     `[첫 댓글 첫 줄 채점] score 0~100: 본문을 읽은 사람이 아래 링크를 눌러 보고 싶어지는가 + 자연스러움 + 정확함. 짝이 되는 본문(괄호 안 번호)의 상황·제품을 이어받아 한 글처럼 읽히면 높게, 본문과 따로 놀거나 다른 이야기를 새로 꺼내면 60점 이하. "그 ○○ 여기 있어(요)"처럼 물건만 가리키는 밋밋한 안내문은 55점 이하, 본문의 상황·가격·기능을 이어받아 링크를 안 눌러 보고는 못 배기게 만든 줄은 85~100점. 짝이 되는 본문과 말투가 다르면(본문은 편한 반말인데 댓글이 존댓말) 반드시 fail 에 "본문과 댓글 말투 불일치"를 적고 score 40점 이하, 도우인·샤오홍슈·타오바오·웨이보·티몰·핀둬둬 같은 해외 플랫폼 이름을 쓰면 40점 이하(사용자가 강조 포인트에 직접 적은 말은 예외). 본문에 없는 상황·수치를 지어내면 fail 에 "본문에 없는 내용"을 적어 반드시 탈락시키세요. fail 은 위와 같은 기준${actuallyUsed ? '' : '(안 써 본 글인데 사서 썼거나 써 봤다("샀는데"·"써 보니")고 하면 fail)'}.`,
@@ -1193,7 +1195,7 @@ function applyScores(list, rows) {
     const x = byN.get(i + 1);
     if (!x) return c;
     const scores = Object.fromEntries(JUDGE_SCORE_KEYS.map((k) => [k, Math.max(0, Math.min(RUBRIC[k], Math.round(Number(x[k]) || 0)))]));
-    const fail = String(x.fail || '').trim().slice(0, 80);
+    const fail = String(x.fail || '').trim();
     return { ...c, scores, score: Object.values(scores).reduce((a, b) => a + b, 0), fail: fail || null, note: String(x.note || '').trim().slice(0, 40) || null };
   });
 }
@@ -1601,6 +1603,13 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   const passingOptions = commentOptions.filter((o) => o.ok && o.text).sort((x, y) => (y.paired - x.paired) || ((y.score ?? -1) - (x.score ?? -1))).slice(0, 5);
   // 극단적 예외: 통과한 줄이 하나도 없으면 짝이 되는 줄 하나만 안내로 남긴다
   const fallbackOptions = commentOptions.length ? [commentOptions.slice().sort((x, y) => (y.paired - x.paired) || ((y.score ?? -1) - (x.score ?? -1)))[0]] : [];
+  // 진단용: 하드 기준으로 빠진 후보와 사유를 말줄임 없이 남긴다 (화면 표시는 선택)
+  const excluded = all.filter((c) => !postPasses(c)).map((c) => {
+    const reasons = [];
+    if (isHardFail(c.fail)) reasons.push(`심사 탈락: ${c.fail}`);
+    if ((c.fatal || []).length) reasons.push(`검사 탈락: ${c.fatal[0].message}`);
+    return { round: c.round || 1, angle: c.angle || null, code: c.fatal?.[0]?.code || (isHardFail(c.fail) ? 'JUDGE_FAIL' : null), reason: reasons.join(' / ') };
+  });
   const draft = {
     ...d, generated_text: cleaned, actually_used, story: useStory, story_mode: autoAngle ? 'auto' : null, narration_style: reel.STYLE_LABEL, style: style || per.style,
     pattern: forced, pattern_label: forced ? PATTERNS[forced].label : null, format_forced: !!forced,
@@ -1609,7 +1618,7 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
       issues: [...c.fatal, ...c.soft].map((i) => i.message).slice(0, 5), ok: postPasses(c), round: c.round })),
     chosen_index: 0,
     quality: { score: chosen.score ?? null, passed: judged ? (chosen.score ?? 0) >= PASS_SCORE : null, threshold: PASS_SCORE, rounds, judge: judged ? judgeModel : null,
-      written: all.length, polished: all.filter((c) => c.polished).length, screened_out: all.filter((c) => c.fatal.length || isHardFail(c.fail)).length, passing: showList.filter(postPasses).length, passing_body: ok.length,
+      written: all.length, polished: all.filter((c) => c.polished).length, screened_out: excluded.length, excluded, passing: showList.filter(postPasses).length, passing_body: ok.length,
       style: reel.STYLE_LABEL,
       note: !judged ? (judgeProvider ? '심사 모델 호출에 실패해 서버 검사만 통과한 후보 중 첫 번째를 골랐어요' : '심사 모델(Claude·Gemini)이 연결되어 있지 않아 서버 검사만 했어요')
         : (!ok.length ? '하드 기준에 걸린 후보뿐이라 가장 나은 후보 1개를 안내와 함께 남겼어요. 직접 다듬어 주세요'
@@ -1691,4 +1700,4 @@ function assemble({ post, comment, link, hasAi, pub = settings.getSection('publi
   return { post_text: body, comment_text: cmt };
 }
 
-module.exports = { textRegister, REGISTER_LABEL, COMMENT_FLAT, UMS_END, umsLines, umsLineCount, umsPenalty, UMS_PENALTY, UMS_PENALTY_STRONG, foreignHits, NARROW_WORDS, narrowWords, pickWriter, keyTerms, keyMissing, KEY_PENALTY, PREV_OVERLAP, previousDraftInfo, maxPrevOverlap, usesSourceMedia, linkPrompt, QUALITY_EXAMPLES, PASS_SCORE, RUBRIC, CANDIDATES, WRITE_CANDIDATES, TOPUP_CANDIDATES, MAX_ROUNDS, MIN_LINES, POST_MIN_CHARS, POST_MAX_CHARS, postPasses, candidatePasses, isHardFail, SOFT_FAIL_RE, topUpFeedback, fixCommentLines, similarity, bodyOnly, recentBodies, screenCandidate, screenCommentHook, applyScores, pickCandidate, pickCommentHook, COMMENT_FORMATS, COMMENT_FORMAT_IDS, stripLegacyCommentLines, refreshLegacyComment, cleanLegacyComments, cleanRepeatedLinks, collapseLinkLines, COMMENT_PAIR_EX, PATTERNS, FORMAT_IDS, enabledFormats, postShape, shapeIssues, fitShape, splitNatural, generate, references, assemble, validateDraft, findFakeReview, findFakeReviewKeyAware, hasDisclosure, buildComment, getPersona, savePersona, personaPrompt, personaMode, PERSONA_MODE_LABEL, PERSONA_DEFAULT, STYLES, AUTO_ANGLES, autoAnglePrompt, COMMENT_TEMPLATES, MAX_POST, REEL_STYLE: reel };
+module.exports = { textRegister, REGISTER_LABEL, COMMENT_FLAT, UMS_END, umsLines, umsLineCount, umsPenalty, UMS_PENALTY, UMS_PENALTY_STRONG, foreignHits, NARROW_WORDS, narrowWords, pickWriter, keyTerms, keyMissing, KEY_PENALTY, PREV_OVERLAP, previousDraftInfo, maxPrevOverlap, usesSourceMedia, linkPrompt, QUALITY_EXAMPLES, PASS_SCORE, RUBRIC, CANDIDATES, WRITE_CANDIDATES, TOPUP_CANDIDATES, MAX_ROUNDS, MIN_LINES, POST_MIN_CHARS, POST_MAX_CHARS, postPasses, candidatePasses, isHardFail, HARD_FAIL_RE, topUpFeedback, fixCommentLines, similarity, bodyOnly, recentBodies, screenCandidate, screenCommentHook, applyScores, pickCandidate, pickCommentHook, COMMENT_FORMATS, COMMENT_FORMAT_IDS, stripLegacyCommentLines, refreshLegacyComment, cleanLegacyComments, cleanRepeatedLinks, collapseLinkLines, COMMENT_PAIR_EX, PATTERNS, FORMAT_IDS, enabledFormats, postShape, shapeIssues, fitShape, splitNatural, generate, references, assemble, validateDraft, findFakeReview, findFakeReviewKeyAware, hasDisclosure, buildComment, getPersona, savePersona, personaPrompt, personaMode, PERSONA_MODE_LABEL, PERSONA_DEFAULT, STYLES, AUTO_ANGLES, autoAnglePrompt, COMMENT_TEMPLATES, MAX_POST, REEL_STYLE: reel };

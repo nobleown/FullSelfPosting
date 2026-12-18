@@ -1152,13 +1152,14 @@ test('보편적 공감 (2026-12-16 2차): 작성자 특징·타겟 단어 없이
   for (const e of [...hooks.STORY_EXAMPLES, ...hooks.NOT_USED_STORY_EXAMPLES]) assert.deepEqual(writer.narrowWords(e), [], e);
   for (const c of hooks.CHARACTERS) assert.deepEqual(writer.narrowWords(c.label), [], c.label);
   assert.ok(hooks.storyPrompt({ actuallyUsed: false, seed: 0 }).join('\n').includes('나이·성별·주거형태·직업을 한정하지 않는 보편적인 사람으로'), '인물도 보편적으로');
-  // 서버 검사: 좁히는 말은 하드 가드 탈락(NARROW_TARGET) → 화면 후보에서 빠진다. 캐릭터를 직접 골랐거나 강조 포인트에 적은 말은 예외
+  // 서버 검사: 좁히는 말은 참고 경고 + 순위 감점(soft) — 하드 탈락 아님(2026-12-18 4차 복원). 캐릭터를 직접 골랐거나 강조 포인트에 적은 말은 예외
   const ctx = { shape: { lines: 3, max: 100, minLines: 2, maxLines: 4 }, tone: '스레드 썰체', actuallyUsed: false, copyRefs: [], recentFirst: [], ownBodies: [], story: true };
   const body = (first) => `${first}\n벽에 붙이는 선반이 있음\n바닥이 비어 보임\n이건 사야겠음`;
   const narrow = writer.screenCandidate(body('자취하는 사람 집에 갔더니'), ctx, { fit: false });
-  assert.ok(narrow.fatal.some((i) => i.code === 'NARROW_TARGET') && !narrow.soft.some((i) => i.code === 'NARROW_TARGET'), JSON.stringify(narrow));
-  assert.ok(!writer.screenCandidate(body('자취하는 사람 집에 갔더니'), { ...ctx, customPersona: true }, { fit: false }).fatal.some((i) => i.code === 'NARROW_TARGET'), '캐릭터 설정을 켰으면 예외');
-  assert.ok(!writer.screenCandidate(body('자취하는 사람 집에 갔더니'), { ...ctx, keyPoints: '자취하는 사람에게 좋은 선반' }, { fit: false }).fatal.some((i) => i.code === 'NARROW_TARGET'), '강조 포인트에 직접 적은 말은 예외');
+  assert.ok(narrow.soft.some((i) => i.code === 'NARROW_TARGET') && !narrow.fatal.some((i) => i.code === 'NARROW_TARGET'), JSON.stringify(narrow));
+  assert.equal(writer.postPasses({ fatal: narrow.fatal, fail: null, soft: narrow.soft }), true, '타겟 단어만으로 후보를 빼지 않는다');
+  assert.ok(!writer.screenCandidate(body('자취하는 사람 집에 갔더니'), { ...ctx, customPersona: true }, { fit: false }).issues.some((i) => i.code === 'NARROW_TARGET'), '캐릭터 설정을 켰으면 예외');
+  assert.ok(!writer.screenCandidate(body('자취하는 사람 집에 갔더니'), { ...ctx, keyPoints: '자취하는 사람에게 좋은 선반' }, { fit: false }).issues.some((i) => i.code === 'NARROW_TARGET'), '강조 포인트에 직접 적은 말은 예외');
   // 지인 집·전문가 지인 집에서 본 이야기로 시작해도 가짜 리뷰로 탈락하지 않음 (2026-12-16 사용자 요청)
   for (const first of ['친구 집 갔더니', '이 분야 전문가 지인 집에 갔더니', '옆집 사는 사람 집에 갔더니']) {
     const s = writer.screenCandidate(body(first), ctx, { fit: false });

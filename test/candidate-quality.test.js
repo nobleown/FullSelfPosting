@@ -7,8 +7,11 @@ const { setupEnv, mockFetch, json } = require('./helpers');
  * 2026-12-18 3차 사용자 요청: "점수 미달로 후보를 숨기지 말고, 서버가 내부에서 검토해 가장 적합한 3개를 항상 후보로 보여 줘."
  *  - 심사 점수·fail 사유는 순위를 매기는 내부 신호로만 쓰고, 화면 후보(candidates)는 하드 가드를 통과한 후보로 3개를 채운다.
  *  - 하드 가드(탈락): 공정위 위반(허위 구매·실사용 단정), 확인되지 않은 작동 원리·수치·효능 단정, 해외 플랫폼 이름,
- *    타겟·작성자 특징 단어, 예시 베끼기, 모양 미달(fitShape 로 맞출 수 있는 것은 복구), 최근 글·후보 중복, 스레드 본문의 정보 안내 문구.
+ *    예시 베끼기, 모양 미달(fitShape 로 맞출 수 있는 것은 복구), 최근 글·후보 중복, 스레드 본문의 정보 안내 문구.
+ *  - 2026-12-18 4차: 심사 fail 은 명백한 사실·공정위 위반(HARD_FAIL_RE)만 하드 탈락, 품질·문체 사유(첫 줄 약함·마무리·가격 없음 등)는 soft.
+ *    타겟·작성자 특징 단어(NARROW_TARGET)는 하드 탈락이 아니라 참고 경고 + 순위 감점(soft).
  *  - 후보가 3개보다 적으면 하드 탈락·중복·각도 겹침만 피해 보충 라운드(예산 가드 유지).
+ *  - draft.quality.excluded 에 탈락 후보 사유를 말줄임 없이 남긴다.
  *  - 첫 댓글 후보(comment_hook_options)는 화면 후보 3개에 짝으로 맞춰 내려오고, 말투 일치·후킹 검사는 유지한다.
  */
 setupEnv('candidate-quality');
@@ -126,45 +129,82 @@ test('점수 미달·스타일 감점이어도 하드 탈락이 아니면 후보
   assert.equal(d.generated_text, TEXT.C, '점수 순으로 가장 높은 후보가 기본 본문');
 });
 
-test('하드 가드(확인 안 된 단정·해외 플랫폼·타겟 단어)에 걸린 후보는 빼고, 부족하면 하드 사유만 주고 보충해 3개를 채운다', async () => {
+test('심사 fail 분류(블랙리스트): 품질 사유(첫 줄 약함·마무리 없음)는 후보로 보여 주고, 공정위·미확인 단정만 빼고 보충해 3개를 채운다', async () => {
   resetDrafts();
   const pid = newProduct();
   const unverified = '바리스타 지인이 쓰는 걸 보니까\n커피가 밑에서 올라오더라\n이런 방식은 처음 봤거든\n우리 집에도 하나 들일까 싶어';
   const foreign = '도우인에서 본 캡슐 커피머신인데\n설거지가 거의 없다고 있대요\n컵만 씻으면 끝이라더라고\n이건 좀 부럽네';
-  const narrow = '자취하는 사람 집에 갔더니\n주방에 작은 커피머신이 있더라\n캡슐만 넣으면 끝이라 하더라\n이건 하나 들여야겠지?';
   const round1 = [
     { text: unverified, comment: '바리스타 지인 커피머신 여기', scores: [17, 31, 13, 12, 6, 4], fail: "확인되지 않은 '밑에서 커피가 올라온다' 단정" },
     { text: foreign, comment: '캡슐 커피머신 여기', scores: [15, 28, 12, 10, 5, 3] }, // 해외 플랫폼 이름 → 하드 탈락
-    { text: narrow, comment: '자취 커피머신 여기', scores: [16, 30, 13, 10, 5, 4] }, // 타겟 단어 → 하드 탈락
-    { text: TEXT.D, comment: COMMENT.D, scores: [18, 32, 13, 11, 5, 3] },
-    { text: TEXT.E, comment: COMMENT.E, scores: [9, 20, 9, 7, 4, 2], fail: '본문이 살짝 어색해요' }, // 스타일 감점은 하드 아님 → 후보 유지
+    { text: TEXT.A, comment: COMMENT.A, scores: [8, 28, 12, 9, 6, 4], fail: '첫 줄 후킹이 약함' }, // 품질 fail → soft, 후보 노출
+    { text: TEXT.B, comment: COMMENT.B, scores: [17, 33, 14, 12, 8, 4], fail: '마무리에 실속 없음' }, // 품질 fail → soft, 후보 노출
   ];
   const round2 = [
-    { text: TEXT.F, comment: COMMENT.F, scores: [17, 31, 13, 11, 5, 3] },
-    { text: TEXT.G, comment: COMMENT.G, scores: [16, 30, 13, 10, 5, 4] },
+    { text: TEXT.F, comment: COMMENT.F, scores: [15, 28, 11, 9, 5, 3] },
+    { text: TEXT.G, comment: COMMENT.G, scores: [14, 27, 11, 8, 4, 2] },
   ];
   creds.save(OWNER, 'anthropic', { api_key: 'sk-ant-test-key-0123456789' });
   const mk = mockClaude({ writeRounds: [round1, round2] });
   let d;
   try { d = await writer.generate(OWNER, pid, { persona: { mode: 'auto' }, story: 'auto', actually_used: false }); } finally { mk.restore(); creds.remove(OWNER, 'anthropic'); }
 
-  assert.equal(mk.calls.write.length, 2, '하드 탈락으로 2개만 남아 보충 1회');
+  assert.equal(mk.calls.write.length, 2, '하드 탈락 2개(심사 1 + 서버 1)로 2개만 남아 보충 1회');
   const p2 = mk.calls.write[1];
   assert.ok(p2.includes('[보충 라운드 1') && p2.includes('추천할 후보가 2개뿐'), `보충 라운드 안내: ${p2.slice(0, 200)}`);
-  assert.ok(p2.includes('확인되지 않은') && p2.includes('해외 플랫폼 이름') && p2.includes('타겟을 좁히는 말'), '하드 탈락 사유를 그대로 넘겨 같은 실수를 피하게');
-  assert.ok(!p2.includes('어색해요'), '스타일 감점은 보충 사유로 넘기지 않는다');
+  assert.ok(p2.includes('확인되지 않은') && p2.includes('해외 플랫폼 이름'), '하드 탈락 사유를 그대로 넘겨 같은 실수를 피하게');
+  assert.ok(!p2.includes('첫 줄 후킹') && !p2.includes('마무리에 실속'), '품질 fail 은 보충 사유로 넘기지 않는다');
   assert.ok(!/점수|미달/.test(p2.slice(p2.indexOf('[보충 라운드'), p2.indexOf('[꼭 지킬 것'))), '점수 미달은 탈락 사유로 넘기지 않는다');
   assert.ok(p2.includes('이미 뽑힌 후보'), '이미 뽑힌 후보와 겹치지 않게');
 
   assert.equal(d.candidates.length, 3, JSON.stringify(d.candidates.map((c) => [c.text.slice(0, 10), c.ok, c.comment_ok])));
   assert.ok(d.candidates.every((c) => c.ok && c.comment_ok), '보여 주는 후보는 모두 하드 가드 통과 + 짝 첫 댓글 통과');
-  assert.ok(!d.candidates.some((c) => c.text === unverified || c.text === foreign || c.text === narrow || c.text.includes('밑에서 올라와') || c.text.includes('도우인') || c.text.includes('자취')), '하드 탈락 후보는 목록에 없음');
-  assert.equal(d.quality.passing_body, 4, '스타일 감점(E)은 하드 탈락이 아니라 추천 가능 후보 4개에 포함');
-  assert.equal(d.generated_text, TEXT.D, '추천 가능 후보 중 점수 최고(D)가 기본 본문');
+  assert.ok(!d.candidates.some((c) => c.text === unverified || c.text === foreign || c.text.includes('밑에서 올라와') || c.text.includes('도우인')), '하드 탈락 후보는 목록에 없음');
+  assert.ok(d.candidates.some((c) => c.text === TEXT.A), '첫 줄 후킹이 약하다는 품질 fail 후보도 후보로 노출');
+  assert.ok(d.candidates.some((c) => c.text === TEXT.B), '마무리에 실속 없다는 품질 fail 후보도 후보로 노출');
+  assert.equal(d.candidates.find((c) => c.text === TEXT.A).fail, null, '품질 fail 은 탈락 표시로 남기지 않는다');
+  assert.equal(d.generated_text, TEXT.B, '추천 가능 후보 중 점수 최고(B)가 기본 본문');
   assert.equal(d.candidates.some((c) => c.round === 2), true, '보충 라운드 후보 표시');
   assert.deepEqual([d.quality.rounds, d.quality.passed === false || d.quality.passed === true], [2, true], '보충 1회 + 심사 참고 점수 있음');
-  assert.equal(d.quality.screened_out, 3, '하드 탈락(서버 2 + 심사 1)');
-  assert.ok(d.candidates.some((c) => c.text === TEXT.D), '하드 통과 후보 유지');
+  assert.equal(d.quality.passing_body, 4, '품질 fail 후보 2개 + 보충 2개');
+  assert.equal(d.quality.screened_out, 2, '하드 탈락(서버 1 + 심사 1)');
+  // 진단용 excluded: 탈락 후보 사유를 말줄임 없이 남긴다
+  assert.equal(Array.isArray(d.quality.excluded) && d.quality.excluded.length, 2, JSON.stringify(d.quality.excluded));
+  const exJudge = d.quality.excluded.find((x) => x.code === 'JUDGE_FAIL');
+  const exForeign = d.quality.excluded.find((x) => x.code === 'FOREIGN_PLATFORM');
+  assert.ok(exJudge && exJudge.reason === "심사 탈락: 확인되지 않은 '밑에서 커피가 올라온다' 단정", JSON.stringify(exJudge));
+  assert.ok(exForeign && exForeign.reason.includes('검사 탈락: 해외 플랫폼 이름은 쓰지 않아요: 도우인') && exForeign.reason.length > 45, `말줄임 없이 전체 사유: ${JSON.stringify(exForeign)}`);
+});
+
+test('NARROW_TARGET(타겟·작성자 특징 단어)은 하드 탈락이 아니라 참고 경고 + 순위 감점(soft)', async () => {
+  resetDrafts();
+  const pid = newProduct();
+  const narrow = '자취하는 사람 집에 갔더니\n주방에 작은 커피머신이 있더라\n캡슐만 넣으면 끝이라 하더라\n이건 하나 들여야겠지?';
+  const ctx = { shape: writer.postShape(), tone: 'AI 자동', actuallyUsed: false, copyRefs: [], recentFirst: [], ownBodies: [] };
+  const s = writer.screenCandidate(narrow, ctx, { fit: false });
+  assert.ok(s.soft.some((i) => i.code === 'NARROW_TARGET') && !s.fatal.some((i) => i.code === 'NARROW_TARGET'), JSON.stringify(s.issues));
+  assert.equal(writer.postPasses({ fatal: s.fatal, fail: '첫 줄 후킹이 약함', soft: s.soft }), true, '타겟 단어만으로 후보를 빼지 않는다');
+  assert.ok(!writer.screenCandidate(narrow, { ...ctx, customPersona: true }, { fit: false }).issues.some((i) => i.code === 'NARROW_TARGET'), '캐릭터 설정을 켰으면 예외');
+  assert.ok(!writer.screenCandidate(narrow, { ...ctx, keyPoints: '자취하는 사람에게 좋은 커피머신' }, { fit: false }).issues.some((i) => i.code === 'NARROW_TARGET'), '강조 포인트에 직접 적은 말은 예외');
+
+  const round1 = [
+    { text: narrow, comment: '자취 커피머신 여기', scores: [16, 30, 13, 10, 5, 4] }, // 78점 · 타겟 단어 soft
+    { text: TEXT.A, comment: COMMENT.A, scores: [16, 30, 13, 10, 5, 4] }, // 동점 78점
+    { text: TEXT.B, comment: COMMENT.B, scores: [15, 28, 12, 10, 5, 3] }, // 73점
+  ];
+  creds.save(OWNER, 'anthropic', { api_key: 'sk-ant-test-key-0123456789' });
+  const mk = mockClaude({ writeRounds: [round1] });
+  let d;
+  try { d = await writer.generate(OWNER, pid, { persona: { mode: 'auto' }, story: 'auto', actually_used: false }); } finally { mk.restore(); creds.remove(OWNER, 'anthropic'); }
+
+  assert.equal(d.candidates.length, 3, `타겟 단어 후보도 빼지 않고 3개: ${JSON.stringify(d.candidates.map((c) => [c.text.slice(0, 8), c.ok, c.issues]))}`);
+  const nc = d.candidates.find((c) => c.text === narrow);
+  assert.ok(nc && nc.ok, '타겟 단어 후보는 참고 경고만 달고 노출');
+  assert.ok(nc.issues.some((m) => m.includes('좁히는 말')), '참고 경고 표시 유지');
+  assert.equal(d.quality.screened_out, 0, '하드 기준 제외 0개');
+  assert.equal(d.quality.excluded.length, 0);
+  assert.notEqual(d.generated_text, narrow, '동점이면 타겟 단어 경고(soft)가 있는 후보가 순위에서 뒤로');
+  assert.equal(d.generated_text, TEXT.A);
 });
 
 test('첫 댓글 후보 3개는 화면 후보와 짝이 맞고, 말투 일치·후킹 검사는 유지한다 (걸리면 보완, 안 되면 기본 줄)', async () => {
@@ -257,10 +297,12 @@ test('후보 수·라운드 상수와 하드 가드 판정 도우미', () => {
   assert.equal(writer.postPasses({ fatal: [], fail: '확인되지 않은 효능 단정' }), false, '사실·공정위 하드 탈락');
   assert.equal(writer.postPasses({ fatal: [], fail: '본문이 살짝 어색해요' }), true, '스타일 fail 은 탈락 아님');
   assert.equal(writer.postPasses({ fatal: [], fail: '본문과 댓글 말투 불일치' }), true, '말투 fail 은 참고');
+  assert.equal(writer.postPasses({ fatal: [], fail: '첫 줄 후킹이 약함' }), true, '품질 fail 은 탈락 아님');
+  assert.equal(writer.postPasses({ fatal: [], fail: '가격·구성 언급 없음' }), true, '가격 언급 없음 fail 은 탈락 아님');
   assert.equal(writer.postPasses({ fatal: [{ code: 'X' }], fail: null }), false);
-  assert.equal(writer.isHardFail('확인되지 않은 작동 원리 단정'), true);
-  assert.equal(writer.isHardFail('본문에 존댓말이 남음'), false);
-  assert.equal(writer.isHardFail(''), false);
+  assert.ok(writer.HARD_FAIL_RE instanceof RegExp, '하드 fail 블랙리스트 패턴');
+  for (const f of ['확인되지 않은 작동 원리 단정', '공정위 위반 허위 체험', '써 보니 정말 좋더라', '근거 없는 화제성', '확인된 특징과 다른 내용', '가격 조작', '과장된 효능']) assert.equal(writer.isHardFail(f), true, f);
+  for (const f of ['첫 줄 후킹이 약함', '마무리에 실속 없음', '가격·구성 언급 없음', '본문이 살짝 어색해요', '존댓말이 남음', '평범한 문장', '']) assert.equal(writer.isHardFail(f), false, f);
   assert.equal(writer.candidatePasses({ fatal: [], fail: null, comment: { ok: true, fail: null } }), true);
   assert.equal(writer.candidatePasses({ fatal: [], fail: null, comment: { ok: true, fail: '본문과 다른 인물' } }), false);
   assert.equal(writer.candidatePasses({ fatal: [], fail: null }), false, '짝 첫 댓글이 없으면 추천 후보가 아님');

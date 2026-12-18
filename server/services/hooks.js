@@ -47,16 +47,7 @@ const HOOK_TYPES = {
 /** 예시 문장 (베끼기 검사용: 예시 문장을 그대로 쓰지 않게) */
 const EXAMPLE_TEXTS = Object.values(HOOK_TYPES).map((h) => h.ex.replace(/⏎/g, '\n'));
 
-/**
- * 최근 Threads 쇼핑·살림 인기 글의 실제 반응(댓글·리포스트·공유·좋아요) 분석으로 고른 호응 높은 문체 TOP 3 (2026-12-16).
- * AI 완전자동 글은 후보 1·2·3번을 이 순서대로 배정한다.
- */
-const TOP3_STYLES = [
-  { id: 'chat_banmal', rank: 1, label: '수다 반말체', sub: '친구 썰·대화체', endings: '~거든·~더라·~잖아·~야·~있어?', how: '친구에게 말 걸듯 생생하게 풀어 댓글·리포스트·공유 반응이 가장 높은 살아 있는 구어체 — 한 사람이 수다 떨 듯 앞 줄을 받아 이어 말하고, 어미를 줄마다 억지로 바꾸지 않기' },
-  { id: 'friendly_haeyo', rank: 2, label: '친근한 해요체', sub: '공감·수다 존댓말', endings: '~더라고요·~거든요·~에요·~인가요?', how: '살림·가전·추천 계정에서 신뢰와 저장·댓글 전환이 높은 부드러운 구어체 존댓말. 단 "알았거든요 / 다르더라고요 / 건가요?"처럼 길게 늘어진 설명조는 금지 — "아직도 이거 모르고 돈만 쓰고 계셨어요?"·"저도 방금 알았는데요"처럼 짧은 반문·충격·공감으로 톡 쏘게(설명서투 금지, 어미를 줄마다 억지로 바꾸지 않기)' },
-  { id: 'exclaim_banmal', rank: 3, label: '감탄·반문 반말체', sub: '혼잣말·리듬형', endings: '~네·~구나·~아님?·~지·~거든', how: '짧은 감탄과 반문으로 스크롤을 멈추게 하는 담백한 반말체 — 감탄은 살리되 완결 문장 4개를 세로로 쌓지 말고 앞 줄에서 다음 줄로 말하듯 넘기고, 어미를 줄마다 억지로 바꾸지 않기' },
-];
-const TOP3_PROMPT = '[문체 — AI 완전자동 후보별 TOP 3 순서] ' + TOP3_STYLES.map((x, i) => `후보 ${i + 1}번 ${x.rank}위 ${x.label}(${x.endings})`).join(' · ') + '. 후보마다 한 문체로 첫 줄부터 마지막 줄까지 일관되게 쓰고, 각 후보의 첫 댓글(comment)도 그 본문과 같은 문체로. 후보 사이에 문체가 달라도 정상. 괄호 안 어미는 그 문체의 결을 보여 주는 참고일 뿐, 줄마다 하나씩 골라 쓰는 목록이 아니에요 — 한 사람이 수다 떨 듯 한 톤으로 이어 말하고, 어미를 줄마다 억지로 바꾸지 않기(같은 어미가 이어져도 자연스러움). 무엇보다 짧고 톡 쏘는 리듬 — 길게 늘어진 설명문·보고서 말투 금지.';
+
 /**
  * 문장 연결·끝맺음 지침 (2026-12-17 사용자 요청: "각 문장의 끝부분 맺음과 다음 문장으로 넘어가는 부분이 어색하고 사람이 작성한 것 같은 느낌이 안 들어").
  * 후보가 줄마다 완결된 문장을 하나씩 찍어 내고 어미만(~거야? / ~거네 / ~겠지 / ~아님?) 돌려 쓰는 문제,
@@ -143,10 +134,10 @@ function stancePrompt({ actuallyUsed = false, reviews = false, register = 'banma
     ...pick.map((e, i) => `[예시 ${i + 1}] ${e.split('\n').join(' ⏎ ')}`),
   ];
   if (actuallyUsed) {
-    return [...(auto ? [TOP3_PROMPT] : []), '[작성자가 실제로 써 봤어요] 겪은 일을 친구한테 말하듯 1인칭으로 써요(예: "~해 줬더니 ~더라"). 기간·횟수 같은 숫자는 강조 포인트에 적힌 것만. 예시 속 가족·아이 이야기는 말투만 참고하고, 이번 글은 나이·성별·주거형태·가족구성을 드러내지 않는 보편적인 상황으로 써요.', ...SENTENCE_FLOW_BLOCK, ...ex, ''];
+    return [ '[작성자가 실제로 써 봤어요] 겪은 일을 친구한테 말하듯 1인칭으로 써요(예: "~해 줬더니 ~더라"). 기간·횟수 같은 숫자는 강조 포인트에 적힌 것만. 예시 속 가족·아이 이야기는 말투만 참고하고, 이번 글은 나이·성별·주거형태·가족구성을 드러내지 않는 보편적인 상황으로 써요.', ...SENTENCE_FLOW_BLOCK, ...ex, ''];
   }
   return [
-    ...(auto ? [TOP3_PROMPT] : []),
+    
     '[작성자는 아직 안 써 봤어요 — 공정위 추천·보증 심사지침] 산 것·써 본 것처럼 쓰지 않아요("샀는데"·"써 보니"·"~해 줬더니"·"~넣어 둠" 금지). 장면에 맞는 입장 하나를 골라 한 글 안에서는 그 입장 그대로:',
     '- 발견: 내가 겪는 불편 → "이런 게 있었네"·"보자마자 찜함"',
     '- 고민 해결: 선물·준비 고민 → "이걸로 정함"·"장바구니 직행"',
@@ -175,33 +166,7 @@ const CHARACTERS = [
   { id: 'villager', label: '같은 동네 지인', re: /동네/ },
   { id: 'homemaker', label: '살림 잘하는 지인', re: /살림/ },
 ];
-/**
- * 지인 집·집들이 방문 경험담 (2026-12-17 사용자 지시: "ㅇㅇ네 집에 갔더니" "인테리어하는 친구 집들이 갔는데"처럼
- * 경험담처럼 올리는 스타일을 분석해 후보 3개 중 꼭 하나(후보 1번)를 이 형식으로).
- * 실제 Threads 인기 글에서 자주 보이는 4줄 구조:
- *  ① 리얼 방문 상황(솜씨·관심사 + 집들이·놀러감) → ② 의외의 풍경·발견 → ③ 정체·이유 + 어그로(현타·억울·은닉템) → ④ 질투·궁금증·구매 충동.
- * 남의 집에서 본 목격담이므로 내가 사서 써 본 후기가 아니다 → 공정위 허위 체험담 아님(내 집에 손님이 왔다는 식만 금지).
- */
-const HOUSE_VISIT_EXAMPLES = [
-  // 1위 수다 반말체
-  '집들이 초대받아 갔다가 본 건데\n벽에 뭐가 잔뜩 붙어 있더라\n비결이 이거 하나였대서 좀 억울했어\n우리 집은 언제 이렇게 되나 싶고',
-  // 2위 친근한 해요체
-  '친구네 집들이에 초대받아 갔는데\n싱크대 위가 휑하니 비어 있더라고요\n알고 보니 알고 보니 다 이거 하나로 정리한 거였어요\n저만 이렇게 사는 건가 싶었어요',
-  // 3위 감탄·반문 반말체
-  '동네 지인 집에 놀러 갔다가\n벽에 이게 달려 있네\n노래에 맞춰 치면 점수까지 뜨는 거구나\n우리 집 운동기구는 왜 저러고 있지',
-];
-/** 지인 집·집들이 방문담인가 (방문 + 집) — 후보 1번 의무 확인에 쓴다 */
-const HOUSE_VISIT_RE = /(?:집들이|네\s?집|집)[^.\n]{0,12}(?:갔|가\s?보|놀러|다녀왔|다녀온|들렀|봤|본|열어\s?보)/u;
-const isHouseVisit = (text) => HOUSE_VISIT_RE.test(String(text || '').split('\n')[0] || '');
-const HOUSE_VISIT_PROMPT = [
-  '[후보 1번 — 지인 집·집들이 방문 경험담 (이번 글에 반드시 1개, 후보 1번)]',
-  '- 1줄: "인테리어하는 친구 집들이 갔는데"·"ㅇㅇ네 집에 갔더니"·"요리 잘하는 지인네 놀러 갔다가"처럼 그 사람의 솜씨·관심사 + 방문(집들이·놀러감)으로 바로 시작. 인사·배경 설명·상품 이름으로 시작하지 않기.',
-  '- 2줄: 거기서 본 의외의 풍경 하나 — "벽에 이상한 게 붙어 있더라"·"싱크대가 호텔처럼 텅 비어 있더라".',
-  '- 3줄: 그게 뭔지·왜 그런지 + 어그로(현타·억울·손해·반전) — "물어보니까 이거 하나로 다 해결한대서 현타 왔잖아"·"알고 보니 요즘 다 이걸로 갈아타고 있었음".',
-  '- 4줄: 질투·궁금증·구매 충동 — "우리 집은 왜 아직도 이러고 사는지 모르겠네"·"나만 빼고 다 알고 있었던 거 아님?"·"이건 우리 집에도 들여야겠어".',
-  '- 나이·성별·주거형태·직업을 한정하지 않는 지인으로(기숙사·원룸·자취·신혼·육아·20대~60대·직장인 금지).',
-  '- 남의 집에서 본 목격담이라 내가 사서 써 본 후기가 아니에요(공정위 문제 없음). "내가 사서 써 보니"·"샀더니"만 쓰지 않으면 되고, 내 집에 손님이 왔다("집들이 왔")는 식으로 뒤집지는 않기.',
-];
+
 /**
  * 첫 댓글 첫 줄 안전 기본값 (2026-12-17): 본문은 통과했는데 짝 댓글 줄이 검사를 못 넘고 다시 써도 안 될 때
  * 그 후보를 버리지 않고 이 줄로 채운다(첫 댓글 줄이 없어 본문 후보가 사라지지 않게). 말투별로만 고른다.
@@ -329,7 +294,7 @@ function closingPrompt({ actuallyUsed = false, register = 'banmal', seed = 0, re
   const label = (id) => CLOSING_TYPES.find((t) => t.id === id)?.label || id;
   const auto = register === 'auto';
   return [
-    ...(auto ? [TOP3_PROMPT] : []),
+    
     '[마지막 줄 = 클로징 후킹] 마지막 줄을 단순한 감상·상황 설명·제품 특징 요약으로 끝내지 않아요(나쁜 예: "~가 갑자기 떠오름"·"~가 꽤 좋네"). 읽은 사람이 갖고 싶어지거나 어디서 살 수 있는지 궁금해지고, 댓글·저장·공유를 하게 만드는 한 방 — 공감 질문·양자택일·자조 개그·구매 충동 선언 중 하나로.',
     `- 심리 7가지 중 이 상품에 가장 맞는 하나를 골라요(후보 ${count}개는 서로 다른 방식으로): ${CLOSING_TYPES.map((t) => `${t.label}(${t.how})`).join(' · ')}`,
     `- ${auto ? '짧고 강한 한 줄로(후보의 문체에 맞춰 — 1·3번은 반말, 2번은 해요체)' : '짧고 강한 일상 반말 한 줄로'}, 바로 앞 줄의 장면과 자연스럽게 이어지게. 광고성 말·구매 강요("꼭 사"·"사세요")·꾸며낸 체험담·근거 없는 과장은 쓰지 않아요${actuallyUsed ? '' : '(안 써 봤으니 "써 보니"·"샀더니" 없이 바람·궁금함·아쉬움으로)'}.`,
@@ -420,11 +385,11 @@ const COMMENT_HOOK_EXAMPLES = {
  * 예시 문장은 결만 보여 주고 상품에 맞게 바꿔 쓰게 한다.
  */
 const STORY_HOOK_TIP = '- 첫 줄은 지인·전문가 접점 + 어그로: "인테리어하는 친구 집들이 갔는데"·"ㅇㅇ네 집에 갔더니"·"○○ 전문가 지인 집에 갔더니"처럼 그 사람이 쓰거나 잘 아는 장면으로 시작하고, 편견 깨짐("이게 3천 원짜리임")·억울·손해("나는 3년 동안 손으로 했음")·반전 스펙·질투·현타·지출 저격·반문 중 하나를 세게 얹기(상황만 중계하지 않기)';
-function storyPrompt({ actuallyUsed = false, reviews = false, register = 'banmal', seed = 0, avoid = [], count = 3, houseVisit = false } = {}) {
+function storyPrompt({ actuallyUsed = false, reviews = false, register = 'banmal', seed = 0, avoid = [], count = 3 } = {}) {
   const auto = register === 'auto';
   const pool = actuallyUsed ? STORY_EXAMPLES : NOT_USED_STORY_EXAMPLES;
   const start = Math.abs(Number(seed) || 0) % pool.length;
-  const pick = houseVisit ? HOUSE_VISIT_EXAMPLES.slice(0, 2) : [pool[start], pool[(start + 1) % pool.length]];
+  const pick = [pool[start], pool[(start + 1) % pool.length]];
   const who = `후보 ${count}개는 서로 다른 사람으로(예: ${CHARACTERS.map((c) => c.label).join('·')} — 어울리는 다른 주변 사람도 좋아요). 나이·성별·주거형태·직업을 한정하지 않는 보편적인 사람으로(모든 사람이 공감하게).${avoid.length ? ` 최근 글에 쓴 인물(${avoid.join('·')})은 이번엔 빼기.` : ''}`;
   const ex = [
     `[${actuallyUsed ? '사용자가 고른 인물 이야기' : '안 써 봤을 때 잘 되는 인물 이야기'} — ${register === 'banmal' ? '말투·리듬·구성' : auto ? '리듬·문체·구성만(아래 후보별 TOP 3 문체 순서대로)' : '리듬·구성만(말투는 [작성자] 설정대로)'}만 느끼고 문장·인물·표현은 가져오지 않기]`,
@@ -432,11 +397,10 @@ function storyPrompt({ actuallyUsed = false, reviews = false, register = 'banmal
   ];
   if (actuallyUsed) {
     return [
-      ...(auto ? [TOP3_PROMPT] : []),
+      
       '[인물 이야기 — 작성자가 직접 써 봤거나 쓰는 걸 직접 본 상품이에요] 제품 이름보다 주변 사람을 먼저 보여 줘요.',
       `- ${who}`,
       STORY_HOOK_TIP,
-      ...(houseVisit ? HOUSE_VISIT_PROMPT : []),
       '- 그 집·그 사람이 쓰는 장면을 그대로 살려도 돼요("친구 집 갔더니 ~", "전문가 지인 집에 갔더니 ~").',
       '- 흐름: 그 사람과 있었던 장면 → 눈에 띈 점 → "이거" → 마지막 줄은 클로징 후킹(아래 규칙). 남의 일상을 엿보는 느낌으로. 숫자는 강조 포인트에 적힌 것만.',
       ...SENTENCE_FLOW_BLOCK,
@@ -445,11 +409,10 @@ function storyPrompt({ actuallyUsed = false, reviews = false, register = 'banmal
     ];
   }
   return [
-    ...(auto ? [TOP3_PROMPT] : []),
+    
     '[인물 이야기 — 작성자는 아직 안 써 봤어요 — 공정위 추천·보증 심사지침] 제품보다 주변 사람 먼저. 내가 사서 써 봤다는 말("샀는데"·"써 보니"·"~해 줬더니")은 금지. 지인 집·지인이 쓰는 장면으로 시작하는 건 이 글의 형식이에요("친구 집 갔더니 ~", "전문가 지인 집에 갔더니 ~").',
     `- ${who}`,
     STORY_HOOK_TIP,
-    ...(houseVisit ? HOUSE_VISIT_PROMPT : []),
     '- 인물은 이 상품이 필요한 사람·선물 줄 사람·고민을 말해 준 사람으로. 그 이야기를 하다가 내가 발견하거나 고민이 풀린 쪽으로: "이런 게 있었네"·"보자마자 찜함"·"이걸로 정함"·"장바구니 직행" — 마지막 줄은 클로징 후킹(아래 규칙)',
     reviews ? '- 후기를 넣는다면 "후기 보니까 ~더라"처럼 리뷰를 읽은 반응으로.' : '',
     '- 한 글 안에서는 한 입장만. "~할 듯"·"~겠다" 같은 추측은 한 번까지만.',
@@ -471,7 +434,6 @@ function bodyExamplesPrompt({ actuallyUsed = false, register = 'banmal', seed = 
   const start = Math.abs(Number(seed) || 0) % k;
   const pick = [...new Set(Array.from({ length: Math.min(n, k) }, (_, i) => (start + i * 2) % k))].map((i) => BODY_EXAMPLES[i]);
   return [
-    ...(register === 'auto' ? [TOP3_PROMPT] : []),
     '[잘 되는 본문 예시 — 사용자가 고른 실제 쇼핑글. 말투·리듬·구성만 참고하고 문장·상품 내용은 가져오지 않기]',
     ...pick.map((e, i) => `[본문 ${i + 1}] ${e.split('\n').join(' ⏎ ')}`),
     '- 구성: 상황(누가·언제) → 문제·불편 → "이거" → 바로 보인 반응·결과 → 짧은 한마디나 질문. 짧은 줄 3~4개(최대 4줄).',
@@ -649,4 +611,4 @@ function proofFacts(p) {
   return out;
 }
 
-module.exports = { TOP3_STYLES, TOP3_PROMPT, SENTENCE_FLOW_TIPS, SENTENCE_FLOW_BLOCK, COMMENT_HOOK_TIPS, COMMENT_HOOK_EXAMPLES, COMMENT_FALLBACK, fallbackComment, AGGRO_TIPS, AGGRO_PROMPT, HOOK_TYPES, EXAMPLE_TEXTS, FIRST_LINE_HOOKS, FIRST_LINE_EXAMPLES, firstLinePrompt, typeLabel, BODY_EXAMPLES, bodyExamplesPrompt, NOT_USED_EXAMPLES, stancePrompt, firstLineBrief, CHARACTERS, HOUSE_VISIT_EXAMPLES, HOUSE_VISIT_PROMPT, isHouseVisit, STORY_EXAMPLES, NOT_USED_STORY_EXAMPLES, recentCharacters, storyPrompt, CLOSING_TYPES, CLOSING_EXAMPLES, NOT_USED_CLOSING_EXAMPLES, closingPrompt, closingWeak, closingKey, closingLine, ENGAGE_SQL, engageOf, analyze, get, ensure, proofFacts, TOP_N };
+module.exports = { SENTENCE_FLOW_TIPS, SENTENCE_FLOW_BLOCK, COMMENT_HOOK_TIPS, COMMENT_HOOK_EXAMPLES, COMMENT_FALLBACK, fallbackComment, AGGRO_TIPS, AGGRO_PROMPT, HOOK_TYPES, EXAMPLE_TEXTS, FIRST_LINE_HOOKS, FIRST_LINE_EXAMPLES, firstLinePrompt, typeLabel, BODY_EXAMPLES, bodyExamplesPrompt, NOT_USED_EXAMPLES, stancePrompt, firstLineBrief, CHARACTERS, STORY_EXAMPLES, NOT_USED_STORY_EXAMPLES, recentCharacters, storyPrompt, CLOSING_TYPES, CLOSING_EXAMPLES, NOT_USED_CLOSING_EXAMPLES, closingPrompt, closingWeak, closingKey, closingLine, ENGAGE_SQL, engageOf, analyze, get, ensure, proofFacts, TOP_N };

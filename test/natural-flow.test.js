@@ -41,21 +41,6 @@ test('리듬 지침: 짧고 톡 쏘는 리듬이 먼저, 이음말 때문에 문
     assert.ok(p.includes('[리듬 — 짧고 톡 쏘게, 사람이 이어 말하듯]') && p.includes('막상 보니까') && p.includes('어미를 줄마다 억지로 바꾸지 않기'), p.slice(0, 80));
   }
 
-  // 지인 집·집들이 방문 경험담(2026-12-17 사용자 지시): 후보 1번 형식으로 4줄 공식과 예시가 들어간다
-  const hv = hooks.HOUSE_VISIT_PROMPT.join('\n');
-  for (const need of ['인테리어하는 친구 집들이 갔는데', 'ㅇㅇ네 집에 갔더니', '의외의 풍경', '현타·억울', '질투·궁금증·구매 충동']) assert.ok(hv.includes(need), need);
-  assert.ok(hv.includes('공정위 문제 없음') && hv.includes('집들이 왔'), '목격담은 허위 체험담 아님(내 집 손님만 금지)');
-  for (const e of hooks.HOUSE_VISIT_EXAMPLES) {
-    assert.ok(hooks.isHouseVisit(e), `방문담 판정: ${e}`);
-    assert.equal(e.split('\n').length, 4, '4줄');
-    assert.ok([...e.replace(/\n/g, '')].length <= 100, `100자 이내: ${e}`);
-  }
-  // 우연히 같은 12자가 겹쳐 베끼기로 탈락하지 않게, 예시와 지시문 속 공식 문구를 구분한다
-  for (const e of hooks.HOUSE_VISIT_EXAMPLES) assert.ok(!e.includes('인테리어하는 친구 집들이 갔'), '지시문 공식 문구를 예시로 쓰지 않음');
-
-  // TOP 3 문체: 괄호 안 어미는 참고일 뿐, 줄마다 하나씩 골라 쓰는 목록이 아님
-  assert.ok(hooks.TOP3_PROMPT.includes('줄마다 하나씩 골라 쓰는 목록이 아니에요') && hooks.TOP3_PROMPT.includes('어미를 줄마다 억지로 바꾸지 않기'), hooks.TOP3_PROMPT);
-  for (const s of hooks.TOP3_STYLES) assert.ok(s.how.includes('억지로 바꾸지 않기'), s.label);
 });
 
 test('예시 문장: 4줄이 따로 노는 독립 문장이 아니라 앞 줄에서 다음 줄로 호흡이 이어진다', () => {
@@ -120,18 +105,5 @@ test('첫 댓글 결 예시: 말투별 후킹·어그로 예시는 우리 검사
       assert.ok(s.ok, `${mode}/${reg}: ${t} → ${JSON.stringify(s.issues)}`);
       assert.ok(!writer.COMMENT_FLAT.test(t), `${mode}/${reg} 안내문 틀 아님: ${t}`);
     }
-  }
-});
-
-test('지시문이 권하는 방문담 상투구가 예시와 12자 겹쳐 베끼기(AI_COPY)로 탈락하지 않는다', () => {
-  // 2026-12-17: "인테리어하는 친구 집들이 갔는데"를 쓰라고 해 놓고 예시에 같은 문장이 있어 탈락하던 문제 방지
-  const refs = [...hooks.HOUSE_VISIT_EXAMPLES, ...hooks.STORY_EXAMPLES, ...hooks.NOT_USED_STORY_EXAMPLES];
-  const phrases = ['인테리어하는 친구 집들이 갔는데', 'ㅇㅇ네 집에 갔더니', '요리 잘하는 지인네 놀러 갔다가', '친구 집 갔더니',
-    '옆집 사는 사람 집에 갔더니', '운동 좋아하는 지인 집에 갔더니', '벽에 이상한 게 붙어 있더라', '싱크대가 호텔처럼 텅 비어 있더라',
-    '물어보니까 이거 하나로 다 해결한대서', '알고 보니 요즘 다 이걸로 갈아타고 있었음', '우리 집은 왜 아직도 이러고 사는지 모르겠네',
-    '나만 빼고 다 알고 있었던 거 아님?', '이건 우리 집에도 들여야겠어'];
-  for (const ph of phrases) {
-    const hit = humanize.detect(ph, { refs }).issues.filter((i) => i.code === 'AI_COPY');
-    assert.equal(hit.length, 0, `지시문 상투구가 예시와 겹침: ${ph} → ${JSON.stringify(hit)}`);
   }
 });

@@ -39,6 +39,8 @@ const MAX_EMOJI = 2;
 const MAX_EXCLAIM = 2; // 느낌표 강조는 두 군데까지 ("!!"처럼 이어 쓴 건 한 군데로 셈)
 const MAX_EXCLAIM_RUN = 2; // 한 군데에 최대 "!!"
 const MAX_LINE = 40;
+// 릴스 나레이션(쇼핑글)은 한 줄이 길다 — 그 문체를 쓰는 글은 maxLine 을 넘겨 65자까지 허용한다
+const NARRATION_MAX_LINE = 65;
 
 function strip(text, { remove = [] } = {}) {
   let t = String(text || '');
@@ -126,7 +128,7 @@ function hookFrame(line) {
   return f ? { id: f.id, label: f.label } : null;
 }
 
-function detect(text, { tone = '', refs = [], remove = [], recentFirst = [] } = {}) {
+function detect(text, { tone = '', refs = [], remove = [], recentFirst = [], maxLine = MAX_LINE } = {}) {
   const t = strip(text, { remove });
   const issues = [];
   for (const [re, label] of BANNED) {
@@ -141,8 +143,8 @@ function detect(text, { tone = '', refs = [], remove = [], recentFirst = [] } = 
   if (tags > 1) issues.push({ code: 'AI_HASHTAG', message: `해시태그가 ${tags}개예요 (최대 1개).` });
   if (/[—–]/.test(t)) issues.push({ code: 'AI_PUNCT', message: '긴 대시(—)는 AI 글에서 자주 보이는 문장부호예요.' });
   if (/^\s*([•▪◦]|\d+\.)\s/m.test(t)) issues.push({ code: 'AI_LIST', message: '번호·글머리표 목록은 문서처럼 보여요. 짧은 줄로 풀어 쓰세요.' });
-  const long = t.split('\n').filter((l) => [...l.trim()].length > MAX_LINE);
-  if (long.length) issues.push({ code: 'AI_LONG_LINE', message: `${MAX_LINE}자를 넘는 긴 줄이 ${long.length}개예요. 짧게 끊어 쓰세요.` });
+  const long = t.split('\n').filter((l) => [...l.trim()].length > maxLine);
+  if (long.length) issues.push({ code: 'AI_LONG_LINE', message: `${maxLine}자를 넘는 긴 줄이 ${long.length}개예요. 짧게 끊어 쓰세요.` });
   if (tone) issues.push(...toneIssues(t, tone));
   issues.push(...speechIssues(t));
   const lines = t.split('\n').map((l) => l.trim()).filter(Boolean);
@@ -331,11 +333,16 @@ function endingExamples(tone) {
  * 링크·상품 정보는 첫 댓글에 자동으로 달리니 본문에서 댓글로 안내하지 않는다.
  */
 const COMMENT_BAIT = /댓글|덧글|답글|👇|⬇|☟|아래\s*(링크|참고|확인|정보)|밑에\s*(링크|남겨|정리)|링크는?\s*(아래|밑|프로필)|프로필\s*링크/u;
-const commentBait = (text) => String(text || '').match(COMMENT_BAIT)?.[0] || null;
+/**
+ * 릴스 나레이션의 마무리("댓글에 정보 올려 놓을게요") — 이 문체의 정해진 끝맺음이라 댓글 유도로 보지 않는다
+ * (2026-12-18 사용자 지시: "정보 올려 놓을게요"). 이 말이 든 줄만 예외로 남긴다.
+ */
+const NARRATION_CTA = /(?:댓글에\s*)?정보\s*(?:올려|남겨|모아)\s*놓을게요?/u;
+const commentBait = (text) => String(text || '').replace(NARRATION_CTA, '').match(COMMENT_BAIT)?.[0] || null;
 /** 댓글 유도 문장이 든 줄을 뺀다 (모델 재작성 후에도 남았을 때만 쓰는 마지막 정리). 다 빠지면 원문 그대로 */
 function stripCommentBait(text) {
   const lines = String(text || '').split('\n');
-  const kept = lines.filter((l) => !COMMENT_BAIT.test(l));
+  const kept = lines.filter((l) => !COMMENT_BAIT.test(l.replace(NARRATION_CTA, '')));
   return kept.some((l) => l.trim()) ? kept.join('\n').replace(/\n{3,}/g, '\n\n').trim() : String(text || '');
 }
 
@@ -375,4 +382,4 @@ function rulesFor(tone) {
     : r));
 }
 
-module.exports = { FOREIGN_PLATFORMS, FOREIGN_PLATFORM_REASONS, foreignPlatformHits, stripForeignPlatforms, hearsay, HEARSAY, HOOK_FRAMES, hookFrame, detect, cleanup, copiedFrom, speechIssues, SPEECH_MSGS, SAME_ENDING, AI_CATALOG, RULES, BANNED, TONES, toneOf, endingOf, toneIssues, tonePrompt, rulesFor, endingExamples, commentBait, stripCommentBait, COMMENT_BAIT };
+module.exports = { FOREIGN_PLATFORMS, FOREIGN_PLATFORM_REASONS, foreignPlatformHits, stripForeignPlatforms, hearsay, HEARSAY, HOOK_FRAMES, hookFrame, detect, cleanup, copiedFrom, speechIssues, SPEECH_MSGS, SAME_ENDING, AI_CATALOG, RULES, BANNED, TONES, toneOf, endingOf, toneIssues, tonePrompt, rulesFor, endingExamples, commentBait, stripCommentBait, COMMENT_BAIT, NARRATION_CTA, MAX_LINE, NARRATION_MAX_LINE };

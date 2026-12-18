@@ -114,7 +114,7 @@ test('인스타그램 본문: 사용자 예시 구성 + 최근 인스타그램 �
   assert.equal(briefCalls, 1, '최근 인스타그램 쇼핑 글 흐름 분석 1회');
   assert.equal(calls, 2, '써 본 척 표현("써 보니") → 한 번 다시 씀');
   assert.match(lastPrompt, /최근 인스타그램 쇼핑 글 흐름/);
-  assert.match(lastPrompt, /케이스 하나 바꿨을 뿐인데 배터리 걱정이 없어졌습니다/, '기준 글(인스타그램 존댓말 4줄) 구성 참고');
+  assert.match(lastPrompt, /와 이거 휴대폰 케이스 하나 바꿨을 뿐인데/, '사용자 예시(릴스 나레이션 기준 글) 구성 참고');
   assert.match(lastPrompt, /케이블 홀/, '강조 포인트 반영');
   const cap = r.caption;
   assert.ok(cap.startsWith('와 이거 콘센트 선반 하나 달았을 뿐인데'), '첫 줄은 반전·해방 훅');
@@ -819,11 +819,13 @@ test('인스타그램 본문 검사: "~잖아요" 연속 반복·같은 말끝 �
   assert.ok(issues.includes('같은 말끝이 연달아 반복돼요. 문장 끝맺음을 자연스럽게 섞어 주세요'), JSON.stringify(issues));
   assert.ok(issues.includes('AI 설명서 같은 말투를 빼고 사람이 말하듯 자연스럽게 고치세요'), JSON.stringify(issues));
 
-  // 자연스러운 본문은 통과 (존댓말 4줄 · 한 줄 25자 전후 · 80~120자 · 마지막 줄에 정보 안내)
+  // 자연스러운 본문은 통과 (존댓말 5~6줄 풀버전 · 180~300자 · 마지막 줄에 정보 안내 · 한 줄 길이 경고 없음)
   const clean = {
     hook: '식기세척기 하나 들였을 뿐인데 설거지 걱정이 사라졌습니다',
     empathy: '설거지는 매일 쌓이는데 식기세척기는 없어서 늘 부담이잖아요',
-    mechanism: '그릇을 넣고 버튼만 누르면 알아서 씻고 건조까지 됩니다',
+    mechanism: '그릇을 넣고 버튼만 누르면 세척부터 건조까지 알아서 됩니다',
+    benefit: '호스나 공구 없이 조리대 한쪽에 올려 두고 쓰는 거죠',
+    comfort: '그릇이 한 번에 넉넉히 들어가니 설거지가 확 줄더라고요',
     closing: '자리도 덜 차지하고 3만 원대입니다 정보 올려 놓을게요',
     hashtags: ['식기세척기'], reel_title: '',
   };

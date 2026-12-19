@@ -34,10 +34,65 @@ async function call(ownerId, method, path, query, body) {
 /**
  * 쿠팡파트너스 사이트(채널 아이디 관리)에 등록한 채널 아이디 (쿠팡 API 의 subId). 없으면 null.
  * 등록하지 않은 채널 아이디를 보내면 수익이 정산되지 않을 수 있어, 사용자가 연결 화면에 넣은 값만 쓴다.
+ * 기존 단일 채널 아이디(운영값 headbuyer)는 레거시 값으로 보존한다.
  */
 function channelId(ownerId) {
   const c = creds.resolve(ownerId, 'coupang', { required: false });
   return String(c?.channel_id || '').trim() || null;
+}
+
+/** 플랫폼별 채널 아이디 기본값 (2026-12-19 사용자가 쿠팡파트너스 채널 아이디 관리에서 새로 만든 값) */
+const DEFAULT_CHANNEL_IDS = { threads: 'buyerthread', instagram: 'buyerinsta', facebook: 'buyerfacebook' };
+const CHANNEL_FIELDS = { threads: 'channel_id_threads', instagram: 'channel_id_instagram', facebook: 'channel_id_facebook' };
+const PLATFORMS = ['threads', 'instagram', 'facebook'];
+
+/**
+ * 기본 채널 매핑을 적용할 계정인지: 기존 단일 채널 아이디가 운영 레거시 값 headbuyer 이고 운영자(또는 공용 연결)인 경우.
+ * 다른 회원의 채널 아이디나 빈 값에는 운영 채널 기본값을 넣지 않는다.
+ */
+function defaultChannelApplies(ownerId) {
+  const c = creds.resolve(ownerId, 'coupang', { required: false });
+  if (!c) return false;
+  if (String(c.channel_id || '').trim() !== 'headbuyer') return false;
+  if (c._scope === 'shared') return true;
+  try {
+    return require('../db').one('SELECT role FROM users WHERE id = ?', ownerId)?.role === 'admin';
+  } catch { return false; }
+}
+
+/**
+ * 플랫폼별 채널 아이디(subId): 연결 화면에 저장한 채널별 값 → (운영 기본 매핑) buyerthread/buyerinsta/buyerfacebook
+ * → 레거시 단일 channel_id → null. 플랫폼 인자 없이 부르면 기존 channelId 와 같다.
+ */
+function channelIdFor(ownerId, platform) {
+  if (!platform) return channelId(ownerId);
+  const c = creds.resolve(ownerId, 'coupang', { required: false });
+  if (!c) return null;
+  const saved = String(c[CHANNEL_FIELDS[platform]] || '').trim();
+  if (saved) return saved;
+  if (defaultChannelApplies(ownerId) && DEFAULT_CHANNEL_IDS[platform]) return DEFAULT_CHANNEL_IDS[platform];
+  return String(c.channel_id || '').trim() || null;
+}
+
+/** 연결 화면에 미리 보여 줄 수 있는 기본 채널 매핑 (운영 계정이고 아직 저장 전일 때) */
+function channelDefaults(ownerId) {
+  if (!defaultChannelApplies(ownerId)) return null;
+  const c = creds.resolve(ownerId, 'coupang', { required: false }) || {};
+  const out = {};
+  for (const p of PLATFORMS) out[p] = String(c[CHANNEL_FIELDS[p]] || '').trim() || DEFAULT_CHANNEL_IDS[p];
+  return out;
+}
+
+/** 플랫폼별 채널 아이디 저장값만 (기본값·레거시 제외) */
+function savedChannelIds(ownerId) {
+  const c = creds.resolve(ownerId, 'coupang', { required: false });
+  if (!c) return null;
+  const out = {};
+  for (const p of PLATFORMS) {
+    const v = String(c[CHANNEL_FIELDS[p]] || '').trim();
+    if (v) out[p] = v;
+  }
+  return Object.keys(out).length ? out : null;
 }
 
 async function search(ownerId, keyword, limit = 10) {
@@ -153,4 +208,4 @@ async function test(ownerId) {
   return { ok: true, detail: `상품 검색 응답 정상 (${items.length}건). 검색 API는 시간당 호출 제한이 있습니다.` };
 }
 
-module.exports = { authorization, channelId, readLink, search, deeplink, report, bestCategory, test, productPage, parseProductUrl };
+module.exports = { authorization, channelId, channelIdFor, channelDefaults, savedChannelIds, DEFAULT_CHANNEL_IDS, CHANNEL_FIELDS, PLATFORMS, readLink, search, deeplink, report, bestCategory, test, productPage, parseProductUrl };

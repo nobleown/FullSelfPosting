@@ -1541,13 +1541,15 @@ async function useOwnLink(ownerId, productId, { url, name, kind = 'same' } = {})
 
   let affiliate;
   if (r.partner) {
-    affiliate = {
+    const base = {
       via: 'user_link', shorten_url: r.url, landing_url: r.landing, original_url: productUrl, sub_id: r.subId || null,
       note: '쿠팡파트너스에서 직접 만든 링크를 그대로 사용해요.',
       checks: ['공식 link.coupang.com 링크', `이동 주소의 상품 번호 ${id}`, `파트너스 태그 ${theirs || '있음'}${mine ? (mine === theirs ? ' (API 계정과 같음)' : ' (API 계정과 다름)') : ''}`],
     };
+    // 직접 넣은 링크는 세 플랫폼 모두 그 링크를 그대로 쓴다 (채널별로 새로 만들지 않음)
+    affiliate = { ...base, channels: Object.fromEntries(['threads', 'instagram', 'facebook'].map((p) => [p, { ...base, platform: p }])) };
   } else {
-    affiliate = await matching.partnerLink(ownerId, productId, c);
+    affiliate = await matching.partnerLinks(ownerId, productId, c);
   }
   affiliate = { ...affiliate, coupang_product_id: id, verified_at: db.now() };
   db.run("UPDATE products SET matched_candidate_id = ?, match_status = ?, affiliate = ?, stage = CASE WHEN stage = 'match' THEN 'assets' ELSE stage END, updated_at = ? WHERE id = ?",

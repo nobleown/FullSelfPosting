@@ -12,7 +12,7 @@ const PROVIDERS = {
   gemini: { label: 'Gemini API', fields: ['api_key'], desc: '상품 분석·촬영 설계·프롬프트·본문 작성·품질 검수' },
   threads: { label: 'Meta Threads API', fields: ['access_token'], optional: ['user_id'], desc: '게시물 게시·댓글·키워드 검색(권한 승인 시)', hidden: true }, // Threads 계정 관리(threads_accounts)로 대체
   tikhub: { label: 'TikHub API', fields: ['api_key'], desc: 'Threads 인기 게시물 지표 수집·샤오홍슈/도우인 소재 검색' },
-  coupang: { label: '쿠팡파트너스 API', fields: ['access_key', 'secret_key'], optional: ['channel_id'], plain: ['channel_id'], desc: '상품 검색·파트너스 링크 생성' },
+  coupang: { label: '쿠팡파트너스 API', fields: ['access_key', 'secret_key'], optional: ['channel_id', 'channel_id_threads', 'channel_id_instagram', 'channel_id_facebook'], plain: ['channel_id', 'channel_id_threads', 'channel_id_instagram', 'channel_id_facebook'], desc: '상품 검색·파트너스 링크 생성 (채널별 아이디로 링크·성과 분리)' },
   fal: { label: 'fal.ai', fields: ['api_key'], desc: 'AI 실사 이미지·영상 생성' },
   anthropic: { label: 'Claude API (Anthropic)', fields: ['api_key'], desc: '쇼핑 스레드 글 작성 (Claude Sonnet 5.5)' },
   google_vision: { label: 'Google Cloud Vision (이미지 역검색)', fields: ['api_key'], desc: '샤오홍슈·도우인 상품 사진으로 같은 사진을 쓴 쿠팡 상품 페이지 찾기 (선택)' },
@@ -37,8 +37,13 @@ function save(ownerId, provider, secretObj, meta = {}) {
     if (!merged[f]) delete merged[f];
   }
   if (provider === 'threads') validateThreadsSecret(merged);
-  if (provider === 'coupang' && merged.channel_id && (/\s/.test(merged.channel_id) || merged.channel_id.length > 50)) {
-    throw new AppError('VALIDATION', { message: '채널 아이디에는 공백 없이 50자 이내로 넣어 주세요.', hint: '쿠팡파트너스 사이트의 채널 아이디 관리에 등록한 값을 그대로 복사해 넣으세요.', fields: ['channel_id'] });
+  if (provider === 'coupang') {
+    const channelFields = ['channel_id', 'channel_id_threads', 'channel_id_instagram', 'channel_id_facebook'];
+    for (const f of channelFields) {
+      if (merged[f] && (/\s/.test(merged[f]) || merged[f].length > 50)) {
+        throw new AppError('VALIDATION', { message: '채널 아이디에는 공백 없이 50자 이내로 넣어 주세요.', hint: '쿠팡파트너스 사이트의 채널 아이디 관리에 등록한 값을 그대로 복사해 넣으세요.', fields: [f] });
+      }
+    }
   }
   const enc = sec.encrypt(JSON.stringify(merged));
   db.run(

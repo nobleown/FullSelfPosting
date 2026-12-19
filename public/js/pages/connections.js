@@ -10,9 +10,16 @@ const personaSummary = (p) => {
   return personaModeOf(p) === 'custom' ? `🎭 캐릭터 설정${vals.length ? ` · ${vals.join(' · ')}` : ''}` : '🤖 AI 완전자동';
 };
 
-const FIELD_LABEL = { api_key: 'API Key', access_token: 'Access Token (장기 토큰)', user_id: 'Threads 사용자 ID', access_key: 'Access Key', secret_key: 'Secret Key', channel_id: '채널 아이디 (선택)' };
+const FIELD_LABEL = { api_key: 'API Key', access_token: 'Access Token (장기 토큰)', user_id: 'Threads 사용자 ID', access_key: 'Access Key', secret_key: 'Secret Key', channel_id: '기존 채널 아이디 (레거시·과거 리포트)', channel_id_threads: '스레드 채널 아이디', channel_id_instagram: '인스타그램 채널 아이디', channel_id_facebook: '페이스북 채널 아이디' };
+/** 채널별 아이디 필드 → 플랫폼 */
+const CHANNEL_PLATFORM = { channel_id_threads: 'threads', channel_id_instagram: 'instagram', channel_id_facebook: 'facebook' };
 /** 비밀값이 아닌 선택 항목: 지금 값을 그대로 보여주고, 지우고 저장하면 뺀다 */
-const OPTIONAL_HINT = { channel_id: '쿠팡파트너스 사이트의 <b>채널 아이디 관리</b>에서 만든 값을 그대로 넣어요. 넣으면 이 사이트가 만드는 파트너스 링크·검색에 이 채널 아이디가 붙어 쿠팡 리포트에서 따로 볼 수 있어요. <b>등록하지 않은 값을 넣으면 수익이 정산되지 않을 수 있어요.</b> 비워 두면 채널 아이디 없이 만들어요.' };
+const OPTIONAL_HINT = {
+  channel_id: '기존에 쓰던 단일 채널 아이디(운영값 <b>headbuyer</b>)예요. 과거 링크·리포트 매칭용으로 그대로 둬요. 아래 채널별 아이디를 비워 두면 이 값(또는 운영 기본값)을 써요.',
+  channel_id_threads: '스레드 본문·첫 댓글에 붙는 쿠팡파트너스 링크의 채널 아이디예요. 운영 기본값 <b>buyerthread</b> — 쿠팡파트너스 사이트의 <b>채널 아이디 관리</b>에 등록한 값을 그대로 넣어요. <b>등록하지 않은 값을 넣으면 수익이 정산되지 않을 수 있어요.</b>',
+  channel_id_instagram: '인포크 프로필링크에 등록·복사하는 쿠팡 링크의 채널 아이디예요. 운영 기본값 <b>buyerinsta</b>.',
+  channel_id_facebook: '페이스북 본문·첫 댓글에 붙는 쿠팡 링크의 채널 아이디예요. 운영 기본값 <b>buyerfacebook</b>.',
+};
 const GUIDE = {
   gemini: 'Google AI Studio 에서 발급한 API 키. 연결 테스트는 모델 목록 조회(무과금)로 확인합니다.',
   threads: 'Meta 개발자 앱 → 사용 사례 “Threads API 액세스” → 설정 → 아래쪽 “사용자 토큰 생성기”에서 게시할 Threads 계정 옆 “액세스 토큰 생성”을 눌러 나온 장기 토큰(60일, 보통 TH로 시작)을 붙여넣으세요. 사용자 ID 칸은 비워두면 토큰으로 자동 확인합니다(이메일 아님). 만료 전에 자동 갱신돼요.',
@@ -346,9 +353,14 @@ export async function render({ el, setTitle, user, query }) {
       <form class="stack" data-p="${c.provider}">
         ${c.fields.map((f) => `<div class="field"><label>${FIELD_LABEL[f] || f}</label>
           <input ${f === 'user_id' ? 'type="text" class="input" autocomplete="off"' : SECRET} name="${f}" placeholder="${c.masked[f] ? esc(c.masked[f]) + ' (변경 시에만 입력)' : '입력하세요'}"></div>`).join('')}
-        ${(c.optional || []).filter((f) => OPTIONAL_HINT[f]).map((f) => `<div class="field"><label>${FIELD_LABEL[f] || f}</label>
-          <input type="text" class="input" autocomplete="off" name="${f}" data-plain value="${esc(c.masked[f] || '')}" placeholder="예: threads" maxlength="50">
-          <div class="hint">${OPTIONAL_HINT[f]}</div></div>`).join('')}
+        ${(c.optional || []).filter((f) => OPTIONAL_HINT[f]).map((f) => {
+          // 운영 계정이고 아직 저장하지 않았으면 플랫폼별 기본 채널 아이디를 미리 채워 보여 준다 (저장하면 명시 저장)
+          const def = CHANNEL_PLATFORM[f] ? c.channel_defaults?.[CHANNEL_PLATFORM[f]] || '' : '';
+          const val = c.masked[f] || def;
+          return `<div class="field"><label>${FIELD_LABEL[f] || f}</label>
+          <input type="text" class="input" autocomplete="off" name="${f}" data-plain value="${esc(val)}" placeholder="${f === 'channel_id' ? '예: headbuyer' : f === 'channel_id_threads' ? '예: buyerthread' : f === 'channel_id_instagram' ? '예: buyerinsta' : '예: buyerfacebook'}" maxlength="50">
+          <div class="hint">${OPTIONAL_HINT[f]}</div></div>`;
+        }).join('')}
         <p class="hint" style="margin:0">${esc(GUIDE[c.provider] || '')}</p>
         ${user.role === 'admin' ? '<label class="row hint"><input type="checkbox" name="shared"> 운영자 공용 연결로 저장 (회원이 사용)</label>' : ''}
         <div class="out"></div>

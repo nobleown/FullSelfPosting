@@ -6,6 +6,8 @@ import { igHtml, fbHtml, bindSocialPreview, videoPlusOne } from '../socialPrevie
 import { normStyle, styleControls, bindStyleControls, nameLike, hookTitleRow, bindHookTitleRow } from '../reelStyle.js';
 import { bgmState, bgmPayload, bgmLabel, loadBgm, bgmCard } from '../bgmPicker.js';
 
+// 채널별 쿠팡파트너스 링크 (스레드 buyerthread · 인스타그램 buyerinsta · 페이스북 buyerfacebook)
+const CH_LABEL = [['threads', '스레드'], ['instagram', '인스타그램'], ['facebook', '페이스북']];
 const BASE_STEPS = [
   { id: 'discover', label: '상품 발견' },
   { id: 'match', label: '쿠팡 매칭' },
@@ -286,7 +288,7 @@ function xhsHead(p, on) {
 }
 
 function productHead(p, cost, { linkBusy = false, xhs = false } = {}) {
-  const link = p.affiliate?.shorten_url;
+  const link = p.affiliate?.channels?.threads?.shorten_url || p.affiliate?.shorten_url;
   const matched = p.match_status && p.match_status !== 'none';
   // 매칭된 쿠팡 상품 페이지 (파트너스 링크가 가리키는 상품). 매칭 전에는 원본 게시물
   const cpId = matched ? String(p.matched?.coupang_product_id || '') : '';
@@ -294,6 +296,13 @@ function productHead(p, cost, { linkBusy = false, xhs = false } = {}) {
   const linkHtml = link
     ? `<a class="badge ok ph-link" href="${esc(link)}" target="_blank" rel="noopener" title="${esc(`${p.affiliate.via === 'search' ? `쿠팡파트너스 공식 링크(검색 API) · 상품 ID 검증 완료 · ${p.affiliate.note || ''}` : p.affiliate.via === 'user_link' ? '직접 넣은 쿠팡파트너스 링크 · 상품 번호 확인 완료' : '쿠팡파트너스 링크 · 상품 ID 검증 완료'} · 채널 아이디 ${p.affiliate.sub_id || '없음'}`)}">🔗 ${p.affiliate.via === 'search' ? '쿠팡파트너스 공식 링크 (긴 주소)' : esc(link.replace(/^https?:\/\//, ''))}</a><button type="button" class="ph-copy" data-copy="${esc(link)}" title="링크 복사">복사</button>`
     : matched ? `<span class="badge ${linkBusy ? '' : 'warn'}">${linkBusy ? '<span class="spin" style="width:10px;height:10px"></span>파트너스 링크 만드는 중…' : '파트너스 링크 없음'}</span>` : '';
+  const chans = p.affiliate?.channels || null;
+  const chanHtml = chans ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;font-size:12px;align-items:center"><span class="faint">채널별 링크</span>${CH_LABEL.map(([k, l]) => {
+    const c = chans[k];
+    if (!c?.shorten_url) return '';
+    const u = c.shorten_url;
+    return `<span class="badge" title="${esc(`${l} 채널 아이디 ${c.sub_id || '없음'} · ${u}`)}">${l} <span class="mono">${esc(c.sub_id || '')}</span> <a href="${esc(u)}" target="_blank" rel="noopener">${c.via === 'search' ? '공식 링크' : esc(u.replace(/^https?:\/\//, ''))}</a><button type="button" class="ph-copy" data-copy="${esc(u)}" title="${l} 링크 복사">복사</button></span>`;
+  }).join('')}</div>` : '';
   return `<div class="product-head card" id="productHead" style="padding:12px 14px">
     ${p.matched?.image ? `<img src="${esc(p.matched.image)}" alt="" referrerpolicy="no-referrer" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'ph'}))">` : '<div class="ph"></div>'}
     <div style="min-width:0"><div class="t">${esc(p.matched?.name || p.title)}</div>
@@ -304,7 +313,7 @@ function productHead(p, cost, { linkBusy = false, xhs = false } = {}) {
         ${p.matched?.price ? `<span class="faint num">${won(p.matched.price)}${p.matched.is_rocket ? ' · 로켓' : ''}</span>` : ''}
         ${cpPage ? `<a href="${esc(cpPage)}" target="_blank" rel="noopener" class="faint" title="파트너스 링크가 연결된 쿠팡 상품 페이지 (내 클릭이 파트너스 실적에 섞이지 않게 상품 페이지로 바로 열어요)">쿠팡 상품 페이지 ↗</a>`
     : p.source_post?.url ? `<a href="${esc(p.source_post.url)}" target="_blank" rel="noopener" class="faint">원본 게시물 ↗</a>` : ''}
-      </div>${xhsHead(p, xhs)}</div></div>`;
+      </div>${chanHtml}${xhsHead(p, xhs)}</div></div>`;
 }
 
 async function loadPreviewMedia(env) {
@@ -437,7 +446,8 @@ async function stepMatch(env) {
     // 이미 고른 상품은 맨 위 상품 카드에 있으니 후보 목록에서는 뺀다
     const cands = env.data().candidates.filter((c) => c.id !== p().matched_candidate_id);
     const affNow = p().affiliate || {};
-    abInfo.innerHTML = affNow.shorten_url ? `${affNow.via === 'search' ? '✓ 링크 생성 완료 (쿠팡이 단축 변환을 거부해 검색 API의 공식 파트너스 링크 사용)' : affNow.via === 'user_link' ? '✓ 직접 넣은 파트너스 링크 사용' : '✓ 링크 생성 완료'}${affNow.sub_id && !/^ta\d+$/.test(affNow.sub_id) ? ` · 채널 ${esc(affNow.sub_id)}` : ''}` : '';
+    const chSum = affNow.channels ? CH_LABEL.map(([k, l]) => affNow.channels[k]?.sub_id ? `${l} ${esc(affNow.channels[k].sub_id)}` : '').filter(Boolean).join(' · ') : '';
+    abInfo.innerHTML = affNow.shorten_url ? `${affNow.via === 'search' ? '✓ 링크 생성 완료 (쿠팡이 단축 변환을 거부해 검색 API의 공식 파트너스 링크 사용)' : affNow.via === 'user_link' ? '✓ 직접 넣은 파트너스 링크 사용' : '✓ 링크 생성 완료'}${chSum ? ` · 채널별 링크: ${chSum}` : affNow.sub_id && !/^ta\d+$/.test(affNow.sub_id) ? ` · 채널 ${esc(affNow.sub_id)}` : ''}` : '';
     // 링크 상품: 원본(SNS) 상품 장면을 위에 두고 쿠팡 후보와 눈으로 비교할 수 있게
     const src = env.link ? (env.assets || []).filter(isLinkAsset).slice(0, 6) : [];
     const mimgs = env.link ? (a.match_images || []) : [];

@@ -14,6 +14,7 @@ const igcaption = require('./igcaption');
 const reeltitle = require('./reeltitle');
 const reelhook = require('./reelhook');
 const videotitle = require('./videotitle');
+const channelLinks = require('./channel-links');
 const { AppError } = require('../errors');
 const { logError } = require('./logs');
 
@@ -310,6 +311,8 @@ async function igPublish(post, job, acct) {
   c.items = c.items || {};
   post.caption = igcaption.upgradeOldBlocks(post.caption); // 예전 고정 문구로 만든 예약도 지금 문구로
   if (post.link_no) post.caption = igcaption.setLinkNo(post.caption, post.link_no);
+  const igAff = db.J(db.one('SELECT affiliate FROM products WHERE id = ?', job.product_id)?.affiliate, {});
+  post.caption = channelLinks.swapLink(post.caption, igAff, 'instagram');
   const m = mediaPlan(job, post);
   if (!m.video && !m.images.length) throw new AppError('VALIDATION', { message: '올릴 사진·영상이 없어요 (예약의 미디어가 지워졌어요).' });
   if (c.next_check && Date.now() < Date.parse(c.next_check)) return;
@@ -381,7 +384,9 @@ async function fbPublish(post, job, acct) {
   const owner = post.owner_id;
   const c = post.containers;
   const m = mediaPlan(job, post);
-  const text = post.post_text || job.post_text; // 페이스북만 다시 올리며 고친 본문이 있으면 그것
+  // 페이스북만 다시 올리며 고친 본문이 있으면 그것 — 쿠팡 링크는 페이스북 채널 링크(buyerfacebook)로
+  const aff = db.J(db.one('SELECT affiliate FROM products WHERE id = ?', job.product_id)?.affiliate, {});
+  const text = channelLinks.swapLink(post.post_text || job.post_text, aff, 'facebook');
   if (!m.video) delete c.fb_comment_image; // 영상이 아니면 사진이 게시물 본문에 그대로 들어간다
   const clear = () => require('./reupload').removeOld('facebook', post, acct); // 다시 올리기: 게시 직전에 예전 게시물 삭제
   let step = 'prepare'; // prepare → upload(올리지 않은 사진 올리기) → post(게시 요청)
@@ -444,7 +449,8 @@ async function doComment(post, acct) {
   const job = db.one('SELECT comment_text FROM publication_jobs WHERE id = ?', post.publication_id);
   // 페이스북: Threads 첫 댓글 그대로(쿠팡파트너스 링크·광고 표시) · 인스타그램: 고정 댓글
   const igText = () => { const t = igcaption.upgradeOldBlocks(post.comment_text); return post.link_no && t ? igcaption.setLinkNo(t, post.link_no) : t; };
-  const text = post.platform === 'facebook' ? require('./writer').stripLegacyCommentLines(job?.comment_text || '') : igText();
+  const aff = db.J(db.one('SELECT affiliate FROM products WHERE id = ?', post.product_id)?.affiliate, {});
+  const text = channelLinks.swapLink(post.platform === 'facebook' ? require('./writer').stripLegacyCommentLines(job?.comment_text || '') : igText(), aff, post.platform);
   if (!text || post.comment_id) { setState(post.id, { status: 'published' }); return; }
   const c = post.containers;
   if (c.comment_next && Date.now() < Date.parse(c.comment_next)) return;
@@ -475,6 +481,8 @@ async function process(id) {
   let acct;
   try {
     acct = social.resolve(post.owner_id, post.account_id);
+    // 기존 상품에 채널별 링크가 없으면 지금 만든다 (실패해도 기존 링크로 안전하게 폴백)
+    try { await require('./matching').ensureChannelLinks(post.owner_id, post.product_id); } catch { /* 기존 링크로 */ }
     if (post.platform_post_id) return await doComment(post, acct);
     if (post.status === 'scheduled') setState(id, { status: 'publishing', attempts: post.attempts + 1 });
     const done = post.platform === 'instagram' ? await igPublish(post, job, acct) : await fbPublish(post, job, acct);
@@ -519,7 +527,9 @@ function inpockItem(r) {
   const cand = p?.matched_candidate_id ? db.one('SELECT name FROM coupang_candidates WHERE id = ?', p.matched_candidate_id) : null;
   const acct = db.one('SELECT * FROM social_accounts WHERE id = ?', r.account_id);
   const s = social.igSettings(acct);
-  const link = job ? require('./publisher').jobLink(job, p) : null;
+  // 인포크에 등록·복사하는 쿠팡 링크는 인스타그램 채널 링크(buyerinsta) — 아직 없으면 기존 링크로 폴백
+  const aff = db.J(p?.affiliate, {});
+  const link = channelLinks.channelsOf(aff).instagram?.shorten_url || (job ? require('./publisher').jobLink(job, p) : null) || channelLinks.linkFor(aff, 'instagram');
   const name = String(cand?.name || p?.title || '').replace(/\s+/g, ' ').trim();
   // 제목: 제품 특징을 담아 지은 제목 (아직이면 상품명으로 대신) — 인포크 형식 "025. 제목"
   const short = r.link_title || igcaption.titleFromName(name);
@@ -653,6 +663,13 @@ async function regenTitle(ownerId, id) {
   db.run('UPDATE platform_posts SET link_title = ?, link_title_source = ?, updated_at = ? WHERE id = ?', t.title, t.source, db.now(), id);
   return inpockItem(db.one('SELECT * FROM platform_posts WHERE id = ?', id));
 }
+/** 인포크 목록을 보여 주기 전에, 인스타그램 채널 링크(buyerinsta)가 없는 기존 상품의 링크를 만들어 둔다 */
+async function ensureInpockLinks(ownerId) {
+  const rows = db.all(`SELECT DISTINCT pp.product_id FROM platform_posts pp WHERE pp.owner_id = ? AND pp.platform = 'instagram' AND pp.inpock_status IN ('todo','done')`, ownerId);
+  for (const r of rows) {
+    try { await require('./matching').ensureChannelLinks(ownerId, r.product_id, { platforms: ['instagram'] }); } catch { /* 기존 링크로 폴백 */ }
+  }
+}
 function inpockList(ownerId, { all = false } = {}) {
   const rows = db.all(`SELECT pp.* FROM platform_posts pp JOIN publication_jobs pj ON pj.id = pp.publication_id WHERE pp.owner_id = ? AND pp.platform = 'instagram'
       AND pp.inpock_status ${all ? "IN ('todo','done')" : "= 'todo'"} ORDER BY pj.scheduled_at ${all ? 'DESC' : 'ASC'} LIMIT 100`, ownerId);
@@ -665,4 +682,4 @@ function inpockDone(ownerId, id, done = true) {
   return inpockItem(db.one('SELECT * FROM platform_posts WHERE id = ?', id));
 }
 
-module.exports = { PLATFORMS, STATUS_LABEL, COMMENT, reelTitleFor, titledVideo, igVideo, prepareTitles, prepareReels, prepare, create, updateFor, editCaption, childrenOf, cancelFor, resetFor, cancel, retry, resolveVerify, process, tick, igImage, mediaPlan, inpockList, inpockItem, inpockDone, inpockImage, inpockImageSource, coupangProductImage, fillTitles, setTitle, regenTitle, getOwned, decorate };
+module.exports = { PLATFORMS, STATUS_LABEL, COMMENT, reelTitleFor, titledVideo, igVideo, prepareTitles, prepareReels, prepare, create, updateFor, editCaption, childrenOf, cancelFor, resetFor, cancel, retry, resolveVerify, process, tick, igImage, mediaPlan, inpockList, inpockItem, ensureInpockLinks, inpockDone, inpockImage, inpockImageSource, coupangProductImage, fillTitles, setTitle, regenTitle, getOwned, decorate };

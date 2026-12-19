@@ -247,10 +247,23 @@ function tagPick(tracks, text) {
   return best.list[0];
 }
 
+/**
+ * Claude 구조화 출력(output_config.format.schema)은 모든 object 에 additionalProperties: false 가 필수이고,
+ * Gemini responseSchema 는 additionalProperties 를 받지 않는다 → 제공자별로 나눈다.
+ * (2026-12-19 수정: Claude 호출이 "For 'object' type, 'additionalProperties' must be explicitly set to false" 400 으로 실패하던 문제)
+ */
 const SCHEMA = {
-  type: 'object',
-  properties: { track_id: { type: 'integer', description: '고른 BGM 곡 id' }, reason: { type: 'string', description: '고른 이유 한 줄' } },
-  required: ['track_id'],
+  claude: {
+    type: 'object',
+    additionalProperties: false,
+    properties: { track_id: { type: 'integer', description: '고른 BGM 곡 id' }, reason: { type: 'string', description: '고른 이유 한 줄' } },
+    required: ['track_id'],
+  },
+  gemini: {
+    type: 'OBJECT',
+    properties: { track_id: { type: 'INTEGER', description: '고른 BGM 곡 id' }, reason: { type: 'STRING', description: '고른 이유 한 줄' } },
+    required: ['track_id'],
+  },
 };
 function promptFor(tracks, ctx) {
   return [
@@ -274,8 +287,8 @@ async function aiPick(job, tracks, ctx) {
   for (const prov of providers) {
     try {
       const r = prov === 'claude'
-        ? await require('../providers/claude').generateJSON({ ownerId, system, prompt, schema: SCHEMA, effort: 'low' })
-        : await require('../providers/gemini').generateJSON({ ownerId, system, parts: [{ text: prompt }], schema: SCHEMA, temperature: 0.2, timeoutMs: 45000 });
+        ? await require('../providers/claude').generateJSON({ ownerId, system, prompt, schema: SCHEMA.claude, effort: 'low' })
+        : await require('../providers/gemini').generateJSON({ ownerId, system, parts: [{ text: prompt }], schema: SCHEMA.gemini, temperature: 0.2, timeoutMs: 45000 });
       const id = Number(r?.track_id);
       const hit = tracks.find((t) => t.id === id);
       if (hit) return hit;

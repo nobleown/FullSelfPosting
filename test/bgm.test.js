@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
-const { setupEnv, mockFetch, geminiReply, makeVideo } = require('./helpers');
+const { setupEnv, mockFetch, geminiReply, json, makeVideo } = require('./helpers');
 
 const dir = setupEnv('bgm');
 const db = require('../server/db');
@@ -89,11 +89,15 @@ test('AI 가 어울리는 곡을 고른다 (Gemini) — 실패하면 태그·랜
   const living = (await bgm.add({ buffer: makeAudio('주방의 하루.mp3', { seconds: 2, freq: 550 }), filename: '주방의 하루.mp3', mood: 'living' })).track;
   creds.save(0, 'gemini', { api_key: 'AIza-test-key' });
 
-  const mock = mockFetch([[/generateContent/, () => geminiReply({ track_id: calm.id, reason: '차분한 저녁 분위기' })]]);
+  const sent = [];
+  const mock = mockFetch([[/generateContent/, (u, o) => { sent.push(JSON.parse(o.body)); return geminiReply({ track_id: calm.id, reason: '차분한 저녁 분위기' }); }]]);
   try {
     const picked = await bgm.choose({ id: 0, owner_id: OWNER, post_text: '포근한 침실 무드등' });
     assert.equal(picked.id, calm.id, 'AI 가 고른 곡');
   } finally { mock.restore(); }
+  const gem = sent[0].generationConfig.responseSchema;
+  assert.equal(gem.type, 'OBJECT');
+  assert.equal('additionalProperties' in gem, false, 'Gemini responseSchema 에는 additionalProperties 를 보내지 않는다');
 
   // 저장된 곡이 있으면 AI 를 부르지 않고 그 곡 (다시 만들어도 같은 BGM)
   const kept = await bgm.choose({ id: 0, owner_id: OWNER, bgm_track_id: living.id, post_text: '포근한 침실 무드등' });
@@ -106,6 +110,40 @@ test('AI 가 어울리는 곡을 고른다 (Gemini) — 실패하면 태그·랜
   // 낱말이 없어도 오류 없이 한 곡 (덜 쓴 곡)
   const any = await bgm.choose({ id: 0, owner_id: OWNER, post_text: 'ㅇㅇ' });
   assert.ok(any && any.enabled === 1);
+});
+
+test('AI 가 어울리는 곡을 고른다 (Claude) — 구조화 출력 스키마의 모든 object 에 additionalProperties: false', async () => {
+  const calm = bgm.list().find((t) => t.mood === 'calm');
+  creds.save(0, 'anthropic', { api_key: 'sk-ant-test-key-0123456789' });
+  const sent = [];
+  const mk = mockFetch([
+    [/api\.anthropic\.com\/v1\/messages/, (u, o) => {
+      sent.push(JSON.parse(o.body));
+      return json(200, { id: 'msg_bgm', type: 'message', role: 'assistant', model: 'claude-haiku-5-5', stop_reason: 'end_turn',
+        content: [{ type: 'text', text: JSON.stringify({ track_id: calm.id, reason: '차분한 저녁 분위기' }) }],
+        usage: { input_tokens: 200, output_tokens: 30 } });
+    }],
+  ]);
+  let picked;
+  try {
+    picked = await bgm.choose({ id: 0, owner_id: OWNER, post_text: '포근한 침실 무드등' });
+  } finally { mk.restore(); creds.remove(0, 'anthropic'); }
+  assert.equal(picked.id, calm.id, 'Claude 가 고른 곡');
+  assert.equal(sent.length, 1, 'Gemini 키 없이 Claude 1회 호출');
+  const schema = sent[0].output_config.format.schema;
+  assert.equal(sent[0].output_config.format.type, 'json_schema');
+  assert.equal(sent[0].output_config.effort, 'low');
+  // Anthropic structured outputs 규칙: 모든 object 타입에 additionalProperties: false 가 명시돼야 한다
+  const walk = (node, at = 'schema') => {
+    if (!node || typeof node !== 'object') return;
+    if (node.type === 'object') assert.equal(node.additionalProperties, false, `${at} 에 additionalProperties: false`);
+    for (const [k, v] of Object.entries(node.properties || {})) walk(v, `${at}.${k}`);
+    if (node.items) walk(node.items, `${at}[]`);
+  };
+  walk(schema);
+  assert.equal(schema.type, 'object');
+  assert.equal(schema.additionalProperties, false);
+  assert.deepEqual(schema.required, ['track_id']);
 });
 
 test('FFmpeg 실제 합성: 짧은 곡은 반복, 영상 길이 유지, 끝 페이드아웃, 원래 화면은 그대로', async () => {

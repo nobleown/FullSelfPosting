@@ -13,6 +13,7 @@ const products = require('./products');
 const analysisSvc = require('./analysis');
 const reviewsSvc = require('./reviews');
 const reel = require('./reelstyle');
+const channelLinks = require('./channel-links');
 const { AppError } = require('../errors');
 
 /**
@@ -635,7 +636,7 @@ function buildComment(p, templateId, parts) {
   const f = productFacts(p);
   const t = COMMENT_TEMPLATES[(templateId || 1) - 1] || COMMENT_TEMPLATES[0];
   const cp = normalizeCommentParts(parts) || normalizeCommentParts((typeof p.draft === 'string' ? db.J(p.draft, {}) : (p.draft || {})).comment_parts) || fallbackCommentParts(p);
-  const link = aff.shorten_url || '[파트너스 링크]';
+  const link = channelLinks.linkFor(aff, 'threads') || '[파트너스 링크]';
   const disc = String(pub.disclosure_text || '').trim();
   const media = hasVideo(p.id) ? '영상' : '사진';
   const vars = {
@@ -677,8 +678,9 @@ function refreshLegacyComment(p, text) {
   const t = String(text || '');
   if (!LEGACY_COMMENT_LINE.test(t)) return { text, rebuilt: false };
   const d = typeof p.draft === 'string' ? db.J(p.draft, {}) : (p.draft || {});
-  const link = db.J(p.affiliate, {}).shorten_url;
-  if (/^\[광고\]/.test(t) && t.includes('📌') && /👇👇/.test(t) && link && t.includes(link)) return { text: buildComment(p, 1, d.comment_parts), rebuilt: true };
+  const aff = db.J(p.affiliate, {});
+  const links = [...channelLinks.allLinks(aff)];
+  if (/^\[광고\]/.test(t) && t.includes('📌') && /👇👇/.test(t) && links.length && links.some((u) => t.includes(u))) return { text: buildComment(p, 1, d.comment_parts), rebuilt: true };
   return { text: stripLegacyCommentLines(t), rebuilt: false };
 }
 /** 이미 저장된 글감·아직 댓글을 달지 않은 예약 글에서 예전 안내 줄 정리 (서버 시작 때. 여러 번 돌아도 결과 같음) */
@@ -1242,9 +1244,17 @@ function trendState(insight, pl) {
 }
 
 async function generate(ownerId, productId, { actually_used = false, extra = '', style, comment_template, persona, reference_ids, format, use_reviews, story } = {}) {
-  const p = products.getOwned(productId, ownerId);
-  const aff = db.J(p.affiliate, {});
+  let p = products.getOwned(productId, ownerId);
+  let aff = db.J(p.affiliate, {});
   if (!aff.shorten_url) throw new AppError('VALIDATION', { message: '파트너스 링크가 아직 생성되지 않았습니다.', hint: '쿠팡 매칭 단계에서 동일 상품을 선택하면 자동으로 생성됩니다.' });
+  // 기존 상품에 플랫폼별 채널 링크(스레드 buyerthread 등)가 없으면 지금 만들어 스레드 링크로 글을 쓴다
+  if (!channelLinks.channelsOf(aff).threads?.shorten_url) {
+    try {
+      const next = await require('./matching').ensureChannelLinks(ownerId, productId, { platforms: ['threads'] });
+      if (next && next.channels) { aff = next; p = { ...p, affiliate: db.S(next) }; }
+    } catch { /* 실패하면 기존 링크로 */ }
+  }
+  const threadLink = channelLinks.linkFor(aff, 'threads');
   // 작성 계정(상품에 고른 Threads 계정 → 기본 계정)의 페르소나를 회원 기본 위에 덮는다
   const acctId = db.J(p.options, {}).account_id || require('./accounts').resolve(ownerId, null, { required: false })?.id || null; // personaOf 는 남의/지워진 계정이면 null
   const per = { ...getPersona(ownerId), ...(require('./accounts').personaOf(ownerId, acctId) || {}), ...(persona || {}) };
@@ -1628,8 +1638,8 @@ async function generate(ownerId, productId, { actually_used = false, extra = '',
   // 짝 댓글이 없으면 상품 소개 줄로 (parts 가 비면 buildComment 가 직전 초안의 예전 첫 줄을 되살리므로 여기서 직접 채움)
   const commentParts = normalizeCommentParts({ hook: bestHook?.text || '', uses: [], register }) || { ...fallbackCommentParts(p), register };
   const threadComment = buildComment(p, tpl, commentParts);
-  const d = assemble({ post: cleaned, comment: threadComment, link: aff.shorten_url, hasAi, pub, commentHasLink: true });
-  const v = validateDraft({ ...d, actually_used, link_url: aff.shorten_url, hasAiMedia: hasAi, reviews: !!bestReviews, key_points: keyPoints });
+  const d = assemble({ post: cleaned, comment: threadComment, link: threadLink, hasAi, pub, commentHasLink: true });
+  const v = validateDraft({ ...d, actually_used, link_url: threadLink, hasAiMedia: hasAi, reviews: !!bestReviews, key_points: keyPoints });
   // 첫 댓글 첫 줄 후보 목록: 화면 후보 3개에 짝으로 맞춰 내려보낸다 (말투 일치·후킹 검사는 그대로)
   const commentOptions = hooksAll.filter((h) => h.text).map((h) => ({ text: h.text, angle: h.angle || null, score: h.score ?? null, ok: h.ok && !h.fail, cand_idx: h.show_idx != null ? h.show_idx : -1 }))
     .map((o) => ({ ...o, paired: o.cand_idx === 0 }));
@@ -1691,8 +1701,9 @@ function pickCandidate(ownerId, productId, index) {
   const swap = c.comment && c.comment_ok !== false;
   const parts = swap ? { ...(d.comment_parts || {}), hook: c.comment, uses: d.comment_parts?.uses || [] } : null;
   const commentText = swap ? buildComment(p, d.comment_template || 1, parts) : (d.comment_text || '');
-  const out = assemble({ post: c.text, comment: commentText, link: aff.shorten_url, hasAi, pub, commentHasLink: true });
-  const v = validateDraft({ post_text: out.post_text, comment_text: out.comment_text, actually_used: !!d.actually_used, link_url: aff.shorten_url, hasAiMedia: hasAi, reviews: d.basis === 'reviews', key_points: d.key_points || '' });
+  const threadLink = channelLinks.linkFor(aff, 'threads');
+  const out = assemble({ post: c.text, comment: commentText, link: threadLink, hasAi, pub, commentHasLink: true });
+  const v = validateDraft({ post_text: out.post_text, comment_text: out.comment_text, actually_used: !!d.actually_used, link_url: threadLink, hasAiMedia: hasAi, reviews: d.basis === 'reviews', key_points: d.key_points || '' });
   feedback.record(ownerId, productId, 'pick', { before, after: c.text, score: c.score });
   const options = Array.isArray(d.comment_hook_options) ? d.comment_hook_options.map((o) => ({ ...o, paired: o.cand_idx === Number(index) })).sort((x, y) => (y.paired - x.paired)) : d.comment_hook_options;
   const draft = { ...d, post_text: out.post_text, ...(swap ? { comment_text: out.comment_text, comment_parts: normalizeCommentParts(parts) } : {}),
@@ -1712,7 +1723,7 @@ function pickCommentHook(ownerId, productId, index) {
   const aff = db.J(p.affiliate, {});
   const comment = buildComment(p, d.comment_template || 1, parts);
   const hasAi = !!db.one("SELECT id FROM media_assets WHERE product_id = ? AND ai_generated = 1 AND include_in_post = 1 AND deleted_at IS NULL LIMIT 1", productId);
-  const v = validateDraft({ post_text: d.post_text, comment_text: comment, actually_used: !!d.actually_used, link_url: aff.shorten_url, hasAiMedia: hasAi, reviews: d.basis === 'reviews', key_points: d.key_points || '' });
+  const v = validateDraft({ post_text: d.post_text, comment_text: comment, actually_used: !!d.actually_used, link_url: channelLinks.linkFor(aff, 'threads'), hasAiMedia: hasAi, reviews: d.basis === 'reviews', key_points: d.key_points || '' });
   feedback.record(ownerId, productId, 'comment_pick', { before: d.comment_parts?.hook || '', after: h.text, score: h.score });
   const draft = { ...d, comment_text: comment, comment_parts: normalizeCommentParts(parts), validation: v };
   products.patch(ownerId, productId, { draft });

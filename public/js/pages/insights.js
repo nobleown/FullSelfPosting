@@ -21,7 +21,13 @@ export async function render({ el, setTitle }) {
     const cp = d.coupang || {};
     const cpNote = cp.synced ? `<p class="hint" style="margin:10px 0 0">클릭·주문은 쿠팡파트너스 리포트의 상품별 수치예요. 쿠팡은 글 단위로 알려주지 않아서, 같은 상품·같은 채널 아이디 링크의 클릭을 글이 올라간 날부터 그 상품을 다시 올리기 전날까지 그 글에 세요. 리포트는 보통 하루 늦게 반영돼요.
       ${cp.channel_clicks > (t.clicks || 0) ? ` 이 기간 채널 전체 클릭 ${n(cp.channel_clicks)}번 중 ${n(t.clicks)}번이 글에 연결됐어요(나머지는 글 올리기 전 클릭이거나 글에 없는 상품).` : ''} · 받은 때 ${dt(cp.fetched_at)}</p>` : '';
-    const clickCell = (p) => `${n(p.clicks)}${p.coupang_shared ? `<div class="hint">같은 날 같은 상품 글 ${p.coupang_shared}개 합계</div>` : ''}`;
+    const clickCell = (p) => `${n(p.clicks)}${p.coupang_shared ? `<div class="hint">같은 날 같은 상품 글 ${p.coupang_shared}개 합계</div>` : ''}${(p.channel_stats || []).length ? `<div class="hint">${p.channel_stats.map((c) => `${esc(c.label || c.sub_id)} ${n(c.clicks)}`).join(' · ')}</div>` : ''}`;
+    const chanName = (x) => `${esc(x.label || x.sub_id || '')}`;
+    const chanTable = (list) => table(['채널', '채널 아이디(subId)', '클릭', '주문', '매출(GMV)', '수수료'], list.map((x) => [chanName(x), `<span class="mono">${esc(x.sub_id || '')}</span>`, n(x.clicks), n(x.orders), won(x.gmv), won(x.commission)]));
+    const y = d.yesterday || { by_channel: [], totals: {}, date: '' };
+    const trend = d.channel_daily || [];
+    const trendCols = [['threads', '스레드'], ['instagram', '인스타'], ['facebook', '페북'], ['legacy', '기존']];
+    const trendCell = (day, key) => { const c = (day.by_channel || []).find((x) => x.key === key); return c ? n(c.clicks) : '0'; };
     el.innerHTML = `
       <div class="page-head"><div><h1>성과</h1><p>내가 올린 글의 Threads 반응과 쿠팡 클릭·주문이에요. 잘 된 콘셉트는 다음 글의 콘셉트 고르기에 자동으로 반영되고, 반응이 좋은 시간은 예약할 때 추천돼요.</p></div>
         <div class="row" style="gap:6px"><div class="seg" id="per">${PERIODS.map(([k, l]) => `<button type="button" data-d="${k}" class="${days === k ? 'active' : ''}">${l}</button>`).join('')}</div>
@@ -33,6 +39,17 @@ export async function render({ el, setTitle }) {
         ['게시한 쇼핑글', n(t.posts)], ['조회', n(t.views)], ['좋아요', n(t.likes)], ['댓글', n(t.replies)],
         ['쿠팡 클릭', n(t.clicks)], ['클릭률', ctr], ['주문', n(t.orders)], ['수수료', won(t.commission)],
       ].map(([l, v]) => `<div class="kpi"><div class="hint">${l}</div><b>${v}</b></div>`).join('')}</div>
+      <div class="card"><div class="card-head"><h2>채널별 성과</h2><span class="hint">최근 ${days}일 · 쿠팡 리포트 subId 기준</span></div>
+        ${chanTable(d.by_channel || [])}
+        <p class="hint" style="margin:8px 0 0">스레드 본문·첫 댓글은 스레드 채널, 인포크 프로필링크는 인스타그램 채널, 페이스북 본문·첫 댓글은 페이스북 채널 링크로 나가요. 기존 headbuyer 링크로 낸 과거 클릭·주문은 “기존 (headbuyer)” 줄에 남아 있어요.</p></div>
+      <div class="grid grid-2">
+        <div class="card"><div class="card-head"><h2>어제 성과 <span class="hint">${esc(y.date || '')} (KST)</span></h2></div>
+          <div class="kpis">${[['클릭', n(y.totals?.clicks)], ['주문', n(y.totals?.orders)], ['매출', won(y.totals?.gmv)], ['수수료', won(y.totals?.commission)]].map(([l, v]) => `<div class="kpi"><div class="hint">${l}</div><b>${v}</b></div>`).join('')}</div>
+          ${chanTable((y.by_channel || []).filter((x) => x.clicks || x.orders || x.gmv || x.commission))}
+          <p class="hint" style="margin:8px 0 0">리포트는 보통 하루 늦게 반영돼요. 어제 중 최신 수치까지 받았다면 그 값이에요.</p></div>
+        <div class="card"><div class="card-head"><h2>최근 7일 채널별 클릭</h2></div>
+          ${trend.length ? table(['날짜(KST)', ...trendCols.map(([, l]) => l), '합계'], trend.map((day) => [`${esc(day.date || day.ymd)}`, ...trendCols.map(([k]) => trendCell(day, k)), n(day.totals?.clicks)])) : empty('아직 데이터가 없어요.')}</div>
+      </div>
       <div class="grid grid-2">
         <div class="card"><div class="card-head"><h2>반응이 좋은 시간</h2></div>
           ${d.best_hours.hours.length ? `<div class="chips">${d.best_hours.hours.map((h, i) => `<span class="badge ${i === 0 ? 'brand' : ''}">${i + 1}위 · ${h}시</span>`).join('')}</div>

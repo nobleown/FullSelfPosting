@@ -7,6 +7,7 @@ const products = require('./products');
 const { AppError } = require('../errors');
 const creds = require('../credentials');
 const { logError } = require('./logs');
+const channelLinks = require('./channel-links');
 
 /**
  * 쿠팡 동일 상품 매칭 (유사 상품을 동일 상품으로 오인하지 않도록 규칙 기반 차단)
@@ -456,8 +457,10 @@ function unmatch(ownerId, productId) {
 /**
  * 파트너스 링크의 채널 아이디(subId): 사용자가 쿠팡파트너스 사이트에 등록하고 연결 화면에 넣은 값만 쓴다.
  * (예전에는 글마다 ta{상품번호}를 넣었지만, 등록하지 않은 채널 아이디는 리포트에 잡히지 않고 정산에서 빠질 수 있어 쓰지 않는다)
+ * 2026-12-19: 플랫폼별 채널 아이디(스레드 buyerthread · 인스타그램 buyerinsta · 페이스북 buyerfacebook).
+ * platform 을 주지 않으면 기존 단일 channel_id 를 돌려준다.
  */
-const subIdFor = (ownerId) => coupang.channelId(ownerId);
+const subIdFor = (ownerId, platform) => coupang.channelIdFor(ownerId, platform);
 
 /** 쿠팡이 이 상품 주소의 링크 변환 자체를 거부한 경우 (HTTP 200 + rCode 400 "url convert failed") */
 const convertRefused = (e) => e?.code === 'PROVIDER_BAD_REQUEST' && /url convert failed/i.test(String(e.detail || ''));
@@ -478,18 +481,18 @@ function searchPartnerUrl(c) {
  * 공식 파트너스 링크 1개: 딥링크 API(단축 주소 + 글별 subId) → 쿠팡이 그 상품의 변환을 거부하면
  * 검색 API 가 준 공식 파트너스 링크(긴 주소)로 대신한다. 둘 다 안 되면 이유를 알려준다.
  */
-async function partnerLink(ownerId, productId, c) {
+async function partnerLink(ownerId, productId, c, { platform = 'threads', subId } = {}) {
   const productUrl = `https://www.coupang.com/vp/products/${c.coupang_product_id}`;
+  const sub = subId !== undefined ? subId : subIdFor(ownerId, platform);
   try {
-    const sub = subIdFor(ownerId);
     const d = (await coupang.deeplink(ownerId, [productUrl], { subId: sub }))[0];
     if (!d?.shortenUrl) throw new AppError('PROVIDER_BAD_RESPONSE', { provider: 'coupang', detail: 'shortenUrl 없음' });
     const checks = verifyAffiliate(d, c.coupang_product_id);
     if (!checks.ok) throw new AppError('AFFILIATE_LINK_MISMATCH', { detail: checks.issues.join(', ') });
     return { sub_id: sub, shorten_url: d.shortenUrl, landing_url: d.landingUrl || null, original_url: d.originalUrl || productUrl, via: 'deeplink', checks: checks.passed };
   } catch (e) {
-    if (!convertRefused(e)) { logError(ownerId, 'coupang_link', e, { product_id: productId, coupang_product_id: c.coupang_product_id }); throw e; }
-    logError(ownerId, 'coupang_link', e, { product_id: productId, coupang_product_id: c.coupang_product_id, fallback: 'search_url' });
+    if (!convertRefused(e)) { logError(ownerId, 'coupang_link', e, { product_id: productId, coupang_product_id: c.coupang_product_id, platform }); throw e; }
+    logError(ownerId, 'coupang_link', e, { product_id: productId, coupang_product_id: c.coupang_product_id, platform, fallback: 'search_url' });
     const s = searchPartnerUrl(c);
     if (!s) throw new AppError('COUPANG_LINK_REFUSED', { provider: 'coupang', detail: e.detail });
     return {
@@ -500,15 +503,69 @@ async function partnerLink(ownerId, productId, c) {
   }
 }
 
-/** 공식 파트너스 링크 생성 + 동일 상품 연결 검증 */
+/**
+ * 플랫폼별 파트너스 링크 3개 (스레드·인스타그램·페이스북).
+ * 채널 아이디가 같은 플랫폼끼리(예: 단일 channel_id 만 있는 경우)는 딥링크를 한 번만 불러 같은 링크를 쓴다.
+ * 반환: { ...스레드 링크(대표/레거시 호환), channels: { threads, instagram, facebook } }
+ */
+async function partnerLinks(ownerId, productId, c) {
+  const subs = Object.fromEntries(channelLinks.PLATFORMS.map((p) => [p, subIdFor(ownerId, p)]));
+  const cache = new Map();
+  const channels = {};
+  for (const platform of channelLinks.PLATFORMS) {
+    const sub = subs[platform];
+    const key = sub ? `s:${sub}` : 'none';
+    if (!cache.has(key)) cache.set(key, await partnerLink(ownerId, productId, c, { platform, subId: sub }));
+    channels[platform] = { ...cache.get(key), platform };
+  }
+  return { ...channels.threads, channels };
+}
+
+/** 공식 파트너스 링크 생성 + 동일 상품 연결 검증 (대표 링크 = 스레드 채널 링크, 플랫폼별 링크 3개 함께 저장) */
 async function createAffiliateLink(ownerId, productId) {
   const p = products.getOwned(productId, ownerId);
   if (!p.matched_candidate_id) throw new AppError('VALIDATION', { message: '먼저 동일 상품을 선택하세요.' });
   const c = db.one('SELECT * FROM coupang_candidates WHERE id = ?', p.matched_candidate_id);
-  const link = await partnerLink(ownerId, productId, c);
+  const link = await partnerLinks(ownerId, productId, c);
   const affiliate = { ...link, coupang_product_id: c.coupang_product_id, verified_at: db.now() };
   db.run('UPDATE products SET affiliate = ?, stage = CASE WHEN stage = \'match\' THEN \'assets\' ELSE stage END, updated_at = ? WHERE id = ?', db.S(affiliate), db.now(), productId);
   return products.decorate(db.one('SELECT * FROM products WHERE id = ?', productId));
+}
+
+/**
+ * 기존 상품(플랫폼별 링크가 아직 없는 상품)에 채널별 링크를 그때그때 만들어 채운다.
+ * 대표 링크(affiliate.shorten_url)는 건드리지 않는다 — 글 속 옛 링크를 새 채널 링크로 바꿀 수 있게 알려진 링크로 남긴다.
+ * 실패해도 예외를 던지지 않고 지금 저장된 링크로 폴백한다.
+ */
+async function ensureChannelLinks(ownerId, productId, { platforms = channelLinks.PLATFORMS } = {}) {
+  const p = db.one('SELECT * FROM products WHERE id = ? AND owner_id = ? AND archived = 0', productId, ownerId);
+  if (!p) return {};
+  const aff = db.J(p.affiliate, {});
+  if (!aff.shorten_url || !p.matched_candidate_id) return aff;
+  const have = channelLinks.channelsOf(aff);
+  const missing = platforms.filter((pl) => !have[pl] || !have[pl].shorten_url);
+  if (!missing.length) return aff;
+  if (!creds.resolve(ownerId, 'coupang', { required: false })) return aff;
+  const c = db.one('SELECT * FROM coupang_candidates WHERE id = ?', p.matched_candidate_id);
+  if (!c) return aff;
+  const out = { ...have };
+  const cache = new Map();
+  for (const platform of missing) {
+    try {
+      const sub = subIdFor(ownerId, platform);
+      const key = sub ? `s:${sub}` : 'none';
+      if (!cache.has(key)) cache.set(key, await partnerLink(ownerId, productId, c, { platform, subId: sub }));
+      out[platform] = { ...cache.get(key), platform };
+    } catch (e) {
+      logError(ownerId, 'coupang_link', e, { product_id: productId, coupang_product_id: c.coupang_product_id, platform, step: 'ensure_channel_links' });
+    }
+  }
+  if (!Object.keys(out).length) return aff;
+  // 그사이 다른 플랫폼이 만든 링크가 있으면 합친다 (Threads·인스타그램·페북이 동시에 발행 준비를 해도 잃지 않게)
+  const latest = db.J(db.one('SELECT affiliate FROM products WHERE id = ?', productId)?.affiliate, aff);
+  const next = { ...latest, channels: { ...channelLinks.channelsOf(latest), ...out } };
+  db.run('UPDATE products SET affiliate = ?, updated_at = ? WHERE id = ?', db.S(next), db.now(), productId);
+  return next;
 }
 
 /** 후보 상품의 쿠팡파트너스 링크 (한 번 만들면 저장해 재사용) */
@@ -557,4 +614,4 @@ function verifyAffiliate(d, productId) {
   return { ok: issues.length === 0, issues, passed };
 }
 
-module.exports = { IDENTIFY_V, unmatch, addCandidate, SIM_VERDICT, searchMore, subIdFor, searchPartnerUrl, partnerLink, cleanQueries, relevant, checkCandidateViews, assertVisible, VIEW_BLOCK, candidatePartnerLink, importCoupangImages, scoreCandidate, specTokens, extractAttributes, searchCandidates, rescore, visualCompare, listCandidates, confirmMatch, createAffiliateLink, verifyAffiliate };
+module.exports = { IDENTIFY_V, unmatch, addCandidate, SIM_VERDICT, searchMore, subIdFor, searchPartnerUrl, partnerLink, partnerLinks, ensureChannelLinks, cleanQueries, relevant, checkCandidateViews, assertVisible, VIEW_BLOCK, candidatePartnerLink, importCoupangImages, scoreCandidate, specTokens, extractAttributes, searchCandidates, rescore, visualCompare, listCandidates, confirmMatch, createAffiliateLink, verifyAffiliate };

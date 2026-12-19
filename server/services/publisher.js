@@ -9,6 +9,7 @@ const assets = require('./assets');
 const writer = require('./writer');
 const accounts = require('./accounts');
 const reeltitle = require('./reeltitle');
+const channelLinks = require('./channel-links');
 const { AppError } = require('../errors');
 const { logError } = require('./logs');
 
@@ -113,7 +114,11 @@ function schedule(ownerId, productId, { scheduled_at, media_asset_ids, post_text
   const ids = videoFirst(ownerId, (media_asset_ids || []).map(Number));
   const hasAi = checkMedia(ownerId, p, ids);
   const aff = db.J(p.affiliate, {});
-  const v = writer.validateDraft({ post_text, comment_text, actually_used, link_url: aff.shorten_url, hasAiMedia: hasAi, reviews: require('./reviews').usedFor(p), key_points: keyPointsOf(p) });
+  // 스레드 본문·첫 댓글은 스레드 채널 링크(buyerthread)로 (기존 링크로 쓰인 글도 채널별 링크가 있으면 바꿔 저장)
+  const postText = channelLinks.swapLink(post_text, aff, 'threads');
+  const commentText = channelLinks.swapLink(writer.stripLegacyCommentLines(comment_text) || '', aff, 'threads');
+  const threadLink = channelLinks.linkFor(aff, 'threads') || aff.shorten_url;
+  const v = writer.validateDraft({ post_text: postText, comment_text: commentText, actually_used, link_url: threadLink, hasAiMedia: hasAi, reviews: require('./reviews').usedFor(p), key_points: keyPointsOf(p) });
   if (!v.ok) {
     const first = v.issues[0];
     throw new AppError(first.code, { message: first.message, detail: v.issues.slice(1).map((i) => i.message).join(' / ') || undefined });
@@ -125,7 +130,7 @@ function schedule(ownerId, productId, { scheduled_at, media_asset_ids, post_text
   const title = titlePatch({ video_title, video_title_style, targets, video_title_platforms });
   // 영상 BGM (2026-12-17): AI 자동 · 직접 고른 곡 · 안 넣기 (보내지 않으면 auto)
   const bgm = bgmPatch(ownerId, { bgm_mode, bgm_track_id }) || { mode: 'auto', trackId: null };
-  const dedupe = dedupeKey(ownerId, productId, ids, post_text, accountId);
+  const dedupe = dedupeKey(ownerId, productId, ids, postText, accountId);
   const dup = db.one('SELECT * FROM publication_jobs WHERE dedupe_key = ?', dedupe);
   if (dup) {
     if (dup.publication_status === 'published' || dup.publication_status === 'comment_failed') throw new AppError('ALREADY_PUBLISHED', { detail: dup.permalink || dup.platform_post_id });
@@ -134,7 +139,7 @@ function schedule(ownerId, productId, { scheduled_at, media_asset_ids, post_text
     db.run('DELETE FROM publication_jobs WHERE id = ?', dup.id);
   }
   const r = db.run(`INSERT INTO publication_jobs (product_id, owner_id, media_asset_ids, post_text, comment_text, scheduled_at, dedupe_key, account_id, actually_used, video_title, video_title_style, video_title_platforms, bgm_mode, bgm_track_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-    productId, ownerId, db.S(ids), post_text, writer.stripLegacyCommentLines(comment_text) || null, when.toISOString(), dedupe, accountId, actually_used ? 1 : 0,
+    productId, ownerId, db.S(ids), postText, commentText || null, when.toISOString(), dedupe, accountId, actually_used ? 1 : 0,
     title.title, title.style ? db.S(title.style) : null, title.platforms ? db.S(title.platforms) : null, bgm.mode, bgm.trackId);
   products.patch(ownerId, productId, { stage: 'schedule' });
   const igTarget = plan.find((x) => x.platform === 'instagram');
@@ -179,6 +184,13 @@ async function process(pubId) {
   const owner = p.owner_id;
   const c = p.platform_container_ids;
   c.items = c.items || {};
+  // 기존 상품에 플랫폼별 채널 링크가 없으면 지금 만들어 두고, 본문은 스레드 채널 링크(buyerthread)로 바꿔 올린다
+  let aff = db.J(db.one('SELECT affiliate FROM products WHERE id = ?', p.product_id)?.affiliate, {});
+  try {
+    const next = await require('./matching').ensureChannelLinks(owner, p.product_id, { platforms: ['threads'] });
+    if (next && next.channels) aff = next;
+  } catch { /* 실패하면 기존 링크로 */ }
+  const postText = channelLinks.swapLink(p.post_text, aff, 'threads');
   try {
     // 게시 계정 (다중 계정). account_id 가 없으면 예전 단일 연결 토큰으로 게시
     const acct = p.account_id ? accounts.resolve(owner, p.account_id) : null;
@@ -202,7 +214,7 @@ async function process(pubId) {
         ? { media_type: 'VIDEO', video_url: mediaUrl(id) }
         : { media_type: 'IMAGE', image_url: mediaUrl(id) };
       if (isCarousel) params.is_carousel_item = 'true';
-      else params.text = p.post_text;
+      else params.text = postText;
       c.items[id] = await threads.createContainer(owner, params, acct);
       setState(p.id, { platform_container_ids: c });
     }
@@ -221,10 +233,10 @@ async function process(pubId) {
     // 3) 캐러셀/텍스트 컨테이너
     let creation;
     if (!ids.length) {
-      c.text = c.text || await threads.createContainer(owner, { media_type: 'TEXT', text: p.post_text }, acct);
+      c.text = c.text || await threads.createContainer(owner, { media_type: 'TEXT', text: postText }, acct);
       creation = c.text;
     } else if (isCarousel) {
-      if (!c.carousel) c.carousel = await threads.createContainer(owner, { media_type: 'CAROUSEL', children: ids.map((id) => c.items[id]).join(','), text: p.post_text }, acct);
+      if (!c.carousel) c.carousel = await threads.createContainer(owner, { media_type: 'CAROUSEL', children: ids.map((id) => c.items[id]).join(','), text: postText }, acct);
       setState(p.id, { platform_container_ids: c });
       const st = await threads.containerStatus(owner, c.carousel, acct);
       if (st.status === 'ERROR' || st.status === 'EXPIRED') { delete c.carousel; setState(p.id, { platform_container_ids: c }); throw new AppError('PUBLISH_FAILED', { detail: `캐러셀 ${st.status}: ${st.error_message || ''}` }); }
@@ -385,7 +397,9 @@ async function doComment(p) {
         try { c.comment_image = await commentImage(p); } catch (e) { logError(p.owner_id, 'publish', e, { publication_id: p.id, step: 'comment_image' }); c.comment_image = null; }
       }
       // 예전 양식의 안내 줄("👇👇 영상 속 제품과 비슷한 상품 👇👇" 등)이 남아 있으면 빼고 올림
-      const text = writer.stripLegacyCommentLines(p.comment_text);
+      // 스레드 첫 댓글은 스레드 채널 링크(buyerthread)로 (기존 상품은 발행 전에 채널 링크를 만들어 바꾼다)
+      const aff = db.J(db.one('SELECT affiliate FROM products WHERE id = ?', p.product_id)?.affiliate, {});
+      const text = channelLinks.swapLink(writer.stripLegacyCommentLines(p.comment_text), aff, 'threads');
       const params = c.comment_image
         ? { media_type: 'IMAGE', image_url: mediaUrl(c.comment_image), text, reply_to_id: p.platform_post_id }
         : { media_type: 'TEXT', text, reply_to_id: p.platform_post_id };

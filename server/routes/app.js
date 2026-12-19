@@ -23,6 +23,7 @@ const productinfo = require('../services/productinfo');
 const bgmLib = require('../services/bgm');
 const watermark = require('../services/watermark');
 const linkimport = require('../services/linkimport');
+const channelLinks = require('../services/channel-links');
 const providers = {
   gemini: require('../providers/gemini'),
   threads: require('../providers/threads'),
@@ -94,7 +95,12 @@ r.get('/dashboard', (req, res) => {
 });
 
 // ---------------- API 연결 ----------------
-r.get('/connections', (req, res) => res.json({ items: creds.list(uid(req)) }));
+r.get('/connections', (req, res) => {
+  const items = creds.list(uid(req));
+  const cp = items.find((x) => x.provider === 'coupang');
+  if (cp) cp.channel_defaults = providers.coupang.channelDefaults(uid(req)); // 스레드·인스타·페북 기본 채널 아이디 (아직 저장 전일 때)
+  res.json({ items });
+});
 // 구버전 화면 코드(브라우저 캐시) 호환용: 삭제된 OAuth 설정 조회가 오류를 내지 않도록 '미사용'으로 응답
 r.get('/connections/threads/app', (req, res) => res.json({ configured: false, removed: true, app_id: null, is_admin: false, callback_url: '', callback_urls: [] }));
 
@@ -218,10 +224,16 @@ r.post('/products', (req, res) => {
   const p = req.body.post_id ? products.createFromPost(uid(req), int(req.body.post_id), req.body.title) : products.createManual(uid(req), req.body.title);
   res.json({ product: p });
 });
-r.get('/products/:id', (req, res) => {
-  const p = products.decorate(products.getOwned(int(req.params.id), uid(req)));
+r.get('/products/:id', a(async (req, res) => {
+  let row = products.getOwned(int(req.params.id), uid(req));
+  // 기존 상품에 플랫폼별 채널 링크(스레드·인스타·페북)가 없으면 화면에 보여 주기 전에 만들어 둔다 (실패하면 기존 링크로)
+  const aff = db.J(row.affiliate, {});
+  if (aff.shorten_url && !aff.channels && row.matched_candidate_id) {
+    try { await matching.ensureChannelLinks(uid(req), row.id); row = products.getOwned(row.id, uid(req)); } catch { /* 기존 링크로 */ }
+  }
+  const p = products.decorate(row);
   res.json({ product: p, analysis: analysisSvc.latest(p.id), candidates: matching.listCandidates(p.id), thread_cost: require('../services/budget').productSpent(p.id) });
-});
+}));
 r.patch('/products/:id', (req, res) => {
   if (req.body?.options?.account_id) accounts.getOwned(uid(req), int(req.body.options.account_id)); // 본인 계정만
   res.json({ product: products.patch(uid(req), int(req.params.id), req.body) });
@@ -663,7 +675,7 @@ r.post('/products/:id/draft/validate', (req, res) => {
   const hasAi = ids.length ? !!db.one(`SELECT id FROM media_assets WHERE id IN (${ids.map(() => '?').join(',')}) AND ai_generated = 1`, ...ids) : false;
   const comment = writer.stripLegacyCommentLines(req.body.comment_text); // 예전 양식 안내 줄(👇👇 …)은 저장하지 않음
   const prevDraft = typeof p.draft === 'string' ? db.J(p.draft, {}) : (p.draft || {});
-  const v = writer.validateDraft({ post_text: req.body.post_text, comment_text: comment, actually_used: !!req.body.actually_used, link_url: aff.shorten_url, hasAiMedia: hasAi, reviews: require('../services/reviews').usedFor(p), key_points: prevDraft.key_points || '' });
+  const v = writer.validateDraft({ post_text: req.body.post_text, comment_text: comment, actually_used: !!req.body.actually_used, link_url: channelLinks.linkInText(`${req.body.post_text || ''}\n${comment || ''}`, aff, 'threads'), hasAiMedia: hasAi, reviews: require('../services/reviews').usedFor(p), key_points: prevDraft.key_points || '' });
   // 학습: AI가 쓴 본문을 사용자가 고쳤으면 (고치기 전 → 후) 기록. 한 글감은 마지막 수정만 남김
   if (prevDraft.generated_text) {
     const after = writer.bodyOnly(req.body.post_text);
@@ -679,7 +691,7 @@ r.post('/products/:id/draft/assemble', (req, res) => {
   const p = products.getOwned(int(req.params.id), uid(req));
   const aff = db.J(p.affiliate, {});
   const hasAi = !!db.one('SELECT id FROM media_assets WHERE product_id = ? AND ai_generated = 1 AND include_in_post = 1 AND deleted_at IS NULL LIMIT 1', p.id);
-  res.json(writer.assemble({ post: req.body.post_text, comment: req.body.comment_text, link: aff.shorten_url, hasAi }));
+  res.json(writer.assemble({ post: req.body.post_text, comment: req.body.comment_text, link: channelLinks.linkInText(`${req.body.post_text || ''}\n${req.body.comment_text || ''}`, aff, 'threads'), hasAi }));
 });
 
 // ---------------- 상품 정보 수집 (특징·장점·사양) ----------------
@@ -814,7 +826,10 @@ r.get('/platform-posts/:id', (req, res) => {
   delete p.containers;
   res.json({ post: p });
 });
-r.get('/inpock', (req, res) => res.json({ items: crosspost.inpockList(uid(req), { all: req.query.all === '1' }) }));
+r.get('/inpock', a(async (req, res) => {
+  await crosspost.ensureInpockLinks(uid(req)); // 인스타그램 채널 링크(buyerinsta)가 없는 기존 상품은 지금 만들어 둔다
+  res.json({ items: crosspost.inpockList(uid(req), { all: req.query.all === '1' }) });
+}));
 r.post('/inpock/:id/done', (req, res) => res.json({ item: crosspost.inpockDone(uid(req), int(req.params.id), req.body?.done !== false) }));
 r.patch('/inpock/:id', (req, res) => res.json({ item: crosspost.setTitle(uid(req), int(req.params.id), req.body?.title) }));
 r.post('/inpock/:id/title', a(async (req, res) => res.json({ item: await crosspost.regenTitle(uid(req), int(req.params.id)) })));

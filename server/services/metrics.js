@@ -5,6 +5,7 @@ const creds = require('../credentials');
 const accounts = require('./accounts');
 const { request } = require('../providers/http');
 const { logError } = require('./logs');
+const channelLinks = require('./channel-links');
 
 /**
  * 성과 측정 + 학습
@@ -217,8 +218,9 @@ function postLinks(ownerId) {
 function coupangByPost(ownerId) {
   const out = new Map();
   if (!db.one('SELECT 1 FROM coupang_sync WHERE owner_id = ?', ownerId)) return out;
+  const links = postLinks(ownerId);
   const groups = new Map();
-  for (const p of postLinks(ownerId)) {
+  for (const p of links) {
     if (!p.cpid) continue;
     const k = `${p.sub}\t${p.cpid}`;
     if (!groups.has(k)) groups.set(k, []);
@@ -233,8 +235,85 @@ function coupangByPost(ownerId) {
       const s = { clicks: 0, orders: 0, gmv: 0, commission: 0 };
       for (const r of rows) if (r.date >= d && r.date < next) for (const f of Object.keys(s)) s[f] += r[f] || 0;
       const same = list.filter((p) => p.day === d);
-      for (const p of same) out.set(p.id, { ...s, shared: same.length, window: `${k}\t${d}` });
+      for (const p of same) out.set(p.id, { ...s, shared: same.length, window: `${k}\t${d}`, channels: [] });
     });
+  }
+  // 글별 채널 breakdown: 같은 상품·같은 기간의 쿠팡 리포트를 채널 아이디(sub_id)별로 나누어 붙인다 (스레드·인스타·페북·기존)
+  const byProduct = new Map();
+  for (const p of links) {
+    if (!p.cpid) continue;
+    if (!byProduct.has(p.cpid)) byProduct.set(p.cpid, []);
+    byProduct.get(p.cpid).push({ ...p, day: kstYmd(new Date(p.published_at).getTime()) });
+  }
+  for (const [cpid, list] of byProduct) {
+    const rows = db.all('SELECT date, sub_id, clicks, orders, gmv, commission FROM coupang_daily WHERE owner_id = ? AND product_key = ?', ownerId, cpid);
+    const dates = [...new Set(list.map((p) => p.day))].sort();
+    dates.forEach((d, i) => {
+      const next = dates[i + 1] || '99999999';
+      const acc = new Map();
+      for (const r of rows) {
+        if (r.date < d || r.date >= next) continue;
+        const sub = String(r.sub_id || '').trim();
+        const a = acc.get(sub) || { clicks: 0, orders: 0, gmv: 0, commission: 0 };
+        for (const f of ['clicks', 'orders', 'gmv', 'commission']) a[f] += r[f] || 0;
+        acc.set(sub, a);
+      }
+      const chans = [...acc.entries()].filter(([, a]) => a.clicks || a.orders || a.gmv || a.commission).map(([sub, a]) => {
+        const info = channelLinks.subInfo(sub);
+        return { sub_id: sub, platform: info.platform, label: info.label, ...a };
+      }).sort((a, b) => b.clicks - a.clicks);
+      for (const p of list) if (p.day === d && out.has(p.id)) out.set(p.id, { ...out.get(p.id), channels: chans });
+    });
+  }
+  return out;
+}
+
+// ── 채널별 성과 집계 (2026-12-19) ──
+/** 플랫폼별 채널 아이디(보이어스레드·인스타·페북)와 기존 headbuyer 를 항상 같은 순서로 돌려준다 */
+const CHANNEL_DEFS = [
+  { key: 'threads', platform: 'threads', label: '스레드', sub_id: channelLinks.DEFAULT_SUB_IDS.threads },
+  { key: 'instagram', platform: 'instagram', label: '인스타그램', sub_id: channelLinks.DEFAULT_SUB_IDS.instagram },
+  { key: 'facebook', platform: 'facebook', label: '페이스북', sub_id: channelLinks.DEFAULT_SUB_IDS.facebook },
+  { key: 'legacy', platform: 'legacy', label: '기존 (headbuyer)', sub_id: 'headbuyer' },
+];
+const fmtYmd = (ymd) => `${String(ymd).slice(0, 4)}-${String(ymd).slice(4, 6)}-${String(ymd).slice(6, 8)}`;
+const zero = () => ({ clicks: 0, orders: 0, gmv: 0, commission: 0 });
+function channelRow(def, r) {
+  return { ...def, clicks: Number(r?.clicks || 0), orders: Number(r?.orders || 0), gmv: Number(r?.gmv || 0), commission: Number(r?.commission || 0) };
+}
+/** rows: [{ sub_id, clicks, orders, gmv, commission }] → 정해진 순서(스레드·인스타·페북·기존) + 모르는 sub_id(기타) */
+function channelTable(rows) {
+  const bySub = new Map((rows || []).map((r) => [String(r.sub_id || '').trim(), r]));
+  const out = CHANNEL_DEFS.map((d) => channelRow(d, bySub.get(d.sub_id)));
+  for (const [sub, r] of bySub) {
+    if (CHANNEL_DEFS.some((d) => d.sub_id === sub)) continue;
+    const info = channelLinks.subInfo(sub);
+    out.push(channelRow({ key: info.platform === 'other' ? `other:${sub}` : info.platform, platform: info.platform, label: info.label, sub_id: sub }, r));
+  }
+  return out;
+}
+const totalChannels = (list) => list.reduce((a, x) => { a.clicks += x.clicks; a.orders += x.orders; a.gmv += x.gmv; a.commission += x.commission; return a; }, zero());
+/** 기간(날짜 yyyymmdd) 채널별 합계 */
+function channelSummary(ownerId, startYmd, endYmd) {
+  const rows = db.all(`SELECT sub_id, COALESCE(SUM(clicks),0) AS clicks, COALESCE(SUM(orders),0) AS orders, COALESCE(SUM(gmv),0) AS gmv, COALESCE(SUM(commission),0) AS commission
+    FROM coupang_daily WHERE owner_id = ? AND date >= ? AND date <= ? GROUP BY sub_id`, ownerId, startYmd, endYmd);
+  return channelTable(rows);
+}
+/** 최근 며칠 날짜별 채널 클릭·주문 추이 (오래된 날 → 오늘) */
+function channelDaily(ownerId, nowMs, days = 7) {
+  const start = kstYmd(nowMs - (days - 1) * 86400000); const end = kstYmd(nowMs);
+  const rows = db.all(`SELECT date, sub_id, COALESCE(SUM(clicks),0) AS clicks, COALESCE(SUM(orders),0) AS orders, COALESCE(SUM(gmv),0) AS gmv, COALESCE(SUM(commission),0) AS commission
+    FROM coupang_daily WHERE owner_id = ? AND date >= ? AND date <= ? GROUP BY date, sub_id`, ownerId, start, end);
+  const byDate = new Map();
+  for (const r of rows) {
+    if (!byDate.has(r.date)) byDate.set(r.date, []);
+    byDate.get(r.date).push(r);
+  }
+  const out = [];
+  for (let i = days - 1; i >= 0; i--) {
+    const ymd = kstYmd(nowMs - i * 86400000);
+    const by_channel = channelTable(byDate.get(ymd) || []);
+    out.push({ ymd, date: fmtYmd(ymd), by_channel, totals: totalChannels(by_channel) });
   }
   return out;
 }
@@ -284,7 +363,7 @@ function shopRows(ownerId, since) {
     .map((r) => {
       const cr = db.J(r.attributes, {}).creative || {};
       const c = cp.get(r.id);
-      const x = { ...r, clicks: c ? c.clicks : null, orders: c ? c.orders : null, gmv: c ? c.gmv : null, commission: c ? c.commission : null, coupang_shared: c && c.shared > 1 ? c.shared : null };
+      const x = { ...r, clicks: c ? c.clicks : null, orders: c ? c.orders : null, gmv: c ? c.gmv : null, commission: c ? c.commission : null, coupang_shared: c && c.shared > 1 ? c.shared : null, channel_stats: c && c.channels ? c.channels : null };
       return { ...x, attributes: undefined, affiliate: undefined, post_text: String(r.post_text || '').split('\n')[0].slice(0, 60), angle_id: cr.angle_id || null, angle_label: cr.label || null,
         hour_kst: r.published_at ? (new Date(r.published_at).getUTCHours() + 9) % 24 : null, score: score(x), coupang_window: c ? c.window : null };
     });
@@ -335,6 +414,13 @@ function summary(ownerId, { days = 30 } = {}) {
   const seen = new Set();
   const once = rows.filter((r) => r.coupang_window && !seen.has(r.coupang_window) && seen.add(r.coupang_window));
   const accs = accounts.list(ownerId);
+  // 채널별 요약 (기간 내 coupang_daily 전체 — 글이 연결되지 않은 클릭도 포함) + 어제(KST) + 최근 7일 추이
+  const nowMs = Date.now();
+  const startYmd = kstYmd(nowMs - days * 86400000); const endYmd = kstYmd(nowMs);
+  const by_channel = channelSummary(ownerId, startYmd, endYmd);
+  const yestYmd = kstYmd(nowMs - 86400000);
+  const yestChannels = channelSummary(ownerId, yestYmd, yestYmd);
+  const yesterday = { ymd: yestYmd, date: fmtYmd(yestYmd), by_channel: yestChannels, totals: totalChannels(yestChannels) };
   return {
     days,
     totals: { posts: rows.length, views: sum('views'), likes: sum('likes'), replies: sum('replies'), reposts: sum('reposts'), clicks: sum('clicks', once), orders: sum('orders', once), commission: sum('commission', once),
@@ -342,6 +428,9 @@ function summary(ownerId, { days = 30 } = {}) {
     daily,
     by_angle: groupBy(rows, 'angle_id', (r) => r.angle_label || r.angle_id),
     by_account: groupBy(rows, 'account_id', (r) => r.account_label || (r.account_username ? `@${r.account_username}` : `계정 #${r.account_id}`)),
+    by_channel,
+    yesterday,
+    channel_daily: channelDaily(ownerId, nowMs, 7),
     best_hours: bestHours(ownerId, rows),
     permissions: accs.map((a) => {
       const m = db.J(db.one('SELECT meta FROM threads_accounts WHERE id = ?', a.id)?.meta, {});

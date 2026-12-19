@@ -332,7 +332,7 @@ async function generate(ownerId, productId, { account_id, actually_used = false,
   let brief = null;
   try { brief = await ensureBrief(ownerId); } catch { brief = getBrief(ownerId); }
   const provider = writer.pickWriter(ownerId);
-  const system = '당신은 인스타그램 릴스·쇼핑 숏폼의 나레이션을 쓰는 사람입니다. 영상을 보는 사람에게 제품을 옆에서 설명해 주듯, 존댓말 구어체로 담담하게 씁니다. 공정거래위원회 추천·보증 심사지침을 지키고 확인된 사실만 씁니다.';
+  const system = '당신은 인스타그램 릴스·쇼핑 숏폼의 나레이션을 쓰는 사람입니다. 영상을 보는 사람에게 제품을 옆에서 설명해 주듯, 존댓말 구어체로 생동감 있게 씁니다. 공정거래위원회 추천·보증 심사지침을 지키고 확인된 사실만 씁니다.';
   const prompt = [
     '인스타그램 쇼핑 게시물 본문의 각 부분을 한국어로 쓰세요. 프로필링크 번호 안내·계정 같은 고정 문구는 서버가 넣으니 쓰지 마세요.',
     '',
@@ -347,6 +347,8 @@ async function generate(ownerId, productId, { account_id, actually_used = false,
     '',
     ...reel.exampleBlock({ platform: 'instagram' }),
     '',
+    ...reel.styleBlock({ platform: 'instagram' }),
+    '',
     ...reel.FULL_PLAN,
     '- 위 6줄을 hook·empathy·mechanism·benefit·comfort·closing 에 한 줄씩 담아 주세요(줄바꿈 없이 한 줄에 한 문장).',
     '- closing 은 "가격도 ○○원대입니다 정보 올려 놓을게요"처럼 끝내기(가격을 모르면 종류·구성만).',
@@ -355,7 +357,7 @@ async function generate(ownerId, productId, { account_id, actually_used = false,
     '',
     '[사람이 쓴 것처럼 자연스럽게]',
     '- "~잖아요"는 글 전체에서 두 번 이상 쓰지 않기.',
-    '- "~만들어 주는 제품이에요"·"~하는 제품이에요"·"~사용할 수 있어요" 같은 AI 상품 설명서·요약투 금지. 영상 보며 말하듯 담백하게.',
+    '- "~만들어 주는 제품이에요"·"~하는 제품이에요"·"~사용할 수 있어요" 같은 AI 상품 설명서·요약투 금지. 영상 보며 말하듯 생동감 있게(아는 언니가 흥분해서 알려 주는 발견담처럼).',
     '',
     actually_used ? '[작성자가 실제로 써 봤어요] 겪은 일을 1인칭으로 써도 돼요. 기간·횟수 같은 숫자는 [꼭 강조할 포인트]에 적힌 것만.'
       : '[작성자는 아직 안 써 봤어요 — 공정위 추천·보증 심사지침] "써 보니"·"샀는데"·"사용해 보니"·"우리 집에 두니" 처럼 써 본 경험으로 쓰지 말고, 상품 설명·쓰임새 소개로만.',

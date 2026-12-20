@@ -482,15 +482,19 @@ function computeScores({ posts, baseOf = () => null, globalBase = null, novelty 
   const passed = Object.fromEntries(Object.entries(th).map(([k, v]) => [k, scores[k] >= v]));
   const qualified = stage !== 'saturated' && Object.values(passed).every(Boolean);
   const rawTotal = (scores.interest + scores.needs + scores.trend + scores.unique) / 4;
+  // 예상 수수료 가중치 (2026-12-21 사용자 지시): 쿠팡파트너스 기본 수수료는 결제금액의 약 3%라
+  // 저가 상품은 건당 수수료가 작다. 3만~8만원대(수익권)를 강하게 밀고, 1만원 미만은 강하게 감점한다.
   const pNum = Number(price);
-  const minPrice = Number(priceCfg?.min_recommended_price) || 15000;
-  const sweetMin = Number(priceCfg?.sweet_spot_min) || 25000;
-  const sweetMax = Number(priceCfg?.sweet_spot_max) || 150000;
+  const minPrice = Number(priceCfg?.min_recommended_price) || 10000;
+  const sweetMin = Number(priceCfg?.sweet_spot_min) || 30000;
+  const sweetMax = Number(priceCfg?.sweet_spot_max) || 80000;
+  const expectedCommission = Number.isFinite(pNum) && pNum > 0 ? Math.round(pNum * 0.03) : null;
   let priceDelta = 0;
   if (Number.isFinite(pNum) && pNum > 0) {
-    if (pNum < 5000) priceDelta = -15;
-    else if (pNum < minPrice) priceDelta = -10;
-    else if (pNum >= sweetMin && pNum <= sweetMax) priceDelta = 8;
+    if (pNum < minPrice) priceDelta = -15;
+    else if (pNum < sweetMin) priceDelta = -5;
+    else if (pNum <= sweetMax) priceDelta = 12;
+    else if (pNum <= 150000) priceDelta = 6;
   }
   const total = Math.round(clamp(rawTotal + priceDelta, 0, 100));
 
@@ -503,13 +507,14 @@ function computeScores({ posts, baseOf = () => null, globalBase = null, novelty 
   else if (ov30) reasons.push(`${ovName}에서도 인기`);
   if (kr30 <= 3 && !best) reasons.push(kr30 ? `국내 소개 계정 아직 ${kr30}개` : '국내에 아직 소개 전');
   if (best) reasons.push(`쿠팡 베스트 ${best}위 (이미 흔함)`);
-  if (priceDelta > 0) reasons.push(`고단가 수익권 (${Math.round(pNum).toLocaleString('ko-KR')}원)`);
-  else if (priceDelta < 0) reasons.push(`저단가 감점 (${Math.round(pNum).toLocaleString('ko-KR')}원 · 수수료 낮음)`);
+  if (priceDelta > 0) reasons.push(`수익권 가격 (${Math.round(pNum).toLocaleString('ko-KR')}원 · 예상 수수료 약 ${expectedCommission.toLocaleString('ko-KR')}원/건)`);
+  else if (priceDelta < 0) reasons.push(`저단가 감점 (${Math.round(pNum).toLocaleString('ko-KR')}원 · 예상 수수료 약 ${expectedCommission.toLocaleString('ko-KR')}원/건)`);
 
   const metrics = {
     kr7, kr30, kr_prev: krPrev, overseas: ov30, posts: posts.length, best_ratio: bestRatio ? Math.round(bestRatio * 10) / 10 : null, best_eng: bestEng,
     intent_rate: intentRate != null ? Math.round(intentRate * 1000) / 1000 : null, comments: nComments, intents: nIntent,
     newest_at: newest ? iso(newest) : null, overseas_lead: overseasLead, best_rank: best || null, passed,
+    price: Number.isFinite(pNum) && pNum > 0 ? Math.round(pNum) : null, price_delta: priceDelta, expected_commission: expectedCommission,
   };
   return { scores, total, qualified, stage, reasons: reasons.slice(0, 5), metrics };
 }
@@ -647,11 +652,14 @@ async function coupangMatch(ownerId, cfg, stats) {
 function refreshToday(ownerId, cfg) {
   const today = kstDate();
   const have = db.one("SELECT COUNT(*) AS c FROM discovery_products WHERE owner_id = ? AND recommended_on = ? AND status != 'dismissed'", ownerId, today).c;
-  const minPrice = Number(cfg?.min_recommended_price) || 15000;
+  const minPrice = Number(cfg?.min_recommended_price) || 10000;
+  const sweetMin = Number(cfg?.sweet_spot_min) || 30000;
+  const sweetMax = Number(cfg?.sweet_spot_max) || 80000;
   const pool = (q, n) => (n > 0 ? db.all(`SELECT id FROM discovery_products WHERE owner_id = ? AND status = 'new' AND coupang_status = 'found' AND stage != 'saturated'
       AND recommended_on IS NULL AND last_seen_at >= ? ${q}
-      ORDER BY (COALESCE(CAST(json_extract(coupang, '$.price') AS INTEGER), ?) >= ?) DESC, total_score DESC LIMIT ?`,
-  ownerId, iso(Date.now() - 30 * DAY), minPrice, minPrice, n) : []);
+      ORDER BY (COALESCE(CAST(json_extract(coupang, '$.price') AS INTEGER), 0) BETWEEN ? AND ?) DESC,
+        (COALESCE(CAST(json_extract(coupang, '$.price') AS INTEGER), ?) >= ?) DESC, total_score DESC LIMIT ?`,
+  ownerId, iso(Date.now() - 30 * DAY), sweetMin, sweetMax, minPrice, minPrice, n) : []);
   // 조건 충족 상품은 목표의 2배까지, 나머지는 목표 개수까지만 채움
   const picks = pool('AND qualified = 1', cfg.daily_target * 2 - have);
   const after = have + picks.length;

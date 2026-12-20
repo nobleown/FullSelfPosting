@@ -60,6 +60,34 @@ test('점수: 평소보다 터지고 구매 문의가 많고 국내에 덜 알�
   assert.ok(sat.scores.unique < 20);
 });
 
+test('예상 수수료 가중치: 3만~8만원 강하게 가점, 8만~15만원 완만한 가점, 1만~3만원 완만한 감점, 1만원 미만 강한 감점', () => {
+  const now = Date.now();
+  const posts = [{ platform: 'threads', username: 'a', posted_at: ago(1), like_count: 300, reply_count: 30, repost_count: 5 }];
+  const at = (price) => discovery.computeScores({ posts, baseOf: () => 100, novelty: 60, price, now });
+  const base = at(null);
+  assert.equal(base.metrics.expected_commission, null);
+  assert.equal(base.metrics.price_delta, 0);
+  const sweet = at(50000);
+  assert.equal(sweet.metrics.price_delta, 12);
+  assert.equal(sweet.metrics.expected_commission, 1500);
+  assert.equal(sweet.total, Math.min(100, base.total + 12));
+  assert.ok(sweet.reasons.some((x) => /예상 수수료 약 1,500원\/건/.test(x)), JSON.stringify(sweet.reasons));
+  assert.equal(at(30000).metrics.price_delta, 12);
+  assert.equal(at(80000).metrics.price_delta, 12);
+  assert.equal(at(100000).metrics.price_delta, 6);
+  assert.equal(at(150000).metrics.price_delta, 6);
+  assert.equal(at(200000).metrics.price_delta, 0);
+  assert.equal(at(20000).metrics.price_delta, -5);
+  assert.equal(at(10000).metrics.price_delta, -5);
+  const cheap = at(5590);
+  assert.equal(cheap.metrics.price_delta, -15);
+  assert.equal(cheap.metrics.expected_commission, 168);
+  assert.ok(cheap.reasons.some((x) => /저단가 감점.*예상 수수료 약 168원\/건/.test(x)), JSON.stringify(cheap.reasons));
+  // 설정 기본값도 기준과 같다
+  const cfg = settings.DEFAULTS.discovery;
+  assert.deepEqual([cfg.min_recommended_price, cfg.sweet_spot_min, cfg.sweet_spot_max], [10000, 30000, 80000]);
+});
+
 /** 발굴 한 바퀴를 위한 외부 API 모의 응답 */
 function cycleMock({ coupangFound = true } = {}) {
   const geminiCalls = [];

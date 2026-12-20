@@ -105,7 +105,9 @@ function upsert(ownerId, platform, { external_id, username, name, token, meta, l
     ownerId, platform, String(external_id), username || null, name || null, label ? String(label).slice(0, 40) : null, enc, db.S({ ...meta, token_set_at: db.now() }), db.now(), first ? 1 : 0).lastInsertRowid);
 }
 
-const ID_HINT = 'Meta "토큰 생성" 창에서 계정 이름 아래 숫자(1784…로 시작하는 인스타그램 계정 ID)를 "인스타그램 계정 ID" 칸에 넣고 다시 추가해 주세요.';
+const ID_HINT = '이 창의 토큰 칸 바로 아래 "인스타그램 계정 ID" 칸에, Meta "토큰 생성" 창에서 계정 이름 아래 보이는 숫자(1784…로 시작)를 넣고 다시 "추가"를 눌러 주세요. 그 칸이 안 보이면 사이트를 새로고침한 뒤 다시 열어 주세요.';
+/** 계정 찾기 단계별 결과 한 줄 (토큰 없음) — 화면 "상세"와 서버 로그에 남겨 원인을 찾는다 */
+const traceText = (t) => (t || []).map((x) => `${x.step}: ${x.ok ? `ok${x.n != null ? ` n=${x.n}` : ''}${x.keys ? ` [${x.keys}]` : ''}` : `${x.code} ${x.detail || ''}`}`).join(' | ').slice(0, 900);
 /**
  * 통합 로그인 토큰(EAA…)으로 계정 확인 — graph.facebook.com. igUserId 가 있으면 그 계정만,
  * 없으면 토큰으로 찾는다 (여러 개면 { choose: [...] }).
@@ -115,6 +117,7 @@ async function igInfoMeta(ownerId, token, igUserId) {
   if (want && !/^\d{5,25}$/.test(want)) throw new AppError('VALIDATION', { message: '인스타그램 계정 ID는 숫자로 넣어 주세요 (토큰 생성 창의 계정 이름 아래 1784…).', fields: ['ig_user_id'] });
   let found;
   try { found = await ig.linkedAccounts(ownerId, token, want || null); } catch (e) {
+    if (e.trace) console.log(`[igmeta] owner=${ownerId} lookup failed: ${traceText(e.trace)}`);
     if (e.code === 'PROVIDER_AUTH_FAILED') {
       e.message = '인스타그램 액세스 토큰이 유효하지 않아요 (만료됐거나, 복사하다 잘렸거나, 다시 만들어 예전 토큰이 됐어요).';
       e.hint = IG_TOKEN_HINT;
@@ -124,7 +127,8 @@ async function igInfoMeta(ownerId, token, igUserId) {
     }
     throw e;
   }
-  if (!found.length) throw new AppError('VALIDATION', { message: '토큰은 읽혔는데 게시할 인스타그램 계정을 찾지 못했어요.', hint: ID_HINT, fields: ['ig_user_id'] });
+  if (found.trace) console.log(`[igmeta] owner=${ownerId} lookup ${found.length ? `found ${found.length}` : 'none'}: ${traceText(found.trace)}`);
+  if (!found.length) throw new AppError('VALIDATION', { message: '토큰은 읽혔는데 게시할 인스타그램 계정을 자동으로 찾지 못했어요.', hint: ID_HINT, detail: traceText(found.trace), fields: ['ig_user_id'] });
   if (found.length > 1) return { choose: found.map((x) => ({ id: x.id, username: x.username || null, name: x.name || null, picture: x.profile_picture_url || null })) };
   const x = found[0];
   return { id: String(x.id), username: x.username || null, name: x.name || null, picture: x.profile_picture_url || null, account_type: null };

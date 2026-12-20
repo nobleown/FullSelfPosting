@@ -48,7 +48,9 @@ async function fbGet(ownerId, token, path, params) {
  * 통합 로그인 토큰(EAA…)으로 게시할 수 있는 인스타그램 계정 찾기 → [{ id, username, name, profile_picture_url }]
  *  - igUserId 를 주면 그 계정만 확인 (Meta "토큰 생성" 창에 계정 이름과 함께 보이는 숫자 ID)
  *  - 아니면: 토큰이 가리키는 인스타그램 계정(/me) → 연결된 페이스북 페이지의 인스타그램 계정(/me/accounts) 순서로 찾는다
+ *    → 이 토큰에 맡겨진 인스타그램 계정(/me/assigned_instagram_accounts) → 토큰에 허용된 계정 ID(debug_token)
  * 토큰 자체가 틀리면(인증 실패) 바로 그 오류를 던진다. 못 찾으면 빈 배열.
+ * 돌려주는 배열의 .trace = 단계별 결과 (원인 찾기용, 토큰 없음): [{ step, ok, keys?, n?, code?, detail? }]
  */
 async function linkedAccounts(ownerId, token, igUserId = null) {
   if (igUserId) {
@@ -56,27 +58,46 @@ async function linkedAccounts(ownerId, token, igUserId = null) {
     return b?.id ? [{ ...b, id: String(b.id) }] : [];
   }
   const found = new Map();
+  const trace = [];
   const add = (x) => { const id = x?.user_id || x?.id; if (id && x.username) found.set(String(id), { ...x, id: String(id) }); };
   // 이 방법으로 못 찾는 경우(필드 없음·권한 없음)만 넘어가고, 토큰 오류·네트워크 오류는 그대로 던진다
-  const attempt = async (fn) => { try { await fn(); } catch (e) { if (!NOT_THIS_WAY.includes(e.code)) throw e; } };
+  const attempt = async (step, fn) => {
+    try { trace.push({ step, ok: true, ...(await fn()) }); } catch (e) {
+      trace.push({ step, ok: false, code: e.code, detail: String(e.detail || e.message || '').slice(0, 160) });
+      if (!NOT_THIS_WAY.includes(e.code)) { e.trace = trace; throw e; }
+    }
+  };
+  const keys = (b) => ({ keys: Object.keys(b || {}).filter((k) => k !== 'paging').join(',') });
   // 1) 토큰이 인스타그램 계정 자체를 가리킴 (인스타그램 "토큰 생성" 창에서 만든 토큰). user_id = 인스타그램 계정 ID
-  await attempt(async () => add(await fbGet(ownerId, token, '/me', { fields: 'user_id,username,name,profile_picture_url' })));
-  if (!found.size) await attempt(async () => add(await fbGet(ownerId, token, '/me', { fields: IG_FIELDS })));
+  await attempt('/me(user_id)', async () => { const b = await fbGet(ownerId, token, '/me', { fields: 'user_id,username,name,profile_picture_url' }); add(b); return keys(b); });
+  if (!found.size) await attempt('/me(id)', async () => { const b = await fbGet(ownerId, token, '/me', { fields: IG_FIELDS }); add(b); return keys(b); });
   // 2) 페이스북 사용자 토큰: 관리하는 페이지에 연결된 인스타그램 계정
   if (!found.size) {
-    await attempt(async () => {
+    await attempt('/me/accounts', async () => {
       const b = await fbGet(ownerId, token, '/me/accounts', { fields: `id,name,instagram_business_account{${IG_FIELDS}}`, limit: 100 });
       for (const pg of b?.data || []) add(pg.instagram_business_account);
+      return { n: (b?.data || []).length };
     });
   }
-  // 3) 토큰에 허용된 인스타그램 계정 ID (debug_token 의 granular_scopes.target_ids)
+  // 3) 이 토큰(시스템 사용자 등)에 맡겨진 인스타그램 계정
   if (!found.size) {
-    await attempt(async () => {
-      const t = await tokenInfo(ownerId, token);
-      for (const id of t.ig_ids.slice(0, 5)) await attempt(async () => add(await fbGet(ownerId, token, `/${id}`, { fields: IG_FIELDS })));
+    await attempt('/me/assigned_instagram_accounts', async () => {
+      const b = await fbGet(ownerId, token, '/me/assigned_instagram_accounts', { fields: IG_FIELDS, limit: 100 });
+      for (const x of b?.data || []) add(x);
+      return { n: (b?.data || []).length };
     });
   }
-  return [...found.values()];
+  // 4) 토큰에 허용된 인스타그램 계정 ID (debug_token 의 granular_scopes.target_ids)
+  if (!found.size) {
+    await attempt('/debug_token', async () => {
+      const t = await tokenInfo(ownerId, token);
+      for (const id of t.ig_ids.slice(0, 5)) await attempt('/{debug_token 계정}', async () => { const b = await fbGet(ownerId, token, `/${id}`, { fields: IG_FIELDS }); add(b); return keys(b); });
+      return { n: t.ig_ids.length, keys: t.scopes.join(',') };
+    });
+  }
+  const out = [...found.values()];
+  out.trace = trace;
+  return out;
 }
 const NOT_THIS_WAY = ['PROVIDER_BAD_REQUEST', 'PROVIDER_FORBIDDEN', 'PROVIDER_ENDPOINT_NOT_FOUND', 'PROVIDER_BAD_RESPONSE'];
 

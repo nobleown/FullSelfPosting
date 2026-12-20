@@ -119,19 +119,31 @@ test('EAA… 토큰: 페이지에 연결된 계정 찾기 · 여러 개면 고�
   assert.equal(account.username, 'shop.two');
   assert.equal(Date.parse(account.token_expires_at), exp * 1000);
 
-  // debug_token 이 허용 계정 ID 를 알려주면 그걸로 찾음
+  // 시스템 사용자 토큰처럼 맡겨진 인스타그램 계정으로 찾음
   m = mockFetch([
     meErr,
     [/\/me\/accounts\?/, () => json(200, { data: [] })],
+    [/\/me\/assigned_instagram_accounts\?/, () => json(200, { data: [{ id: '17841400000000014', username: 'shop.four' }] })],
+  ]);
+  assert.equal((await social.addInstagram(OWNER, { access_token: `${EAA}four` })).account.username, 'shop.four');
+  m.restore();
+
+  // debug_token 이 허용 계정 ID 를 알려주면 그걸로 찾음
+  const noAssigned = [/\/me\/assigned_instagram_accounts\?/, () => json(400, { error: { message: '(#100) Tried accessing nonexisting field (assigned_instagram_accounts)', type: 'OAuthException', code: 100 } })];
+  m = mockFetch([
+    meErr,
+    [/\/me\/accounts\?/, () => json(200, { data: [] })],
+    noAssigned,
     [/\/debug_token\?/, () => json(200, { data: { expires_at: 0, granular_scopes: [{ scope: 'pages_show_list', target_ids: ['5551'] }, { scope: 'instagram_basic', target_ids: ['17841400000000013'] }] } })],
     [/\/17841400000000013\?fields=/, () => json(200, { id: '17841400000000013', username: 'shop.three' })],
   ]);
   assert.equal((await social.addInstagram(OWNER, { access_token: `${EAA}three` })).account.username, 'shop.three');
   m.restore();
 
-  // 아무 데서도 못 찾으면 계정 ID 칸을 안내
-  m = mockFetch([meErr, [/\/me\/accounts\?/, () => json(200, { data: [] })], [/\/debug_token\?/, () => json(200, { data: {} })]]);
-  await assert.rejects(social.addInstagram(OWNER, { access_token: `${EAA}none` }), (e) => e.code === 'VALIDATION' && /찾지 못했어요/.test(e.message) && /1784/.test(e.hint) && e.fields.includes('ig_user_id'));
+  // 아무 데서도 못 찾으면 계정 ID 칸을 안내 + 단계별 결과(토큰 없음)를 "상세"에
+  m = mockFetch([meErr, [/\/me\/accounts\?/, () => json(200, { data: [] })], noAssigned, [/\/debug_token\?/, () => json(200, { data: {} })]]);
+  await assert.rejects(social.addInstagram(OWNER, { access_token: `${EAA}none` }), (e) => e.code === 'VALIDATION' && /찾지 못했어요/.test(e.message) && /1784/.test(e.hint) && /토큰 칸 바로 아래/.test(e.hint) && e.fields.includes('ig_user_id')
+    && /\/me\(user_id\): PROVIDER_BAD_REQUEST/.test(e.detail) && /\/me\/accounts: ok n=0/.test(e.detail) && /\/debug_token: ok n=0/.test(e.detail) && !e.detail.includes(EAA));
   m.restore();
   await assert.rejects(social.addInstagram(OWNER, { access_token: `${EAA}none`, ig_user_id: 'deuktem.fairy' }), (e) => e.code === 'VALIDATION' && /숫자/.test(e.message));
 

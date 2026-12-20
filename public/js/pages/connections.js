@@ -105,7 +105,8 @@ export async function render({ el, setTitle, user, query }) {
       </ol>
       <form class="stack" style="gap:12px" autocomplete="off">
         <div class="field"><label>인스타그램 액세스 토큰</label><input ${SECRET} name="access_token" required placeholder="토큰 붙여넣기 (IGAA… 또는 EAA…로 시작)"></div>
-        <div class="field"><label>인스타그램 계정 ID (선택 · EAA… 토큰일 때)</label><input class="input" type="text" name="ig_user_id" inputmode="numeric" autocomplete="off" data-lpignore="true" data-1p-ignore placeholder="비우면 토큰으로 찾아요. 못 찾으면 토큰 생성 창의 계정 이름 아래 숫자(1784…)"></div>
+        <div class="field"><label>인스타그램 계정 ID (선택 · EAA…로 시작하는 토큰일 때)</label><input class="input" type="text" name="ig_user_id" inputmode="numeric" autocomplete="off" data-lpignore="true" data-1p-ignore placeholder="예: 17841429477293240 (비우면 토큰으로 찾아요)">
+          <div class="hint">Meta "토큰 생성" 창에서 계정 이름(예: deuktem.fairy) 바로 아래 보이는 1784…로 시작하는 숫자예요.</div></div>
         <div class="accts"></div>
         <div class="field"><label>계정 이름 (선택)</label><input class="input" type="text" name="acc_name" maxlength="40" autocomplete="off" data-lpignore="true" data-1p-ignore placeholder="비우면 @아이디로 표시"></div>
         ${igFields({})}
@@ -127,7 +128,12 @@ export async function render({ el, setTitle, user, query }) {
           if (!set.handle) delete set.handle;
           await api.put(`/social-accounts/${r.account.id}`, { settings: set });
           m.close(); toast(`${r.account.display} 인스타그램 계정을 연결했어요.`); load();
-        } catch (x) { form.querySelector('.out').innerHTML = errorBox(x); }
+        } catch (x) {
+          form.querySelector('.out').innerHTML = errorBox(x);
+          // 계정 ID 가 필요하면 그 칸을 눈에 띄게 표시하고 커서를 옮김
+          const idf = x.fields?.includes('ig_user_id') && form.querySelector('[name=ig_user_id]');
+          if (idf) { idf.style.outline = '2px solid #dc2626'; idf.style.outlineOffset = '1px'; idf.scrollIntoView({ block: 'center', behavior: 'smooth' }); idf.focus(); }
+        }
       });
     };
   }

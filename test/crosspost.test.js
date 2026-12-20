@@ -47,8 +47,7 @@ test('계정 연결: 인스타그램(프로페셔널만)·페이스북 페이지
   m.restore();
   // Threads 토큰을 잘못 넣으면 바로 안내
   await assert.rejects(social.addInstagram(OWNER, { access_token: 'THAA0123456789abcdefghijklmnopqrstuvwxyz0123456789' }), (e) => /Threads 토큰/.test(e.message));
-  // 페이스북 로그인 토큰(EAA…)·잘린 토큰은 인스타그램에 묻기 전에 바로 안내
-  await assert.rejects(social.addInstagram(OWNER, { access_token: 'EAAGm0PX4ZCpsBO0123456789abcdefghijklmnopqrstuvwxyz' }), (e) => e.code === 'VALIDATION' && /페이스북 로그인 토큰/.test(e.message) && /IGAA/.test(e.hint));
+  // 잘린 토큰은 인스타그램에 묻기 전에 바로 안내 (EAA… 통합 로그인 토큰은 test/igmeta.test.js)
   await assert.rejects(social.addInstagram(OWNER, { access_token: 'IGAAJ0123456789abcdefghijklmnop...qrstuvwxyz0123456789' }), (e) => e.code === 'VALIDATION' && /잘려/.test(e.message));
   // 인스타그램이 못 읽는 토큰: 앞 글자로 어떤 토큰인지 알려줌 (토큰 원문은 앞 3글자만)
   m = mockFetch([[/graph\.instagram\.com/, () => json(400, { error: { message: 'Invalid OAuth access token - Cannot parse access token', type: 'OAuthException', code: 190 } })]]);

@@ -58,7 +58,7 @@ export async function render({ el, setTitle, user, query }) {
         <div class="acc-av">${x.picture ? `<img src="${esc(x.picture)}" alt="" referrerpolicy="no-referrer" onerror="this.remove()">` : PLAT[x.platform].icon}</div>
         <div style="min-width:0;flex:1">
           <div class="row" style="gap:6px"><span class="badge">${PLAT[x.platform].icon} ${PLAT[x.platform].label}</span><b>${esc(x.display)}</b>${x.is_default ? '<span class="badge brand">⭐ 기본</span>' : ''}${statusBadge(x.status, STATUS_LABEL[x.status] || x.status)}</div>
-          <div class="hint">${x.last_tested_at ? `확인 ${dt(x.last_tested_at)}` : '연결 테스트 필요'}${x.token_expires_at ? ` · 토큰 만료 ${dt(x.token_expires_at)} (자동 갱신)` : ''} · 토큰 ${esc(x.masked_token || '')}</div>
+          <div class="hint">${x.last_tested_at ? `확인 ${dt(x.last_tested_at)}` : '연결 테스트 필요'}${x.token_expires_at ? ` · 토큰 만료 ${dt(x.token_expires_at)} ${x.token_kind === 'meta' ? '(만료 전에 새 토큰으로 교체)' : '(자동 갱신)'}` : ''} · 토큰 ${esc(x.masked_token || '')}</div>
           ${x.platform === 'instagram' ? `<div class="hint">${/\{키워드\}/.test(`${s.body_block}\n${s.comment_block}`) ? `댓글 키워드 <b>"${esc(s.dm_keyword)}"</b> · ` : ''}계정 <b>${esc(s.handle || '-')}</b> · 다음 프로필링크 번호 <b>${esc(linkNoText(s.next_link_no))}</b> · 광고 표시 ${s.disclosure === 'top' ? '본문 맨 앞' : '본문 끝'}</div>` : '<div class="hint">Threads와 같은 본문 + 첫 댓글(쿠팡파트너스 링크·광고 표시)로 올려요.</div>'}
           ${x.last_error_message ? `<div class="hint" style="color:var(--bad)">${esc(x.last_error_message)}</div>` : ''}
           <div class="row" style="gap:6px;margin-top:6px">
@@ -101,10 +101,12 @@ export async function render({ el, setTitle, user, query }) {
         <li>인스타그램 앱 → 설정 → 계정 유형 및 도구 → <b>프로페셔널 계정으로 전환</b></li>
         <li>Meta 개발자 앱 → 사용 사례 추가 → <b>Instagram API</b> → "Instagram 로그인을 통한 API 설정"</li>
         <li>앱이 개발 모드면 앱 역할에 게시할 인스타그램 계정을 <b>Instagram 테스터</b>로 추가하고, 인스타그램에서 초대를 수락</li>
-        <li>"액세스 토큰 생성"에서 계정을 연결해 나온 토큰(60일, 자동 갱신)을 아래에 붙여넣기 — 권한: instagram_business_basic · instagram_business_content_publish · instagram_business_manage_comments</li>
+        <li>"액세스 토큰 생성"에서 게시할 계정 옆 <b>토큰 생성</b> → 나온 토큰을 <b>복사 버튼</b>으로 통째로 붙여넣기. IGAA…로 시작하는 토큰(60일, 자동 갱신)도, 새로 만든 앱에서 나오는 <b>EAA…</b>로 시작하는 토큰도 돼요 — 권한: instagram_business_basic · instagram_business_content_publish · instagram_business_manage_comments</li>
       </ol>
       <form class="stack" style="gap:12px" autocomplete="off">
-        <div class="field"><label>인스타그램 액세스 토큰</label><input ${SECRET} name="access_token" required placeholder="토큰 붙여넣기 (보통 IG로 시작)"></div>
+        <div class="field"><label>인스타그램 액세스 토큰</label><input ${SECRET} name="access_token" required placeholder="토큰 붙여넣기 (IGAA… 또는 EAA…로 시작)"></div>
+        <div class="field"><label>인스타그램 계정 ID (선택 · EAA… 토큰일 때)</label><input class="input" type="text" name="ig_user_id" inputmode="numeric" autocomplete="off" data-lpignore="true" data-1p-ignore placeholder="비우면 토큰으로 찾아요. 못 찾으면 토큰 생성 창의 계정 이름 아래 숫자(1784…)"></div>
+        <div class="accts"></div>
         <div class="field"><label>계정 이름 (선택)</label><input class="input" type="text" name="acc_name" maxlength="40" autocomplete="off" data-lpignore="true" data-1p-ignore placeholder="비우면 @아이디로 표시"></div>
         ${igFields({})}
         <div class="out"></div>
@@ -116,7 +118,11 @@ export async function render({ el, setTitle, user, query }) {
       const fd = new FormData(form);
       busy(e.submitter, async () => {
         try {
-          const r = await api.post('/social-accounts/instagram', { access_token: fd.get('access_token'), label: fd.get('acc_name') });
+          const r = await api.post('/social-accounts/instagram', { access_token: fd.get('access_token'), label: fd.get('acc_name'), ig_user_id: String(fd.get('ig_pick') || fd.get('ig_user_id') || '').trim() || undefined });
+          if (r.choose) {
+            form.querySelector('.accts').innerHTML = `<div class="field"><label>이 토큰으로 올릴 수 있는 계정이 여러 개예요. 골라 주세요</label>${r.choose.map((a, i) => `<label class="row" style="gap:8px"><input type="radio" name="ig_pick" value="${esc(a.id)}" ${i ? '' : 'checked'}> ${a.username ? `@${esc(a.username)}` : esc(a.name || a.id)}</label>`).join('')}</div>`;
+            return;
+          }
           const set = igSettingsOf(fd);
           if (!set.handle) delete set.handle;
           await api.put(`/social-accounts/${r.account.id}`, { settings: set });

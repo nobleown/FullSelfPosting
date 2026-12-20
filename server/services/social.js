@@ -7,7 +7,8 @@ const { AppError } = require('../errors');
 
 /**
  * 인스타그램·페이스북 계정 (2026-12-15): Threads 와 함께 같은 미디어·같은 예약 시간에 올릴 계정.
- *  - 인스타그램: 프로페셔널(비즈니스·크리에이터) 계정의 Instagram 로그인 장기 토큰(60일, 자동 갱신)
+ *  - 인스타그램: 프로페셔널(비즈니스·크리에이터) 계정 토큰. Instagram 로그인 장기 토큰(IGAA…, 60일, 자동 갱신) 또는
+ *    Meta 통합 로그인 앱의 "토큰 생성" 토큰(EAA…, graph.facebook.com 으로 게시 · 갱신 없음 — providers/instagram 참고)
  *  - 페이스북: 페이지 액세스 토큰. 사용자 토큰을 넣으면 관리하는 페이지 중에서 고른다 (개인 프로필에는 API로 올릴 수 없음)
  * 토큰은 AES-256-GCM 암호화 저장, 화면에는 마스킹 값만.
  */
@@ -34,14 +35,16 @@ function igSettings(row) {
 
 function decorate(r) {
   if (!r) return null;
-  let masked = '';
-  try { masked = sec.mask(JSON.parse(sec.decrypt(r.enc_secret)).access_token); } catch { masked = ''; }
+  let masked = ''; let tok = '';
+  try { tok = JSON.parse(sec.decrypt(r.enc_secret)).access_token; masked = sec.mask(tok); } catch { masked = ''; }
   const meta = db.J(r.meta, {});
   return {
     id: r.id, platform: r.platform, platform_label: LABEL[r.platform], external_id: r.external_id, username: r.username || null, name: r.name || null, label: r.label || null,
     display: r.label || (r.platform === 'instagram' && r.username ? `@${r.username}` : r.name || `${LABEL[r.platform]} #${r.id}`),
     status: r.status, is_default: !!r.is_default, last_tested_at: r.last_tested_at, last_error_code: r.last_error_code, last_error_message: r.last_error_message,
     token_expires_at: meta.token_expires_at || null, picture: meta.picture || null, account_type: meta.account_type || null, masked_token: masked,
+    // 인스타그램 토큰 종류: instagram = Instagram 로그인(IGAA…, 자동 갱신) · meta = 통합 로그인(EAA…, 갱신 없음)
+    token_kind: r.platform === 'instagram' ? (ig.isFbToken(tok) ? 'meta' : 'instagram') : null,
     settings: r.platform === 'instagram' ? igSettings(r) : {}, created_at: r.created_at,
   };
 }
@@ -74,7 +77,7 @@ function mergeMeta(id, patch) {
   patchRow(id, { meta: db.S({ ...db.J(r?.meta, {}), ...patch }) });
 }
 
-const IG_TOKEN_HINT = 'Meta 개발자 앱 → 사용 사례 "Instagram API" → "Instagram 로그인을 통한 API 설정" → 2. 액세스 토큰 생성 → 게시할 계정 옆 "토큰 생성"을 눌러, 나온 토큰을 복사 버튼으로 통째로 넣으세요 (IGAA로 시작, 200자 안팎). '
+const IG_TOKEN_HINT = 'Meta 개발자 앱 → 사용 사례 "Instagram API" → "Instagram 로그인을 통한 API 설정" → 2. 액세스 토큰 생성 → 게시할 계정 옆 "토큰 생성"을 눌러, 나온 토큰을 복사 버튼으로 통째로 넣으세요 (IGAA… 또는 EAA…로 시작, 200자 안팎). '
   + '계정이 목록에 없으면 "계정 추가"로 그 인스타그램 계정에 로그인하세요 (앱이 개발 모드면 앱 역할 → Instagram 테스터로 초대하고, 인스타그램 앱에서 초대를 수락해야 해요).';
 
 function cleanToken(t, platform) {
@@ -85,8 +88,7 @@ function cleanToken(t, platform) {
   if (token.length < 40 || /\s/.test(token)) throw new AppError('VALIDATION', { message: '액세스 토큰을 확인해 주세요 (공백 없이 통째로 붙여 넣기).', fields: ['access_token'] });
   if (/^TH/.test(token)) throw new AppError('VALIDATION', { message: '이건 Threads 토큰이에요. Threads 계정은 위쪽 "Threads 계정"에서 추가하세요.', fields: ['access_token'] });
   if (platform === 'facebook' && /^IG/.test(token)) throw new AppError('VALIDATION', { message: '이건 인스타그램 토큰이에요. 인스타그램 계정 추가에서 넣으세요.', fields: ['access_token'] });
-  // 페이스북 로그인 토큰(EAA…)은 graph.instagram.com 이 읽지 못함 ("Cannot parse access token")
-  if (platform === 'instagram' && /^EAA/.test(token)) throw new AppError('VALIDATION', { message: '이건 페이스북 로그인 토큰(EAA…)이에요. 인스타그램 계정 추가에는 "Instagram 로그인" 토큰(IGAA…로 시작)이 필요해요.', hint: IG_TOKEN_HINT, fields: ['access_token'] });
+  // EAA… 토큰은 인스타그램에도 받는다: Meta 통합 로그인 앱의 "토큰 생성"이 이 형식을 준다 (graph.facebook.com 으로 게시)
   return token;
 }
 
@@ -103,13 +105,40 @@ function upsert(ownerId, platform, { external_id, username, name, token, meta, l
     ownerId, platform, String(external_id), username || null, name || null, label ? String(label).slice(0, 40) : null, enc, db.S({ ...meta, token_set_at: db.now() }), db.now(), first ? 1 : 0).lastInsertRowid);
 }
 
-async function igInfo(ownerId, token) {
+const ID_HINT = 'Meta "토큰 생성" 창에서 계정 이름 아래 숫자(1784…로 시작하는 인스타그램 계정 ID)를 "인스타그램 계정 ID" 칸에 넣고 다시 추가해 주세요.';
+/**
+ * 통합 로그인 토큰(EAA…)으로 계정 확인 — graph.facebook.com. igUserId 가 있으면 그 계정만,
+ * 없으면 토큰으로 찾는다 (여러 개면 { choose: [...] }).
+ */
+async function igInfoMeta(ownerId, token, igUserId) {
+  const want = igUserId ? String(igUserId).trim() : '';
+  if (want && !/^\d{5,25}$/.test(want)) throw new AppError('VALIDATION', { message: '인스타그램 계정 ID는 숫자로 넣어 주세요 (토큰 생성 창의 계정 이름 아래 1784…).', fields: ['ig_user_id'] });
+  let found;
+  try { found = await ig.linkedAccounts(ownerId, token, want || null); } catch (e) {
+    if (e.code === 'PROVIDER_AUTH_FAILED') {
+      e.message = '인스타그램 액세스 토큰이 유효하지 않아요 (만료됐거나, 복사하다 잘렸거나, 다시 만들어 예전 토큰이 됐어요).';
+      e.hint = IG_TOKEN_HINT;
+    } else if (want && ['PROVIDER_BAD_REQUEST', 'PROVIDER_FORBIDDEN', 'PROVIDER_ENDPOINT_NOT_FOUND'].includes(e.code)) {
+      e.message = `이 토큰으로 인스타그램 계정 ID ${want}을(를) 읽지 못했어요.`;
+      e.hint = '토큰 생성 창에서 그 계정 옆 "토큰 생성"으로 만든 토큰과, 같은 줄에 보이는 계정 ID인지 확인해 주세요.';
+    }
+    throw e;
+  }
+  if (!found.length) throw new AppError('VALIDATION', { message: '토큰은 읽혔는데 게시할 인스타그램 계정을 찾지 못했어요.', hint: ID_HINT, fields: ['ig_user_id'] });
+  if (found.length > 1) return { choose: found.map((x) => ({ id: x.id, username: x.username || null, name: x.name || null, picture: x.profile_picture_url || null })) };
+  const x = found[0];
+  return { id: String(x.id), username: x.username || null, name: x.name || null, picture: x.profile_picture_url || null, account_type: null };
+}
+
+/** 토큰으로 계정 확인. igUserId: 통합 로그인 토큰(EAA…)일 때 확인할 인스타그램 계정 ID (Instagram 로그인 토큰이면 쓰지 않음) */
+async function igInfo(ownerId, token, { igUserId = null } = {}) {
+  if (ig.isFbToken(token)) return igInfoMeta(ownerId, token, igUserId);
   let info;
   try { info = await ig.me(ownerId, token); } catch (e) {
     if (['PROVIDER_AUTH_FAILED', 'PROVIDER_BAD_REQUEST'].includes(e.code)) {
       e.message = /^IG/.test(token)
         ? '인스타그램 액세스 토큰이 유효하지 않아요 (만료됐거나, 복사하다 잘렸거나, 다시 만들어 예전 토큰이 됐어요).'
-        : `인스타그램 액세스 토큰이 아니에요 (넣은 토큰이 "${token.slice(0, 3)}…"로 시작해요. 인스타그램 로그인 토큰은 IGAA…로 시작해요).`;
+        : `인스타그램 액세스 토큰이 아니에요 (넣은 토큰이 "${token.slice(0, 3)}…"로 시작해요. 인스타그램 토큰은 IGAA… 또는 EAA…로 시작해요).`;
       e.hint = IG_TOKEN_HINT;
     }
     throw e;
@@ -122,12 +151,24 @@ async function igInfo(ownerId, token) {
   return { id: String(id), username: info.username || null, name: info.name || null, picture: info.profile_picture_url || null, account_type: info.account_type || null };
 }
 
-/** 인스타그램 계정 추가 (같은 계정이면 토큰만 교체) */
-async function addInstagram(ownerId, { access_token, label, expires_in } = {}) {
+/**
+ * 토큰 만료 정보. Instagram 로그인 토큰 = 60일(자동 갱신).
+ * 통합 로그인 토큰 = debug_token 의 만료 시각 (0 이면 만료 없음, 못 읽으면 모름 → 비워 둠). 갱신하지 않는다.
+ */
+async function tokenMeta(ownerId, token, expires_in) {
+  if (!ig.isFbToken(token)) return { token_expires_at: new Date(Date.now() + (expires_in || 60 * 86400) * 1000).toISOString() };
+  let exp = null;
+  try { const t = await ig.tokenInfo(ownerId, token); exp = t.expires_at > 0 ? new Date(t.expires_at * 1000).toISOString() : null; } catch { exp = null; }
+  return { token_expires_at: exp };
+}
+
+/** 인스타그램 계정 추가 (같은 계정이면 토큰만 교체). 통합 로그인 토큰으로 계정이 여러 개 보이면 { choose: [...] } → ig_user_id 로 골라 다시 */
+async function addInstagram(ownerId, { access_token, label, expires_in, ig_user_id } = {}) {
   const token = cleanToken(access_token, 'instagram');
-  const info = await igInfo(ownerId, token);
+  const info = await igInfo(ownerId, token, { igUserId: ig_user_id });
+  if (info.choose) return { choose: info.choose };
   const id = upsert(ownerId, 'instagram', { external_id: info.id, username: info.username, name: info.name, token, label,
-    meta: { picture: info.picture, account_type: info.account_type, token_expires_at: new Date(Date.now() + (expires_in || 60 * 86400) * 1000).toISOString() } });
+    meta: { picture: info.picture, account_type: info.account_type, ...(await tokenMeta(ownerId, token, expires_in)) } });
   return { account: getOwned(ownerId, id) };
 }
 
@@ -172,7 +213,7 @@ async function test(ownerId, id) {
   const a = resolve(ownerId, id);
   try {
     if (a.platform === 'instagram') {
-      const info = await igInfo(ownerId, a.access_token);
+      const info = await igInfo(ownerId, a.access_token, { igUserId: a.external_id });
       patchRow(a.id, { username: info.username || a.username, status: 'connected', last_tested_at: db.now(), last_error_code: null, last_error_message: null });
       let limit = null;
       try { limit = await ig.publishingLimit(ownerId, a); } catch { limit = null; }
@@ -195,13 +236,14 @@ async function refresh(id) {
   if (!r) throw new AppError('NOT_FOUND');
   if (r.platform !== 'instagram') return { ok: true, skipped: true };
   const a = resolve(r.owner_id, id);
+  if (ig.isFbToken(a.access_token)) return { ok: true, skipped: true }; // 통합 로그인 토큰(EAA…)은 갱신 API가 없음
   const t = await ig.refreshToken(r.owner_id, a.access_token);
   patchRow(id, { enc_secret: sec.encrypt(JSON.stringify({ access_token: t.access_token })) });
   const expiresAt = t.expires_in ? new Date(Date.now() + t.expires_in * 1000).toISOString() : null;
   mergeMeta(id, { token_expires_at: expiresAt, refreshed_at: db.now() });
   return { ok: true, expires_at: expiresAt };
 }
-/** 백그라운드: 만료 10일 이내 인스타그램 토큰 자동 갱신 */
+/** 백그라운드: 만료 10일 이내 인스타그램 토큰 자동 갱신 (Instagram 로그인 토큰만 — refresh 가 EAA… 토큰은 건너뜀) */
 async function refreshDue(logError) {
   for (const r of db.all("SELECT id, owner_id, meta, updated_at FROM social_accounts WHERE platform = 'instagram' AND status = 'connected'")) {
     const meta = db.J(r.meta, {});
@@ -221,10 +263,10 @@ async function update(ownerId, id, { label, is_default, access_token, settings }
   if (access_token) {
     const token = cleanToken(access_token, r.platform);
     if (r.platform === 'instagram') {
-      const info = await igInfo(ownerId, token);
+      const info = await igInfo(ownerId, token, { igUserId: r.external_id });
       if (info.id !== r.external_id) throw new AppError('VALIDATION', { message: `이 토큰은 다른 계정(@${info.username})의 토큰이에요.`, hint: '다른 계정이면 "계정 추가"로 새로 등록하세요.', fields: ['access_token'] });
-      patchRow(id, { enc_secret: sec.encrypt(JSON.stringify({ access_token: token })), username: info.username, status: 'connected', last_error_code: null, last_error_message: null });
-      mergeMeta(id, { token_expires_at: new Date(Date.now() + 60 * 86400000).toISOString(), token_set_at: db.now(), refreshed_at: null });
+      patchRow(id, { enc_secret: sec.encrypt(JSON.stringify({ access_token: token })), username: info.username || r.username, status: 'connected', last_error_code: null, last_error_message: null });
+      mergeMeta(id, { ...(await tokenMeta(ownerId, token)), token_set_at: db.now(), refreshed_at: null });
     } else {
       const out = await addFacebook(ownerId, { access_token: token, page_id: r.external_id });
       if (out.choose || out.account.id !== r.id) throw new AppError('VALIDATION', { message: '이 토큰으로는 이 페이지를 찾을 수 없어요.', fields: ['access_token'] });

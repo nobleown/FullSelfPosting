@@ -168,6 +168,13 @@ async function syncCoupang(ownerId, now = Date.now()) {
       add(subOf(x), 'orders', o); add(subOf(x), 'gmv', g);
       addDay(x, x.productId ?? x.ctag, { orders: o, gmv: g, commission: num(x.commission, x.commissionAmount) });
     }],
+    // 취소·반품은 orders/commission 리포트에 그대로 포함돼 있어 cancels 리포트로 빼야 쿠팡 사이트 수치와 맞는다
+    ['cancels', (x) => {
+      const o = num(x.orderCount, x.quantity, x.orders, 1); const g = num(x.gmv, x.orderPrice, x.saleAmount);
+      const c = num(x.commission, x.commissionAmount);
+      add(subOf(x), 'orders', -o); add(subOf(x), 'gmv', -g); add(subOf(x), 'commission', -c);
+      addDay(x, x.productId ?? x.ctag, { orders: -o, gmv: -g, commission: -c });
+    }],
     ['commission', (x) => add(subOf(x), 'commission', num(x.commission, x.commissionAmount))],
   ]) {
     for (let page = 0; page < MAX_PAGES; page++) {

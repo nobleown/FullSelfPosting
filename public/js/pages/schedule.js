@@ -4,7 +4,7 @@ import { igHtml, fbHtml, bindSocialPreview, videoPlusOne } from '../socialPrevie
 import { normStyle, styleControls, bindStyleControls, hookTitleRow, bindHookTitleRow } from '../reelStyle.js';
 import { bgmState, bgmPayload, bgmSame, loadBgm, bgmCard } from '../bgmPicker.js';
 
-const EDIT_BTNS = [['media', '미디어 변경'], ['post', '본문 변경'], ['comment', '댓글 변경'], ['link', '쿠팡 링크 변경'], ['bgm', 'BGM 변경']];
+const EDIT_BTNS = [['media', '미디어 변경'], ['post', '본문 변경'], ['comment', '댓글 변경'], ['link', '쿠팡 링크 변경'], ['bgm', '소리·BGM 변경']];
 /** 고칠 수 있는 항목 (서버 publisher.editableParts 와 같은 기준) */
 const partsOf = (x) => (x.platform_post_id ? (x.publication_status === 'comment_failed' ? ['comment', 'link'] : []) : (['scheduled', 'failed'].includes(x.publication_status) ? ['media', 'post', 'comment', 'link', 'time', 'account', 'bgm'] : []));
 const fullEditable = (x) => partsOf(x).includes('post');
@@ -87,7 +87,7 @@ export async function render({ el, setTitle }) {
     <div class="row between"><div style="min-width:0">${fullEditable(x)
       ? `<a href="#/create/${x.product_id}/write" data-act="full" data-id="${x.id}" style="font-weight:700;color:inherit" title="전체 수정">${esc(x.product_title)}</a>`
       : `<a href="#/create/${x.product_id}/publish" style="font-weight:700;color:inherit">${esc(x.product_title)}</a>`}
-      <div class="hint">${dt(x.scheduled_at)}${x.account_username ? ` · ${esc(x.account_label || `@${x.account_username}`)}` : ''} · 미디어 ${x.media_asset_ids.length}개 · 시도 ${x.attempts}회${titleState(x) ? ` · ${titleState(x)}` : ''}${x.bgm && x.bgm.mode !== 'auto' ? ` · ${x.bgm.mode === 'none' ? '🔇 BGM 없음' : `🎵 ${esc(x.bgm.title || '고른 곡')}`}` : ''}</div></div>${statusBadge(x.publication_status, x.status_label)}</div>
+      <div class="hint">${dt(x.scheduled_at)}${x.account_username ? ` · ${esc(x.account_label || `@${x.account_username}`)}` : ''} · 미디어 ${x.media_asset_ids.length}개 · 시도 ${x.attempts}회${titleState(x) ? ` · ${titleState(x)}` : ''}${x.mute ? ' · 🔇 무음' : x.bgm && x.bgm.mode !== 'auto' ? ` · ${x.bgm.mode === 'none' ? '🎙 BGM 없음' : `🎵 ${esc(x.bgm.title || '고른 곡')}`}` : ''}</div></div>${statusBadge(x.publication_status, x.status_label)}</div>
     ${x.media_asset_ids.length ? `<div class="row" style="gap:6px;margin-top:8px;flex-wrap:wrap">${x.media_asset_ids.slice(0, 8).map((m) => `<img src="/api/assets/${m}/thumb" alt="" loading="lazy" style="width:44px;height:44px;object-fit:cover;border-radius:6px;background:var(--border)">`).join('')}${x.media_asset_ids.length > 8 ? `<span class="hint">+${x.media_asset_ids.length - 8}</span>` : ''}</div>` : ''}
     <div style="white-space:pre-wrap;font-size:13.5px;margin-top:8px;max-height:80px;overflow:hidden;color:var(--muted)">${esc(x.post_text)}</div>
     ${x.last_error_message ? `<div class="alert ${x.publication_status === 'verify_needed' ? 'warn' : 'bad'}" style="margin-top:8px">${esc(x.last_error_message)}<div class="code">${esc(x.last_error_code || '')}</div></div>` : ''}
@@ -286,16 +286,16 @@ async function openEdit(id, part, reload) {
     m.el.querySelector('#es').onclick = (e) => busy(e.currentTarget, () => save(m, { comment_text: ta.value }));
     return;
   }
-  // 영상 BGM: AI 자동 · 직접 고르기(미리듣기) · 안 넣기 (2026-12-17)
+  // 영상 소리: 무음 체크(2026-12-19, 기본 해제=원래 소리 유지) + BGM AI 자동 · 직접 고르기(미리듣기) · 안 넣기 (2026-12-17)
   if (part === 'bgm') {
     const bgmInfo = await loadBgm();
     const st = bgmState(pub);
-    const m = modal(`${head('영상 BGM 변경')}<div id="bgmEdit"></div><div class="hint" style="margin-top:8px">영상이 있는 예약만 BGM 이 들어가고, 바꾸면 게시할 때 영상을 새로 만들어요 (이미 올라간 글은 바뀌지 않아요).</div>${foot('BGM 저장')}`, { wide: true });
+    const m = modal(`${head('영상 소리·BGM 변경')}<div id="bgmEdit"></div><div class="hint" style="margin-top:8px">기본은 원래 소리 유지예요. '무음'을 체크하면 소리 없이 올라가고, 바꾸면 게시할 때 영상을 새로 만들어요 (이미 올라간 글은 바뀌지 않아요).</div>${foot('저장')}`, { wide: true });
     const card = bgmCard(bgmInfo, st, { idPrefix: 'bgmEdit' });
     m.el.querySelector('#bgmEdit').appendChild(card.el);
     m.el.querySelector('#es').onclick = (e) => busy(e.currentTarget, async () => {
       card.stop();
-      if (bgmSame(st, bgmState(pub))) { m.close(); toast('BGM 은 그대로예요.'); return; }
+      if (bgmSame(st, bgmState(pub))) { m.close(); toast('소리 설정은 그대로예요.'); return; }
       await save(m, bgmPayload(st));
     });
     return;
@@ -316,7 +316,7 @@ async function openEdit(id, part, reload) {
     <div class="hint" style="margin-bottom:8px">게시할 사진·영상을 누른 순서대로 골라요(영상은 맨 앞에 올라가요). Threads는 최대 20개까지예요.</div>
     <div id="eg"></div>
     <div class="row" style="margin-top:12px;gap:8px;flex-wrap:wrap"><input type="file" id="ef" multiple accept="image/*,video/mp4,video/quicktime" style="flex:1;min-width:200px"><button class="btn sm" id="eu" data-busy="올리는 중…">새로 올리기</button></div>
-    <div class="hint">${info.link_mode ? '올린 원본은 Threads 규격으로 맞춰 저장해요.' : '직접 찍었거나 쓸 권리가 있는 사진·영상만 올려 주세요.'} 영상은 원래 소리를 빼고 무음 영상으로 바꿔 저장해요.</div>${foot()}`, { wide: true });
+    <div class="hint">${info.link_mode ? '올린 원본은 Threads 규격으로 맞춰 저장해요.' : '직접 찍었거나 쓸 권리가 있는 사진·영상만 올려 주세요.'} 영상 소리는 그대로 유지해 저장해요 (발행 단계에서 '무음'을 체크하면 무음으로 올라가요).</div>${foot()}`, { wide: true });
   const draw = () => {
     const g = m.el.querySelector('#eg');
     g.innerHTML = gridHtml(info.media, picked);
@@ -399,7 +399,7 @@ async function openReupload(id, pre, reload) {
       <div class="field"><label>사진·영상 <span class="hint">${mediaTouched ? '· 고른 플랫폼 모두 이 미디어로 올라가요' : '· 바꾸지 않으면 플랫폼마다 지금 미디어 그대로'}</span></label>
         <div id="rg"></div>
         <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap"><input type="file" id="rf" multiple accept="image/*,video/mp4,video/quicktime" style="flex:1;min-width:200px"><button class="btn sm" id="ru" data-busy="올리는 중…">새로 올리기</button></div>
-        <div class="hint" style="margin-bottom:12px">누른 순서대로 올라가요(영상은 맨 앞). 영상은 원래 소리를 빼고 무음 영상으로 바꿔 저장해요.</div></div>
+        <div class="hint" style="margin-bottom:12px">누른 순서대로 올라가요(영상은 맨 앞). 영상 소리는 그대로 유지해 저장해요 (발행 단계에서 '무음'을 체크하면 무음으로 올라가요).</div></div>
       ${hasVideo() ? `<div class="card" style="margin-bottom:10px"><b>🎬 영상 타이틀</b> <span class="hint">넣을 플랫폼을 골라요 · 영상 내내</span>
         <div class="row" style="gap:16px;flex-wrap:wrap;margin-top:8px">${PLATS.map((w) => `<label class="row" style="gap:6px"><input type="checkbox" data-title-p="${w}" ${st.title_plats[w] ? 'checked' : ''}> ${PNAME[w]}</label>`).join('')}</div>
         <div class="hint" style="margin-top:6px">체크하지 않은 플랫폼은 타이틀 없이 원본 영상(BGM 은 그대로)으로 올라가요.</div></div>` : ''}
@@ -506,7 +506,7 @@ async function openPreview(id) {
   const kids = (pv.platforms || []).filter((k) => k.status !== 'cancelled');
   const m = modal(`<div class="row between" style="margin-bottom:10px;gap:8px"><div style="min-width:0"><h2 style="margin:0">미리보기</h2><div class="hint">${esc(pv.product_title)} · ${esc(pv.account_label || (pv.username ? `@${pv.username}` : '연결된 Threads 계정 없음'))}${pv.account_default ? ' (기본 계정으로 올라가요)' : ''}</div></div>${statusBadge(pv.status, pv.status_label)}</div>
     <div id="pvBox" ${kids.length ? 'class="pv3"' : ''}></div>
-    <div class="hint" style="margin-top:10px">실제 Threads 화면과 글꼴·여백은 조금 다를 수 있어요. 사진을 누르면 크게 봐요. 영상은 소리 트랙까지 무음인 영상으로 올라가요.${pv.permalink ? ` · <a href="${esc(pv.permalink)}" target="_blank" rel="noopener">실제 게시물 열기 ↗</a>` : ''}</div>
+    <div class="hint" style="margin-top:10px">실제 Threads 화면과 글꼴·여백은 조금 다를 수 있어요. 사진을 누르면 크게 봐요. 영상 소리는 원래 소리 그대로 올라가요 ('무음'을 체크한 예약만 무음).${pv.permalink ? ` · <a href="${esc(pv.permalink)}" target="_blank" rel="noopener">실제 게시물 열기 ↗</a>` : ''}</div>
     <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn" data-close>닫기</button></div>`, { cls: kids.length ? 'preview-modal wide3' : 'preview-modal' });
   const box = m.el.querySelector('#pvBox');
   // 플랫폼별 영상 타이틀 (2026-12-18): 끈 플랫폼은 미리보기에도 타이틀이 빠진다

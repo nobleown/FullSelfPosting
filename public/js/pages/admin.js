@@ -265,7 +265,7 @@ async function bgm(pane) {
             <div class="field"><label>끝 페이드아웃 (초)</label><input class="input" name="fade_out_seconds" type="number" step="0.5" min="0" max="5" value="${s.fade_out_seconds}"><div class="hint">0 = 페이드 없이 끝까지</div></div>
           </div>
           <button class="btn primary">저장</button></form>
-        <div class="hint" style="margin-top:10px">등록된 곡이 0개거나 다 꺼 두면 지금처럼 무음 영상으로 나가요. 영상은 다시 인코딩하지 않고 소리만 넣어요.</div>
+        <div class="hint" style="margin-top:10px">등록된 곡이 0개거나 다 꺼 두면 원래 소리만 나가요. 원래 소리가 있는 영상은 그 위에 BGM 이 섞이고, 예약에서 '무음'을 체크하면 BGM 도 없이 무음으로 나가요. 영상은 다시 인코딩하지 않고 소리만 넣어요.</div>
       </div>
       <div class="card"><div class="card-head"><h2>BGM 올리기</h2><span class="hint">MP3·M4A·WAV·OGG · ${Math.round((r.max_bytes || 0) / 1048576)}MB 이하</span></div>
         <form class="stack" id="bgu">

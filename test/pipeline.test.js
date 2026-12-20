@@ -5098,8 +5098,8 @@ test('원본 영상 구간 자르기: 고른 구간만 새 영상(정확한 시�
   await assert.rejects(li.clipVideo(OWNER + 99, pid, v.id, { start: 0, end: 3 }), (e) => e.code === 'NOT_FOUND');
 });
 
-// 사용자 요청 2026-12-10: 영상을 올리거나 가져오면 소리는 무조건 없앤다
-test('무음 영상: 올린 영상·직접 넣은 영상·자른 영상·편집 영상은 원래 소리를 빼고 무음 소리 트랙을 넣어 저장(음소거가 아니라 영상 자체가 무음), 예전 영상은 게시 전·일괄로 바꿈, AI 원본은 그대로', async () => {
+// 사용자 요청 2026-12-19: 기존 무음 기본값 폐기 — 기본은 원래 소리 유지, '무음' 체크 시에만 무음 사본으로 게시
+test('영상 소리 정책: 올린·직접 넣은·자른 영상은 원래 소리 유지, 소리 트랙 없으면 무음 트랙만 추가, 무음 사본은 원본을 바꾸지 않음, 일괄 무음 변환 중단', async () => {
   const li = require('../server/services/linkimport');
   const path = require('node:path');
   const { execFileSync } = require('node:child_process');
@@ -5109,73 +5109,58 @@ test('무음 영상: 올린 영상·직접 넣은 영상·자른 영상·편집 
       '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', codec, '-shortest', f]);
     return f;
   };
-  // 무음 소리 트랙: 소리 트랙은 있고(음소거 표시 없음) 실제 소리는 없음
   const maxVol = (file) => { const r = require('node:child_process').spawnSync('ffmpeg', ['-hide_banner', '-i', file, '-map', '0:a:0', '-af', 'volumedetect', '-f', 'null', '-'], { encoding: 'utf8' }); return Number(r.stderr.match(/max_volume: (-?[\d.]+)/)?.[1]); };
   const silentFile = async (key) => {
     const f = assets.absPath(key);
     const i = await ffmpeg.probe(f);
     return i.has_audio && i.silent_audio && !i.audible && maxVol(f) < -80;
   };
-  const pid = Number(db.run("INSERT INTO products (owner_id, title, options, attributes) VALUES (?, '무음', ?, ?)", OWNER, JSON.stringify({ source_mode: 'link' }),
+  const pid = Number(db.run("INSERT INTO products (owner_id, title, options, attributes) VALUES (?, '소리정책', ?, ?)", OWNER, JSON.stringify({ source_mode: 'link' }),
     JSON.stringify({ link_import: { platform: 'xiaohongshu', url: 'https://www.xiaohongshu.com/explore/eeeeeeeeeeeeeeeeeeeeeeee', kind: 'video', images: [] } })).lastInsertRowid);
   const src = withSound('snd.mp4');
   assert.ok((await ffmpeg.probe(src)).audible && maxVol(src) > -20, '준비: 소리 있는 영상');
-  // 1) 일반 업로드(버퍼): 원래 소리 빼고 무음 소리 트랙, 화면은 다시 인코딩하지 않음
+  // 1) 일반 업로드(버퍼): 원래 소리 그대로 유지 (파일을 건드리지 않음)
   const up = await assets.saveBuffer({ ownerId: OWNER, productId: pid, buffer: fs.readFileSync(src), kind: 'original_video', sourceType: 'upload', rights: 'owned' });
   const upInfo = await ffmpeg.probe(assets.absPath(up.storage_key));
-  assert.deepEqual([upInfo.has_audio, upInfo.silent_audio, upInfo.audio_codec, upInfo.codec, upInfo.width, upInfo.height], [true, true, 'aac', 'h264', 360, 640], '소리 트랙은 무음 AAC, 화면 그대로');
-  assert.ok(await silentFile(up.storage_key), '실제 소리 없음');
-  assert.equal(db.one('SELECT audio FROM media_assets WHERE id = ?', up.id).audio, 'silent');
+  assert.deepEqual([upInfo.has_audio, upInfo.silent_audio, upInfo.audible, upInfo.audio_codec, upInfo.codec, upInfo.width, upInfo.height], [true, false, true, 'aac', 'h264', 360, 640], '원래 소리 유지');
+  assert.ok(maxVol(assets.absPath(up.storage_key)) > -20, '실제 소리 있음');
+  assert.equal(db.one('SELECT audio FROM media_assets WHERE id = ?', up.id).audio, 'kept');
   assert.ok(Math.abs(up.duration - 4) < 0.2, `길이 그대로 ${up.duration}`);
-  assert.ok(!ffmpeg.validateOutputSpec(upInfo, { minW: 300, minH: 600, minSeconds: 3 }).issues.includes('음성 트랙 포함'), '무음 소리 트랙은 검수에서 문제 아님');
-  assert.ok(ffmpeg.validateOutputSpec(await ffmpeg.probe(src), { minW: 300, minH: 600, minSeconds: 3 }).issues.includes('음성 트랙 포함'), '진짜 소리는 문제');
-  // 소리 트랙이 아예 없는 영상도 무음 소리 트랙을 넣음
+  // AI 생성 클립 검수(validateOutputSpec)는 생성 영상 전용이라 소리 있는 영상을 문제로 보지만,
+  // 업로드 영상 발행 경로는 이 검수를 거치지 않으므로 막히지 않는다
+  assert.ok(ffmpeg.validateOutputSpec(upInfo, { minW: 300, minH: 600, minSeconds: 3 }).issues.includes('음성 트랙 포함'), '생성 클립 검수 기준은 그대로');
+  // 소리 트랙이 아예 없는 영상은 무음 소리 트랙만 넣어 저장 (플랫폼 호환)
   const bare = path.join(dir, 'bare.mp4');
   execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=size=360x640:rate=30:duration=3', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', bare]);
   const nb = await assets.saveBuffer({ ownerId: OWNER, productId: pid, filePath: bare, kind: 'final_video', sourceType: 'edit', rights: 'owned', aiGenerated: true });
-  assert.ok(await silentFile(nb.storage_key), '편집한 최종 영상(소리 트랙 없음)도 무음 소리 트랙');
+  assert.ok(await silentFile(nb.storage_key), '편집한 최종 영상(소리 트랙 없음)은 무음 소리 트랙만 추가');
   // AI 공급자가 만든 원본(소리 트랙 없음)은 파일을 건드리지 않음
   const ai = await assets.saveBuffer({ ownerId: OWNER, productId: pid, filePath: bare, kind: 'ai_video', sourceType: 'ai_generation', rights: 'ai_from_verified', aiGenerated: true, allowDuplicate: true });
   assert.deepEqual([(await ffmpeg.probe(assets.absPath(ai.storage_key))).has_audio, db.one('SELECT audio FROM media_assets WHERE id = ?', ai.id).audio], [false, 'kept']);
-  assert.equal(await assets.ensureSilent(ai.id), false);
-  // 2) 링크 상품에 직접 넣은 영상 (AAC 아닌 소리도)
+  // 2) 링크 상품에 직접 넣은 영상 (AAC 아닌 소리도) 원래 소리 유지
   const r = await li.addOwnFile(OWNER, pid, withSound('snd-mp3.mp4', 'libmp3lame'), { name: '소리있음.mp4' });
   const own = db.one('SELECT * FROM media_assets WHERE id = ?', r.video);
-  assert.ok(await silentFile(own.storage_key), '직접 넣은 영상 무음');
-  // 3) 예전에 소리 있게 저장된 영상 → 자르면 무음, 게시 전 확인에서 무음 영상으로 바꿈
-  const legacy = (name, src2) => {
-    const key = `products/${pid}/original-videos/${name}.mp4`;
-    fs.mkdirSync(path.dirname(assets.absPath(key)), { recursive: true });
-    fs.copyFileSync(src2, assets.absPath(key));
-    return [key, Number(db.run(`INSERT INTO media_assets (owner_id, product_id, asset_type, kind, source_type, storage_key, mime, size_bytes, file_hash, rights_status, rights_note, duration, sort_order, include_in_post)
-      VALUES (?, ?, 'video', 'original_video', 'xiaohongshu', ?, 'video/mp4', ?, ?, 'sns_original', '샤오홍슈 원본 영상', 4, 0, 1)`, OWNER, pid, key, fs.statSync(src2).size, `legacy-${name}`).lastInsertRowid)];
-  };
-  const [key, old] = legacy('legacy-sound', src);
-  const clip = await li.clipVideo(OWNER, pid, old, { start: 1, end: 3 });
-  assert.ok(await silentFile(db.one('SELECT storage_key FROM media_assets WHERE id = ?', clip.asset.id).storage_key), '자른 영상 무음');
-  assert.equal(await assets.ensureSilent(old), true, '소리 있던 예전 영상 → 바꿈');
-  const after = db.one('SELECT * FROM media_assets WHERE id = ?', old);
-  assert.notEqual(after.storage_key, key);
-  assert.ok(await silentFile(after.storage_key));
-  assert.ok(!fs.existsSync(assets.absPath(key)), '소리 있던 예전 파일은 지움');
-  assert.deepEqual([after.file_hash !== 'legacy-legacy-sound', after.audio], [true, 'silent']);
-  assert.equal(await assets.ensureSilent(old), false, '이미 무음 영상이면 그대로');
-  assert.equal(await assets.ensureMuted(up.id), false, '예전 이름도 그대로 동작');
-  // 4) 일괄 변환: 지난번 방식(소리 트랙만 뺀 영상)으로 저장된 영상도 무음 소리 트랙으로, 게시 중인 영상은 건너뜀
-  const [, noTrack] = legacy('legacy-notrack', bare);
-  const [, inFlight] = legacy('legacy-busy', src);
-  db.run("INSERT INTO publication_jobs (product_id, owner_id, post_text, scheduled_at, dedupe_key, publication_status, media_asset_ids) VALUES (?, ?, 'x', ?, 'silent-busy', 'publishing', ?)", pid, OWNER, db.now(), JSON.stringify([inFlight]));
-  db.run("UPDATE media_assets SET audio = 'silent' WHERE product_id = ? AND audio IS NULL AND id NOT IN (?, ?)", pid, noTrack, inFlight); // 다른 영상은 이미 처리됨
-  assert.equal(await assets.backfillSilent({ force: true }), 1);
-  assert.ok(await silentFile(db.one('SELECT storage_key FROM media_assets WHERE id = ?', noTrack).storage_key), '소리 트랙 없던 예전 영상도 무음 소리 트랙');
-  assert.equal(db.one('SELECT audio FROM media_assets WHERE id = ?', inFlight).audio, null, '게시 중인 영상은 건너뜀');
-  assert.equal(await assets.backfillSilent({ force: true }), 0, '할 일 없음');
-  db.run("UPDATE publication_jobs SET publication_status = 'published' WHERE dedupe_key = 'silent-busy'");
-  // 읽을 수 없는 파일은 'failed' 로 두고 다시 시도하지 않음
-  const [badKey, bad] = legacy('legacy-bad', src);
-  fs.writeFileSync(assets.absPath(badKey), Buffer.from('not a video'));
-  assert.equal(await assets.backfillSilent({ force: true, max: 5 }), 2);
-  assert.deepEqual([db.one('SELECT audio FROM media_assets WHERE id = ?', inFlight).audio, db.one('SELECT audio FROM media_assets WHERE id = ?', bad).audio], ['silent', 'failed']);
+  assert.ok((await ffmpeg.probe(assets.absPath(own.storage_key))).audible && maxVol(assets.absPath(own.storage_key)) > -20, '직접 넣은 영상도 소리 유지');
+  // 3) 구간 자르기도 원래 소리 유지
+  const clip = await li.clipVideo(OWNER, pid, up.id, { start: 1, end: 3 });
+  const clipKey = db.one('SELECT storage_key FROM media_assets WHERE id = ?', clip.asset.id).storage_key;
+  assert.ok((await ffmpeg.probe(assets.absPath(clipKey))).audible && maxVol(assets.absPath(clipKey)) > -20, '자른 영상도 소리 유지');
+  // 4) 무음 사본: 원본은 그대로 두고 별도 소재로 (같은 영상을 다른 예약에서 소리 있게 쓸 수 있음)
+  const before = db.one('SELECT * FROM media_assets WHERE id = ?', up.id);
+  const muted = await assets.mutedCopy(up.id);
+  assert.notEqual(muted.id, up.id);
+  assert.equal(muted.made, true);
+  assert.ok(await silentFile(db.one('SELECT storage_key FROM media_assets WHERE id = ?', muted.id).storage_key), '무음 사본은 진짜 무음');
+  const after = db.one('SELECT * FROM media_assets WHERE id = ?', up.id);
+  assert.deepEqual([after.storage_key, after.file_hash, after.audio], [before.storage_key, before.file_hash, 'kept'], '원본 자산은 바뀌지 않음');
+  assert.ok(maxVol(assets.absPath(after.storage_key)) > -20, '원본 소리 그대로');
+  const again = await assets.mutedCopy(up.id);
+  assert.deepEqual([again.id, again.made], [muted.id, false], '같은 무음 사본 재사용');
+  assert.deepEqual(await assets.mutedCopy(muted.id), { id: muted.id, made: false }, '이미 무음이면 그대로');
+  assert.deepEqual(await assets.mutedCopy(ai.id), { id: ai.id, made: false }, '소리 트랙 없으면 그대로');
+  // 5) 일괄 무음 변환 중단: 예전 영상도 백그라운드에서 바꾸지 않는다 (함수 자체가 없음)
+  assert.equal(assets.backfillSilent, undefined);
+  assert.equal(assets.ensureSilent, undefined);
 });
 
 test('원본 직접 넣기: 저장해 둔 영상·사진 파일을 SNS 원본으로 저장(Threads 규격·게시 켬·영상 맨 앞·사진 없으면 첫 장면 캡처를 표지로) · 채운 종류의 오류 안내 지움 · 형식·상품 확인', async () => {

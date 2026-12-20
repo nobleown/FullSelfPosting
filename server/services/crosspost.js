@@ -319,11 +319,14 @@ async function igPublish(post, job, acct) {
   let creation;
   if (m.video) {
     if (!c.reel) {
-      try { await assets.ensureSilent(m.video.id); } catch (e) { throw new AppError('FILE_CORRUPT', { message: `영상 #${m.video.id}을 무음 영상으로 바꾸지 못했어요.`, detail: e.detail || e.message }); }
       // 공통 영상: 타이틀을 영상 내내 넣은 사본으로 (스레드·페이스북과 같은 영상). 만들지 못하면 원본으로 올리고 이유를 남김
+      // 소리 정책 (2026-12-19): 기본은 원래 소리 유지, 무음 체크한 예약은 무음 사본 (실패해도 소리 있는 원본은 올리지 않음)
       let use = m.video.id;
       await ensureHookTitle(post);
-      try { const v = await titledVideo(post, m.video); use = v.id; c.reel_title = v.title || ''; if (v.style) c.reel_title_style = v.style; if (v.bgm) c.reel_bgm = v.bgm; delete c.title_error; } catch (e) { c.title_error = e.message || '타이틀을 넣지 못했어요'; logError(owner, 'instagram', e, { platform_post_id: post.id, step: 'video_title' }); }
+      try { const v = await titledVideo(post, m.video); use = v.id; c.reel_title = v.title || ''; if (v.style) c.reel_title_style = v.style; if (v.bgm) c.reel_bgm = v.bgm; delete c.title_error; } catch (e) {
+        c.title_error = e.message || '타이틀을 넣지 못했어요'; logError(owner, 'instagram', e, { platform_post_id: post.id, step: 'video_title' });
+        if (job.mute) use = (await assets.mutedCopy(m.video.id)).id;
+      }
       c.reel_asset = use; // 영상 1개만 (인스타그램은 사진을 섞지 않음)
       // 첫 썸네일 시점(thumb_sec)이 있으면 Meta 공식 파라미터 thumb_offset(밀리초)으로 넘김 (영상 맨 앞에 프레임을 붙이지 않음)
       const thumbMs = Math.round(Number(m.video.thumb_sec) * 1000);
@@ -393,10 +396,13 @@ async function fbPublish(post, job, acct) {
   let id;
   try {
     if (m.video) {
-      try { await assets.ensureSilent(m.video.id); } catch (e) { throw new AppError('FILE_CORRUPT', { message: `영상 #${m.video.id}을 무음 영상으로 바꾸지 못했어요.`, detail: e.detail || e.message }); }
       // 공통 영상: 타이틀을 영상 내내 넣은 사본 (스레드·인스타그램과 같은 영상)
+      // 소리 정책 (2026-12-19): 기본은 원래 소리 유지, 무음 체크한 예약은 무음 사본 (실패해도 소리 있는 원본은 올리지 않음)
       let use = m.video.id;
-      try { const v = await titledVideo(post, m.video); use = v.id; } catch (e) { c.title_error = e.message || '타이틀을 넣지 못했어요'; logError(owner, 'facebook', e, { platform_post_id: post.id, step: 'video_title' }); }
+      try { const v = await titledVideo(post, m.video); use = v.id; } catch (e) {
+        c.title_error = e.message || '타이틀을 넣지 못했어요'; logError(owner, 'facebook', e, { platform_post_id: post.id, step: 'video_title' });
+        if (job.mute) use = (await assets.mutedCopy(m.video.id)).id;
+      }
       // 페이스북은 thumb_offset 이 없어서 첫 썸네일 시점(thumb_sec) 장면을 앞에 붙인 사본으로 올림
       try { const lead = await require('./thumblead').ensure(job, use, m.video); if (lead) use = lead; } catch (e) { logError(owner, 'facebook', e, { platform_post_id: post.id, step: 'thumb_lead' }); }
       // 페이스북 페이지 API 는 한 게시물에 영상과 사진을 함께 올릴 수 없어요 (Meta 제약: 한 게시물은 영상 1개 또는 사진들).

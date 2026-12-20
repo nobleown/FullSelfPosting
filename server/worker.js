@@ -87,8 +87,7 @@ workTick.extras = [];
 if (process.env.NODE_ENV !== 'test') workTick.extras.push(function metricsTick() { return require('./services/metrics').tick(); });
 // 링크로 만든 상품 준비: 원본 소재 → 상품 식별 → 쿠팡 후보 비교 (상품마다 한 단계씩)
 if (process.env.NODE_ENV !== 'test') workTick.extras.push(function linkPrepTick() { return require('./services/linkprep').tick(); });
-// 예전에 저장한 영상을 무음 영상으로 조금씩 바꿈 (1분에 최대 3개)
-if (process.env.NODE_ENV !== 'test') workTick.extras.push(function silentVideoTick() { return require('./services/assets').backfillSilent(); });
+// 예전 영상 일괄 무음 변환은 2026-12-19 소리 정책 변경(기본 원래 소리 유지)으로 중단했다
 // 인포크 등록할 것: 제품 특징을 담은 목록 제목 짓기 (예약한 인스타그램 게시마다 한 번)
 if (process.env.NODE_ENV !== 'test') workTick.extras.push(function inpockTitleTick() { return require('./services/crosspost').fillTitles(); });
 // 공통 영상 타이틀: 게시 몇 시간 전에 타이틀을 영상 내내 넣은 사본을 미리 만들어 둠 (한 번에 하나 · 세 플랫폼이 같이 씀)

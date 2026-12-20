@@ -201,7 +201,8 @@ function validateOutputSpec(info, { minW = 540, minH = 720, minSeconds = 4.9 } =
 }
 
 /**
- * 영상을 무음 영상으로 바꾸기 (사용자 요청 2026-12-10: 올리거나 가져온 영상은 소리를 "음소거"가 아니라 영상 자체를 무음으로).
+ * 영상을 무음 영상으로 바꾸기 (원래 2026-12-10 요청으로 모든 영상에 썼으나, 2026-12-19부터는
+ * 예약에서 '무음'을 체크한 발행용 사본과 소리 트랙 없는 영상의 무음 트랙 추가에만 쓴다).
  * 원래 소리 트랙(있으면)을 빼고, 소리가 전혀 없는 진짜 무음 소리 트랙(AAC, 스테레오)을 넣는다.
  * → 소리 트랙이 아예 없는 영상처럼 "음소거" 표시가 붙지 않고, 소리를 켜도 아무 소리가 나지 않는 영상이 된다.
  * 화면은 다시 인코딩하지 않고 그대로 옮긴다(빠르고 메모리 적게). 그대로 옮기지 못하는 파일이면 H.264로 다시 인코딩.
@@ -255,7 +256,8 @@ async function prependFrame(input, out, { atSec = 0, hold = 0.12 } = {}) {
     const args = ['-threads', '1', '-loop', '1', '-t', String(holdSec), '-i', frame, '-threads', '1', '-i', input,
       '-filter_threads', '1', '-filter_complex_threads', '1',
       '-filter_complex', info.has_audio ? `${graph};[1:a]adelay=${ms}:all=1[a]` : graph, '-map', '[v]'];
-    if (info.has_audio) args.push('-map', '[a]', '-c:a', 'aac', '-b:a', '128k');
+    if (info.has_audio) args.push('-map', '[a]', '-c:a', 'aac', '-b:a', '128k',
+      ...(info.silent_audio ? ['-metadata:s:a:0', `handler_name=${SILENT_TAG}`, '-metadata:s:a:0', `title=${SILENT_TAG}`] : [])); // 무음 트랙 표시 유지
     args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-threads', '1', '-x264-params', 'rc-lookahead=5:mbtree=0:sync-lookahead=0', '-pix_fmt', 'yuv420p');
     if (!info.has_audio) args.push('-an');
     args.push('-movflags', '+faststart', out);

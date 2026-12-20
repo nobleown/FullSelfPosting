@@ -149,7 +149,7 @@ test('AI 가 어울리는 곡을 고른다 (Claude) — 구조화 출력 스키�
 test('FFmpeg 실제 합성: 짧은 곡은 반복, 영상 길이 유지, 끝 페이드아웃, 원래 화면은 그대로', async () => {
   const track = bgm.list().find((t) => t.mood === 'living');
   const video = await assets.saveBuffer({ ownerId: OWNER, productId: null, buffer: makeVideo(dir, 'src.mp4', { seconds: 6 }), kind: 'original_video', sourceType: 'upload' });
-  assert.equal((await ffmpeg.probe(assets.absPath(video.storage_key))).audible, false, '올린 영상은 먼저 무음');
+  assert.equal((await ffmpeg.probe(assets.absPath(video.storage_key))).audible, false, '소리 트랙 없는 영상은 무음 트랙만 붙음');
 
   const out = path.join(dir, 'mixed.mp4');
   const r = await bgm.mixTo({ input: assets.absPath(video.storage_key), out, trackFile: bgm.absPath(track), duration: 6, volume: 0.3, fadeOut: 1 });
@@ -178,9 +178,11 @@ test('BGM 사본은 저장할 때 소리를 지우지 않고, 같은 영상·같
   const info = await ffmpeg.probe(assets.absPath(a.storage_key));
   assert.equal(info.audible, true);
   assert.ok(Math.abs(info.duration - 5) < 0.6);
-  // 저장 뒤 무음 변환이 다시 돌아도 BGM 을 빼지 않는다
-  assert.equal(await assets.ensureSilent(first.id), false);
-  assert.equal((await ffmpeg.probe(assets.absPath(a.storage_key))).audible, true);
+  // 무음 사본을 만들어도 원본(BGM 사본)은 바뀌지 않는다 (2026-12-19 비파괴)
+  const muted = await assets.mutedCopy(first.id);
+  assert.notEqual(muted.id, first.id);
+  assert.equal((await ffmpeg.probe(assets.absPath(a.storage_key))).audible, true, '원본은 그대로 소리 있음');
+  assert.equal((await ffmpeg.probe(assets.absPath(db.one('SELECT storage_key FROM media_assets WHERE id = ?', muted.id).storage_key))).audible, false, '무음 사본만 무음');
   const second = await bgm.ensure({ id: 0, owner_id: OWNER, post_text: '주방 살림' }, video);
   assert.equal(second.id, first.id, '같은 사본 재사용');
   assert.equal(second.made, false);

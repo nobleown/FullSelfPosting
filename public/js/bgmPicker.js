@@ -1,28 +1,31 @@
-// 영상 배경음악(BGM) 고르기 (2026-12-17 사용자 요청)
+// 영상 배경음악(BGM) 고르기 (2026-12-17 사용자 요청) + 무음 체크 (2026-12-19 사용자 요청)
 // 발행 단계·예약 고치기에서 같은 카드를 쓴다:
-//   🤖 AI 자동 선택 · 🎵 곡 직접 고르기(목록 + ▶ 미리듣기) · 🔇 BGM 안 넣기
+//   🤖 AI 자동 선택 · 🎵 곡 직접 고르기(목록 + ▶ 미리듣기) · 🔇 BGM 안 넣기(원래 소리만)
+// 소리 정책: 기본은 원래 소리 유지(BGM 은 그 위에 섞임). '무음' 체크 시에만 원래 소리도 BGM 도 없이 무음으로 게시.
 // 보관함은 운영자 관리 → BGM 과 같은 곳(/data/bgm)이고, 켜 둔 곡만 보인다.
 import { api, esc, toast } from './core.js';
 
 /** 예약(publication)에서 지금 고른 BGM 상태 — 새 글은 auto */
 export function bgmState(src) {
   const mode = src?.bgm_mode === 'none' ? 'none' : src?.bgm_mode === 'pick' && Number(src?.bgm_track_id) > 0 ? 'pick' : 'auto';
-  return { mode, track_id: mode === 'pick' ? Number(src.bgm_track_id) : null };
+  return { mode, track_id: mode === 'pick' ? Number(src.bgm_track_id) : null, mute: !!src?.mute };
 }
 
 /** 같은 선택인지 (예약 고치기에서 바뀐 것만 저장하려고) */
-export const bgmSame = (a, b) => a?.mode === b?.mode && (a?.mode !== 'pick' || Number(a?.track_id) === Number(b?.track_id));
+export const bgmSame = (a, b) => a?.mode === b?.mode && !!a?.mute === !!b?.mute && (a?.mode !== 'pick' || Number(a?.track_id) === Number(b?.track_id));
 
 /** 발행·예약 요청 본문에 넣을 값 */
 export function bgmPayload(st) {
-  if (st?.mode === 'none') return { bgm_mode: 'none', bgm_track_id: null };
-  if (st?.mode === 'pick' && st.track_id) return { bgm_mode: 'pick', bgm_track_id: st.track_id };
-  return { bgm_mode: 'auto', bgm_track_id: null };
+  const mute = !!st?.mute;
+  if (st?.mode === 'none') return { bgm_mode: 'none', bgm_track_id: null, mute };
+  if (st?.mode === 'pick' && st.track_id) return { bgm_mode: 'pick', bgm_track_id: st.track_id, mute };
+  return { bgm_mode: 'auto', bgm_track_id: null, mute };
 }
 
 /** 한 줄 요약 (확인 창·예약 목록) */
 export function bgmLabel(st, info) {
-  if (st?.mode === 'none') return 'BGM 없음';
+  if (st?.mute) return '무음 (소리 없이)';
+  if (st?.mode === 'none') return 'BGM 없음 · 원래 소리만';
   if (st?.mode === 'pick') return (info?.items || []).find((t) => t.id === Number(st.track_id))?.title || '고른 곡';
   return 'AI 자동 선택';
 }
@@ -35,7 +38,7 @@ export async function loadBgm() {
 const MODES = [
   ['auto', '🤖 AI 자동 선택', '상품·영상 분위기에 맞는 곡을 AI가 골라요'],
   ['pick', '🎵 곡 직접 고르기', '보관함에서 곡을 고르고 들어 볼 수 있어요'],
-  ['none', '🔇 BGM 안 넣기', '이 영상은 무음으로 올려요'],
+  ['none', '🎙 BGM 안 넣기', '원래 소리만 나가요'],
 ];
 
 /**
@@ -57,7 +60,7 @@ export function bgmCard(info, st, { idPrefix = 'bgm', onChange = () => {} } = {}
   }
 
   el.innerHTML = `
-    <div class="card-head"><div><h2>🎵 영상 배경음악 (BGM)</h2><div class="hint">스레드·인스타그램·페이스북에 올라가는 공통 영상에 깔려요.</div></div></div>
+    <div class="card-head"><div><h2>🎵 영상 소리 · 배경음악 (BGM)</h2><div class="hint">기본은 원래 소리를 유지하고, BGM 은 그 위에 섞여요. 스레드·인스타그램·페이스북 공통 영상에 적용돼요.</div></div></div>
     <div id="${idPrefix}Off"></div>
     ${notice ? `<div class="alert warn" style="margin-bottom:10px">${esc(notice)}</div>` : ''}
     <div class="mode-pick" style="grid-template-columns:repeat(auto-fit,minmax(180px,1fr))">
@@ -66,6 +69,10 @@ export function bgmCard(info, st, { idPrefix = 'bgm', onChange = () => {} } = {}
         <span class="hint" style="padding-left:22px">${h}</span></label>`).join('')}
     </div>
     <div id="${idPrefix}List" style="margin-top:12px"></div>
+    <label class="chip" style="margin-top:12px;flex-direction:column;align-items:flex-start;gap:2px;padding:10px 12px;cursor:pointer;border-color:${st.mute ? 'var(--brand)' : 'var(--border)'}">
+      <span class="row" style="gap:6px"><input type="checkbox" id="${idPrefix}Mute" ${st.mute ? 'checked' : ''}><b>🔇 무음으로 올리기</b></span>
+      <span class="hint" style="padding-left:22px">체크하면 원래 소리와 BGM 없이 무음으로 올라가요. 체크하지 않으면 원래 소리가 그대로 나가요.</span>
+    </label>
     <audio id="${idPrefix}Audio" preload="none"></audio>`;
 
   const audio = el.querySelector(`#${idPrefix}Audio`);
@@ -159,9 +166,21 @@ export function bgmCard(info, st, { idPrefix = 'bgm', onChange = () => {} } = {}
     r.onchange = () => {
       st.mode = r.value;
       if (st.mode === 'pick' && !st.track_id && data.items.length) st.track_id = data.items[0].id;
-      syncModes(); drawList(); onChange();
+      syncModes(); drawList(); syncMute(); onChange();
     };
   });
+
+  // 무음 체크: 켜면 BGM 선택은 의미가 없어 흐리게 (값은 그대로 두어 끄면 원래 선택으로 돌아옴)
+  const muteEl = el.querySelector(`#${idPrefix}Mute`);
+  const syncMute = () => {
+    muteEl.checked = !!st.mute;
+    muteEl.closest('label').style.borderColor = st.mute ? 'var(--brand)' : 'var(--border)';
+    el.querySelectorAll(`input[name="${idPrefix}Mode"], input[name="${idPrefix}Track"]`).forEach((r) => { r.disabled = !!st.mute; });
+    listEl.style.opacity = st.mute ? '0.45' : '';
+    if (st.mute) stopAudio();
+  };
+  muteEl.onchange = () => { st.mute = muteEl.checked; syncMute(); onChange(); };
+  syncMute();
 
   // 운영자가 BGM 자동 삽입을 꺼 둔 경우 — 고른 곡도 들어가지 않는다
   if (data.enabled === false) {

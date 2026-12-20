@@ -61,9 +61,9 @@ async function saveBuffer(opts) {
   const t = sniff(opts.filePath ? readHead(opts.filePath) : opts.buffer);
   if (!t) throw new AppError('ASSET_UNSUPPORTED');
   if (t.type !== 'video') return saveFile(opts);
-  // BGM 을 깐 사본은 소리를 남긴다 (무음 변환하면 BGM 이 사라짐)
-  if (opts.keepAudio) return markAudio(await saveFile(opts), 'bgm');
-  // 영상은 항상 무음 영상으로 바꿔 저장 (올린 영상·링크로 가져온 영상·자른 영상·편집한 최종 영상): 원래 소리를 빼고 무음 소리 트랙을 넣음
+  // 영상 소리 정책 (2026-12-19 사용자 요청으로 기존 무음 기본값 폐기):
+  // 기본은 원래 소리를 그대로 유지해 저장한다. 무음은 예약에서 '무음'을 체크했을 때만
+  // 발행용 사본(mutedCopy)으로 만든다 — 원본 자산 파일은 바꾸지 않는다.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ta-mute-'));
   try {
     let src = opts.filePath;
@@ -72,8 +72,11 @@ async function saveBuffer(opts) {
     try { info = await ffmpeg.probe(src); } catch { info = null; }
     if (!info) return await saveFile(opts); // 읽을 수 없는 파일은 saveFile 이 판단
     if (info.silent_audio) return markAudio(await saveFile(opts), 'silent');
-    // AI 공급자가 만든 원본 그대로인 영상(소리 트랙 없음)은 파일을 건드리지 않음
-    if (keepAsIs(opts.sourceType, info)) return markAudio(await saveFile(opts), 'kept');
+    // 원래 소리가 있는 영상·BGM 사본·썸네일 앞프레임 사본·AI 원본(소리 트랙 없음)은 파일을 건드리지 않음
+    if (info.audible || opts.keepAudio || keepAsIs(opts.sourceType, info)) {
+      return markAudio(await saveFile(opts), opts.sourceType === 'bgm_mix' ? 'bgm' : 'kept');
+    }
+    // 소리 트랙이 아예 없는 영상(편집한 최종 영상 등)은 플랫폼 호환을 위해 무음 소리 트랙만 넣어 저장
     const out = await ffmpeg.silentAudio(src, dir, t.ext, { duration: info.duration });
     return markAudio(await saveFile({ ...opts, buffer: null, filePath: out }), 'silent');
   } finally {
@@ -83,72 +86,46 @@ async function saveBuffer(opts) {
 
 // AI 공급자가 만든 원본 그대로(소리 트랙 없음)이거나, 우리가 BGM 을 깐 사본이거나, 썸네일 앞프레임 사본이면 건드리지 않는다
 const keepAsIs = (sourceType, info) => (sourceType === 'ai_generation' && !info.has_audio) || ['bgm_mix', 'thumb_lead'].includes(sourceType);
-const audioState = (asset, info) => (info.silent_audio ? 'silent' : asset?.source_type === 'bgm_mix' ? 'bgm' : 'kept');
 function markAudio(asset, state) {
   if (asset?.id) { db.run('UPDATE media_assets SET audio = ? WHERE id = ?', state, asset.id); asset.audio = state; }
   return asset;
 }
 
-const silentInflight = new Map(); // 같은 영상을 두 플랫폼이 동시에 무음 변환하지 않게 (인코딩 한 번)
+const muteInflight = new Map(); // 같은 무음 사본을 두 플랫폼이 동시에 만들지 않게 (인코딩 한 번)
 /**
- * 이미 저장된 영상을 무음 영상으로 바꾼다 (예전에 올린 영상: 게시 직전·일괄 변환). 바꿨으면 true.
- * encode=false 면 화면을 다시 인코딩해야 하는 파일은 바꾸지 않고 실패 (일괄 변환은 가볍게만)
+ * 발행용 무음 사본 (2026-12-19): 예약에서 '무음'을 체크했을 때만 쓴다.
+ * 원본 자산 파일은 절대 바꾸지 않는다 — 같은 영상을 다른 예약에서 소리 있게 쓸 수 있어야 하므로
+ * 무음 버전은 별도 소재로 만들어 재사용한다. 이미 무음이거나 소리 트랙이 없으면 원본 그대로.
+ * 반환 { id, made }
  */
-function ensureSilent(assetId, opts = {}) {
-  const key = `${assetId}:${opts.encode === false ? 0 : 1}`;
-  if (silentInflight.has(key)) return silentInflight.get(key);
-  const p = ensureSilentNow(assetId, opts).finally(() => silentInflight.delete(key));
-  silentInflight.set(key, p);
-  return p;
-}
-async function ensureSilentNow(assetId, { encode = true } = {}) {
-  const a = db.one('SELECT * FROM media_assets WHERE id = ?', assetId);
-  if (!a || a.asset_type !== 'video') return false;
-  const file = absPath(a.storage_key);
-  const info = await ffmpeg.probe(file);
-  if (info.silent_audio || keepAsIs(a.source_type, info)) {
-    const state = audioState(a, info);
-    if (a.audio !== state) db.run('UPDATE media_assets SET audio = ? WHERE id = ?', state, a.id);
-    return false;
-  }
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ta-mute-'));
-  try {
-    const out = await ffmpeg.silentAudio(file, dir, path.extname(a.storage_key).slice(1) || 'mp4', { duration: info.duration, encode });
-    const t = sniff(readHead(out));
-    if (!t || t.type !== 'video') throw new AppError('FILE_CORRUPT', { message: '무음으로 바꾼 영상 파일을 확인하지 못했어요.' });
-    const hash = await hashFile(out);
-    const key = a.storage_key.replace(/[^/]+$/, `${hash.slice(0, 32)}.${t.ext}`);
-    const dest = absPath(key);
-    if (!fs.existsSync(dest)) fs.copyFileSync(out, dest);
-    db.run('UPDATE media_assets SET storage_key = ?, file_hash = ?, size_bytes = ?, mime = ?, audio = ? WHERE id = ?', key, hash, fs.statSync(dest).size, t.mime, 'silent', a.id);
-    if (key !== a.storage_key && !db.one('SELECT id FROM media_assets WHERE storage_key = ?', a.storage_key)) fs.rmSync(file, { force: true });
-    console.log(`[assets] 영상 무음 변환 #${a.id}${info.has_audio ? ' (원래 소리 뺌)' : ''} (${a.storage_key} → ${key})`);
-    return true;
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-/**
- * 예전에 저장한 영상을 백그라운드에서 조금씩 무음 영상으로 (1분에 최대 3개, 화면은 다시 인코딩하지 않음).
- * 게시 중인 영상은 건너뛰고, 실패한 영상은 'failed' 로 표시해 게시 때 다시 시도.
- */
-let lastBackfill = 0;
-async function backfillSilent({ max = 3, force = false } = {}) {
-  if (!force && Date.now() - lastBackfill < 60000) return 0;
-  lastBackfill = Date.now();
-  const busy = new Set(db.all("SELECT media_asset_ids FROM publication_jobs WHERE publication_status IN ('publishing', 'waiting_media')").flatMap((r) => db.J(r.media_asset_ids, [])).map(Number));
-  const rows = db.all("SELECT id FROM media_assets WHERE asset_type = 'video' AND deleted_at IS NULL AND audio IS NULL ORDER BY id DESC LIMIT ?", max + busy.size);
-  let n = 0;
-  for (const { id } of rows) {
-    if (busy.has(id) || n >= max) continue;
-    n += 1;
-    try { await ensureSilent(id, { encode: false }); } catch (e) {
-      db.run("UPDATE media_assets SET audio = 'failed' WHERE id = ?", id);
-      console.log(`[assets] 영상 무음 변환 실패 #${id} (게시 때 다시 시도): ${String(e.detail || e.message).slice(0, 160)}`);
+async function mutedCopy(assetId) {
+  const src = db.one('SELECT * FROM media_assets WHERE id = ? AND deleted_at IS NULL', Number(assetId));
+  if (!src || src.asset_type !== 'video') return { id: Number(assetId), made: false };
+  const info = await ffmpeg.probe(absPath(src.storage_key));
+  if (!info.audible) return { id: src.id, made: false }; // 이미 무음 트랙이거나 소리가 없음
+  const tag = `소재 #${src.id}(${String(src.file_hash || '').slice(0, 8)}) 무음 사본 v1`;
+  const have = db.one("SELECT * FROM media_assets WHERE product_id IS ? AND asset_type = 'video' AND deleted_at IS NULL AND rights_note LIKE ? ORDER BY id DESC LIMIT 1", src.product_id, `${tag}%`);
+  if (have) return { id: have.id, made: false };
+  if (muteInflight.has(tag)) return muteInflight.get(tag);
+  const p = (async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ta-mute-'));
+    try {
+      const out = await ffmpeg.silentAudio(absPath(src.storage_key), dir, path.extname(src.storage_key).slice(1) || 'mp4', { duration: info.duration });
+      const saved = await saveBuffer({
+        ownerId: src.owner_id, productId: src.product_id, filePath: out, kind: src.kind || 'original_video',
+        sourceType: src.source_type, sourceUrl: src.source_url, rights: src.rights_status,
+        rightsNote: `${tag}${src.rights_note ? ` (원본: ${String(src.rights_note).slice(0, 120)})` : ''}`,
+        aiGenerated: !!src.ai_generated, model: src.generation_model || null, allowDuplicate: true,
+      });
+      db.run("UPDATE media_assets SET include_in_post = 0, is_cover = 0, audio = 'silent' WHERE id = ?", saved.id);
+      console.log(`[assets] 무음 사본 #${saved.id} (소재 #${src.id}, 원래 소리 뺀 발행용 사본 · 원본은 그대로)`);
+      return { id: saved.id, made: true };
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
     }
-  }
-  return n;
+  })().finally(() => muteInflight.delete(tag));
+  muteInflight.set(tag, p);
+  return p;
 }
 
 async function saveFile({ ownerId, productId, buffer, filePath = null, kind, sourceType, sourceUrl = null, rights = 'unverified', rightsNote = null,
@@ -331,4 +308,4 @@ function readFile(a) {
   return fs.readFileSync(absPath(a.storage_key));
 }
 
-module.exports = { sniff, saveBuffer, ensureSilent, ensureMuted: ensureSilent, backfillSilent, importFromUrl, nearDuplicates, listForProduct, decorate, setThumbSec, clipRange, frameOf, ensureCover, remove, getOwned, readFile, absPath, RIGHTS, USABLE_RIGHTS, POSTABLE_RIGHTS, KINDS, MAX_BYTES };
+module.exports = { sniff, saveBuffer, mutedCopy, importFromUrl, nearDuplicates, listForProduct, decorate, setThumbSec, clipRange, frameOf, ensureCover, remove, getOwned, readFile, absPath, RIGHTS, USABLE_RIGHTS, POSTABLE_RIGHTS, KINDS, MAX_BYTES };

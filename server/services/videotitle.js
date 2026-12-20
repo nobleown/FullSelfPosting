@@ -26,7 +26,7 @@ const { logError } = require('./logs');
  *   BGM 만 입힌 사본(또는 BGM 도 없으면 원본 영상)으로 게시한다.
  */
 const TAG = '공통 영상 타이틀';   // rights_note 앞부분 (만들어 둔 사본 찾기)
-const V = 'v1';                  // 필터·문구 규칙이 바뀌면 올린다 (예전 사본과 구분)
+const V = 'v2';                  // 필터·문구 규칙이 바뀌면 올린다 (v2: 원래 소리 유지 — 예전 무음 타이틀 사본 재사용 방지)
 /** 영상 타이틀을 넣는 플랫폼 (영상 타이틀을 쓰는 순서와 같은 순서) */
 const PLATFORMS = ['threads', 'instagram', 'facebook'];
 
@@ -146,7 +146,8 @@ async function ensure(job, video, { title, style } = {}) {
   const st = reeltitle.style(style);
   const src = db.one('SELECT * FROM media_assets WHERE id = ? AND deleted_at IS NULL', video.id || video);
   if (!src || src.asset_type !== 'video') return null;
-  await assets.ensureSilent(src.id); // 무음 영상에서 만들어야 사본에도 원래 소리가 없음
+  // 원래 소리는 그대로 둔다 (2026-12-19): 타이틀 사본도 원래 소리를 유지하고,
+  // 무음 체크한 예약만 publishVideo 에서 무음 사본으로 바꾼다
   const fresh = db.one('SELECT * FROM media_assets WHERE id = ?', src.id);
   const key = crypto.createHash('sha256').update(`${t}\u0000${reeltitle.styleKey(st)}\u0000${V}`).digest('hex').slice(0, 10);
   const tag = `소재 #${src.id}(${String(fresh.file_hash || '').slice(0, 8)}) ${TAG} ${key}`;
@@ -192,7 +193,9 @@ async function videoFor(job, video, { ig = null, platform = null } = {}) {
  * 게시에 나갈 최종 공통 영상: 타이틀 사본(있으면) + BGM(등록된 곡이 있으면).
  * 타이틀이 없어도 BGM 은 깔린다. BGM 을 만들지 못해도 타이틀/원본으로 게시는 그대로 (게시를 막지 않음).
  * platform 이 있고 그 플랫폼 타이틀을 껐으면 타이틀 없이(BGM 만) 나간다 (2026-12-18).
- * 반환 { id, title, style, bgm } · 영상이 없으면 null
+ * 소리 정책 (2026-12-19): 기본은 원래 소리 유지(+BGM 믹싱). 예약에서 '무음'을 체크하면
+ * 원래 소리도 BGM 도 없이 무음 사본으로 게시한다 (원본 자산은 바꾸지 않음).
+ * 반환 { id, title, style, bgm, mute } · 영상이 없으면 null
  */
 async function publishVideo(job, video, { ig = null, platform = null } = {}) {
   const j = jobOf(job);
@@ -204,6 +207,11 @@ async function publishVideo(job, video, { ig = null, platform = null } = {}) {
     const v = await ensure(j, video, p);
     if (v) { titled = v; base = v.id; }
   }
+  if (j.mute) {
+    // 무음 체크: BGM 은 넣지 않고 무음 사본으로 (만들지 못하면 오류를 올려 게시를 멈춘다 — 소리 있는 영상이 나가면 안 됨)
+    const muted = await assets.mutedCopy(base);
+    return { id: muted.id, title: titled?.title || '', style: titled?.style || null, bgm: null, mute: true };
+  }
   let mixed = null;
   try {
     mixed = await require('./bgm').ensure(j, base);
@@ -214,6 +222,7 @@ async function publishVideo(job, video, { ig = null, platform = null } = {}) {
     id: mixed?.id || base,
     title: titled?.title || '', style: titled?.style || null,
     bgm: mixed?.track ? { id: mixed.track.id, title: mixed.track.title, mood: mixed.track.mood } : null,
+    mute: false,
   };
 }
 
@@ -275,7 +284,12 @@ async function prepare({ hours = 6, limit = 1 } = {}) {
     if (!bases.size) bases.set(video.id, { id: video.id }); // 타이틀이 아예 없을 때 (다 꺼 둔 예약)
     for (const base of bases.values()) {
       let b = null;
-      try { b = await require('./bgm').ensure(j, base); } catch (e) { logError(j.owner_id, 'publish', e, { publication_id: j.id, step: 'bgm' }); }
+      if (j.mute) {
+        // 무음 체크한 예약은 BGM 대신 무음 사본을 미리 만든다
+        try { b = await assets.mutedCopy(base.id); } catch (e) { logError(j.owner_id, 'publish', e, { publication_id: j.id, step: 'mute' }); }
+      } else {
+        try { b = await require('./bgm').ensure(j, base); } catch (e) { logError(j.owner_id, 'publish', e, { publication_id: j.id, step: 'bgm' }); }
+      }
       changed = changed || !!b?.made;
       // 게시 정각의 Threads·Facebook 인코딩(thumb_sec 앞프레임 사본)도 미리 만들어 둔다
       try { const lead = await require('./thumblead').ensureInfo(j, b ? { id: b.id } : base, video); changed = changed || !!lead?.made; } catch (e) { logError(j.owner_id, 'publish', e, { publication_id: j.id, step: 'thumb_lead' }); }

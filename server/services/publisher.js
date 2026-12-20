@@ -41,6 +41,7 @@ function decorate(p) {
     media_asset_ids: db.J(p.media_asset_ids, []),
     platform_container_ids: db.J(p.platform_container_ids, {}),
     video_title_platforms: require('./videotitle').platformsOf(p), // 플랫폼별 영상 타이틀 ON/OFF (2026-12-18)
+    mute: !!p.mute, // 무음 체크 (2026-12-19): 기본 false = 원래 소리 유지
     reupload: require('./reupload').state(p), // 삭제 후 다시 올리기 중이면 요약
   };
 }
@@ -70,7 +71,11 @@ async function postedMedia(p) {
   if (!video) return rows.map((a) => a.id);
   let use = video.id;
   // 플랫폼별 타이틀 ON/OFF (2026-12-18): 스레드에서 껐으면 타이틀 없이 BGM 만 입힌 영상으로 올린다
-  try { const v = await require('./videotitle').publishVideo(p, video, { platform: 'threads' }); if (v) use = v.id; } catch (e) { logError(p.owner_id, 'publish', e, { publication_id: p.id, step: 'video_title' }); }
+  // 무음 체크(2026-12-19)면 publishVideo 가 무음 사본을 돌려준다. 실패해도 소리 있는 원본이 나가면 안 되므로 무음 사본으로 대신한다
+  try { const v = await require('./videotitle').publishVideo(p, video, { platform: 'threads' }); if (v) use = v.id; } catch (e) {
+    logError(p.owner_id, 'publish', e, { publication_id: p.id, step: 'video_title' });
+    if (p.mute) use = (await assets.mutedCopy(video.id)).id;
+  }
   // 첫 썸네일 시점(thumb_sec)이 있으면 그 장면을 앞에 붙인 사본으로 (Threads 는 thumb_offset 이 없음)
   try { const lead = await require('./thumblead').ensure(p, use, video); if (lead) use = lead; } catch (e) { logError(p.owner_id, 'publish', e, { publication_id: p.id, step: 'thumb_lead' }); }
   const img = rows.find((a) => a.asset_type === 'image');
@@ -105,7 +110,7 @@ function bgmPatch(ownerId, { bgm_mode, bgm_track_id } = {}) {
   return { mode: 'auto', trackId: null };
 }
 
-function schedule(ownerId, productId, { scheduled_at, media_asset_ids, post_text, comment_text, actually_used = false, account_id = null, targets = null, video_title = undefined, video_title_style = undefined, video_title_platforms = undefined, bgm_mode = undefined, bgm_track_id = undefined }) {
+function schedule(ownerId, productId, { scheduled_at, media_asset_ids, post_text, comment_text, actually_used = false, account_id = null, targets = null, video_title = undefined, video_title_style = undefined, video_title_platforms = undefined, bgm_mode = undefined, bgm_track_id = undefined, mute = undefined }) {
   const p = products.getOwned(productId, ownerId);
   // 게시 계정: 직접 고른 계정 → 이 글을 쓸 때 고른 작성 계정 → 기본 계정
   const accountId = pickAccount(ownerId, account_id, db.J(p.options, {}).account_id || null);
@@ -138,9 +143,9 @@ function schedule(ownerId, productId, { scheduled_at, media_asset_ids, post_text
     db.run('DELETE FROM platform_posts WHERE publication_id = ?', dup.id);
     db.run('DELETE FROM publication_jobs WHERE id = ?', dup.id);
   }
-  const r = db.run(`INSERT INTO publication_jobs (product_id, owner_id, media_asset_ids, post_text, comment_text, scheduled_at, dedupe_key, account_id, actually_used, video_title, video_title_style, video_title_platforms, bgm_mode, bgm_track_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+  const r = db.run(`INSERT INTO publication_jobs (product_id, owner_id, media_asset_ids, post_text, comment_text, scheduled_at, dedupe_key, account_id, actually_used, video_title, video_title_style, video_title_platforms, bgm_mode, bgm_track_id, mute) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     productId, ownerId, db.S(ids), postText, commentText || null, when.toISOString(), dedupe, accountId, actually_used ? 1 : 0,
-    title.title, title.style ? db.S(title.style) : null, title.platforms ? db.S(title.platforms) : null, bgm.mode, bgm.trackId);
+    title.title, title.style ? db.S(title.style) : null, title.platforms ? db.S(title.platforms) : null, bgm.mode, bgm.trackId, mute ? 1 : 0); // 무음 체크 (기본 해제 = 원래 소리 유지)
   products.patch(ownerId, productId, { stage: 'schedule' });
   const igTarget = plan.find((x) => x.platform === 'instagram');
   if (title.style && igTarget) require('./social').rememberReelStyle(igTarget.account_id, title.style); // 다음 예약의 기본 스타일
@@ -204,12 +209,7 @@ async function process(pubId) {
     for (const id of ids) {
       if (c.items[id]) continue;
       const a = db.one('SELECT * FROM media_assets WHERE id = ?', id);
-      // 영상은 무조건 무음 영상으로 게시: 예전에 저장된 영상이면 여기서 원래 소리를 빼고 무음 소리 트랙을 넣는다
-      if (a.asset_type === 'video') {
-        try { await require('./assets').ensureSilent(id); } catch (e) {
-          throw new AppError('FILE_CORRUPT', { message: `영상 #${id}을 무음 영상으로 바꾸지 못해 게시를 멈췄어요.`, detail: e.detail || e.message });
-        }
-      }
+      // 소리 정책 (2026-12-19): 기본은 원래 소리 유지. 무음 체크한 예약은 postedMedia 가 무음 사본을 골라 준다
       const params = a.asset_type === 'video'
         ? { media_type: 'VIDEO', video_url: mediaUrl(id) }
         : { media_type: 'IMAGE', image_url: mediaUrl(id) };
@@ -506,7 +506,7 @@ async function edit(ownerId, id, patch = {}) {
   const job = getOwned(ownerId, id);
   const parts = editableParts(job);
   const want = [['media', patch.media_asset_ids ?? (patch.video_title !== undefined ? patch.video_title : patch.video_title_style ?? patch.video_title_platforms)], ['post', patch.post_text ?? patch.actually_used], ['comment', patch.comment_text], ['link', patch.link_url],
-    ['time', patch.scheduled_at], ['account', patch.account_id ?? undefined], ['bgm', patch.bgm_mode ?? patch.bgm_track_id]].filter(([, v]) => v !== undefined).map(([k]) => k);
+    ['time', patch.scheduled_at], ['account', patch.account_id ?? undefined], ['bgm', patch.bgm_mode ?? patch.bgm_track_id ?? patch.mute]].filter(([, v]) => v !== undefined).map(([k]) => k);
   if (!want.length) throw new AppError('VALIDATION', { message: '바꿀 내용이 없어요.' });
   if (!parts.length) throw new AppError('CONFLICT', { message: '이미 게시가 시작된 글은 고칠 수 없어요.' });
   const blocked = want.filter((k) => !parts.includes(k));
@@ -568,6 +568,8 @@ async function edit(ownerId, id, patch = {}) {
   // 영상 BGM 선택 (2026-12-17)
   const bgm = bgmPatch(ownerId, patch);
   const bgmChanged = !!bgm && (bgm.mode !== (job.bgm_mode || 'auto') || (bgm.trackId || null) !== (job.bgm_track_id || null));
+  // 무음 체크 (2026-12-19): 보내지 않으면 그대로, 바꾸면 컨테이너를 버리고 무음/원래 소리 사본으로 새로 만듦
+  const muteChanged = patch.mute !== undefined && !!patch.mute !== !!job.mute;
   const v = writer.validateDraft({ post_text: post, comment_text: comment, actually_used: used, link_url: link, hasAiMedia: hasAi, reviews: require('./reviews').usedFor(p), key_points: keyPointsOf(p) });
   if (!v.ok) {
     const first = v.issues[0];
@@ -594,6 +596,7 @@ async function edit(ownerId, id, patch = {}) {
     Object.assign(changes, t);
   }
   if (bgmChanged) Object.assign(changes, { bgm_mode: bgm.mode, bgm_track_id: bgm.trackId, platform_container_ids: {} });
+  if (muteChanged) Object.assign(changes, { mute: patch.mute ? 1 : 0, platform_container_ids: {} });
   // 미디어·본문 글자(본문에 링크가 있어 링크만 바꾼 경우 포함)·게시 계정이 바뀌면 컨테이너도 새로
   if (mediaChanged || post !== job.post_text || accountId !== job.account_id) {
     const dedupe = dedupeKey(ownerId, p.id, ids, post, accountId);
@@ -625,7 +628,7 @@ async function edit(ownerId, id, patch = {}) {
     const igRow = db.one("SELECT account_id FROM platform_posts WHERE publication_id = ? AND platform = 'instagram'", id);
     if (igRow?.account_id) require('./social').rememberReelStyle(igRow.account_id, title.style);
   }
-  if (mediaChanged || titleChanged || bgmChanged) require('./crosspost').resetFor(id); // 인스타그램·페이스북도 바뀐 미디어·타이틀·BGM으로 새로 만듦
+  if (mediaChanged || titleChanged || bgmChanged || muteChanged) require('./crosspost').resetFor(id); // 인스타그램·페이스북도 바뀐 미디어·타이틀·BGM·무음으로 새로 만듦
   console.log(`[publish] 예약 고침 #${id} (상품 #${p.id}): ${want.join(', ')}`);
   return { publication: decorate(db.one('SELECT * FROM publication_jobs WHERE id = ?', id)), warnings, changed: want };
 }
@@ -695,7 +698,7 @@ function previewInfo(ownerId, id) {
     // 공통 영상 타이틀 (영상 내내) · 플랫폼별 게시 미디어 (영상 1 + 사진 1, 인스타그램은 영상만)
     video_title: platformTitles.threads.title, video_title_style: platformTitles.threads.style, video_title_source: platformTitles.threads.source,
     video_title_platforms: flags, platform_titles: platformTitles, // 플랫폼별 타이틀 적용 상태 (2026-12-18)
-    bgm: require('./bgm').summary(job),
+    bgm: require('./bgm').summary(job), mute: !!job.mute,
     platform_media: { threads: mediaOf(vmedia.threads), instagram: mediaOf(vmedia.instagram), facebook: mediaOf(vmedia.facebook) },
     // 인스타그램·페이스북만 다시 올리며 미디어·본문을 바꿨으면 그 플랫폼 미리보기는 그것으로
     platforms: (require('./crosspost').childrenOf([job.id]).get(job.id) || []).map((k) => (k.media_asset_ids ? { ...k, media: mediaOf(db.J(k.media_asset_ids, [])) } : k)),

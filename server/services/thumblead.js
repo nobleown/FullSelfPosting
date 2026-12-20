@@ -65,7 +65,7 @@ async function ensureInfo(job, video, original) {
         rightsNote: `${tag} (${made.at.toFixed(2)}초 장면 ${made.hold}초 앞고정)${src.rights_note ? ` (원본: ${String(src.rights_note).slice(0, 120)})` : ''}`,
         aiGenerated: !!src.ai_generated, model: src.generation_model || null, allowDuplicate: true, keepAudio: true,
       });
-      db.run('UPDATE media_assets SET include_in_post = 0, is_cover = 0, audio = ? WHERE id = ?', src.audio === 'bgm' ? 'bgm' : 'silent', saved.id);
+      db.run('UPDATE media_assets SET include_in_post = 0, is_cover = 0 WHERE id = ?', saved.id); // 소리 상태는 saveBuffer 가 파일 그대로 기록
       console.log(`[publish] 썸네일 앞프레임 영상 사본 #${saved.id} (소재 #${src.id}, ${made.at.toFixed(2)}초 장면 ${HOLD}초 앞고정)`);
       return { id: saved.id, made: true };
     } catch (e) {

@@ -4,7 +4,7 @@ import { watermarkPanel, watermarkNote } from '../watermark.js';
 import { threadsHtml, bindPreviewMedia, openMedia } from '../threadsPreview.js';
 import { igHtml, fbHtml, bindSocialPreview, videoPlusOne } from '../socialPreview.js';
 import { normStyle, styleControls, bindStyleControls, nameLike, hookTitleRow, bindHookTitleRow } from '../reelStyle.js';
-import { bgmState, bgmPayload, bgmLabel, loadBgm, bgmCard } from '../bgmPicker.js';
+import { bgmState, bgmPayload, bgmSame, bgmLabel, loadBgm, bgmCard } from '../bgmPicker.js';
 
 // 채널별 쿠팡파트너스 링크 (스레드 buyerthread · 인스타그램 buyerinsta · 페이스북 buyerfacebook)
 const CH_LABEL = [['threads', '스레드'], ['instagram', '인스타그램'], ['facebook', '페이스북']];
@@ -704,7 +704,7 @@ async function stepLinkMedia(env, { importMode = false } = {}) {
       ${err ? errorBox(err) : ''}
       <div class="card">
         <div class="card-head"><div><h2>${importMode ? '미디어 불러오기' : `${esc(src)} 원본 영상·사진`}</h2>
-          <div class="hint">${li.username ? `@${esc(li.username)} · ` : ''}${li.url ? `<a href="${esc(li.url)}" target="_blank" rel="noopener">원문 보기 ↗</a> · ` : ''}${importMode ? '고른 쿠팡 상품은 그대로 두고 원본 영상·사진만 가져와요. ' : ''}워터마크·자막은 손대지 않고, 영상은 원래 소리를 빼고 무음 영상으로 바꿔요.</div></div>
+          <div class="hint">${li.username ? `@${esc(li.username)} · ` : ''}${li.url ? `<a href="${esc(li.url)}" target="_blank" rel="noopener">원문 보기 ↗</a> · ` : ''}${importMode ? '고른 쿠팡 상품은 그대로 두고 원본 영상·사진만 가져와요. ' : ''}워터마크·자막은 손대지 않고, 영상 소리는 그대로 유지해요 (발행 단계에서 '무음'을 체크하면 무음으로 올라가요).</div></div>
           <div class="row" style="gap:6px;flex-wrap:wrap;justify-content:flex-end">
             ${li.url && (linkA.length || !running()) ? `<button class="btn sm" id="reimport" data-busy="가져오는 중…" ${running() || busyMsg ? 'disabled' : ''}>원본 다시 가져오기</button>` : ''}
             ${importMode || running() || busyMsg ? '' : `<label class="btn sm" style="cursor:pointer" title="휴대폰·PC에 저장해 둔 원문 영상·사진을 직접 넣어요">📎 파일로 직접 넣기<input type="file" id="linkFiles" multiple accept="${LINK_FILE_ACCEPT}" hidden></label>`}</div></div>
@@ -717,7 +717,7 @@ async function stepLinkMedia(env, { importMode = false } = {}) {
           <div class="import-way">
             <span class="lbl">📎 파일 첨부로 넣기</span>
             <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">${busyMsg || running() ? '<button type="button" class="btn" disabled>파일 선택</button>' : `<label class="btn" style="cursor:pointer">파일 선택<input type="file" id="linkFiles" multiple accept="${LINK_FILE_ACCEPT}" hidden></label>`}
-              <span class="hint">저장해 둔 원본 영상(MP4·MOV, 200MB까지)·사진(JPG·PNG·HEIC). 여러 개 한 번에 고를 수 있어요. 영상은 원래 소리를 빼고 무음 영상으로 바꿔 저장해요.</span></div></div>
+              <span class="hint">저장해 둔 원본 영상(MP4·MOV, 200MB까지)·사진(JPG·PNG·HEIC). 여러 개 한 번에 고를 수 있어요. 영상 소리는 그대로 유지해 저장해요 (발행 단계에서 '무음'을 체크하면 무음으로 올라가요).</span></div></div>
         </div>` : ''}
         ${factsMsg ? `<div class="alert info" style="margin-bottom:10px">${esc(factsMsg)}</div>` : ''}
         ${running() ? '<div class="alert"><span class="spin" style="width:12px;height:12px"></span> 원본 영상·사진을 가져오는 중이에요. 영상은 길이·화질에 따라 몇 분 걸릴 수 있어요(4K는 Threads 규격으로 줄여요).</div>' : ''}
@@ -1311,13 +1311,13 @@ async function stepPublish(env) {
   drawPv3();
   const bgmCardBox = hasVideo ? bgmCard(bgmInfo, bgm, { idPrefix: 'bgmPick' }) : null;
   if (bgmCardBox) body.querySelector('#bgmHost').appendChild(bgmCardBox.el);
-  // 예약을 고칠 때 BGM 을 건드리지 않았으면 보내지 않는다 (서버 값 그대로)
-  const bgmBody = () => (hasVideo && !(ej && bgmState(ej).mode === bgm.mode && (bgm.mode !== 'pick' || Number(bgmState(ej).track_id) === Number(bgm.track_id))) ? bgmPayload(bgm) : {});
+  // 예약을 고칠 때 BGM·무음을 건드리지 않았으면 보내지 않는다 (서버 값 그대로)
+  const bgmBody = () => (hasVideo && !(ej && bgmSame(bgm, bgmState(ej))) ? bgmPayload(bgm) : {});
   const go = (whenIso, label) => {
     const m = modal(`<div class="hint">${ej ? '예약 수정 확인' : '예약 전 확인'}</div><h2 style="margin:4px 0 12px">${ej ? (label === 'now' ? '고친 글을 지금 바로 올릴까요?' : '예약을 이렇게 바꿀까요?') : label === 'now' ? '지금 바로 올릴까요?' : '이 시간으로 예약할까요?'}</h2>${ej ? '<div class="hint" style="margin:-6px 0 10px">새 예약은 만들지 않아요. 원래 예약 1개가 이 내용·시간으로 바뀌어요.</div>' : ''}
       <div class="grid grid-2"><div class="card" style="padding:12px"><div class="hint">계정</div><b>${esc(accName())}</b></div><div class="card" style="padding:12px;margin:0"><div class="hint">발행 예정 시각</div><b>${label === 'now' ? '즉시' : `${dt(whenIso)} KST`}</b></div></div>
       ${xp.summary() ? `<div class="card" style="padding:12px;margin-top:10px"><div class="hint">함께 올리기 (같은 미디어·같은 시각)</div><b>${esc(xp.summary())}</b></div>` : ''}
-      ${hasVideo ? `<div class="card" style="padding:12px;margin-top:10px"><div class="hint">영상 배경음악</div><b>${esc(bgmLabel(bgm, bgmInfo))}</b></div>` : ''}
+      ${hasVideo ? `<div class="card" style="padding:12px;margin-top:10px"><div class="hint">영상 소리</div><b>${esc(bgmLabel(bgm, bgmInfo))}</b></div>` : ''}
       <div class="card" style="padding:12px;margin-top:10px"><div class="hint">요청할 게시글 내용</div><div style="white-space:pre-wrap;font-size:13.5px;max-height:160px;overflow:auto">${esc(d.post_text)}</div></div>
       <div id="mo"></div><div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn" data-close>계속 수정</button><button class="btn primary" id="ok">${ej ? (label === 'now' ? '지금 올리기' : '수정 저장') : label === 'now' ? '지금 올리기' : '예약하기'}</button></div>`);
     m.el.querySelector('#ok').onclick = (e) => busy(e.currentTarget, async () => {

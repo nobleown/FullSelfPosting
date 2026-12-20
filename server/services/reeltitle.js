@@ -192,7 +192,7 @@ async function apply(input, output, title, st = null, { width, height, hold = fa
   if (!ls.length) return null;
   const info = await ffmpeg.probe(input);
   const w = width || info.width; const h = height || info.height;
-  // 무음 소리 트랙 표시를 그대로 (없으면 저장할 때 다시 무음 변환을 하게 됨)
+  // 무음 소리 트랙 표시를 그대로 (원래 소리가 있는 영상은 소리를 유지한 채 타이틀만 얹음)
   const tag = info.silent_audio ? ['-metadata:s:a:0', `handler_name=${ffmpeg.SILENT_TAG}`, '-metadata:s:a:0', `title=${ffmpeg.SILENT_TAG}`] : [];
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ta-title-'));
   try {

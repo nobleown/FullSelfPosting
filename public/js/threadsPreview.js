@@ -15,7 +15,7 @@ const av = (name, sm = false) => `<div class="th-av ${sm ? 'sm' : ''}">${esc((na
 
 /**
  * pv: { username, text, media:[{id, asset_type, thumb_url, url?, deleted?}], comment, commentImg:{url, note}|null, when, big, title, title_style }
- * big: 크게 보기(예약 관리 미리보기) — 사진은 원본, 영상은 재생 (영상 파일 자체가 무음)
+ * big: 크게 보기(예약 관리 미리보기) — 사진은 원본, 영상은 재생 (원래 소리 유지가 기본, 무음 체크한 예약만 무음)
  * title: 영상 타이틀 (첫 영상 위에 영상 내내 · 세 플랫폼 공통, 2026-12-16)
  */
 export function threadsHtml(pv) {

@@ -15,15 +15,17 @@ const { logError } = require('./logs');
  * 무료 BGM 보관함 + 영상 자동 합성 (사용자 요청 2026-12-16)
  * - 운영자가 운영자 화면에서 무료 상업용 BGM 을 올려 두면(Render 영구 디스크 /data/bgm/), 상품·영상 분위기에 어울리는 곡 1개를 골라
  *   스레드·인스타그램·페이스북이 함께 쓰는 공통 영상에 깐다.
- * - 등록된(켜진) 곡이 0개면 아무 것도 하지 않는다 (지금처럼 무음 영상으로 오류 없이 통과).
+ * - 등록된(켜진) 곡이 0개면 아무 것도 하지 않는다 (원래 소리 그대로 오류 없이 통과).
  * - 영상은 다시 인코딩하지 않고 소리만 새로 넣는다(-c:v copy) — 서버(512MB)에서 몇 초 안에 끝난다.
  * - 고른 곡은 예약(publication_jobs.bgm_track_id)에 남겨, 다시 만들 때도 같은 곡을 쓴다.
  *   만들어진 사본은 media_assets 에 rights_note 로 표시해 두고 같은 영상·같은 곡·같은 볼륨이면 다시 만들지 않는다.
  * - 2026-12-17 사용자 요청: 예약마다 BGM 을 직접 고르거나 끌 수 있다 (publication_jobs.bgm_mode).
  *   auto = AI 자동 선택(기본, 예전과 같음) · pick = 사용자가 고른 곡(bgm_track_id) · none = 이 영상엔 BGM 안 넣기
+ * - 2026-12-19 사용자 요청: 영상은 기본적으로 원래 소리를 유지한다. 원래 소리가 있으면 그 위에 BGM 을 섞고,
+ *   예약에서 '무음'(publication_jobs.mute)을 체크하면 원래 소리도 BGM 도 없이 무음으로 게시한다 (무음 = 소리 없음).
  */
 const TAG = '공통 BGM';      // rights_note 앞부분 (만들어 둔 사본 찾기)
-const V = 'v1';              // 필터·믹싱 규칙이 바뀌면 올린다
+const V = 'v2';              // 필터·믹싱 규칙이 바뀌면 올린다 (v2: 원래 소리 위에 BGM 믹싱 — 예전 BGM만 있던 사본 재사용 방지)
 const MAX_BYTES = 30 * 1024 * 1024;   // BGM 1곡 최대 30MB
 const MAX_SECONDS = 30 * 60;          // 최대 30분
 const MOODS = [
@@ -130,13 +132,14 @@ function chosen(ownerId, trackId) {
 /** 예약 목록·미리보기에 보여 줄 BGM 한 줄 (고른 곡 제목까지) */
 function summary(job) {
   const mode = modeOf(job);
+  const mute = !!job?.mute;
   const t = job?.bgm_track_id ? db.one('SELECT id, title, mood FROM bgm_tracks WHERE id = ?', Number(job.bgm_track_id)) : null;
   return {
-    mode,
+    mode, mute,
     track_id: t?.id || null,
     title: t?.title || null,
     mood: t?.mood || null,
-    label: mode === 'none' ? 'BGM 없음' : mode === 'pick' ? (t?.title || '고른 곡') : 'AI 자동 선택',
+    label: mute ? '무음' : mode === 'none' ? 'BGM 없음' : mode === 'pick' ? (t?.title || '고른 곡') : 'AI 자동 선택',
   };
 }
 
@@ -304,6 +307,7 @@ async function aiPick(job, tracks, ctx) {
 async function choose(job, tracks = null) {
   const j = jobOf(job);
   if (!j) return null;
+  if (j.mute) return null;                    // 무음 체크: BGM 도 넣지 않는다
   const mode = modeOf(j);
   if (mode === 'none') return null;                 // 이 영상엔 BGM 을 넣지 않음
   const list2 = tracks || enabledTracks(j.owner_id);
@@ -379,7 +383,8 @@ async function ensure(job, video) {
   const cfg = settings.getSection('bgm');
   const j = jobOf(job);
   if (!j) return null;
-  if (modeOf(j) === 'none') return null;     // 사용자가 이 영상엔 BGM 안 넣기를 골랐다
+  if (j.mute) return null;                    // 무음 체크: 원래 소리도 BGM 도 없이 무음으로 (videotitle.publishVideo 가 무음 사본을 만듦)
+  if (modeOf(j) === 'none') return null;     // 사용자가 이 영상엔 BGM 안 넣기를 골랐다 (원래 소리는 그대로)
   if (!cfg.enabled) return null;             // 운영자가 BGM 자동 삽입을 꺼 둠
   const tracks = enabledTracks(j.owner_id);
   if (!tracks.length && modeOf(j) !== 'pick') return null; // 0곡이면 지금처럼 그대로 통과
@@ -393,8 +398,7 @@ async function ensure(job, video) {
     if (j.id) db.run('UPDATE publication_jobs SET bgm_track_id = NULL WHERE id = ? AND bgm_track_id = ?', j.id, track.id);
     return null;
   }
-  // 소리 상태를 먼저 정리(무음 영상으로) — 그래야 아래 사본 열쇠가 파일 해시와 어긋나지 않는다
-  try { await assets.ensureSilent(src.id); } catch { /* 무음 변환에 실패해도 원래 소리와 섞어 넣는다 */ }
+  // 원래 소리는 지우지 않는다 (2026-12-19): 소리가 들리는 영상이면 mixTo 가 원래 소리 위에 BGM 을 섞는다
   const fresh = db.one('SELECT * FROM media_assets WHERE id = ?', src.id);
   const volume = Math.max(0.05, Math.min(1, Number(cfg.volume) || 0.3));
   const fadeOut = Number(cfg.fade_out_seconds ?? 1);

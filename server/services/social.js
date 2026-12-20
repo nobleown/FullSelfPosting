@@ -74,11 +74,19 @@ function mergeMeta(id, patch) {
   patchRow(id, { meta: db.S({ ...db.J(r?.meta, {}), ...patch }) });
 }
 
+const IG_TOKEN_HINT = 'Meta 개발자 앱 → 사용 사례 "Instagram API" → "Instagram 로그인을 통한 API 설정" → 2. 액세스 토큰 생성 → 게시할 계정 옆 "토큰 생성"을 눌러, 나온 토큰을 복사 버튼으로 통째로 넣으세요 (IGAA로 시작, 200자 안팎). '
+  + '계정이 목록에 없으면 "계정 추가"로 그 인스타그램 계정에 로그인하세요 (앱이 개발 모드면 앱 역할 → Instagram 테스터로 초대하고, 인스타그램 앱에서 초대를 수락해야 해요).';
+
 function cleanToken(t, platform) {
-  const token = String(t || '').trim();
+  // 복사하며 딸려 온 것 정리: 보이지 않는 문자, 따옴표, "Bearer ", "access_token="
+  const token = String(t || '').replace(/[\u200B-\u200D\u2060\uFEFF]/g, '').trim()
+    .replace(/^["'`]+|["'`]+$/g, '').replace(/^(?:bearer\s+|access_token=)/i, '').trim();
+  if (/\.\.\.|…/.test(token)) throw new AppError('VALIDATION', { message: '토큰이 중간에 잘려 있어요 (… 표시). 화면에 보이는 글자를 고르지 말고 토큰 옆 복사 버튼으로 통째로 복사해 넣어 주세요.', fields: ['access_token'] });
   if (token.length < 40 || /\s/.test(token)) throw new AppError('VALIDATION', { message: '액세스 토큰을 확인해 주세요 (공백 없이 통째로 붙여 넣기).', fields: ['access_token'] });
   if (/^TH/.test(token)) throw new AppError('VALIDATION', { message: '이건 Threads 토큰이에요. Threads 계정은 위쪽 "Threads 계정"에서 추가하세요.', fields: ['access_token'] });
   if (platform === 'facebook' && /^IG/.test(token)) throw new AppError('VALIDATION', { message: '이건 인스타그램 토큰이에요. 인스타그램 계정 추가에서 넣으세요.', fields: ['access_token'] });
+  // 페이스북 로그인 토큰(EAA…)은 graph.instagram.com 이 읽지 못함 ("Cannot parse access token")
+  if (platform === 'instagram' && /^EAA/.test(token)) throw new AppError('VALIDATION', { message: '이건 페이스북 로그인 토큰(EAA…)이에요. 인스타그램 계정 추가에는 "Instagram 로그인" 토큰(IGAA…로 시작)이 필요해요.', hint: IG_TOKEN_HINT, fields: ['access_token'] });
   return token;
 }
 
@@ -99,8 +107,10 @@ async function igInfo(ownerId, token) {
   let info;
   try { info = await ig.me(ownerId, token); } catch (e) {
     if (['PROVIDER_AUTH_FAILED', 'PROVIDER_BAD_REQUEST'].includes(e.code)) {
-      e.message = '인스타그램 액세스 토큰이 유효하지 않아요(만료·형식 오류·다른 서비스 토큰).';
-      e.hint = 'Meta 개발자 앱 → 사용 사례 "Instagram API" → "Instagram 로그인을 통한 API 설정" → 액세스 토큰 생성에서 게시할 계정의 토큰을 만들어 넣으세요.';
+      e.message = /^IG/.test(token)
+        ? '인스타그램 액세스 토큰이 유효하지 않아요 (만료됐거나, 복사하다 잘렸거나, 다시 만들어 예전 토큰이 됐어요).'
+        : `인스타그램 액세스 토큰이 아니에요 (넣은 토큰이 "${token.slice(0, 3)}…"로 시작해요. 인스타그램 로그인 토큰은 IGAA…로 시작해요).`;
+      e.hint = IG_TOKEN_HINT;
     }
     throw e;
   }

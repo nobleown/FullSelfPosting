@@ -426,6 +426,34 @@ function bestHours(ownerId, rows = null) {
   } catch { return { source: 'none', sample: 0, hours: [] }; }
 }
 
+/** 쿠팡파트너스 사이트에서 확인한 정확한 구매건수 보정값 (기간별). 리포트 API에 주문번호가 없어 행 기준 추정이 사이트 값과 다를 수 있다. */
+function purchaseOverride(ownerId, days) {
+  try {
+    const r = db.one('SELECT days, purchases, period_start, period_end, source, updated_at FROM coupang_purchase_overrides WHERE owner_id = ? AND days = ?', ownerId, days);
+    return r ? { days: r.days, purchases: Number(r.purchases), period_start: r.period_start, period_end: r.period_end, source: r.source, updated_at: r.updated_at } : null;
+  } catch { return null; }
+}
+function setPurchaseOverride(ownerId, { days, purchases, period_start = null, period_end = null, source = '쿠팡파트너스 사이트' } = {}) {
+  const d = [7, 30, 90].includes(Number(days)) ? Number(days) : null;
+  const n = Number(purchases);
+  if (!d || !Number.isInteger(n) || n < 0 || n > 1000000) throw new (require('../errors').AppError)('VALIDATION', { message: '기간(7/30/90일)과 구매건수(0 이상 정수)를 확인해 주세요.' });
+  const ymd = (v) => { const s = String(v || '').replace(/\D/g, '').slice(0, 8); return s.length === 8 ? fmtYmd(s) : null; };
+  db.run(`INSERT INTO coupang_purchase_overrides (owner_id, days, purchases, period_start, period_end, source, updated_at) VALUES (?,?,?,?,?,?,?)
+          ON CONFLICT(owner_id, days) DO UPDATE SET purchases = excluded.purchases, period_start = excluded.period_start, period_end = excluded.period_end, source = excluded.source, updated_at = excluded.updated_at`,
+    ownerId, d, n, ymd(period_start), ymd(period_end), String(source || '쿠팡파트너스 사이트').slice(0, 60), iso(Date.now()));
+  return purchaseOverride(ownerId, d);
+}
+function clearPurchaseOverride(ownerId, days) {
+  db.run('DELETE FROM coupang_purchase_overrides WHERE owner_id = ? AND days = ?', ownerId, Number(days));
+  return null;
+}
+/** 보정값이 있으면 구매건수를 사이트 값으로 교체하고 출처를 남긴다 */
+function applyPurchaseOverride(ownerId, days, totals) {
+  const ov = purchaseOverride(ownerId, days);
+  return { ...totals, purchases_estimated: totals.purchases, purchases: ov ? ov.purchases : totals.purchases,
+    purchases_source: ov ? 'site' : 'estimate', purchases_override: ov };
+}
+
 function summary(ownerId, { days = 30 } = {}) {
   const since = iso(Date.now() - days * 86400000);
   const rows = shopRows(ownerId, since);
@@ -452,11 +480,11 @@ function summary(ownerId, { days = 30 } = {}) {
   const views = sum('views');
   return {
     days,
-    totals: { posts: rows.length, views, likes: sum('likes'), replies: sum('replies'), reposts: sum('reposts'),
+    totals: applyPurchaseOverride(ownerId, days, { posts: rows.length, views, likes: sum('likes'), replies: sum('replies'), reposts: sum('reposts'),
       clicks: ct.clicks, purchases: ct.purchases, orders: ct.orders, gmv: ct.gmv, commission: ct.commission,
       ctr: views ? Math.round((ct.clicks / views) * 1000) / 10 : null,
       post_clicks: sum('clicks', once), post_orders: sum('orders', once),
-      daily_posts: daily.length, daily_views: sum('views', daily), daily_likes: sum('likes', daily) },
+      daily_posts: daily.length, daily_views: sum('views', daily), daily_likes: sum('likes', daily) }),
     daily,
     by_angle: groupBy(rows, 'angle_id', (r) => r.angle_label || r.angle_id),
     by_account: groupBy(rows, 'account_id', (r) => r.account_label || (r.account_username ? `@${r.account_username}` : `계정 #${r.account_id}`)),
@@ -489,9 +517,9 @@ function homeStats(ownerId, nowMs = Date.now()) {
   const views = db.one(`SELECT COALESCE(SUM(pm.views),0) AS v FROM post_metrics pm JOIN publication_jobs pj ON pj.id = pm.ref_id
     WHERE pm.kind = 'shop' AND pj.owner_id = ? AND pj.published_at >= ?`, ownerId, since).v;
   const by_channel = channelSummary(ownerId, kstYmd(nowMs - days * 86400000), kstYmd(nowMs));
-  return { days, clicks: ct.clicks, purchases: ct.purchases, orders: ct.orders, gmv: ct.gmv, commission: ct.commission,
+  return applyPurchaseOverride(ownerId, days, { days, clicks: ct.clicks, purchases: ct.purchases, orders: ct.orders, gmv: ct.gmv, commission: ct.commission,
     views, ctr: views ? Math.round((ct.clicks / views) * 1000) / 10 : null,
-    by_channel, detail_daily: channelDaily(ownerId, nowMs, 14) }; // 세부분석용 플랫폼별·날짜별
+    by_channel, detail_daily: channelDaily(ownerId, nowMs, 14) }); // 세부분석용 플랫폼별·날짜별
 }
 
-module.exports = { homeStats, parseInsights, checkAccess, refreshAccess, needsCheck, syncThreads, syncCoupang, coupangByPost, coupangStatus, postLinks, tick, summary, bestHours, RECOMMENDED_TIMES, angleHints, score, METRICS };
+module.exports = { homeStats, purchaseOverride, setPurchaseOverride, clearPurchaseOverride, parseInsights, checkAccess, refreshAccess, needsCheck, syncThreads, syncCoupang, coupangByPost, coupangStatus, postLinks, tick, summary, bestHours, RECOMMENDED_TIMES, angleHints, score, METRICS };

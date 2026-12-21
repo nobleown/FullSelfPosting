@@ -175,6 +175,17 @@ r.post('/insights/refresh', heavy('insights', () => 'all', async (req) => {
   if (creds.resolve(uid(req), 'coupang', { required: false })) await m.syncCoupang(uid(req)).catch(() => 0);
   return m.summary(uid(req));
 }));
+// 쿠팡파트너스 사이트에서 확인한 정확한 구매건수 보정 (로그인 세션 인증, 매일 수익 확인 작업도 이 API로 반영 가능)
+r.put('/insights/purchase-count', (req, res) => {
+  const m = require('../services/metrics');
+  const ov = m.setPurchaseOverride(uid(req), req.body || {});
+  res.json({ ok: true, override: ov, summary: m.summary(uid(req), { days: ov.days }) });
+});
+r.delete('/insights/purchase-count', (req, res) => {
+  const m = require('../services/metrics');
+  m.clearPurchaseOverride(uid(req), int(req.query.days) || 30);
+  res.json({ ok: true, override: null });
+});
 r.get('/insights/best-hours', (req, res) => { const m = require('../services/metrics'); res.json({ ...m.bestHours(uid(req)), times: m.RECOMMENDED_TIMES }); });
 r.get('/naver/popular', a(async (req, res) => {
   const naver = require('../services/naver');

@@ -23,12 +23,12 @@ export async function render({ el, setTitle }) {
       ${cp.channel_clicks > (t.clicks || 0) ? ` 이 기간 채널 전체 클릭 ${n(cp.channel_clicks)}번 중 ${n(t.clicks)}번이 글에 연결됐어요(나머지는 글 올리기 전 클릭이거나 글에 없는 상품).` : ''} · 받은 때 ${dt(cp.fetched_at)}</p>` : '';
     const clickCell = (p) => `${n(p.clicks)}${p.coupang_shared ? `<div class="hint">같은 날 같은 상품 글 ${p.coupang_shared}개 합계</div>` : ''}${(p.channel_stats || []).length ? `<div class="hint">${p.channel_stats.map((c) => `${esc(c.label || c.sub_id)} ${n(c.clicks)}`).join(' · ')}</div>` : ''}`;
     const chanName = (x) => `${esc(x.label || x.sub_id || '')}`;
-    const chanTable = (list, withTotal = false) => { const rows = list.map((x) => [chanName(x), `<span class="mono">${esc(x.sub_id || '')}</span>`, n(x.clicks), n(x.purchases || 0), won(x.gmv), won(x.commission)]); if (withTotal && list.length) { const s = (k) => list.reduce((a, x) => a + (x[k] || 0), 0); rows.push(['<b>통합 합계</b>', '', `<b>${n(s('clicks'))}</b>`, `<b>${n(s('purchases'))}</b>`, `<b>${won(s('gmv'))}</b>`, `<b>${won(s('commission'))}</b>`]); } return table(['채널', '채널 아이디(subId)', '클릭', '구매건수', '합산금액', '수익'], rows); };
+    const chanTable = (list, withTotal = false) => { const rows = list.map((x) => [chanName(x), `<span class="mono">${esc(x.sub_id || '')}</span>`, n(x.clicks), n(x.purchases || 0), won(x.gmv), won(x.commission)]); if (withTotal && list.length) { const s = (k) => list.reduce((a, x) => a + (x[k] || 0), 0); rows.push(['<b>통합 합계</b>', '', `<b>${n(s('clicks'))}</b>`, `<b>${n(t.purchases)}</b>`, `<b>${won(s('gmv'))}</b>`, `<b>${won(s('commission'))}</b>`]); } return table(['채널', '채널 아이디(subId)', '클릭', '구매건수', '합산금액', '수익'], rows); };
     const METRIC = { clicks: ['클릭', (x) => n(x.clicks)], purchases: ['구매건수', (x) => n(x.purchases || 0)], gmv: ['합산금액', (x) => won(x.gmv)], commission: ['수익', (x) => won(x.commission)], ctr: ['클릭율', (x) => n(x.clicks)] };
     const detailHtml = (key) => { const [label, fmt] = METRIC[key] || METRIC.clicks;
       const plat = (d.by_channel || []).map((x) => [chanName(x), `<span class="mono">${esc(x.sub_id || '')}</span>`, fmt(x), n(x.clicks), n(x.purchases || 0), won(x.gmv), won(x.commission)]);
       const daily = (d.detail_daily || []).map((day) => [esc(day.date), n(day.totals.clicks), n(day.totals.purchases || 0), won(day.totals.gmv), won(day.totals.commission)]);
-      return `<div class="card-head"><h2>${label} 세부분석</h2><span class="hint">최근 ${days}일 · 스레드·인스타그램·페이스북·기존 통합${key === 'purchases' ? ' · 쿠팡 리포트 행 기준 추정(주문번호가 제공되지 않아 같은 주문의 복수 상품은 1건으로 셀 수 있어요)' : ''}${key === 'ctr' ? ` · 클릭율 ${ctr} (조회 ${n(t.views)} 대비 클릭 ${n(t.clicks)}; 플랫폼별 조회는 수집되지 않아 플랫폼별 클릭으로 보여줘요)` : ''}</span></div>
+      return `<div class="card-head"><h2>${label} 세부분석</h2><span class="hint">최근 ${days}일 · 스레드·인스타그램·페이스북·기존 통합${key === 'purchases' ? (t.purchases_source === 'site' ? ` · 구매건수 ${n(t.purchases)}건은 쿠팡파트너스 사이트 기준${t.purchases_override?.period_start ? ` (${esc(t.purchases_override.period_start)}~${esc(t.purchases_override.period_end || '')})` : ''} · 입력 ${dt(t.purchases_override?.updated_at)} · 아래 채널별·날짜별은 리포트 행 기준 추정` : ' · 쿠팡 리포트 행 기준 추정(주문번호가 제공되지 않아 같은 주문의 복수 상품은 1건으로 셀 수 있어요)') : ''}${key === 'ctr' ? ` · 클릭율 ${ctr} (조회 ${n(t.views)} 대비 클릭 ${n(t.clicks)}; 플랫폼별 조회는 수집되지 않아 플랫폼별 클릭으로 보여줘요)` : ''}</span></div>
         <h3>플랫폼별</h3>${table(['채널', '채널 아이디(subId)', label, '클릭', '구매건수', '합산금액', '수익'], plat)}
         <h3 style="margin-top:12px">날짜별 추이</h3>${daily.length ? table(['날짜(KST)', '클릭', '구매건수', '합산금액', '수익'], daily) : empty('아직 데이터가 없어요.')}`; };
     const y = d.yesterday || { by_channel: [], totals: {}, date: '' };
@@ -44,9 +44,16 @@ export async function render({ el, setTitle }) {
       ${!cp.synced ? `<div class="alert info">${cp.has_key ? '쿠팡 리포트를 아직 받지 않았어요. “지금 새로 가져오기”를 누르면 바로 받아서 글별 쿠팡 클릭·구매를 보여줘요.' : '설정 → 연결에서 쿠팡파트너스 키를 넣으면 글별 쿠팡 클릭·구매를 보여줘요.'}</div>` : ''}
       <div class="kpis">${[
         ['게시한 쇼핑글', n(t.posts)], ['조회', n(t.views)], ['좋아요', n(t.likes)], ['댓글', n(t.replies)],
-        ['쿠팡 클릭', n(t.clicks), 'clicks'], ['클릭률', ctr, 'ctr'], ['구매건수', n(t.purchases), 'purchases'], ['합산금액', won(t.gmv), 'gmv'], ['수익', won(t.commission), 'commission'],
+        ['쿠팡 클릭', n(t.clicks), 'clicks'], ['클릭률', ctr, 'ctr'], [t.purchases_source === 'site' ? '구매건수 (사이트 기준)' : '구매건수 (추정)', n(t.purchases), 'purchases'], ['합산금액', won(t.gmv), 'gmv'], ['수익', won(t.commission), 'commission'],
       ].map(([l, v, k]) => `<div class="kpi" ${k ? `data-metric="${k}" role="button" tabindex="0" title="클릭하면 세부분석" style="cursor:pointer"` : ''}><div class="hint">${l}${k ? ' ›' : ''}</div><b>${v}</b></div>`).join('')}</div>
       <div class="card" id="metric-detail" hidden></div>
+      <div class="card"><div class="card-head"><h2>구매건수 보정</h2><span class="hint">최근 ${days}일 · 쿠팡파트너스 사이트에서 확인한 정확한 구매건수</span></div>
+        <p class="hint" style="margin:0 0 8px">쿠팡 리포트 API에는 주문번호가 없어 행 기준 추정(${n(t.purchases_estimated ?? t.purchases)}건)이 사이트 구매건수와 다를 수 있어요. 사이트에서 확인한 값을 입력하면 홈·성과 구매건수가 그 값으로 표시돼요.${t.purchases_override ? ` 현재 보정값 ${n(t.purchases_override.purchases)}건${t.purchases_override.period_start ? ` · 기준 기간 ${esc(t.purchases_override.period_start)}~${esc(t.purchases_override.period_end || '')}` : ''} · 입력 ${dt(t.purchases_override.updated_at)}` : ''}</p>
+        <div class="row" style="gap:6px;align-items:center">
+          <input id="pc-input" type="number" min="0" step="1" inputmode="numeric" placeholder="사이트 구매건수" value="${t.purchases_override ? t.purchases_override.purchases : ''}" style="width:160px">
+          <button class="btn" id="pc-save">저장</button>
+          ${t.purchases_override ? '<button class="btn" id="pc-clear">보정 해제</button>' : ''}
+        </div></div>
       <div class="card"><div class="card-head"><h2>채널별 성과</h2><span class="hint">최근 ${days}일 · 쿠팡 리포트 subId 기준</span></div>
         ${chanTable(d.by_channel || [], true)}
         <p class="hint" style="margin:8px 0 0">스레드 본문·첫 댓글은 스레드 채널, 인포크 프로필링크는 인스타그램 채널, 페이스북 본문·첫 댓글은 페이스북 채널 링크로 나가요. 기존 headbuyer 링크로 낸 과거 클릭·주문은 “기존 (headbuyer)” 줄에 남아 있어요.</p></div>
@@ -75,6 +82,12 @@ export async function render({ el, setTitle }) {
         ${table(['게시', '계정', '글', '조회', '좋아요', '댓글'], d.daily.map((p) => [dt(p.published_at), esc(p.account_label || (p.account_username ? `@${p.account_username}` : '')), esc(p.post_text), n(p.views), n(p.likes), n(p.replies)]))}</div>` : ''}`;
     el.querySelectorAll('[data-metric]').forEach((b) => { const open = () => { const box = el.querySelector('#metric-detail'); box.innerHTML = detailHtml(b.dataset.metric); box.hidden = false; box.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); }; b.onclick = open; b.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } }; });
     el.querySelectorAll('[data-d]').forEach((b) => { b.onclick = () => { days = Number(b.dataset.d); try { localStorage.setItem('ta.insights.days', String(days)); } catch { /* 저장 안 됨 */ } load(); }; });
+    const pcSave = el.querySelector('#pc-save'); if (pcSave) pcSave.onclick = (e) => busy(e.currentTarget, async () => {
+      try { const v = el.querySelector('#pc-input').value; const r = await api.put('/insights/purchase-count', { days, purchases: Number(v) }); toast('사이트 기준 구매건수를 저장했어요.'); load(r.summary); } catch (x) { toast(x.message, 'bad'); }
+    });
+    const pcClear = el.querySelector('#pc-clear'); if (pcClear) pcClear.onclick = (e) => busy(e.currentTarget, async () => {
+      try { await api.del(`/insights/purchase-count?days=${days}`); toast('구매건수 보정을 해제했어요.'); load(); } catch (x) { toast(x.message, 'bad'); }
+    });
     el.querySelector('#refresh').onclick = (e) => busy(e.currentTarget, async () => {
       try { const r = await api.run('/insights/refresh', {}); toast('최신 성과를 가져왔어요.'); load(days === 30 ? r : null); } catch (x) { toast(x.message, 'bad'); }
     });

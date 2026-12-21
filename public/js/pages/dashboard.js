@@ -29,7 +29,7 @@ export async function render({ el, setTitle }) {
   <div class="card" style="margin-top:14px">
     <div class="card-head"><h2>쿠팡 성과</h2><span class="hint">최근 ${cp.days || 30}일 · 스레드·인스타그램·페이스북 통합</span><a class="btn sm" href="#/insights">성과 보기</a></div>
     <div class="grid grid-4">
-      ${[['클릭', n(cp.clicks), 'clicks'], ['구매건수', n(cp.purchases), 'purchases'], ['합산금액', won(cp.gmv), 'gmv'], ['클릭율', cp.ctr == null ? '—' : `${cp.ctr}%`, 'ctr'], ['수익', won(cp.commission), 'commission']].map(([l, v, k]) => `<div class="stat" data-metric="${k}" role="button" tabindex="0" title="클릭하면 세부분석" style="cursor:pointer"><span class="label">${l} ›</span><span class="value" style="font-size:20px">${v}</span></div>`).join('')}
+      ${[['클릭', n(cp.clicks), 'clicks'], [cp.purchases_source === 'site' ? '구매건수 (사이트 기준)' : '구매건수 (추정)', n(cp.purchases), 'purchases'], ['합산금액', won(cp.gmv), 'gmv'], ['클릭율', cp.ctr == null ? '—' : `${cp.ctr}%`, 'ctr'], ['수익', won(cp.commission), 'commission']].map(([l, v, k]) => `<div class="stat" data-metric="${k}" role="button" tabindex="0" title="클릭하면 세부분석" style="cursor:pointer"><span class="label">${l} ›</span><span class="value" style="font-size:20px">${v}</span></div>`).join('')}
     </div>
     <div id="metric-detail" hidden style="margin-top:12px"></div>
   </div>
@@ -65,7 +65,7 @@ export async function render({ el, setTitle }) {
   const METRIC = { clicks: ['클릭', (x) => n(x.clicks)], purchases: ['구매건수', (x) => n(x.purchases || 0)], gmv: ['합산금액', (x) => won(x.gmv)], commission: ['수익', (x) => won(x.commission)], ctr: ['클릭율', (x) => n(x.clicks)] };
   const tbl = (head, rows) => `<div class="table-wrap"><table class="table"><thead><tr>${head.map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
   el.querySelectorAll('[data-metric]').forEach((b) => { const open = () => { const key = b.dataset.metric; const [label, fmt] = METRIC[key] || METRIC.clicks; const box = el.querySelector('#metric-detail');
-    box.innerHTML = `<h3>${label} 세부분석 <span class="hint">최근 ${cp.days || 30}일 · 스레드·인스타그램·페이스북·기존 통합${key === 'purchases' ? ' · 쿠팡 리포트 행 기준 추정(주문번호가 제공되지 않아 같은 주문의 복수 상품은 1건으로 셀 수 있어요)' : ''}${key === 'ctr' ? ` · 클릭율 ${cp.ctr == null ? '—' : `${cp.ctr}%`} (조회 ${n(cp.views)} 대비 클릭 ${n(cp.clicks)}; 플랫폼별 조회는 수집되지 않아 플랫폼별 클릭으로 보여줘요)` : ''}</span></h3>
+    box.innerHTML = `<h3>${label} 세부분석 <span class="hint">최근 ${cp.days || 30}일 · 스레드·인스타그램·페이스북·기존 통합${key === 'purchases' ? (cp.purchases_source === 'site' ? ` · 구매건수 ${n(cp.purchases)}건은 쿠팡파트너스 사이트 기준 · 입력 ${dt(cp.purchases_override?.updated_at)} · 아래 채널별·날짜별은 리포트 행 기준 추정` : ' · 쿠팡 리포트 행 기준 추정(주문번호가 제공되지 않아 같은 주문의 복수 상품은 1건으로 셀 수 있어요)') : ''}${key === 'ctr' ? ` · 클릭율 ${cp.ctr == null ? '—' : `${cp.ctr}%`} (조회 ${n(cp.views)} 대비 클릭 ${n(cp.clicks)}; 플랫폼별 조회는 수집되지 않아 플랫폼별 클릭으로 보여줘요)` : ''}</span></h3>
       ${tbl(['채널', '채널 아이디(subId)', label, '클릭', '구매건수', '합산금액', '수익'], (cp.by_channel || []).map((x) => [esc(x.label || x.sub_id || ''), `<span class="mono">${esc(x.sub_id || '')}</span>`, fmt(x), n(x.clicks), n(x.purchases || 0), won(x.gmv), won(x.commission)]))}
       <h3 style="margin-top:12px">날짜별 추이 <span class="hint">최근 14일</span></h3>
       ${tbl(['날짜(KST)', '클릭', '구매건수', '합산금액', '수익'], (cp.detail_daily || []).map((day) => [esc(day.date), n(day.totals.clicks), n(day.totals.purchases || 0), won(day.totals.gmv), won(day.totals.commission)]))}`;

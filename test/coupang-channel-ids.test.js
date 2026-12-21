@@ -270,6 +270,16 @@ test('성과 집계: coupang_daily 를 채널별(buyerthread·buyerinsta·buyerf
   assert.deepEqual([s.totals.clicks, s.totals.purchases, s.totals.gmv, s.totals.commission], [32, 3, 40000, 1200], '통합 합계');
   const home = metrics.homeStats(U);
   assert.deepEqual([home.days, home.clicks, home.purchases, home.gmv, home.commission], [30, 32, 3, 40000, 1200], '홈 지표 최근 30일 통합');
+  // 사이트 기준 구매건수 보정: 입력하면 홈·성과가 그 값을 쓰고 추정값·출처를 남긴다
+  const ov = metrics.setPurchaseOverride(U, { days: 30, purchases: 2, period_start: '20261122', period_end: '20261221' });
+  assert.deepEqual([ov.purchases, ov.period_start, ov.period_end], [2, '2026-11-22', '2026-12-21']);
+  const s2 = metrics.summary(U, { days: 30 });
+  assert.deepEqual([s2.totals.purchases, s2.totals.purchases_estimated, s2.totals.purchases_source], [2, 3, 'site'], '성과 구매건수 사이트 기준');
+  const home2 = metrics.homeStats(U);
+  assert.deepEqual([home2.purchases, home2.purchases_estimated, home2.purchases_source], [2, 3, 'site'], '홈 구매건수 사이트 기준');
+  assert.equal(metrics.summary(U, { days: 90 }).totals.purchases_source, 'estimate', '보정 없는 기간은 추정 유지');
+  metrics.clearPurchaseOverride(U, 30);
+  assert.equal(metrics.homeStats(U).purchases, 3, '보정 해제하면 추정으로 복귀');
 
   // 최근 7일 추이: 7개 날짜, 오래된 날 → 오늘, 마지막이 오늘
   assert.equal(s.channel_daily.length, 7);

@@ -225,15 +225,15 @@ test('성과 집계: coupang_daily 를 채널별(buyerthread·buyerinsta·buyerf
   const ymd = (ms) => new Date(ms + 9 * 3600000).toISOString().slice(0, 10).replace(/-/g, '');
   const DAY = 86400000;
   const d0 = ymd(Date.now()); const d1 = ymd(Date.now() - DAY); const d2 = ymd(Date.now() - 2 * DAY);
-  const ins = (date, sub, key, clicks, orders = 0, gmv = 0, commission = 0) => db.run(
-    "INSERT INTO coupang_daily (owner_id, sub_id, product_key, date, clicks, orders, gmv, commission, fetched_at) VALUES (?,?,?,?,?,?,?,?,?)",
-    U, sub, key, date, clicks, orders, gmv, commission, db.now());
+  const ins = (date, sub, key, clicks, orders = 0, gmv = 0, commission = 0, purchases = 0) => db.run(
+    "INSERT INTO coupang_daily (owner_id, sub_id, product_key, date, clicks, orders, gmv, commission, purchases, fetched_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+    U, sub, key, date, clicks, orders, gmv, commission, purchases, db.now());
   // 어제: 세 채널 + 기존 headbuyer
-  ins(d1, 'buyerthread', '555', 10, 1, 30000, 900);
-  ins(d1, 'buyerthread', '777', 0, 3, 0, 0); // 같은 날 같은 채널 다른 상품 행 → 구매건수는 1건으로 묶인다
+  ins(d1, 'buyerthread', '555', 10, 1, 30000, 900, 1);
+  ins(d1, 'buyerthread', '777', 0, 3, 0, 0, 1); // 같은 날 같은 채널 별도 구매 행 → 구매건수 2건으로 각각 센다 (수량 3 아님)
   ins(d1, 'buyerinsta', '555', 4);
   ins(d1, 'buyerfacebook', '555', 3);
-  ins(d1, 'headbuyer', '555', 7, 1, 10000, 300);
+  ins(d1, 'headbuyer', '555', 7, 1, 10000, 300, 1);
   // 오늘: 스레드
   ins(d0, 'buyerthread', '555', 5);
   // 그저께: 페북 + 모르는 채널
@@ -265,11 +265,11 @@ test('성과 집계: coupang_daily 를 채널별(buyerthread·buyerinsta·buyerf
   assert.equal(s.yesterday.date, `${d1.slice(0, 4)}-${d1.slice(4, 6)}-${d1.slice(6, 8)}`);
   const yb = Object.fromEntries(s.yesterday.by_channel.map((x) => [x.sub_id, x]));
   assert.deepEqual([yb.buyerthread.clicks, yb.buyerinsta.clicks, yb.buyerfacebook.clicks, yb.headbuyer.clicks], [10, 4, 3, 7]);
-  assert.deepEqual(s.yesterday.totals, { clicks: 24, orders: 5, purchases: 2, gmv: 40000, commission: 1200 });
-  // 상단 합계는 글 연결분이 아니라 세 채널 + 기존 headbuyer 통합 (구매건수는 날짜+채널 그룹 수)
-  assert.deepEqual([s.totals.clicks, s.totals.purchases, s.totals.gmv, s.totals.commission], [32, 2, 40000, 1200], '통합 합계');
+  assert.deepEqual(s.yesterday.totals, { clicks: 24, orders: 5, purchases: 3, gmv: 40000, commission: 1200 });
+  // 상단 합계는 글 연결분이 아니라 세 채널 + 기존 headbuyer 통합 (구매건수는 저장된 행 단위 purchases 합계)
+  assert.deepEqual([s.totals.clicks, s.totals.purchases, s.totals.gmv, s.totals.commission], [32, 3, 40000, 1200], '통합 합계');
   const home = metrics.homeStats(U);
-  assert.deepEqual([home.days, home.clicks, home.purchases, home.gmv, home.commission], [30, 32, 2, 40000, 1200], '홈 지표 최근 30일 통합');
+  assert.deepEqual([home.days, home.clicks, home.purchases, home.gmv, home.commission], [30, 32, 3, 40000, 1200], '홈 지표 최근 30일 통합');
 
   // 최근 7일 추이: 7개 날짜, 오래된 날 → 오늘, 마지막이 오늘
   assert.equal(s.channel_daily.length, 7);

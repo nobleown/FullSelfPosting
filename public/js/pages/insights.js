@@ -23,12 +23,12 @@ export async function render({ el, setTitle }) {
       ${cp.channel_clicks > (t.clicks || 0) ? ` 이 기간 채널 전체 클릭 ${n(cp.channel_clicks)}번 중 ${n(t.clicks)}번이 글에 연결됐어요(나머지는 글 올리기 전 클릭이거나 글에 없는 상품).` : ''} · 받은 때 ${dt(cp.fetched_at)}</p>` : '';
     const clickCell = (p) => `${n(p.clicks)}${p.coupang_shared ? `<div class="hint">같은 날 같은 상품 글 ${p.coupang_shared}개 합계</div>` : ''}${(p.channel_stats || []).length ? `<div class="hint">${p.channel_stats.map((c) => `${esc(c.label || c.sub_id)} ${n(c.clicks)}`).join(' · ')}</div>` : ''}`;
     const chanName = (x) => `${esc(x.label || x.sub_id || '')}`;
-    const chanTable = (list, withTotal = false) => { const rows = list.map((x) => [chanName(x), `<span class="mono">${esc(x.sub_id || '')}</span>`, n(x.clicks), n(x.purchases || x.orders), won(x.gmv), won(x.commission)]); if (withTotal && list.length) { const s = (k) => list.reduce((a, x) => a + (x[k] || 0), 0); rows.push(['<b>통합 합계</b>', '', `<b>${n(s('clicks'))}</b>`, `<b>${n(s('purchases') || s('orders'))}</b>`, `<b>${won(s('gmv'))}</b>`, `<b>${won(s('commission'))}</b>`]); } return table(['채널', '채널 아이디(subId)', '클릭', '구매건수', '합산금액', '수익'], rows); };
-    const METRIC = { clicks: ['클릭', (x) => n(x.clicks)], purchases: ['구매건수', (x) => n(x.purchases || x.orders)], gmv: ['합산금액', (x) => won(x.gmv)], commission: ['수익', (x) => won(x.commission)], ctr: ['클릭율', (x) => n(x.clicks)] };
+    const chanTable = (list, withTotal = false) => { const rows = list.map((x) => [chanName(x), `<span class="mono">${esc(x.sub_id || '')}</span>`, n(x.clicks), n(x.purchases || 0), won(x.gmv), won(x.commission)]); if (withTotal && list.length) { const s = (k) => list.reduce((a, x) => a + (x[k] || 0), 0); rows.push(['<b>통합 합계</b>', '', `<b>${n(s('clicks'))}</b>`, `<b>${n(s('purchases'))}</b>`, `<b>${won(s('gmv'))}</b>`, `<b>${won(s('commission'))}</b>`]); } return table(['채널', '채널 아이디(subId)', '클릭', '구매건수', '합산금액', '수익'], rows); };
+    const METRIC = { clicks: ['클릭', (x) => n(x.clicks)], purchases: ['구매건수', (x) => n(x.purchases || 0)], gmv: ['합산금액', (x) => won(x.gmv)], commission: ['수익', (x) => won(x.commission)], ctr: ['클릭율', (x) => n(x.clicks)] };
     const detailHtml = (key) => { const [label, fmt] = METRIC[key] || METRIC.clicks;
-      const plat = (d.by_channel || []).map((x) => [chanName(x), `<span class="mono">${esc(x.sub_id || '')}</span>`, fmt(x), n(x.clicks), n(x.purchases || x.orders), won(x.gmv), won(x.commission)]);
-      const daily = (d.detail_daily || []).map((day) => [esc(day.date), n(day.totals.clicks), n(day.totals.purchases || day.totals.orders), won(day.totals.gmv), won(day.totals.commission)]);
-      return `<div class="card-head"><h2>${label} 세부분석</h2><span class="hint">최근 ${days}일 · 스레드·인스타그램·페이스북·기존 통합${key === 'ctr' ? ` · 클릭율 ${ctr} (조회 ${n(t.views)} 대비 클릭 ${n(t.clicks)}; 플랫폼별 조회는 수집되지 않아 플랫폼별 클릭으로 보여줘요)` : ''}</span></div>
+      const plat = (d.by_channel || []).map((x) => [chanName(x), `<span class="mono">${esc(x.sub_id || '')}</span>`, fmt(x), n(x.clicks), n(x.purchases || 0), won(x.gmv), won(x.commission)]);
+      const daily = (d.detail_daily || []).map((day) => [esc(day.date), n(day.totals.clicks), n(day.totals.purchases || 0), won(day.totals.gmv), won(day.totals.commission)]);
+      return `<div class="card-head"><h2>${label} 세부분석</h2><span class="hint">최근 ${days}일 · 스레드·인스타그램·페이스북·기존 통합${key === 'purchases' ? ' · 쿠팡 리포트 행 기준 추정(주문번호가 제공되지 않아 같은 주문의 복수 상품은 1건으로 셀 수 있어요)' : ''}${key === 'ctr' ? ` · 클릭율 ${ctr} (조회 ${n(t.views)} 대비 클릭 ${n(t.clicks)}; 플랫폼별 조회는 수집되지 않아 플랫폼별 클릭으로 보여줘요)` : ''}</span></div>
         <h3>플랫폼별</h3>${table(['채널', '채널 아이디(subId)', label, '클릭', '구매건수', '합산금액', '수익'], plat)}
         <h3 style="margin-top:12px">날짜별 추이</h3>${daily.length ? table(['날짜(KST)', '클릭', '구매건수', '합산금액', '수익'], daily) : empty('아직 데이터가 없어요.')}`; };
     const y = d.yesterday || { by_channel: [], totals: {}, date: '' };
@@ -52,7 +52,7 @@ export async function render({ el, setTitle }) {
         <p class="hint" style="margin:8px 0 0">스레드 본문·첫 댓글은 스레드 채널, 인포크 프로필링크는 인스타그램 채널, 페이스북 본문·첫 댓글은 페이스북 채널 링크로 나가요. 기존 headbuyer 링크로 낸 과거 클릭·주문은 “기존 (headbuyer)” 줄에 남아 있어요.</p></div>
       <div class="grid grid-2">
         <div class="card"><div class="card-head"><h2>어제 성과 <span class="hint">${esc(y.date || '')} (KST)</span></h2></div>
-          <div class="kpis">${[['클릭', n(y.totals?.clicks)], ['구매건수', n(y.totals?.purchases || y.totals?.orders)], ['합산금액', won(y.totals?.gmv)], ['수익', won(y.totals?.commission)]].map(([l, v]) => `<div class="kpi"><div class="hint">${l}</div><b>${v}</b></div>`).join('')}</div>
+          <div class="kpis">${[['클릭', n(y.totals?.clicks)], ['구매건수', n(y.totals?.purchases || 0)], ['합산금액', won(y.totals?.gmv)], ['수익', won(y.totals?.commission)]].map(([l, v]) => `<div class="kpi"><div class="hint">${l}</div><b>${v}</b></div>`).join('')}</div>
           ${chanTable((y.by_channel || []).filter((x) => x.clicks || x.orders || x.gmv || x.commission))}
           <p class="hint" style="margin:8px 0 0">리포트는 보통 하루 늦게 반영돼요. 어제 중 최신 수치까지 받았다면 그 값이에요.</p></div>
         <div class="card"><div class="card-head"><h2>최근 7일 채널별 클릭</h2></div>

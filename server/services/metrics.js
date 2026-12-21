@@ -161,12 +161,21 @@ async function syncCoupang(ownerId, now = Date.now()) {
     day.set(id, a);
   };
   let clickRows = 0; let complete = true;
+  // 주문 단위 구분: 리포트 행에 주문번호류 필드가 있으면 같은 주문의 복수 상품 행을 1건으로 센다.
+  // 그런 필드가 없으면 행 1개 = 구매 1건으로 추정한다(수량 orders 와 별개). 같은 날 같은 채널의
+  // 별도 구매 행은 각각 세므로 날짜+채널로 묶지 않는다.
+  const orderKeyOf = (x) => { const v = x.orderId ?? x.orderNo ?? x.orderNumber ?? x.order_id ?? x.purchaseId ?? x.transactionId; return v == null || v === '' ? null : String(v); };
+  const seenOrder = new Set(); const seenCancel = new Set();
+  const purchaseDelta = (x, seen, delta) => {
+    const k = orderKeyOf(x); if (!k) return delta;
+    const id = `${subOf(x)}\t${k}`; if (seen.has(id)) return 0; seen.add(id); return delta;
+  };
   for (const [kind, apply] of [
     ['clicks', (x) => { clickRows++; const c = num(x.click, x.clicks, x.clickCount); add(subOf(x), 'clicks', c); addDay(x, x.ctag, { clicks: c }); }],
     ['orders', (x) => {
       const o = num(x.orderCount, x.quantity, x.orders, 1); const g = num(x.gmv, x.orderPrice, x.saleAmount);
       add(subOf(x), 'orders', o); add(subOf(x), 'gmv', g);
-      addDay(x, x.productId ?? x.ctag, { orders: o, purchases: 1, gmv: g, commission: num(x.commission, x.commissionAmount) }); // 구매건수: 주문 리포트 행 1개 = 구매 1건 (수량 orders 와 별개)
+      addDay(x, x.productId ?? x.ctag, { orders: o, purchases: purchaseDelta(x, seenOrder, 1), gmv: g, commission: num(x.commission, x.commissionAmount) });
     }],
     // 취소·반품은 orders/commission 리포트에 그대로 포함돼 있어 cancels 리포트로 빼야 쿠팡 사이트 수치와 맞는다
     ['cancels', (x) => {
@@ -174,7 +183,7 @@ async function syncCoupang(ownerId, now = Date.now()) {
       const o = Math.abs(num(x.orderCount, x.quantity, x.orders, 1)); const g = Math.abs(num(x.gmv, x.orderPrice, x.saleAmount));
       const c = Math.abs(num(x.commission, x.commissionAmount));
       add(subOf(x), 'orders', -o); add(subOf(x), 'gmv', -g); add(subOf(x), 'commission', -c);
-      addDay(x, x.productId ?? x.ctag, { orders: -o, purchases: -1, gmv: -g, commission: -c });
+      addDay(x, x.productId ?? x.ctag, { orders: -o, purchases: purchaseDelta(x, seenCancel, -1), gmv: -g, commission: -c });
     }],
     ['commission', (x) => add(subOf(x), 'commission', num(x.commission, x.commissionAmount))],
   ]) {
@@ -303,12 +312,13 @@ function channelTable(rows) {
 const totalChannels = (list) => list.reduce((a, x) => { a.clicks += x.clicks; a.orders += x.orders; a.purchases += x.purchases || 0; a.gmv += x.gmv; a.commission += x.commission; return a; }, zero());
 /** 기간(날짜 yyyymmdd) 채널별 합계 */
 function channelSummary(ownerId, startYmd, endYmd) {
-  // 구매건수: 주문 리포트에 주문 단위 키가 없고 행이 상품 단위라, 같은 날 같은 채널의 복수 상품 행을
-  // 한 구매로 묶는다(날짜+subId 그룹 중 취소 제외 순주문>0 인 그룹 수). 쿠팡 사이트 '구매 건수' 기준에 맞춘 정의.
+  // 구매건수: 동기화 때 저장한 행 단위 purchases 합계(주문번호가 있으면 주문 단위, 없으면 행 단위 추정).
+  // 날짜+채널로 묶으면 같은 날 같은 채널의 별도 구매 2건이 1건이 되므로 묶지 않는다.
+  // purchases 가 없는 옛 행(마이그레이션 전)은 주문 있는 상품·날짜 행을 1건으로 추정한다.
   const rows = db.all(`SELECT sub_id, COALESCE(SUM(clicks),0) AS clicks, COALESCE(SUM(orders),0) AS orders,
-      COALESCE(SUM(CASE WHEN orders > 0 THEN 1 ELSE 0 END),0) AS purchases, COALESCE(SUM(gmv),0) AS gmv, COALESCE(SUM(commission),0) AS commission
-    FROM (SELECT date, sub_id, SUM(clicks) AS clicks, SUM(orders) AS orders, SUM(gmv) AS gmv, SUM(commission) AS commission
-      FROM coupang_daily WHERE owner_id = ? AND date >= ? AND date <= ? GROUP BY date, sub_id)
+      COALESCE(SUM(CASE WHEN purchases > 0 THEN purchases WHEN orders > 0 THEN 1 ELSE 0 END),0) AS purchases,
+      COALESCE(SUM(gmv),0) AS gmv, COALESCE(SUM(commission),0) AS commission
+    FROM coupang_daily WHERE owner_id = ? AND date >= ? AND date <= ?
     GROUP BY sub_id`, ownerId, startYmd, endYmd);
   return channelTable(rows);
 }
@@ -316,7 +326,8 @@ function channelSummary(ownerId, startYmd, endYmd) {
 function channelDaily(ownerId, nowMs, days = 7) {
   const start = kstYmd(nowMs - (days - 1) * 86400000); const end = kstYmd(nowMs);
   const rows = db.all(`SELECT date, sub_id, COALESCE(SUM(clicks),0) AS clicks, COALESCE(SUM(orders),0) AS orders,
-      CASE WHEN COALESCE(SUM(orders),0) > 0 THEN 1 ELSE 0 END AS purchases, COALESCE(SUM(gmv),0) AS gmv, COALESCE(SUM(commission),0) AS commission
+      COALESCE(SUM(CASE WHEN purchases > 0 THEN purchases WHEN orders > 0 THEN 1 ELSE 0 END),0) AS purchases,
+      COALESCE(SUM(gmv),0) AS gmv, COALESCE(SUM(commission),0) AS commission
     FROM coupang_daily WHERE owner_id = ? AND date >= ? AND date <= ? GROUP BY date, sub_id`, ownerId, start, end);
   const byDate = new Map();
   for (const r of rows) {

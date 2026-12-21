@@ -303,14 +303,20 @@ function channelTable(rows) {
 const totalChannels = (list) => list.reduce((a, x) => { a.clicks += x.clicks; a.orders += x.orders; a.purchases += x.purchases || 0; a.gmv += x.gmv; a.commission += x.commission; return a; }, zero());
 /** 기간(날짜 yyyymmdd) 채널별 합계 */
 function channelSummary(ownerId, startYmd, endYmd) {
-  const rows = db.all(`SELECT sub_id, COALESCE(SUM(clicks),0) AS clicks, COALESCE(SUM(orders),0) AS orders, COALESCE(SUM(purchases),0) AS purchases, COALESCE(SUM(gmv),0) AS gmv, COALESCE(SUM(commission),0) AS commission
-    FROM coupang_daily WHERE owner_id = ? AND date >= ? AND date <= ? GROUP BY sub_id`, ownerId, startYmd, endYmd);
+  // 구매건수: 주문 리포트에 주문 단위 키가 없고 행이 상품 단위라, 같은 날 같은 채널의 복수 상품 행을
+  // 한 구매로 묶는다(날짜+subId 그룹 중 취소 제외 순주문>0 인 그룹 수). 쿠팡 사이트 '구매 건수' 기준에 맞춘 정의.
+  const rows = db.all(`SELECT sub_id, COALESCE(SUM(clicks),0) AS clicks, COALESCE(SUM(orders),0) AS orders,
+      COALESCE(SUM(CASE WHEN orders > 0 THEN 1 ELSE 0 END),0) AS purchases, COALESCE(SUM(gmv),0) AS gmv, COALESCE(SUM(commission),0) AS commission
+    FROM (SELECT date, sub_id, SUM(clicks) AS clicks, SUM(orders) AS orders, SUM(gmv) AS gmv, SUM(commission) AS commission
+      FROM coupang_daily WHERE owner_id = ? AND date >= ? AND date <= ? GROUP BY date, sub_id)
+    GROUP BY sub_id`, ownerId, startYmd, endYmd);
   return channelTable(rows);
 }
 /** 최근 며칠 날짜별 채널 클릭·주문 추이 (오래된 날 → 오늘) */
 function channelDaily(ownerId, nowMs, days = 7) {
   const start = kstYmd(nowMs - (days - 1) * 86400000); const end = kstYmd(nowMs);
-  const rows = db.all(`SELECT date, sub_id, COALESCE(SUM(clicks),0) AS clicks, COALESCE(SUM(orders),0) AS orders, COALESCE(SUM(purchases),0) AS purchases, COALESCE(SUM(gmv),0) AS gmv, COALESCE(SUM(commission),0) AS commission
+  const rows = db.all(`SELECT date, sub_id, COALESCE(SUM(clicks),0) AS clicks, COALESCE(SUM(orders),0) AS orders,
+      CASE WHEN COALESCE(SUM(orders),0) > 0 THEN 1 ELSE 0 END AS purchases, COALESCE(SUM(gmv),0) AS gmv, COALESCE(SUM(commission),0) AS commission
     FROM coupang_daily WHERE owner_id = ? AND date >= ? AND date <= ? GROUP BY date, sub_id`, ownerId, start, end);
   const byDate = new Map();
   for (const r of rows) {
@@ -436,7 +442,7 @@ function summary(ownerId, { days = 30 } = {}) {
   return {
     days,
     totals: { posts: rows.length, views, likes: sum('likes'), replies: sum('replies'), reposts: sum('reposts'),
-      clicks: ct.clicks, purchases: ct.purchases || ct.orders, orders: ct.orders, gmv: ct.gmv, commission: ct.commission,
+      clicks: ct.clicks, purchases: ct.purchases, orders: ct.orders, gmv: ct.gmv, commission: ct.commission,
       ctr: views ? Math.round((ct.clicks / views) * 1000) / 10 : null,
       post_clicks: sum('clicks', once), post_orders: sum('orders', once),
       daily_posts: daily.length, daily_views: sum('views', daily), daily_likes: sum('likes', daily) },
@@ -472,7 +478,7 @@ function homeStats(ownerId, nowMs = Date.now()) {
   const views = db.one(`SELECT COALESCE(SUM(pm.views),0) AS v FROM post_metrics pm JOIN publication_jobs pj ON pj.id = pm.ref_id
     WHERE pm.kind = 'shop' AND pj.owner_id = ? AND pj.published_at >= ?`, ownerId, since).v;
   const by_channel = channelSummary(ownerId, kstYmd(nowMs - days * 86400000), kstYmd(nowMs));
-  return { days, clicks: ct.clicks, purchases: ct.purchases || ct.orders, orders: ct.orders, gmv: ct.gmv, commission: ct.commission,
+  return { days, clicks: ct.clicks, purchases: ct.purchases, orders: ct.orders, gmv: ct.gmv, commission: ct.commission,
     views, ctr: views ? Math.round((ct.clicks / views) * 1000) / 10 : null,
     by_channel, detail_daily: channelDaily(ownerId, nowMs, 14) }; // 세부분석용 플랫폼별·날짜별
 }

@@ -230,6 +230,7 @@ test('성과 집계: coupang_daily 를 채널별(buyerthread·buyerinsta·buyerf
     U, sub, key, date, clicks, orders, gmv, commission, db.now());
   // 어제: 세 채널 + 기존 headbuyer
   ins(d1, 'buyerthread', '555', 10, 1, 30000, 900);
+  ins(d1, 'buyerthread', '777', 0, 3, 0, 0); // 같은 날 같은 채널 다른 상품 행 → 구매건수는 1건으로 묶인다
   ins(d1, 'buyerinsta', '555', 4);
   ins(d1, 'buyerfacebook', '555', 3);
   ins(d1, 'headbuyer', '555', 7, 1, 10000, 300);
@@ -251,7 +252,7 @@ test('성과 집계: coupang_daily 를 채널별(buyerthread·buyerinsta·buyerf
   const s = metrics.summary(U, { days: 30 });
   const by = Object.fromEntries(s.by_channel.map((x) => [x.sub_id, x]));
   assert.deepEqual(['buyerthread', 'buyerinsta', 'buyerfacebook', 'headbuyer'].map((k) => by[k] && [by[k].platform, by[k].clicks, by[k].orders, by[k].gmv, by[k].commission]), [
-    ['threads', 15, 1, 30000, 900],
+    ['threads', 15, 4, 30000, 900],
     ['instagram', 4, 0, 0, 0],
     ['facebook', 5, 0, 0, 0],
     ['legacy', 7, 1, 10000, 300],
@@ -264,8 +265,8 @@ test('성과 집계: coupang_daily 를 채널별(buyerthread·buyerinsta·buyerf
   assert.equal(s.yesterday.date, `${d1.slice(0, 4)}-${d1.slice(4, 6)}-${d1.slice(6, 8)}`);
   const yb = Object.fromEntries(s.yesterday.by_channel.map((x) => [x.sub_id, x]));
   assert.deepEqual([yb.buyerthread.clicks, yb.buyerinsta.clicks, yb.buyerfacebook.clicks, yb.headbuyer.clicks], [10, 4, 3, 7]);
-  assert.deepEqual(s.yesterday.totals, { clicks: 24, orders: 2, purchases: 0, gmv: 40000, commission: 1200 });
-  // 상단 합계는 글 연결분이 아니라 세 채널 + 기존 headbuyer 통합 (구매건수는 purchases 없으면 주문 수량으로 폴백)
+  assert.deepEqual(s.yesterday.totals, { clicks: 24, orders: 5, purchases: 2, gmv: 40000, commission: 1200 });
+  // 상단 합계는 글 연결분이 아니라 세 채널 + 기존 headbuyer 통합 (구매건수는 날짜+채널 그룹 수)
   assert.deepEqual([s.totals.clicks, s.totals.purchases, s.totals.gmv, s.totals.commission], [32, 2, 40000, 1200], '통합 합계');
   const home = metrics.homeStats(U);
   assert.deepEqual([home.days, home.clicks, home.purchases, home.gmv, home.commission], [30, 32, 2, 40000, 1200], '홈 지표 최근 30일 통합');

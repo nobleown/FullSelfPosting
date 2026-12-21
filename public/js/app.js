@@ -15,6 +15,7 @@ const NAV = [
   { href: '#/connections', icon: 'plug', label: 'API 연결' },
   { href: '#/me', icon: 'user', label: '내 정보' },
   { href: '#/admin', icon: 'shield', label: '운영자 관리', admin: true },
+  { href: '#/guide', icon: 'pen', label: '제작 가이드', admin: true },
 ];
 const BOTTOM = [
   { href: '#/', icon: 'home', label: '홈', match: /^#\/?$/ },
@@ -36,6 +37,7 @@ const ROUTES = [
   [/^#\/connections$/, () => import('./pages/connections.js')],
   [/^#\/me$/, () => import('./pages/me.js')],
   [/^#\/admin(?:\/(\w+))?$/, () => import('./pages/admin.js'), ['tab']],
+  [/^#\/guide$/, () => import('./pages/guide.js')],
 ];
 const PUBLIC = [
   [/^#\/login$/, 'login'], [/^#\/admin-login$/, 'adminLogin'], [/^#\/signup$/, 'signup'], [/^#\/find$/, 'find'], [/^#\/reset$/, 'reset'],

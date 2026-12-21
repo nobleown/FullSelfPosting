@@ -8,6 +8,7 @@ const settings = require('../settings');
 const templates = require('../services/templates');
 const budget = require('../services/budget');
 const bgmLib = require('../services/bgm');
+const guide = require('../services/guide');
 const config = require('../config');
 const { AppError } = require('../errors');
 
@@ -219,5 +220,14 @@ r.post('/media/pricing', (req, res) => {
   res.json({ settings: settings.all(), models: settings.saveSection('models', patch, req.user.id) });
 });
 r.post('/templates', (req, res) => res.json({ template: templates.save(req.body) }));
+
+// ---- 제작 가이드 (운영자 전용 조회·수정) ----
+r.get('/guide', (_req, res) => res.json({ guide: guide.get() }));
+r.put('/guide', (req, res) => {
+  const content = String(req.body?.content ?? '');
+  if (!content.trim()) throw new AppError('VALIDATION', { message: '가이드 내용이 비어 있습니다.' });
+  if (content.length > 200000) throw new AppError('VALIDATION', { message: '가이드 내용이 너무 깁니다.' });
+  res.json({ guide: guide.save(content, req.user.id) });
+});
 
 module.exports = r;

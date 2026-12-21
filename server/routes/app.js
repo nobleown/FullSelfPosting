@@ -86,7 +86,7 @@ r.get('/dashboard', (req, res) => {
   const cost = db.one("SELECT COALESCE(SUM(actual_krw),0) AS month FROM budget_ledger WHERE owner_id = ? AND transaction_type='settle' AND created_at >= ?", o, new Date(Date.now() - 30 * 86400000).toISOString()).month;
   res.json({
     collection: { ...collector.status(o), accepted: posts.accepted, rejected },
-    products: stages, jobs, publications: pubs, upcoming, active_jobs: activeJobs, cost_30d_krw: cost,
+    products: stages, jobs, publications: pubs, upcoming, active_jobs: activeJobs, cost_30d_krw: cost, coupang_30d: require('../services/metrics').homeStats(o),
     connections: [
       ...(() => { const acc = accounts.list(o); return [{ provider: 'threads', label: 'Threads 계정', status: acc.some((x) => x.status === 'connected') ? 'connected' : acc.length ? 'error' : 'not_configured', configured: acc.length > 0 }]; })(),
       ...creds.list(o).map((c) => ({ provider: c.provider, label: c.label, status: c.status, configured: c.configured })),

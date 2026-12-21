@@ -23,28 +23,36 @@ export async function render({ el, setTitle }) {
       ${cp.channel_clicks > (t.clicks || 0) ? ` 이 기간 채널 전체 클릭 ${n(cp.channel_clicks)}번 중 ${n(t.clicks)}번이 글에 연결됐어요(나머지는 글 올리기 전 클릭이거나 글에 없는 상품).` : ''} · 받은 때 ${dt(cp.fetched_at)}</p>` : '';
     const clickCell = (p) => `${n(p.clicks)}${p.coupang_shared ? `<div class="hint">같은 날 같은 상품 글 ${p.coupang_shared}개 합계</div>` : ''}${(p.channel_stats || []).length ? `<div class="hint">${p.channel_stats.map((c) => `${esc(c.label || c.sub_id)} ${n(c.clicks)}`).join(' · ')}</div>` : ''}`;
     const chanName = (x) => `${esc(x.label || x.sub_id || '')}`;
-    const chanTable = (list) => table(['채널', '채널 아이디(subId)', '클릭', '주문', '매출(GMV)', '수수료'], list.map((x) => [chanName(x), `<span class="mono">${esc(x.sub_id || '')}</span>`, n(x.clicks), n(x.orders), won(x.gmv), won(x.commission)]));
+    const chanTable = (list, withTotal = false) => { const rows = list.map((x) => [chanName(x), `<span class="mono">${esc(x.sub_id || '')}</span>`, n(x.clicks), n(x.purchases || x.orders), won(x.gmv), won(x.commission)]); if (withTotal && list.length) { const s = (k) => list.reduce((a, x) => a + (x[k] || 0), 0); rows.push(['<b>통합 합계</b>', '', `<b>${n(s('clicks'))}</b>`, `<b>${n(s('purchases') || s('orders'))}</b>`, `<b>${won(s('gmv'))}</b>`, `<b>${won(s('commission'))}</b>`]); } return table(['채널', '채널 아이디(subId)', '클릭', '구매건수', '합산금액', '수익'], rows); };
+    const METRIC = { clicks: ['클릭', (x) => n(x.clicks)], purchases: ['구매건수', (x) => n(x.purchases || x.orders)], gmv: ['합산금액', (x) => won(x.gmv)], commission: ['수익', (x) => won(x.commission)], ctr: ['클릭율', (x) => n(x.clicks)] };
+    const detailHtml = (key) => { const [label, fmt] = METRIC[key] || METRIC.clicks;
+      const plat = (d.by_channel || []).map((x) => [chanName(x), `<span class="mono">${esc(x.sub_id || '')}</span>`, fmt(x), n(x.clicks), n(x.purchases || x.orders), won(x.gmv), won(x.commission)]);
+      const daily = (d.detail_daily || []).map((day) => [esc(day.date), n(day.totals.clicks), n(day.totals.purchases || day.totals.orders), won(day.totals.gmv), won(day.totals.commission)]);
+      return `<div class="card-head"><h2>${label} 세부분석</h2><span class="hint">최근 ${days}일 · 스레드·인스타그램·페이스북·기존 통합${key === 'ctr' ? ` · 클릭율 ${ctr} (조회 ${n(t.views)} 대비 클릭 ${n(t.clicks)}; 플랫폼별 조회는 수집되지 않아 플랫폼별 클릭으로 보여줘요)` : ''}</span></div>
+        <h3>플랫폼별</h3>${table(['채널', '채널 아이디(subId)', label, '클릭', '구매건수', '합산금액', '수익'], plat)}
+        <h3 style="margin-top:12px">날짜별 추이</h3>${daily.length ? table(['날짜(KST)', '클릭', '구매건수', '합산금액', '수익'], daily) : empty('아직 데이터가 없어요.')}`; };
     const y = d.yesterday || { by_channel: [], totals: {}, date: '' };
     const trend = d.channel_daily || [];
     const trendCols = [['threads', '스레드'], ['instagram', '인스타'], ['facebook', '페북'], ['legacy', '기존']];
     const trendCell = (day, key) => { const c = (day.by_channel || []).find((x) => x.key === key); return c ? n(c.clicks) : '0'; };
     el.innerHTML = `
-      <div class="page-head"><div><h1>성과</h1><p>내가 올린 글의 Threads 반응과 쿠팡 클릭·주문이에요. 잘 된 콘셉트는 다음 글의 콘셉트 고르기에 자동으로 반영되고, 반응이 좋은 시간은 예약할 때 추천돼요.</p></div>
+      <div class="page-head"><div><h1>성과</h1><p>내가 올린 글의 Threads 반응과 쿠팡 클릭·구매·수익이에요. 상단 합계는 스레드·인스타그램·페이스북 채널과 기존 headbuyer까지 통합한 쿠팡 리포트 기준이에요. 잘 된 콘셉트는 다음 글의 콘셉트 고르기에 자동으로 반영되고, 반응이 좋은 시간은 예약할 때 추천돼요.</p></div>
         <div class="row" style="gap:6px"><div class="seg" id="per">${PERIODS.map(([k, l]) => `<button type="button" data-d="${k}" class="${days === k ? 'active' : ''}">${l}</button>`).join('')}</div>
           <button class="btn" id="refresh" data-busy="가져오는 중…">지금 새로 가져오기</button></div></div>
       ${noPerm.length ? `<div class="alert warn"><b>${noPerm.map((p) => esc(p.display)).join(', ')} 계정은 조회수·반응을 가져올 권한이 없어요.</b>Meta 개발자 앱 → 사용 사례 “Threads API 액세스” → 권한에서 <code>threads_manage_insights</code>를 추가한 뒤, 사용자 토큰 생성기에서 토큰을 다시 발급해 “설정 → Threads 계정 → 수정 → 토큰 교체”로 넣어 주세요. 토큰을 바꾸면 바로 다시 확인해요.${why(noPerm)}</div>` : ''}
       ${badToken.length ? `<div class="alert warn"><b>${badToken.map((p) => esc(p.display)).join(', ')} 계정의 토큰이 만료됐거나 잘못됐어요.</b>Meta 개발자 앱의 사용자 토큰 생성기에서 새 토큰을 발급해 “설정 → Threads 계정 → 수정 → 토큰 교체”로 넣어 주세요.${why(badToken)}</div>` : ''}
-      ${!cp.synced ? `<div class="alert info">${cp.has_key ? '쿠팡 리포트를 아직 받지 않았어요. “지금 새로 가져오기”를 누르면 바로 받아서 글별 쿠팡 클릭·주문을 보여줘요.' : '설정 → 연결에서 쿠팡파트너스 키를 넣으면 글별 쿠팡 클릭·주문을 보여줘요.'}</div>` : ''}
+      ${!cp.synced ? `<div class="alert info">${cp.has_key ? '쿠팡 리포트를 아직 받지 않았어요. “지금 새로 가져오기”를 누르면 바로 받아서 글별 쿠팡 클릭·구매를 보여줘요.' : '설정 → 연결에서 쿠팡파트너스 키를 넣으면 글별 쿠팡 클릭·구매를 보여줘요.'}</div>` : ''}
       <div class="kpis">${[
         ['게시한 쇼핑글', n(t.posts)], ['조회', n(t.views)], ['좋아요', n(t.likes)], ['댓글', n(t.replies)],
-        ['쿠팡 클릭', n(t.clicks)], ['클릭률', ctr], ['주문', n(t.orders)], ['수수료', won(t.commission)],
-      ].map(([l, v]) => `<div class="kpi"><div class="hint">${l}</div><b>${v}</b></div>`).join('')}</div>
+        ['쿠팡 클릭', n(t.clicks), 'clicks'], ['클릭률', ctr, 'ctr'], ['구매건수', n(t.purchases), 'purchases'], ['합산금액', won(t.gmv), 'gmv'], ['수익', won(t.commission), 'commission'],
+      ].map(([l, v, k]) => `<div class="kpi" ${k ? `data-metric="${k}" role="button" tabindex="0" title="클릭하면 세부분석" style="cursor:pointer"` : ''}><div class="hint">${l}${k ? ' ›' : ''}</div><b>${v}</b></div>`).join('')}</div>
+      <div class="card" id="metric-detail" hidden></div>
       <div class="card"><div class="card-head"><h2>채널별 성과</h2><span class="hint">최근 ${days}일 · 쿠팡 리포트 subId 기준</span></div>
-        ${chanTable(d.by_channel || [])}
+        ${chanTable(d.by_channel || [], true)}
         <p class="hint" style="margin:8px 0 0">스레드 본문·첫 댓글은 스레드 채널, 인포크 프로필링크는 인스타그램 채널, 페이스북 본문·첫 댓글은 페이스북 채널 링크로 나가요. 기존 headbuyer 링크로 낸 과거 클릭·주문은 “기존 (headbuyer)” 줄에 남아 있어요.</p></div>
       <div class="grid grid-2">
         <div class="card"><div class="card-head"><h2>어제 성과 <span class="hint">${esc(y.date || '')} (KST)</span></h2></div>
-          <div class="kpis">${[['클릭', n(y.totals?.clicks)], ['주문', n(y.totals?.orders)], ['매출', won(y.totals?.gmv)], ['수수료', won(y.totals?.commission)]].map(([l, v]) => `<div class="kpi"><div class="hint">${l}</div><b>${v}</b></div>`).join('')}</div>
+          <div class="kpis">${[['클릭', n(y.totals?.clicks)], ['구매건수', n(y.totals?.purchases || y.totals?.orders)], ['합산금액', won(y.totals?.gmv)], ['수익', won(y.totals?.commission)]].map(([l, v]) => `<div class="kpi"><div class="hint">${l}</div><b>${v}</b></div>`).join('')}</div>
           ${chanTable((y.by_channel || []).filter((x) => x.clicks || x.orders || x.gmv || x.commission))}
           <p class="hint" style="margin:8px 0 0">리포트는 보통 하루 늦게 반영돼요. 어제 중 최신 수치까지 받았다면 그 값이에요.</p></div>
         <div class="card"><div class="card-head"><h2>최근 7일 채널별 클릭</h2></div>
@@ -55,9 +63,9 @@ export async function render({ el, setTitle }) {
           ${d.best_hours.hours.length ? `<div class="chips">${d.best_hours.hours.map((h, i) => `<span class="badge ${i === 0 ? 'brand' : ''}">${i + 1}위 · ${h}시</span>`).join('')}</div>
             <p class="hint" style="margin:8px 0 0">${d.best_hours.source === 'mine' ? '내 글의 실제 조회·반응 기준이에요.' : '내 글 데이터가 쌓이기 전이라 수집한 인기 쇼핑 글의 시간대별 반응 기준이에요.'} 발행 화면의 추천 시간(07:30·10:00·12:30·18:30·21:30)과는 별개로, 참고용 통계예요.</p>` : empty('아직 데이터가 부족해요.')}</div>
         <div class="card"><div class="card-head"><h2>콘셉트별 성과</h2></div>
-          ${d.by_angle.length ? table(['콘셉트', '글', '평균 조회', '클릭률', '주문'], d.by_angle.map((x) => [esc(x.label), x.posts, n(x.avg_views), x.ctr == null ? '—' : `${x.ctr}%`, n(x.orders)])) : empty('글이 쌓이면 콘셉트별로 비교해요.')}</div>
+          ${d.by_angle.length ? table(['콘셉트', '글', '평균 조회', '클릭률', '구매건수'], d.by_angle.map((x) => [esc(x.label), x.posts, n(x.avg_views), x.ctr == null ? '—' : `${x.ctr}%`, n(x.orders)])) : empty('글이 쌓이면 콘셉트별로 비교해요.')}</div>
       </div>
-      ${d.by_account.length > 1 ? `<div class="card"><div class="card-head"><h2>계정별 성과</h2></div>${table(['계정', '글', '평균 조회', '클릭률', '주문'], d.by_account.map((x) => [esc(x.label), x.posts, n(x.avg_views), x.ctr == null ? '—' : `${x.ctr}%`, n(x.orders)]))}</div>` : ''}
+      ${d.by_account.length > 1 ? `<div class="card"><div class="card-head"><h2>계정별 성과</h2></div>${table(['계정', '글', '평균 조회', '클릭률', '구매건수'], d.by_account.map((x) => [esc(x.label), x.posts, n(x.avg_views), x.ctr == null ? '—' : `${x.ctr}%`, n(x.orders)]))}</div>` : ''}
       <div class="card"><div class="card-head"><h2>쇼핑글</h2><span class="hint">최근 ${days}일</span></div>
         ${d.posts.length ? table(['게시', '계정', '글', '조회', '좋아요', '댓글', '쿠팡 클릭', '주문', ''], d.posts.map((p) => [dt(p.published_at), esc(p.account_label || (p.account_username ? `@${p.account_username}` : '')),
           `${esc(p.title || '')}<div class="hint">${esc(p.angle_label || '')}${p.ai_images ? ` · AI 이미지 ${p.ai_images}장` : ''}</div>`, n(p.views), n(p.likes), n(p.replies), clickCell(p), n(p.orders),
@@ -65,6 +73,7 @@ export async function render({ el, setTitle }) {
         : empty('아직 게시한 쇼핑글이 없어요.')}${d.posts.length ? cpNote : ''}</div>
       ${d.daily.length ? `<div class="card"><div class="card-head"><h2>일상글</h2><span class="hint">조회 ${n(t.daily_views)} · 좋아요 ${n(t.daily_likes)}</span></div>
         ${table(['게시', '계정', '글', '조회', '좋아요', '댓글'], d.daily.map((p) => [dt(p.published_at), esc(p.account_label || (p.account_username ? `@${p.account_username}` : '')), esc(p.post_text), n(p.views), n(p.likes), n(p.replies)]))}</div>` : ''}`;
+    el.querySelectorAll('[data-metric]').forEach((b) => { const open = () => { const box = el.querySelector('#metric-detail'); box.innerHTML = detailHtml(b.dataset.metric); box.hidden = false; box.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); }; b.onclick = open; b.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } }; });
     el.querySelectorAll('[data-d]').forEach((b) => { b.onclick = () => { days = Number(b.dataset.d); try { localStorage.setItem('ta.insights.days', String(days)); } catch { /* 저장 안 됨 */ } load(); }; });
     el.querySelector('#refresh').onclick = (e) => busy(e.currentTarget, async () => {
       try { const r = await api.run('/insights/refresh', {}); toast('최신 성과를 가져왔어요.'); load(days === 30 ? r : null); } catch (x) { toast(x.message, 'bad'); }

@@ -264,7 +264,11 @@ test('성과 집계: coupang_daily 를 채널별(buyerthread·buyerinsta·buyerf
   assert.equal(s.yesterday.date, `${d1.slice(0, 4)}-${d1.slice(4, 6)}-${d1.slice(6, 8)}`);
   const yb = Object.fromEntries(s.yesterday.by_channel.map((x) => [x.sub_id, x]));
   assert.deepEqual([yb.buyerthread.clicks, yb.buyerinsta.clicks, yb.buyerfacebook.clicks, yb.headbuyer.clicks], [10, 4, 3, 7]);
-  assert.deepEqual(s.yesterday.totals, { clicks: 24, orders: 2, gmv: 40000, commission: 1200 });
+  assert.deepEqual(s.yesterday.totals, { clicks: 24, orders: 2, purchases: 0, gmv: 40000, commission: 1200 });
+  // 상단 합계는 글 연결분이 아니라 세 채널 + 기존 headbuyer 통합 (구매건수는 purchases 없으면 주문 수량으로 폴백)
+  assert.deepEqual([s.totals.clicks, s.totals.purchases, s.totals.gmv, s.totals.commission], [32, 2, 40000, 1200], '통합 합계');
+  const home = metrics.homeStats(U);
+  assert.deepEqual([home.days, home.clicks, home.purchases, home.gmv, home.commission], [30, 32, 2, 40000, 1200], '홈 지표 최근 30일 통합');
 
   // 최근 7일 추이: 7개 날짜, 오래된 날 → 오늘, 마지막이 오늘
   assert.equal(s.channel_daily.length, 7);

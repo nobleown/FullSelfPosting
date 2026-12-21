@@ -139,7 +139,7 @@ async function syncThreads(now = Date.now()) {
   return n;
 }
 
-/** 쿠팡 리포트 → subId 별 클릭·주문·수수료 합계 (최근 30일) + 날짜·subId·상품별 행(글별 클릭용).
+/** 쿠팡 리포트 → subId 별 클릭·구매·합산금액·수익 합계 (최근 90일) + 날짜·subId·상품별 행(글별 클릭용).
  * 클릭 리포트에는 상품 번호가 ctag 로, 주문 리포트에는 productId 로 들어 있다 (글 단위 정보는 없다) */
 const num = (...v) => { for (const x of v) { const n = Number(x); if (x != null && Number.isFinite(n)) return n; } return 0; };
 const kstYmd = (ms) => new Date(ms + 9 * 3600000).toISOString().slice(0, 10).replace(/-/g, '');
@@ -147,7 +147,7 @@ const subOf = (x) => String(x.subId ?? x.subid ?? '').trim();
 const keyOf = (v) => String(v ?? '').trim();
 const MAX_PAGES = 20;
 async function syncCoupang(ownerId, now = Date.now()) {
-  const start = kstYmd(now - 29 * 86400000); const end = kstYmd(now);
+  const start = kstYmd(now - 89 * 86400000); const end = kstYmd(now); // 성과 90일 보기까지 쿠팡 사이트 값과 맞도록 90일치 받는다
   const coupang = require('../providers/coupang');
   const agg = new Map();
   const add = (sub, k, v) => { if (!sub) return; const a = agg.get(sub) || { clicks: 0, orders: 0, gmv: 0, commission: 0 }; a[k] += v; agg.set(sub, a); };
@@ -156,7 +156,7 @@ async function syncCoupang(ownerId, now = Date.now()) {
     const date = String(x.date ?? x.orderDate ?? '').replace(/\D/g, '').slice(0, 8);
     if (date.length !== 8) return;
     const sub = subOf(x); const k = keyOf(key); const id = `${sub}\t${k}\t${date}`;
-    const a = day.get(id) || { sub, key: k, date, clicks: 0, orders: 0, gmv: 0, commission: 0 };
+    const a = day.get(id) || { sub, key: k, date, clicks: 0, orders: 0, purchases: 0, gmv: 0, commission: 0 };
     for (const [f, v] of Object.entries(vals)) a[f] += v;
     day.set(id, a);
   };
@@ -166,7 +166,7 @@ async function syncCoupang(ownerId, now = Date.now()) {
     ['orders', (x) => {
       const o = num(x.orderCount, x.quantity, x.orders, 1); const g = num(x.gmv, x.orderPrice, x.saleAmount);
       add(subOf(x), 'orders', o); add(subOf(x), 'gmv', g);
-      addDay(x, x.productId ?? x.ctag, { orders: o, gmv: g, commission: num(x.commission, x.commissionAmount) });
+      addDay(x, x.productId ?? x.ctag, { orders: o, purchases: 1, gmv: g, commission: num(x.commission, x.commissionAmount) }); // 구매건수: 주문 리포트 행 1개 = 구매 1건 (수량 orders 와 별개)
     }],
     // 취소·반품은 orders/commission 리포트에 그대로 포함돼 있어 cancels 리포트로 빼야 쿠팡 사이트 수치와 맞는다
     ['cancels', (x) => {
@@ -174,7 +174,7 @@ async function syncCoupang(ownerId, now = Date.now()) {
       const o = Math.abs(num(x.orderCount, x.quantity, x.orders, 1)); const g = Math.abs(num(x.gmv, x.orderPrice, x.saleAmount));
       const c = Math.abs(num(x.commission, x.commissionAmount));
       add(subOf(x), 'orders', -o); add(subOf(x), 'gmv', -g); add(subOf(x), 'commission', -c);
-      addDay(x, x.productId ?? x.ctag, { orders: -o, gmv: -g, commission: -c });
+      addDay(x, x.productId ?? x.ctag, { orders: -o, purchases: -1, gmv: -g, commission: -c });
     }],
     ['commission', (x) => add(subOf(x), 'commission', num(x.commission, x.commissionAmount))],
   ]) {
@@ -195,9 +195,9 @@ async function syncCoupang(ownerId, now = Date.now()) {
   // 날짜별 행: 다 받았으면 이 기간을 통째로 바꾸고(쿠팡이 무효 클릭을 빼는 경우), 덜 받았으면 받은 것만 덮어쓴다. 기간 밖 예전 행은 남겨 둔다
   if (complete) db.run('DELETE FROM coupang_daily WHERE owner_id = ? AND date >= ? AND date <= ?', ownerId, start, end);
   for (const a of day.values()) {
-    db.run(`INSERT INTO coupang_daily (owner_id, sub_id, product_key, date, clicks, orders, gmv, commission, fetched_at) VALUES (?,?,?,?,?,?,?,?,?)
-            ON CONFLICT(owner_id, sub_id, product_key, date) DO UPDATE SET clicks = excluded.clicks, orders = excluded.orders, gmv = excluded.gmv, commission = excluded.commission, fetched_at = excluded.fetched_at`,
-    ownerId, a.sub, a.key, a.date, Math.round(a.clicks), Math.round(a.orders), Math.round(a.gmv), Math.round(a.commission), at);
+    db.run(`INSERT INTO coupang_daily (owner_id, sub_id, product_key, date, clicks, orders, purchases, gmv, commission, fetched_at) VALUES (?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(owner_id, sub_id, product_key, date) DO UPDATE SET clicks = excluded.clicks, orders = excluded.orders, purchases = excluded.purchases, gmv = excluded.gmv, commission = excluded.commission, fetched_at = excluded.fetched_at`,
+    ownerId, a.sub, a.key, a.date, Math.round(a.clicks), Math.round(a.orders), Math.round(a.purchases), Math.round(a.gmv), Math.round(a.commission), at);
   }
   const keys = new Set([...day.values()].filter((a) => /^\d+$/.test(a.key)).map((a) => a.key));
   db.run(`INSERT INTO coupang_sync (owner_id, period, click_rows, product_keys, fetched_at) VALUES (?,?,?,?,?)
@@ -285,9 +285,9 @@ const CHANNEL_DEFS = [
   { key: 'legacy', platform: 'legacy', label: '기존 (headbuyer)', sub_id: 'headbuyer' },
 ];
 const fmtYmd = (ymd) => `${String(ymd).slice(0, 4)}-${String(ymd).slice(4, 6)}-${String(ymd).slice(6, 8)}`;
-const zero = () => ({ clicks: 0, orders: 0, gmv: 0, commission: 0 });
+const zero = () => ({ clicks: 0, orders: 0, purchases: 0, gmv: 0, commission: 0 });
 function channelRow(def, r) {
-  return { ...def, clicks: Number(r?.clicks || 0), orders: Number(r?.orders || 0), gmv: Number(r?.gmv || 0), commission: Number(r?.commission || 0) };
+  return { ...def, clicks: Number(r?.clicks || 0), orders: Number(r?.orders || 0), purchases: Number(r?.purchases || 0), gmv: Number(r?.gmv || 0), commission: Number(r?.commission || 0) };
 }
 /** rows: [{ sub_id, clicks, orders, gmv, commission }] → 정해진 순서(스레드·인스타·페북·기존) + 모르는 sub_id(기타) */
 function channelTable(rows) {
@@ -300,17 +300,17 @@ function channelTable(rows) {
   }
   return out;
 }
-const totalChannels = (list) => list.reduce((a, x) => { a.clicks += x.clicks; a.orders += x.orders; a.gmv += x.gmv; a.commission += x.commission; return a; }, zero());
+const totalChannels = (list) => list.reduce((a, x) => { a.clicks += x.clicks; a.orders += x.orders; a.purchases += x.purchases || 0; a.gmv += x.gmv; a.commission += x.commission; return a; }, zero());
 /** 기간(날짜 yyyymmdd) 채널별 합계 */
 function channelSummary(ownerId, startYmd, endYmd) {
-  const rows = db.all(`SELECT sub_id, COALESCE(SUM(clicks),0) AS clicks, COALESCE(SUM(orders),0) AS orders, COALESCE(SUM(gmv),0) AS gmv, COALESCE(SUM(commission),0) AS commission
+  const rows = db.all(`SELECT sub_id, COALESCE(SUM(clicks),0) AS clicks, COALESCE(SUM(orders),0) AS orders, COALESCE(SUM(purchases),0) AS purchases, COALESCE(SUM(gmv),0) AS gmv, COALESCE(SUM(commission),0) AS commission
     FROM coupang_daily WHERE owner_id = ? AND date >= ? AND date <= ? GROUP BY sub_id`, ownerId, startYmd, endYmd);
   return channelTable(rows);
 }
 /** 최근 며칠 날짜별 채널 클릭·주문 추이 (오래된 날 → 오늘) */
 function channelDaily(ownerId, nowMs, days = 7) {
   const start = kstYmd(nowMs - (days - 1) * 86400000); const end = kstYmd(nowMs);
-  const rows = db.all(`SELECT date, sub_id, COALESCE(SUM(clicks),0) AS clicks, COALESCE(SUM(orders),0) AS orders, COALESCE(SUM(gmv),0) AS gmv, COALESCE(SUM(commission),0) AS commission
+  const rows = db.all(`SELECT date, sub_id, COALESCE(SUM(clicks),0) AS clicks, COALESCE(SUM(orders),0) AS orders, COALESCE(SUM(purchases),0) AS purchases, COALESCE(SUM(gmv),0) AS gmv, COALESCE(SUM(commission),0) AS commission
     FROM coupang_daily WHERE owner_id = ? AND date >= ? AND date <= ? GROUP BY date, sub_id`, ownerId, start, end);
   const byDate = new Map();
   for (const r of rows) {
@@ -429,9 +429,16 @@ function summary(ownerId, { days = 30 } = {}) {
   const yestYmd = kstYmd(nowMs - 86400000);
   const yestChannels = channelSummary(ownerId, yestYmd, yestYmd);
   const yesterday = { ymd: yestYmd, date: fmtYmd(yestYmd), by_channel: yestChannels, totals: totalChannels(yestChannels) };
+  // 상단 합계는 글 연결분이 아니라 기간 내 쿠팡 리포트 전체(스레드·인스타·페북 채널 + 기존 headbuyer 통합) 기준.
+  // 주문 상품이 글 상품과 다르면(링크 타고 다른 상품 구매) 글별 집계에선 빠지지만 사이트 수치에는 들어가기 때문이다.
+  const ct = totalChannels(by_channel);
+  const views = sum('views');
   return {
     days,
-    totals: { posts: rows.length, views: sum('views'), likes: sum('likes'), replies: sum('replies'), reposts: sum('reposts'), clicks: sum('clicks', once), orders: sum('orders', once), commission: sum('commission', once),
+    totals: { posts: rows.length, views, likes: sum('likes'), replies: sum('replies'), reposts: sum('reposts'),
+      clicks: ct.clicks, purchases: ct.purchases || ct.orders, orders: ct.orders, gmv: ct.gmv, commission: ct.commission,
+      ctr: views ? Math.round((ct.clicks / views) * 1000) / 10 : null,
+      post_clicks: sum('clicks', once), post_orders: sum('orders', once),
       daily_posts: daily.length, daily_views: sum('views', daily), daily_likes: sum('likes', daily) },
     daily,
     by_angle: groupBy(rows, 'angle_id', (r) => r.angle_label || r.angle_id),
@@ -439,6 +446,7 @@ function summary(ownerId, { days = 30 } = {}) {
     by_channel,
     yesterday,
     channel_daily: channelDaily(ownerId, nowMs, 7),
+    detail_daily: channelDaily(ownerId, nowMs, Math.min(days, 30)), // 세부분석 날짜별 추이 (최대 30일)
     best_hours: bestHours(ownerId, rows),
     permissions: accs.map((a) => {
       const m = db.J(db.one('SELECT meta FROM threads_accounts WHERE id = ?', a.id)?.meta, {});
@@ -456,4 +464,17 @@ function angleHints(ownerId) {
   return { best: g.slice(0, 2), worst: g.slice(-1) };
 }
 
-module.exports = { parseInsights, checkAccess, refreshAccess, needsCheck, syncThreads, syncCoupang, coupangByPost, coupangStatus, postLinks, tick, summary, bestHours, RECOMMENDED_TIMES, angleHints, score, METRICS };
+/** 홈 화면 지표: 최근 30일 쿠팡 통합(세 채널 + 기존 headbuyer) 클릭·구매건수·합산금액·수익 + 조회 대비 클릭율 */
+function homeStats(ownerId, nowMs = Date.now()) {
+  const days = 30;
+  const ct = totalChannels(channelSummary(ownerId, kstYmd(nowMs - days * 86400000), kstYmd(nowMs)));
+  const since = iso(nowMs - days * 86400000);
+  const views = db.one(`SELECT COALESCE(SUM(pm.views),0) AS v FROM post_metrics pm JOIN publication_jobs pj ON pj.id = pm.ref_id
+    WHERE pm.kind = 'shop' AND pj.owner_id = ? AND pj.published_at >= ?`, ownerId, since).v;
+  const by_channel = channelSummary(ownerId, kstYmd(nowMs - days * 86400000), kstYmd(nowMs));
+  return { days, clicks: ct.clicks, purchases: ct.purchases || ct.orders, orders: ct.orders, gmv: ct.gmv, commission: ct.commission,
+    views, ctr: views ? Math.round((ct.clicks / views) * 1000) / 10 : null,
+    by_channel, detail_daily: channelDaily(ownerId, nowMs, 14) }; // 세부분석용 플랫폼별·날짜별
+}
+
+module.exports = { homeStats, parseInsights, checkAccess, refreshAccess, needsCheck, syncThreads, syncCoupang, coupangByPost, coupangStatus, postLinks, tick, summary, bestHours, RECOMMENDED_TIMES, angleHints, score, METRICS };

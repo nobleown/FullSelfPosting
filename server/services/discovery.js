@@ -507,8 +507,8 @@ function computeScores({ posts, baseOf = () => null, globalBase = null, novelty 
   else if (ov30) reasons.push(`${ovName}에서도 인기`);
   if (kr30 <= 3 && !best) reasons.push(kr30 ? `국내 소개 계정 아직 ${kr30}개` : '국내에 아직 소개 전');
   if (best) reasons.push(`쿠팡 베스트 ${best}위 (이미 흔함)`);
-  if (priceDelta > 0) reasons.push(`수익권 가격 (${Math.round(pNum).toLocaleString('ko-KR')}원 · 예상 수수료 약 ${expectedCommission.toLocaleString('ko-KR')}원/건)`);
-  else if (priceDelta < 0) reasons.push(`저단가 감점 (${Math.round(pNum).toLocaleString('ko-KR')}원 · 예상 수수료 약 ${expectedCommission.toLocaleString('ko-KR')}원/건)`);
+  if (priceDelta > 0) reasons.push(`수익권 가격 (${Math.round(pNum).toLocaleString('ko-KR')}원 · 예상 수익 약 ${expectedCommission.toLocaleString('ko-KR')}원/건)`);
+  else if (priceDelta < 0) reasons.push(`저단가 감점 (${Math.round(pNum).toLocaleString('ko-KR')}원 · 예상 수익 약 ${expectedCommission.toLocaleString('ko-KR')}원/건)`);
 
   const metrics = {
     kr7, kr30, kr_prev: krPrev, overseas: ov30, posts: posts.length, best_ratio: bestRatio ? Math.round(bestRatio * 10) / 10 : null, best_eng: bestEng,

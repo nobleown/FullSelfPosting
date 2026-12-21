@@ -7,6 +7,7 @@ export async function render({ el, setTitle }) {
   const notConnected = d.connections.filter((x) => !x.configured || x.status !== 'connected');
   const jobsRunning = d.active_jobs.length;
   const pubsScheduled = (d.publications.scheduled || 0) + (d.publications.waiting_media || 0) + (d.publications.publishing || 0);
+  const cp = d.coupang_30d || {};
   const attention = (d.jobs.needs_review || 0) + (d.jobs.partial_failed || 0) + (d.publications.failed || 0) + (d.publications.verify_needed || 0) + (d.publications.comment_failed || 0);
 
   el.innerHTML = `
@@ -23,6 +24,14 @@ export async function render({ el, setTitle }) {
     <div class="card stat"><span class="label">제작 진행 중</span><span class="value">${n(jobsRunning)}</span><span class="sub">완료 ${n(d.jobs.completed || 0)} · 실패 ${n(d.jobs.failed || 0)}</span></div>
     <div class="card stat"><span class="label">예약된 게시</span><span class="value">${n(pubsScheduled)}</span><span class="sub">게시 완료 ${n(d.publications.published || 0)}</span></div>
     <div class="card stat"><span class="label">확인 필요</span><span class="value" style="color:${attention ? 'var(--warn)' : 'inherit'}">${n(attention)}</span><span class="sub">최근 30일 제작비 ${won(d.cost_30d_krw)}</span></div>
+  </div>
+
+  <div class="card" style="margin-top:14px">
+    <div class="card-head"><h2>쿠팡 성과</h2><span class="hint">최근 ${cp.days || 30}일 · 스레드·인스타그램·페이스북 통합</span><a class="btn sm" href="#/insights">성과 보기</a></div>
+    <div class="grid grid-4">
+      ${[['클릭', n(cp.clicks), 'clicks'], ['구매건수', n(cp.purchases), 'purchases'], ['합산금액', won(cp.gmv), 'gmv'], ['클릭율', cp.ctr == null ? '—' : `${cp.ctr}%`, 'ctr'], ['수익', won(cp.commission), 'commission']].map(([l, v, k]) => `<div class="stat" data-metric="${k}" role="button" tabindex="0" title="클릭하면 세부분석" style="cursor:pointer"><span class="label">${l} ›</span><span class="value" style="font-size:20px">${v}</span></div>`).join('')}
+    </div>
+    <div id="metric-detail" hidden style="margin-top:12px"></div>
   </div>
 
   <div class="grid grid-2" style="margin-top:14px">
@@ -52,4 +61,13 @@ export async function render({ el, setTitle }) {
       ${d.upcoming.length ? `<div class="stack">${d.upcoming.map((p) => `<div class="row between"><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.title)}</span><span class="muted num">${dt(p.scheduled_at)}</span></div>`).join('')}</div>` : empty('예약된 게시가 없습니다.')}
     </div>
   </div>`;
+
+  const METRIC = { clicks: ['클릭', (x) => n(x.clicks)], purchases: ['구매건수', (x) => n(x.purchases || x.orders)], gmv: ['합산금액', (x) => won(x.gmv)], commission: ['수익', (x) => won(x.commission)], ctr: ['클릭율', (x) => n(x.clicks)] };
+  const tbl = (head, rows) => `<div class="table-wrap"><table class="table"><thead><tr>${head.map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+  el.querySelectorAll('[data-metric]').forEach((b) => { const open = () => { const key = b.dataset.metric; const [label, fmt] = METRIC[key] || METRIC.clicks; const box = el.querySelector('#metric-detail');
+    box.innerHTML = `<h3>${label} 세부분석 <span class="hint">최근 ${cp.days || 30}일 · 스레드·인스타그램·페이스북·기존 통합${key === 'ctr' ? ` · 클릭율 ${cp.ctr == null ? '—' : `${cp.ctr}%`} (조회 ${n(cp.views)} 대비 클릭 ${n(cp.clicks)}; 플랫폼별 조회는 수집되지 않아 플랫폼별 클릭으로 보여줘요)` : ''}</span></h3>
+      ${tbl(['채널', '채널 아이디(subId)', label, '클릭', '구매건수', '합산금액', '수익'], (cp.by_channel || []).map((x) => [esc(x.label || x.sub_id || ''), `<span class="mono">${esc(x.sub_id || '')}</span>`, fmt(x), n(x.clicks), n(x.purchases || x.orders), won(x.gmv), won(x.commission)]))}
+      <h3 style="margin-top:12px">날짜별 추이 <span class="hint">최근 14일</span></h3>
+      ${tbl(['날짜(KST)', '클릭', '구매건수', '합산금액', '수익'], (cp.detail_daily || []).map((day) => [esc(day.date), n(day.totals.clicks), n(day.totals.purchases || day.totals.orders), won(day.totals.gmv), won(day.totals.commission)]))}`;
+    box.hidden = false; }; b.onclick = open; b.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } }; });
 }

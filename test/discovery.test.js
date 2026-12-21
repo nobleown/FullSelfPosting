@@ -71,7 +71,7 @@ test('예상 수수료 가중치: 3만~8만원 강하게 가점, 8만~15만원 �
   assert.equal(sweet.metrics.price_delta, 12);
   assert.equal(sweet.metrics.expected_commission, 1500);
   assert.equal(sweet.total, Math.min(100, base.total + 12));
-  assert.ok(sweet.reasons.some((x) => /예상 수수료 약 1,500원\/건/.test(x)), JSON.stringify(sweet.reasons));
+  assert.ok(sweet.reasons.some((x) => /예상 수익 약 1,500원\/건/.test(x)), JSON.stringify(sweet.reasons));
   assert.equal(at(30000).metrics.price_delta, 12);
   assert.equal(at(80000).metrics.price_delta, 12);
   assert.equal(at(100000).metrics.price_delta, 6);
@@ -82,7 +82,7 @@ test('예상 수수료 가중치: 3만~8만원 강하게 가점, 8만~15만원 �
   const cheap = at(5590);
   assert.equal(cheap.metrics.price_delta, -15);
   assert.equal(cheap.metrics.expected_commission, 168);
-  assert.ok(cheap.reasons.some((x) => /저단가 감점.*예상 수수료 약 168원\/건/.test(x)), JSON.stringify(cheap.reasons));
+  assert.ok(cheap.reasons.some((x) => /저단가 감점.*예상 수익 약 168원\/건/.test(x)), JSON.stringify(cheap.reasons));
   // 설정 기본값도 기준과 같다
   const cfg = settings.DEFAULTS.discovery;
   assert.deepEqual([cfg.min_recommended_price, cfg.sweet_spot_min, cfg.sweet_spot_max], [10000, 30000, 80000]);
